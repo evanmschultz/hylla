@@ -1,0 +1,41 @@
+{
+  "id": "D25-R1t",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a migration transaction's BEGIN contends through the shared lock budget",
+  "objective": "PREDECESSOR TO D25-R1s (BLOCKED). crates/hylla-settings/src/retry.rs: run_with_lock_retry (~:131, re-derive) is generic over the answer but private, and the two exported shapes fix Answer to u64 and Option<Row>; migrate.rs's begin_migration_tx is retry-free, so once every migration step opens a transaction (D25-R1s) a contended SettingsDb::open on a real pre-v12 file returns Backend(SqliteFailure 5) instead of the typed LockRetryExhausted that retry.rs ~:575-583 requires. THE SEAM: a third exported shape begin_with_lock_retry(conn, behavior, on_retry) -> Result<libsql::Transaction, SettingsError> over the SAME core (no second loop, no second policy - retry.rs ~:126-130); migrate.rs's begin_migration_tx acquires through it. WHY only in comments; the retry.rs module docstring's shape list gains the third shape.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-settings/src/retry.rs",
+    "crates/hylla-settings/src/migrate.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE, one named assertion: with a real held write lock on the file (hold_write_lock_forever), begin_with_lock_retry exhausts to LockRetryExhausted { attempts: LOCK_RETRY_MAX_ATTEMPTS, primary_code: 5|6 }; control: the same begin returns a Transaction once the lock clears inside the budget (the returns_the_row_once_a_real_lock_clears pattern). REFUTING OBSERVATION: a Backend error surfacing from the begin under contention, or a second retry loop.",
+    "GUARDS: begin_migration_tx calls the new shape (verified in the diff); D25-R1b's two tests and every retry test unmodified and green; the budgeted_writes table docstring names the begin as a budgeted acquisition; settings suite grows by two at most, none removed; clippy and fmt clean; cargo check --workspace --all-targets --all-features clean (no SettingsError variant is added). REFUTING OBSERVATION: a retry loop outside run_with_lock_retry, or a removed test."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 50,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast (183 -> 185 at most); cargo clippy -p hylla-settings --all-targets -- -D warnings; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. FALSIFIER, RUN AND OBSERVE RED: make begin_migration_tx call transaction_with_behavior directly again; the held-lock exhaustion assertion fails with Backend. Restore. SERIALIZER: retry.rs and migrate.rs; before D25-R1s; no agent running a suite that compiles hylla-settings meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

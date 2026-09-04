@@ -7,7 +7,7 @@
   "lens": null,
   "title": "every migration step runs inside the immediate-lock helper's transaction",
   "objective": "SUCCESSOR TO D25-R1b (declared residual). crates/hylla-settings/src/migrate.rs: migrate() (~:822-940, re-derive) runs each step's DDL through conn.execute_batch in autocommit, including the v12 agent_routes step and the per-step PRAGMA user_version stamp, so D25-R1b's helper governs transaction OPENERS and no migration step actually holds the lock from BEGIN or commits its DDL and its version stamp atomically. THE SEAM: each step's DDL and its user_version stamp execute inside one transaction opened through begin_migration_tx, so a crash between DDL and stamp cannot leave a migrated schema at the old version (or the reverse), and a concurrent writer cannot interleave. Keep collapse_profiles_to_argv's own transaction. WHY only in comments.",
-  "status": "in_progress",
+  "status": "blocked",
   "risky": false,
   "blocked_by": [
     "D25-R1b-build-qa-proof",
@@ -38,6 +38,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T02:05:00Z",
+      "author": "orchestrator",
+      "body": "BLOCKED by the builder (DL-242, correct; tree restored, 183/183). PROVEN BY EXECUTION and carried forward: PRAGMA user_version is a page-one write that rolls back with the step's transaction (oracle a_failing_stamp_leaves_neither_the_step_ddl_nor_the_new_version was GREEN with the poisoned stamp; falsifier 1, DDL in autocommit before the begin, was RED). The blocker: making every step transactional moves the first contended lock acquisition from a retried write to the retry-free begin_migration_tx, so a contended SettingsDb::open on a v9 file returns Backend(SqliteFailure 5) instead of the typed LockRetryExhausted that retry.rs ~:575-583 locks (retry::tests::migration_env_harvest_exhausts_the_cap_under_a_held_lock RED at ~:624). ORCHESTRATOR RULING: the begin acquires through the shared retry core - predecessor D25-R1t adds begin_with_lock_retry (Answer = Transaction) to retry.rs; this node then runs as written, with collapse_profiles_to_argv taking the open Transaction (a nested BEGIN is a driver error) and checkpoint_truncate after the commit for the v10 step. Falsifier 2 (guard needle for a BEGIN token in any string literal outside cfg(test), exclusion asserted by a positive control at ~:1712) stays owed here."
+    }
+  ],
   "outcome": null
 }
