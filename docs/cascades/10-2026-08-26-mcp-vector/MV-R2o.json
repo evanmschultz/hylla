@@ -41,6 +41,11 @@
       "ts": "2026-09-04T06:36:00Z",
       "author": "orchestrator",
       "body": "ORCHESTRATOR DEFECT: dispatched the R2o twins in the same message as the apply-and-commit Bash, which the fmt guard denied whole; the proof graded an unapplied repair. Records applied in the next call; proof re-run as r2. Falsification (in flight) messaged to re-read."
+    },
+    {
+      "ts": "2026-09-04T06:41:28Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof r2 pending, falsification REFUTED -- every exemption I write is itself the laundering route (three routes through the second wording). Successor MV-R2p (recut_e2_p.py) DELETES both exemptions: no hunk in the six paths is waived for anyone; a grader restores its own mutation before evaluating the clause, and the orchestrator's post-result git status is the record of that restore, not the grader's word. Clause 3 now ranges over every cfg(test)-gated span (re-derived: :26, :1775, :1778) instead of one pinned range; MV-R2n's disjunct is the attribute census, the index line counts telemetry."
     }
   ],
   "outcome": {

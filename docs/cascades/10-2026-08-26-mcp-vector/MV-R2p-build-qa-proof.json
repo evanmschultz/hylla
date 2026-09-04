@@ -1,0 +1,35 @@
+{
+  "id": "MV-R2p-build-qa-proof",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MV-R2p",
+  "objective": "Grade the exemption deletion, the cfg(test) span ranging and the census disjunct; attempt every laundering route.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2p"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R2p's acceptance is met. REFUTING OBSERVATION: a route under which a present hunk in the six paths is not a refutation."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2p",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

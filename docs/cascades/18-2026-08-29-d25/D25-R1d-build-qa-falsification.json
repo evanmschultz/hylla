@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1d",
   "objective": "Grade D25-R1d: foreign_keys declared ON and proven on every connection; a dangling profile_name is refused; the pragma-deletion mutant reddens by name.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1d"
@@ -31,5 +31,11 @@
   "target_id": "D25-R1d",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. OPUS FALLBACK LENS declared (not RISKY). Attachment ABSENT. 0 BLOCKING 0 MAJOR 3 MINOR. Executed: nextest -p hylla-settings 164 passed exit 0, oracle 36/164 PASS. Attacks survived: (1) the firing leg discriminates -- OFF, BEGIN, expect_err ForeignKeysUnavailable observed 0; the control re-calls after ROLLBACK on the SAME connection and gets Ok, so the transaction and not the OFF is the cause; (2) no escaping connection -- SettingsDb constructed only at lib.rs:117/:129 after migrate; the only other new_local in production is hylla-cli serve.rs:781 (corpus db); lsp.rs/trust.rs hold no Builder; (3) the pragma survives migrate -- no later PRAGMA foreign_keys; Clone shares the Arc-backed connection; FK-ON during the v11 DROP TABLE is safe because the only REFERENCES (agent_routes.profile_name, DDL_V12) is created at step 11; retry.rs masks codes 5|6 only so a constraint 19 is not laundered; (5) devserver arm in the INTERNAL_SERVER_ERROR group is the right class; Display carries observed only. Guard: +3/+17/+66-1/+37, single deletion a replaced rustdoc line. F1 (c) routes.rs:288-292 docstring narrates history ('now DECLARES and previously merely inherited', 'passed before that declaration existed') -- mandated by R1d's own acceptance wording, HYLLA section 8 violation; replacement text supplied. F2 (c) migrate.rs:469 and error.rs:210 say routes.profile_name; the table is agent_routes. F3 (a) residual: the FK violation reaches callers as Backend(libsql::Error) and routes_set's # Errors does not name it; zero production consumers today; close with the assembly caller (D25-N2d)."
+    ],
+    "ts": "2026-09-04T06:42:08Z"
+  }
 }

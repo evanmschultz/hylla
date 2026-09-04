@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R2o",
   "objective": "Grade the orchestrator's exemption repair: the ES-ACC route and the self-asserted-RED route are refuted; the index-count clause corrected; commands execute.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R2o"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2o",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED over the R2o text at 00d7ee89, 0 BLOCKING 0 MAJOR 2 MINOR. Attachment ABSENT. Clause 1: the ES-ACC route REFUTED under (B) -- ES-ACC's paths cover pipeline.rs and tests/embedding_pipeline.rs but its acceptance (fragment-index retrieval, settings-row provenance, live SKIP, sqlite3 count ban, double-not-semantics) covers no e2 member; a gut of parallel_run_report_is_identical_to_serial_baseline (whole-line present in the 345-id listing) matches no clause; split_fallback_defers is excluded by ES-ACC's own :9/:85/:102. Route (a) REFUTED: no record before the mutation. Clause 2: single hunk at :36 inside acceptance :34-40; both phrases 1 hit; MV-R2n counts present; every command exit 0 (numstat 51/10 1/0 4/0 both forms; 16 hunks with the enumerated starts; index 45; filtered 45/8/14/31/39/9; nextest list 345). Sizing 0/0/0/2 no drift. MINOR-1 (a) existence-checked only, never names path or member. MINOR-2 (a) dropped the revert obligation; a never-reverted recorded mutation stays exempt. BOTH CONVERGE WITH THE FALSIFICATION'S BLOCKING-1 and MEDIUM-1; applied in MV-R2p by deleting the exemptions."
+    ],
+    "ts": "2026-09-04T06:42:21Z"
+  }
 }

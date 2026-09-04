@@ -75,6 +75,11 @@
       "ts": "2026-09-04T06:25:36Z",
       "author": "orchestrator",
       "body": "ADDED SCOPE from D25-R1c's falsification: (a) routes.rs ~:48-50 'never their values ... never on disk' must become TRUE by this droplet's screen and name the screen's test in-sentence, or be deleted; (b) error.rs ~:207-211 (InvalidRouteKey's WHY) over-claims -- either declare the residual (str::trim trims Unicode White_Space only; U+200B/U+FEFF/U+2060 pass) or widen check_route_key to refuse any char in Unicode categories Cf/Zs/Zl/Zp and lock it with the three code points; choose and say why."
+    },
+    {
+      "ts": "2026-09-04T06:42:08Z",
+      "author": "orchestrator",
+      "body": "RESIDUAL LIST ADDS (from D25-R1d falsification F3): the agent_routes FK violation on a dangling profile_name reaches callers as SettingsError::Backend and routes_set's # Errors does not name it; zero production consumers today; a typed DanglingProfile refusal is owed by whichever droplet lands the assembly caller (D25-N2d), not by R2 unless R2 already touches routes_set's error path -- if it does, take it."
     }
   ],
   "outcome": null

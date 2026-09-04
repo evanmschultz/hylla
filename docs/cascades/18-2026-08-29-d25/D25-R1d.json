@@ -47,6 +47,11 @@
       "ts": "2026-09-04T06:30:03Z",
       "author": "orchestrator",
       "body": "BUILDER BLOCKED (correctly, DL-242), tree restored: (1) libsql's default PRAGMA foreign_keys already reads 1 on a fresh connection (executed: 'MEASURED default=1 in_tx_after_on=0'), so both acceptance assertions pass BEFORE any production line and the named mutant cannot redden -- clause 1 was satisfiable by an inert change (planner defect, mine); (2) the typed fail-loud needs a SettingsError variant, which needs devserver.rs's exhaustive match, not in paths. RE-CUT below per the builder's probe-verified recommendation."
+    },
+    {
+      "ts": "2026-09-04T06:42:08Z",
+      "author": "orchestrator",
+      "body": "CLOSED both lenses SUPPORTED (164 tests, oracle discriminating by execution, no escaping connection). Falsification F1/F2 are one-sentence doc closes carried by D25-R1e (same lane): strip the history narration at routes.rs:288-292 to the lens's replacement text, and rename routes.profile_name to agent_routes.profile_name at migrate.rs:469 and error.rs:210. F3 (typed dangling-referent refusal) is deferred to the assembly caller per the lens; noted on D25-R2's residual list."
     }
   ],
   "outcome": {

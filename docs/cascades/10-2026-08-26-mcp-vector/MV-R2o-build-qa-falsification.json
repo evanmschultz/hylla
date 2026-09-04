@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R2o",
   "objective": "Grade the orchestrator's exemption repair: the ES-ACC route and the self-asserted-RED route are refuted; the index-count clause corrected; commands execute.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R2o"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2o",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED (graded the landed text at 00d7ee89 after a re-read notice; the first pass over the pre-landing tree was discarded). OPUS FALLBACK LENS declared. Attachment ABSENT. 3 BLOCKING 3 MEDIUM 1 MINOR. acceptance[0] as literally worded SURVIVES (the two named routes are dead) but the title claim does not. BLOCKING-1 exemption (a) deleted the revert obligation: 'transient' redefined from a REVERT into a RECORD, so a grader recording 'RED mutation: gutting X' on its own node, gutting, and never reverting is exempt forever. BLOCKING-2 exemption (b) is satisfied by a real live sibling sharper than ES-ACC: ES-ACC-build-qa-falsification (pending) declares both src/pipeline.rs and tests/embedding_pipeline.rs AND its acceptance authorises mutating them; the byte-match checks transcription, never authorisation; 'cover' at file granularity is the reading the left conjunct forces; R2o's oracle enumerated two routes instead of ranging. BLOCKING-3 (b) carries no BEFORE and no authorship bound: node.py create is exempt for planner/QA, so the grader mints the covering droplet after seeing the hunk. MEDIUM-1 (a)'s ordering rests on an agent-supplied --ts and requires no byte match. MEDIUM-2 R2n's 'BELOW the census' is near-vacuous (slack 27/7/6/13/15/4; deleting four of five members in embedding_pipeline.rs leaves 5, no fire); the pin itself decays safely (re-executed 45/8/14/31/39/9; census 18/1/8/18/24/5). MEDIUM-3 precedence improved (exemption strictly narrower than the main arm) but 'cover' is judged by the grader seeking it. MINOR-1 (a) the R2o guard cannot see the 13-file landing commit's out-of-scope writes (records). CARRIED: pipeline.rs:26 carries a third cfg(test) gating the :27 import outside clause 3's 1779..2815. RE-DERIVED GREEN: phrases present; all clause-2 commands exit 0 and re-derive (numstat three rows both forms; 16 hunks; 30 hunks inside the span; rg 20 vs 4). NOT EXECUTED: nextest list (lane contention declared)."
+    ],
+    "ts": "2026-09-04T06:41:28Z"
+  }
 }
