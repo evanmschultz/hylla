@@ -19,7 +19,7 @@
   "crates": [],
   "acceptance": [
     "ORACLE: MV-R2i-build-qa-falsification's MAJOR counterexample (gut pipeline.rs:2638 to {}, commit G, append G with the by-form line 'tightened the assertion, +0/-37') is REFUTED by the new clause 2 text: the byte check names the false words. The lens re-walks every disjunct with the counterexample. REFUTING OBSERVATION: the counterexample still passing every leg.",
-    "GUARD, may only say NO: the landing commit's numstat for MV-B4-e2.json is 1 1 with the single hunk @@ -36 +36 @@; the three phrases present (rg -F 'THE WORDS ARE CHECKED, NOT TRUSTED', 'checked against its hunk bytes exactly as the members leg requires', 'at this grading (c047e6dc)'); every clause-2 command still executes exit 0; MV-R2i acceptance[0] names c047e6dc. REFUTING OBSERVATION: a second hunk, a missing phrase, a command error."
+    "GUARD, may only say NO: the landing commit (dce37873) changes MV-B4-e2.json ONLY at acceptance[1] -- git show -U0 dce37873 on that path carries the hunk @@ -36 +36 @@ and no other hunk touching lines 34-40 (the comments hunk at :147 is not the acceptance array); the three phrases present (rg -F 'THE WORDS ARE CHECKED, NOT TRUSTED', 'checked against its hunk bytes exactly as the members leg requires', 'at this grading (c047e6dc)'); every clause-2 command still executes exit 0; MV-R2i acceptance[0] names c047e6dc. REFUTING OBSERVATION: a second hunk inside the acceptance array, a missing phrase, a command error."
   ],
   "context_blocks": [],
   "sizing": {
@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:59:29Z",
+      "author": "orchestrator",
+      "body": "acceptance[1] pin repaired per MV-R2j-build-qa-proof MEDIUM-1 (the landing commit dce37873 also carried a comments hunk at :147; the guard now scopes to the acceptance array). Proof self-recorded its outcome despite the brief -- conduct note; content verified (three phrases present, every clause-2 command re-executed at 7041ca41, the counterexample refuted by the byte check alone)."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
