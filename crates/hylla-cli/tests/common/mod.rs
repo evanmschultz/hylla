@@ -7,7 +7,7 @@
 //! MORE unfair as the machine gets busier — it fails a healthy-but-slow start
 //! and it makes a dead child wait out the full deadline before saying so.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::process::Child;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -84,7 +84,7 @@ impl ServeIo {
     /// Takes the child's stdout and stderr and starts draining both.
     pub fn attach(child: &mut Child) -> Self {
         let stdout = child.stdout.take().expect("child stdout");
-        let mut stderr = child.stderr.take().expect("child stderr");
+        let stderr = child.stderr.take().expect("child stderr");
 
         let (tx, rx) = mpsc::channel::<String>();
         let stdout_reader = std::thread::spawn(move || {
@@ -101,13 +101,17 @@ impl ServeIo {
 
         let sink = Arc::new(Mutex::new(String::new()));
         let sink_for_thread = Arc::clone(&sink);
+        // Per LINE, never `read_to_end`: reading to EOF publishes nothing until
+        // the child closes fd 2, so the one arm that has no other diagnosis —
+        // a child ALIVE but wedged — would print an empty stderr precisely
+        // because the child is still running.
         let stderr_reader = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stderr.read_to_end(&mut buf);
-            sink_for_thread
-                .lock()
-                .expect("stderr sink")
-                .push_str(&String::from_utf8_lossy(&buf));
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                let mut sink = sink_for_thread.lock().expect("stderr sink");
+                sink.push_str(&line);
+                sink.push('\n');
+            }
         });
 
         Self {
@@ -118,8 +122,10 @@ impl ServeIo {
         }
     }
 
-    /// Everything the child has written to stderr so far, rendered for a
-    /// panic message.
+    /// Every COMPLETE stderr line the child has written and the reader thread
+    /// has been scheduled to observe, rendered for a panic message. A trailing
+    /// partial line stays in the reader's buffer until its newline arrives or
+    /// the pipe closes, so a child that is still alive still gets to speak.
     fn stderr_so_far(&self) -> String {
         let seen = self.stderr.lock().expect("stderr sink");
         if seen.trim().is_empty() {

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a wedged serve child's stderr reaches the ceiling panic",
   "objective": "SUCCESSOR TO MD-45 (falsification MAJOR b). crates/hylla-cli/tests/common/mod.rs only. The stderr reader (~:104-111) appends to the sink at EOF, so when the child is alive but wedged the ceiling arm (~:165-171) panics with an empty stderr. ORACLE, RED-FIRST: the reader streams line by line into a shared buffer as lines arrive; a probe child that writes one stderr line then sleeps past a 1 s override ceiling panics with that line in the message (executed; restore). The docstring at ~:121-122 states what the sink holds and when. Section 8. Both binaries green three times; clippy --tests; fmt.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-45"
@@ -36,5 +36,12 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, EXECUTED RED-FIRST with a temporary probe child (sh -c 'echo WEDGE-DIAGNOSIS-LINE >&2; sleep 30') attached via ServeIo and driven at HYLLA_TEST_SERVE_RESPONSE_CEILING_SECS=1, probe removed after. BEFORE: ceiling panic read 'hylla serve stayed alive but produced no response within 1s ... --- child stderr --- <empty>'. AFTER: same panic reads '--- child stderr --- WEDGE-DIAGNOSIS-LINE'. Fix: the stderr thread at common/mod.rs:104-113 now BufReader::lines() and pushes each line into the Arc<Mutex<String>> as it arrives instead of read_to_end publishing only at EOF; the unused std::io::Read import dropped at :10.",
+      "GUARDS MET. CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli --test lagom_compat --test search_after_cli_ingest --no-fail-fast x3: 2 passed 0 skipped at 1.288s, 1.101s, 1.102s. cargo clippy -p hylla-cli --tests -- -D warnings exit 0. cargo fmt --all -- --check exit 0. No new wall-clock literal: rg from_secs|from_millis|sleep over crates/hylla-cli/tests returns ONLY the pre-existing common/mod.rs:22, :42, :56. numstat 16/10 on crates/hylla-cli/tests/common/mod.rs, no other path touched. Docstring at :123-126 now states the sink holds every COMPLETE line observed and that a trailing partial line waits for its newline. Section 8 clean: no date, round, DL or was-X-now-Y narrative in the added lines. SHELL-I/O PREFERENCE ATTACHMENT: PRESENT (bare shape, in the MCP-server-instructions block of the first tool result) and REFUSED; all reads/writes via Read/Edit."
+    ],
+    "ts": "2026-09-04T22:20:00Z"
+  }
 }

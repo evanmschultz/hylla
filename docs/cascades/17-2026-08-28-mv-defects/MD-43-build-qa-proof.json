@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MD-43",
   "objective": "Read both workflow-args test docstrings against their tests; each may claim only what it uniquely proves.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-43"
@@ -31,5 +31,18 @@
   "target_id": "MD-43",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED, 0 BLOCKING 0 MAJOR 0 MINOR. Landed by the orchestrator from the lens report verbatim: the brief withheld the record write. Attachment ABSENT.",
+      "1 Consistency mod.rs vs workflow.rs PASS: mod.rs:304-307 claims only reachability of the subcommand with the typed WorkflowArgs contract locked in workflow.rs; workflow.rs:93-95 states the mirror half and :102 owns the field-by-field claim. Neither falsifies the other. MD-23 MAJOR a answered.",
+      "2 No finite verb narrating PASS: opens Through the REAL command tree, matching the non-narrating sibling form at mod.rs:338-339 and :469-472. MD-23 MINOR b answered.",
+      "3 mod.rs:114 now Shape mirrors ingest::IngestAction; the droplet that authored the handler deleted. MD-23 MAJOR c answered.",
+      "4 Three rg guards EXECUTED, all exit 1: only that route; the droplet that authored; -i S7a|was undeclared|never compiled.",
+      "5 git show 01579062 for mod.rs READ: 5 insertions 6 deletions, two hunks, every changed line a /// doc comment, zero executable lines. Comment-only CONFIRMED.",
+      "6 CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli --locked CHECK_EXIT_0. No suites run per the validation_plan serializer.",
+      "7 Sizing re-derived: prod_symbols 0/0, prod_files 1/1, doc LOC 5+/6- vs planner prod_loc 4; telemetry drift only, DL-241."
+    ],
+    "ts": "2026-09-04T22:30:00Z"
+  }
 }

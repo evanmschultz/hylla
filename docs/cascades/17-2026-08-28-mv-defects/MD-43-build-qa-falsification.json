@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MD-43",
   "objective": "Read both workflow-args test docstrings against their tests; each may claim only what it uniquely proves.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-43"
@@ -31,5 +31,19 @@
   "target_id": "MD-43",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK LENS, Sol usage-limited, not RISKY; auto-mode shell-IO attachment ABSENT this session; Read/rg only",
+      "a VERIFIED true-as-scoped: mod.rs:304-307 reachability of the subcommand is proven by Cli::parse_from at :310 through the real tree; a renamed or unregistered subcommand panics that parse. The flatten Harness at workflow.rs:96-100 registers args at a synthetic root and cannot see it.",
+      "a MINOR SUSPECTED: reachability is PARSE-tree only. No mod.rs test invokes the dispatcher; rg over mod.rs for super::run, cmd::run, run cli yields ONE hit, the definition at :127. The run arm at :168-180 could be made a no-op and all four workflow tests at :309, :341, :363 stay green. Matches the pre-existing sibling idiom at :469-472, which is outside MD-43 scope.",
+      "b VERIFIED COMPLETE: locking sibling is workflow.rs:103-122 parses_workflow_run_authority_tuple; asserts at :117-121 workflow_id, artifact_id, branch, snapshot, capability = ALL FIVE pub fields of WorkflowArgs at workflow.rs:29,33,40,43,54. Docstring :102 field by field holds; the division at :93-95 is consistent with mod.rs:304-307.",
+      "b MINOR: mod.rs:328-332 DUPLICATES all five field assertions the docstring assigns to the sibling; and the absolute clause the typed WorkflowArgs contract being locked there has an ambiguous there whose nearest antecedent is this route, the inverted reading being exactly MD-23 MAJOR a.",
+      "c TRUE-BUT-VACUOUS, MINOR: mod.rs:114 Shape mirrors ingest::IngestAction. Derive plus newtype-variant-per-arm matches ingest.rs:55-73 vs mod.rs:115-120, but cardinality does not, 3 arms vs 1, and LOCATION does not: rg for pub enum Action over cmd/ finds 8, six in their own module, only CapabilityAction :107 and WorkflowAction :116 in mod.rs. The deleted clause was the one explaining that deviation; the residual is a WHAT with no WHY, HYLLA section 8, citing the sibling that sets the convention it breaks. Non-refuting: MD-43 required only keeping any WHY.",
+      "d EXECUTED rg -n -i over mod.rs for round, droplet, cascade, DL- = ONE hit at :104 CLI-ONLY BY RULING DL-186, OUTSIDE both touched hunks and a live constraint, not narrative. GUARDS: rg -F only that route exit 1; rg -F the droplet that authored exit 1; rg -i S7a, was undeclared, never compiled exit 1.",
+      "e COMMENT-ONLY VERIFIED: git show 01579062 -U0 for mod.rs, filtered of file headers and /// lines, yields ZERO output, rg exit 1; stat 5 insertions 6 deletions, one file.",
+      "EXECUTED CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli --locked --quiet, CHECK_EXIT=0. No test suites, per the target validation_plan serializer."
+    ],
+    "ts": "2026-09-04T00:00:00Z"
+  }
 }
