@@ -45,5 +45,36 @@
       "ORACLE MET, orchestrator re-verified (builder self-report VOID after one denied sed; all gates re-run here): fe-api --all-features 69/69 (68 -> 69), clippy --all-features 0, fmt --all 0, app/src-tauri fmt 0, tauri cargo check --all-targets 0, rg fmt::init() over crates and app exit 1 (no bare install survives); section 8 filter empty; numstat fe-api lib.rs 47/0, devserver.rs 1/1, app/src-tauri/src/lib.rs 4/0. hylla-fe-api lib.rs: private DEFAULT_LOG_DIRECTIVE = info (~:40), private default_log_filter() honouring RUST_LOG via try_from_default_env with the const as fallback (~:44), ONE pub seam init_logging() (~:57) installing fmt().with_env_filter(..); devserver.rs ~:491 and app/src-tauri/src/lib.rs run() (~:135) call it once each; hylla-cli untouched. The seam INSTALLS rather than returns an EnvFilter because app/src-tauri has no tracing-subscriber dependency and a returning seam would have forced a manifest edit; hylla-fe-api already depends on tracing-subscriber with env-filter via the workspace pin. Oracle default_filter_admits_a_guard_warn_and_rejects_debug asserts through tracing::event_enabled! under with_default(registry().with(default_log_filter())) - executed dispatch, not directive text - WARN admitted for target hylla_llm::guard, DEBUG rejected. RED (E0425) then GREEN; FALSIFIER (directive = error) RED at the named WARN assertion; restored. Attachment PRESENT, REFUSED. OWED AT THE WAVE GATE: devserver startup changed, so GATE_BLIND_SURFACES (tauri-test, e2e) run there; init_logging panics on a second install by design."
     ],
     "ts": "2026-09-04T23:29:33Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T23:52:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show f341afb7: fe-api/src/lib.rs +47 = prod :37-61 (25 incl. doc) + test mod logging_tests :63-82 (20); devserver.rs 1/1; app/src-tauri/src/lib.rs 4/0. symbols = DEFAULT_LOG_DIRECTIVE, default_log_filter, init_logging (one pub). planner 1/20/25/4; app/src-tauri/src/main.rs listed in paths was never touched",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 30,
+        "test_loc": 20,
+        "prod_files": 3
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 3
+        },
+        "prod_loc": {
+          "recorded": 20,
+          "measured": 30
+        },
+        "test_loc": {
+          "recorded": 25,
+          "measured": 20
+        },
+        "prod_files": {
+          "recorded": 4,
+          "measured": 3
+        }
+      }
+    }
+  ]
 }
