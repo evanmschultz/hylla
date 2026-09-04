@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-S8-SETTINGS3",
   "objective": "Grade D25-S8-SETTINGS3's diff: the seven flagged sentences are gone (rg oracle exits 1), and NO + line carries a new claim beyond the five permitted phrases. Sweep every + line; a new claim of any shape is a refutation.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-S8-SETTINGS3"

@@ -14,7 +14,8 @@
   ],
   "paths": [
     "app/tests/e2e/console-errors.spec.ts",
-    "app/tests/e2e/console-collectors.ts"
+    "app/tests/e2e/console-collectors.ts",
+    "app/tests/e2e/settings-models.spec.ts"
   ],
   "crates": [],
   "acceptance": [
@@ -37,6 +38,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:03:53Z",
+      "author": "orchestrator",
+      "body": "SCOPE ADDITIONS from ECR-40's falsification: (a) the control in console-errors.spec.ts must also exercise collectBrowserErrors (both markers land in ONE array), since four new consumers depend on it and no consumer can go red on its own body; (b) settings-models.spec.ts:539-540's LOCAL collectPageErrors shadows the shared export with different semantics -- rename the local (e.g. collectPrefixedBrowserErrors); settings-models.spec.ts is added to this droplet's paths for that one rename only."
+    }
+  ],
   "outcome": null
 }
