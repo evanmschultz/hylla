@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R1m",
   "objective": "Grade MV-R1m by ranging over EVERY module-doc sentence (construct counterexamples through the code); the two-manifest lock asserts one violation at the root; delete-only otherwise.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R1m"
@@ -31,5 +31,11 @@
   "target_id": "MV-R1m",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS declared (risky:false). Attachment ABSENT. Executable half GREEN: nextest -p xtask 97 passed exit 0 (new test 89/97); guard 29; phrase rg exit 1; c22765db 33/8 one file, no production hunk, no removed test. Refutation on the ranging ORACLE over every module-doc sentence -- three pre-existing sentences fall: MAJOR-1 :12-14 'reads quoted strings, table headers and dotted keys ... a spelling outside those shapes is outside the gate' -- the passing test :1142-1154 decides on a bare inline-table KEY inside a value (carried by feature_values' braces stack :508/:551/:561 and is_key_char :600), a fourth shape; MAJOR-2 :18-21 outermost rule predicts SILENCE for [patch.crates-io] + hylla-ingest = { path, features } (header names no kind; value path len 1 not appended) but kind_at:372 short-circuits on patch|replace at the ROOT and production_section:336 labels it -- live at :913-924/:928-938, root-only narrowing locked at :943; the module doc never mentions patch/replace; MAJOR-3 :58-60 'a new member, a nested manifest or a workspace exclusion is swept the day it lands' false for members = [\"../shared\"] (outside workspace_root, never reached from :150) and a symlinked member dir (manifests()' own docstring :141-147 says symlinks are not descended) -- R1l MINOR-2 restated at module level while R1m qualified only the sibling :682. MINOR-1 the new test's member fixture is INERT: x = { workspace = true } carries no features array so member content can never produce a violation; mutating the member to [dependencies], adding a second, or deleting crates/y leaves all four assertions green -- the test equals flags_a_workspace_dependencies_entry_in_the_root_manifest plus two inert files (real value as a future-fix tripwire: correlation -> 0 -> red). MINOR-2 :704-705 'never correlates' is an un-cited universal (true by inspection). INFO: deleting 'never a location' correct; ACCEPTED-locked-as-verdict coherent; sweep rooted at the temp dir and reads both members; :12-14 also false in the false-positive direction for a multi-line string (contrived); :16 'or marked ACCEPTED' now has zero instances. Survived: the NAME rule, per-line limit, ordering/label, names_feature whole-match, [features] passthrough."
+    ],
+    "ts": "2026-09-04T06:28:15Z"
+  }
 }

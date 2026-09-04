@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:28:15Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED -- on three sentences R1m did not touch, caught because I widened the oracle to EVERY module-doc sentence (the right oracle; the chain's earlier rounds ranged only over the touched lines). Work KEPT (c22765db). Successor MV-R1n: delete-only on the three (the shape enumeration's consequent, the outermost rule's silence on the patch/replace root arm, the 'swept the day it lands' universal) plus a docstring declaring the workspace fixture's member as a future-fix tripwire, not a discriminator."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

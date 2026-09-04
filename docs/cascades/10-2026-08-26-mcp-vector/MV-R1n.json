@@ -1,0 +1,42 @@
+{
+  "id": "MV-R1n",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The guard's module doc names the patch/replace root arm and the fourth shape, and claims no sweep beyond the workspace root",
+  "objective": "SUCCESSOR TO MV-R1m (split; falsification MAJOR-1/2/3, MINOR-1/2). xtask/src/test_doubles_guard.rs ONLY, DOC COMMENTS ONLY. (1) ~:12-14: delete 'so a manifest spelling outside those shapes is outside the gate'; the enumeration gains 'and inline-table keys inside a value' (the fourth shape feature_values' brace stack reads) naming flags_a_nested_inline_dependencies_table. (2) ~:18-21: add the root arm in one sentence -- 'A [patch] or [replace] root is production by position (flags_a_patch_table_entry, flags_a_replace_table_entry) and only at the root (does_not_flag_a_dev_dependency_named_patch)'. (3) ~:58-60: delete 'so a new member, a nested manifest or a workspace exclusion is swept the day it lands'; state 'walked under the workspace root; out-of-tree members and symlinked directories are not descended (manifests' docstring)'. (4) the new test's docstring (~:700-705): delete 'never correlates' or name the code line; declare the member fixture as a future-fix tripwire (correlation -> zero violations -> red), not a discriminator of dev-only vs production inheritance, so its name is read as the scenario it instantiates. (5) ~:16 'or marked ACCEPTED' -- delete the dead alternative (the one ACCEPTED entry names a test). Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1m"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE (ranging, both lenses): every sentence in the module doc (whole //! block) and in the workspace test's docstring either names a test that asserts it or is a rule for which the lens cannot construct a counterexample manifest through the code -- the lens re-runs the three constructions from MV-R1m-build-qa-falsification (bare inline key, patch root, out-of-tree member) and shows each is now stated. REFUTING OBSERVATION: a constructible counterexample to any surviving sentence.",
+    "GUARD, may only say NO: git diff -U0 hunks are doc comments only; nextest -p xtask 97 unchanged; guard 29. REFUTING OBSERVATION: a non-doc hunk or a count moved."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 8,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask test-doubles-guard; cargo fmt --all -- --check. SERIALIZER: none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
