@@ -251,3 +251,190 @@ fn contains_edge(from: &NodeId, to: &NodeId, scope: &Scope, version: Snapshot) -
         version: SnapshotWindow::open(version),
     }
 }
+
+/// The mint-side half of `ingest.file_root_kinds`.
+///
+/// `hylla-config` DECLARES which node kinds name their walked path, and it
+/// cannot check that claim: it would have to depend on `hylla-ingest`, which
+/// is the wrong direction. So the lockstep is asserted here, where the mint
+/// sites are — `code.File` (`builder::code::file_node`), `doc.File`
+/// (`builder::doc::file_node`) and `doc.Doc` ([`doc_node`]) — by RESOLVING the
+/// declaration and iterating it. A hand-copied list would go stale silently;
+/// iterating means a kind declared with no mint site, or a mint site that
+/// stops naming its path, reddens.
+#[cfg(test)]
+mod file_root_kind_lockstep_tests {
+    use std::convert::Infallible;
+
+    use camino::{Utf8Path, Utf8PathBuf};
+    use hylla_config::{Cascade, INGEST_DEFAULTS_TOML, Layer, resolve_file_root_kinds};
+    use hylla_doc::{DocLoader, LoadedDoc, LoadedPage};
+    use hylla_model::{ArtifactRef, Node, NodeId, Scope, Snapshot};
+    use hylla_storage::BlobStore;
+
+    use crate::builder::registry::NodeLookup;
+    use crate::parser::FileParser;
+    use crate::runner::{FileOutcome, run_file};
+    use crate::walker;
+
+    /// First ingest: every slot resolves `New`, which is the state that makes
+    /// the builders MINT a name rather than reuse a recorded slug.
+    struct FreshStore;
+
+    #[async_trait::async_trait]
+    impl NodeLookup for FreshStore {
+        type Error = Infallible;
+
+        async fn lookup(&self, _scope: &Scope, _id: &NodeId) -> Result<Option<Node>, Self::Error> {
+            Ok(None)
+        }
+    }
+
+    /// Stands in for pdfium, whose native library this workspace does not
+    /// vendor. It supplies page PAYLOAD only; the `doc.Doc` name under test is
+    /// derived from the walked path inside [`super::DocLoadBuilder`], so the
+    /// loader cannot manufacture a pass.
+    struct OnePageLoader;
+
+    impl DocLoader for OnePageLoader {
+        type Error = Infallible;
+
+        async fn load<B: BlobStore>(
+            &self,
+            bytes: Vec<u8>,
+            blobs: &B,
+        ) -> Result<LoadedDoc, Self::Error> {
+            let raw = blobs
+                .put(&bytes, "application/pdf")
+                .await
+                .expect("real blob store accepts document bytes");
+            let image = blobs
+                .put(b"page image bytes", "image/png")
+                .await
+                .expect("real blob store accepts page image bytes");
+            Ok(LoadedDoc {
+                raw,
+                pages: vec![LoadedPage {
+                    index: 0,
+                    image,
+                    text: "page one text".to_owned(),
+                }],
+                gate_warnings: Vec::new(),
+            })
+        }
+    }
+
+    /// The SHIPPED declaration, read through the resolver operators read it
+    /// through — not a literal restating it.
+    fn defaults_cascade() -> Cascade {
+        let mut cascade = Cascade::new();
+        cascade
+            .push(Layer::defaults(INGEST_DEFAULTS_TOML).expect("shipped defaults are valid toml"));
+        cascade
+    }
+
+    /// Writes one file per ingest route into a tempdir, WALKS it, and runs
+    /// every walked file through the production dispatcher, pairing each
+    /// minted node with the walked path it came from.
+    async fn mint_every_route() -> Vec<(Utf8PathBuf, Node)> {
+        let src = tempfile::tempdir().expect("create source tempdir");
+        let blob_dir = tempfile::tempdir().expect("create blob tempdir");
+        let root = Utf8Path::from_path(src.path()).expect("utf8 tempdir path");
+
+        std::fs::write(root.join("alpha.rs"), "fn alpha() {}\n").expect("write code fixture");
+        std::fs::write(root.join("beta.md"), "# Beta\n\nbody\n").expect("write markdown fixture");
+        std::fs::write(root.join("gamma.pdf"), b"%PDF-1.4\n").expect("write paged-doc fixture");
+
+        let blobs = hylla_blob_fs::FsBlobStore::new(
+            Utf8Path::from_path(blob_dir.path())
+                .expect("utf8 blob path")
+                .to_owned(),
+        );
+        let parser = FileParser::new();
+        let artifact = ArtifactRef::new("github.com/me/file-roots", "main").expect("artifact ref");
+        let version = Snapshot::committed(1).expect("committed snapshot");
+
+        let walked = walker::walk(root).expect("walk the fixture tree");
+        assert_eq!(walked.len(), 3, "one file per route: {walked:?}");
+
+        let mut minted = Vec::new();
+        for file in &walked {
+            let outcome = run_file(
+                &parser,
+                &FreshStore,
+                Some(&OnePageLoader),
+                &blobs,
+                &artifact,
+                version,
+                file,
+            )
+            .await
+            .expect("every fixture route builds");
+            let FileOutcome::Built(built) = outcome else {
+                panic!("{} was skipped, so it minted nothing", file.path);
+            };
+            for node in built.nodes {
+                minted.push((file.path.clone(), node));
+            }
+        }
+        minted
+    }
+
+    #[tokio::test]
+    async fn every_declared_file_root_kind_is_minted_naming_its_walked_path() {
+        let declared = resolve_file_root_kinds(&defaults_cascade())
+            .expect("the shipped declaration resolves")
+            .value;
+        let minted = mint_every_route().await;
+
+        for kind in &declared {
+            let of_kind: Vec<_> = minted
+                .iter()
+                .filter(|(_, node)| node.core.kind.as_str() == kind.as_str())
+                .collect();
+            assert!(
+                !of_kind.is_empty(),
+                "declared file-root kind `{kind}` has no mint site on any walked route; \
+                 kinds actually minted: {:?}",
+                minted
+                    .iter()
+                    .map(|(_, node)| node.core.kind.as_str())
+                    .collect::<std::collections::BTreeSet<_>>()
+            );
+            for (path, node) in of_kind {
+                assert_eq!(
+                    node.core.name.as_str(),
+                    path.as_str(),
+                    "`{kind}` is declared a file-root kind, so its name must BE the walked path"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn kinds_outside_the_declaration_are_minted_under_something_other_than_the_path() {
+        let declared = resolve_file_root_kinds(&defaults_cascade())
+            .expect("the shipped declaration resolves")
+            .value;
+        let minted = mint_every_route().await;
+
+        let mut checked = 0;
+        for (path, node) in &minted {
+            if declared.iter().any(|kind| kind == node.core.kind.as_str()) {
+                continue;
+            }
+            checked += 1;
+            assert_ne!(
+                node.core.name.as_str(),
+                path.as_str(),
+                "`{}` is NOT declared a file-root kind, so a path-keyed inventory must not \
+                 match it",
+                node.core.kind
+            );
+        }
+        assert!(
+            checked > 0,
+            "the fixture routes mint no undeclared kinds, so this asserts nothing"
+        );
+    }
+}
