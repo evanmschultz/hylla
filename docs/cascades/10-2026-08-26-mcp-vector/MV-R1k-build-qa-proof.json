@@ -1,0 +1,35 @@
+{
+  "id": "MV-R1k-build-qa-proof",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MV-R1k",
+  "objective": "Grade MV-R1k: header-raw arm distinguished by a test; the bare dev shape restored; every declared limit names a test; :658-660 scoped; no production hunk.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1k"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R1k's acceptance is met. REFUTING OBSERVATION: a limit with no test or the arm mutant green."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R1k",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

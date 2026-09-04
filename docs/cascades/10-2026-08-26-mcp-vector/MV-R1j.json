@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:02:05Z",
+      "author": "orchestrator",
+      "body": "BOTH LENSES SUPPORTED -> CLOSED (falsification self-recorded -- conduct note; 93/93 and guard 29 executed). Its 4 MINOR are test-coverage gaps of one class (a declared limit or a match arm with no test that distinguishes it): MINOR-1 the given-up clause :29-31 names no test; MINOR-2 the header-raw vs bare-kind label arms (:317-318) are indistinguishable by any test; MINOR-4 the bare [dev-dependencies] + dependencies = { features } shape lost its test when the manifest gained package/path; MINOR-3 (:658-660, pre-existing) workspace=true inherited under [dev-dependencies] is a false NO with a false justifying universal. Successor MV-R1k: tests + doc only."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
