@@ -14,7 +14,9 @@
 //! many there are.
 
 use futures::StreamExt;
-use hylla_model::{EdgeQuery, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SnapshotPredicate};
+use hylla_model::{
+    Edge, EdgeQuery, Node, NodeId, NodeQuery, Page, Scope, SearchHit, SnapshotPredicate,
+};
 use hylla_storage::{Storage, StorageError};
 
 use crate::SearchError;
@@ -36,11 +38,21 @@ const IMPORT_HIT_SCORE: f32 = 1.0;
 ///
 /// The pin filters the `imports` EDGE stream via [`EdgeQuery::snapshot`] so a
 /// closed/uncommitted import edge outside the window is excluded at the storage
-/// layer, AND — when `snapshot` is `Some` — both endpoint nodes are hydrated AS
-/// OF that same pin ([`hydrate_endpoint`]), never at HEAD: the import-name match
-/// and the returned hit both read the row whose window straddles the pin, so a
-/// rename / eviction / in-flight GDD working edit at a later band can never leak
-/// its HEAD name into a pinned read. The import-name half is locked by
+/// layer, AND both endpoint nodes are hydrated as of a pin too ([`endpoint_pin`],
+/// [`hydrate_endpoint`]), never at HEAD — the import-name match and the returned
+/// hit read the same row, so a rename / eviction / in-flight GDD working edit at
+/// a later band can never leak its HEAD name into a pinned read.
+///
+/// WHICH pin depends on the caller's shape, because an inequality asks about a
+/// RANGE while an endpoint read answers about one instant. Under `At` the
+/// caller's own pin hydrates both endpoints. Under the four inequalities the edge
+/// stream yields one row PER HISTORICAL EDGE, and each is hydrated at its own
+/// `version_start` — so the answer is one hit per historical edge carrying the
+/// endpoints as they stood when that edge existed, rather than an unspecified
+/// pick among every version of the endpoint id (see [`endpoint_pin`] for why the
+/// caller's predicate cannot serve here).
+///
+/// The import-name half is locked by
 /// `imports_find_at_a_pin_reads_the_band_one_name_and_not_a_band_two_edge`, whose
 /// endpoint-node and edge windows move INDEPENDENTLY — either pin dropped alone
 /// turns it red, so neither can shadow the other. The RETURNED-HIT half owes a
@@ -48,8 +60,12 @@ const IMPORT_HIT_SCORE: f32 = 1.0;
 /// logical node and so survives a rename unchanged, leaving an id-only assertion
 /// blind to a HEAD-hydrated importer:
 /// `imports_find_at_a_pin_returns_the_hit_under_its_band_one_name_and_kind`
-/// renames the IMPORTER and asserts the hit's own `name`/`kind`. With
-/// `snapshot == None` the facet stays HEAD-resolved via `Storage::get_node`.
+/// renames the IMPORTER and asserts the hit's own `name`/`kind`. The per-edge
+/// rule is locked by
+/// `imports_find_under_an_inequality_pin_hydrates_each_edge_at_its_own_start`,
+/// which renames BOTH endpoints and asserts each band's edge under its own
+/// spelling. With `snapshot == None` the facet stays HEAD-resolved via
+/// `Storage::get_node`.
 ///
 /// For each matching edge this reads both endpoint nodes to confirm the
 /// target's display name and to build the returned [`SearchHit`] from the
@@ -89,7 +105,8 @@ pub async fn imports_find(
     let mut hits = Vec::new();
     while let Some(edge) = edges.next().await {
         let edge = edge?;
-        let target = match hydrate_endpoint(storage, &edge.scope, &edge.to, snapshot).await {
+        let pin = endpoint_pin(snapshot, &edge);
+        let target = match hydrate_endpoint(storage, &edge.scope, &edge.to, pin).await {
             Ok(node) => node,
             // Dangling edge: the target node was evicted (e.g. by a normal
             // file re-ingest) but the edge row itself was left open. Skip
@@ -100,7 +117,7 @@ pub async fn imports_find(
         if target.core.name.as_str() != import_name {
             continue;
         }
-        let importer = match hydrate_endpoint(storage, &edge.scope, &edge.from, snapshot).await {
+        let importer = match hydrate_endpoint(storage, &edge.scope, &edge.from, pin).await {
             Ok(node) => node,
             // Same dangling-edge situation, this time on the importer side.
             Err(StorageError::NodeNotFound { .. }) => continue,
@@ -124,6 +141,36 @@ pub async fn imports_find(
     }
 
     Ok(Page::complete(hits))
+}
+
+/// The pin ONE edge's two endpoints must be read at, given the caller's.
+///
+/// `None` and `At` ask about a single instant, so the caller's pin already names
+/// the one row each endpoint had then — passed through untouched.
+///
+/// The four inequalities do not: they select by `version_start`, so one identity
+/// yields EVERY historical row ([`SnapshotPredicate`]) and the edge stream returns
+/// one row per historical edge. Threading such a predicate into an endpoint read
+/// would leave the hydrated row an unspecified pick among all of that id's
+/// versions — the HEAD row among them — since nothing orders rows sharing a
+/// node_id. An edge is only ever true of the world it opened in, so its endpoints
+/// are read AT its own start: a range query answers one hit per historical edge,
+/// each carrying the endpoints as they stood when that edge existed. A
+/// working-band start resolves as that session's overlay, since storage owns the
+/// band rule for `At`.
+///
+/// Locked by
+/// `imports_find_under_an_inequality_pin_hydrates_each_edge_at_its_own_start`.
+fn endpoint_pin(caller: Option<SnapshotPredicate>, edge: &Edge) -> Option<SnapshotPredicate> {
+    match caller {
+        None | Some(SnapshotPredicate::At(_)) => caller,
+        Some(
+            SnapshotPredicate::Before(_)
+            | SnapshotPredicate::AtOrBefore(_)
+            | SnapshotPredicate::After(_)
+            | SnapshotPredicate::AtOrAfter(_),
+        ) => Some(SnapshotPredicate::at(edge.version.version_start)),
+    }
 }
 
 /// Hydrates endpoint node `id` in `scope`, honoring the temporal `pin`.
@@ -635,6 +682,118 @@ mod tests {
             (pinned.items[0].name.as_str(), pinned.items[0].kind.as_str()),
             ("early.rs", "code.File"),
             "the hit carries the row whose window straddles the pin, never the HEAD row"
+        );
+    }
+
+    /// An INEQUALITY pin ranges over history, so the edge stream yields one row
+    /// per historical edge and NO single endpoint pin can be right for all of
+    /// them: threading the caller's predicate into the endpoint read leaves the
+    /// hydrated row an unspecified pick among every version of that id, HEAD
+    /// included. Each edge is only ever true of the world it opened in, so the
+    /// fixture renames BOTH endpoints at band 2 — package `glamour` → `glamour2`,
+    /// importer `early.rs`/`code.File` → `early2.rs`/`code.Module` — and asserts
+    /// each edge's hit carries its OWN band's spelling. `Before` then excludes the
+    /// band-2 edge entirely, proving the range really moved.
+    #[tokio::test]
+    async fn imports_find_under_an_inequality_pin_hydrates_each_edge_at_its_own_start() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let opened_at = |n: Node, s: Snapshot| Node {
+            version: SnapshotWindow::open(s),
+            ..n
+        };
+
+        let importer = opened_at(node(&artifact, "early.rs", "code.File", "early.rs"), c1);
+        let package = opened_at(node(&artifact, "pkg-glamour", "code.Import", "glamour"), c1);
+        let mut band_one_edge = imports_edge(scope.clone(), &importer, &package);
+        band_one_edge.version = SnapshotWindow::open(c1);
+
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![importer.clone(), package.clone()],
+                edges: vec![band_one_edge],
+            })
+            .await
+            .expect("band 1 apply");
+
+        let renamed_package = Node {
+            core: NodeCore {
+                name: "glamour2".into(),
+                ..package.core.clone()
+            },
+            version: SnapshotWindow::open(c2),
+            enrichment: None,
+        };
+        let renamed_importer = Node {
+            core: NodeCore {
+                name: "early2.rs".into(),
+                kind: "code.Module".into(),
+                ..importer.core.clone()
+            },
+            version: SnapshotWindow::open(c2),
+            enrichment: None,
+        };
+        let mut band_two_edge = imports_edge(scope.clone(), &importer, &package);
+        band_two_edge.version = SnapshotWindow::open(c2);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![renamed_package, renamed_importer],
+                edges: vec![band_two_edge],
+            })
+            .await
+            .expect("band 2 apply");
+
+        let spelling = |page: &Page<SearchHit>| -> Vec<(String, String)> {
+            page.items
+                .iter()
+                .map(|hit| (hit.name.to_string(), hit.kind.to_string()))
+                .collect()
+        };
+
+        let at_or_before_c2 = Some(SnapshotPredicate::AtOrBefore(c2));
+        let band_one = imports_find(&storage, Some(&scope), "glamour", at_or_before_c2)
+            .await
+            .expect("imports_find AtOrBefore band-1 name");
+        assert_eq!(
+            spelling(&band_one),
+            vec![("early.rs".to_string(), "code.File".to_string())],
+            "the band-1 edge answers to the band-1 package name and carries the band-1 importer row"
+        );
+
+        let band_two = imports_find(&storage, Some(&scope), "glamour2", at_or_before_c2)
+            .await
+            .expect("imports_find AtOrBefore band-2 name");
+        assert_eq!(
+            spelling(&band_two),
+            vec![("early2.rs".to_string(), "code.Module".to_string())],
+            "the band-2 edge answers to the band-2 package name and carries the band-2 importer row"
+        );
+
+        let before_c2 = Some(SnapshotPredicate::Before(c2));
+        assert_eq!(
+            spelling(
+                &imports_find(&storage, Some(&scope), "glamour", before_c2)
+                    .await
+                    .expect("imports_find Before band-1 name")
+            ),
+            vec![("early.rs".to_string(), "code.File".to_string())],
+            "only the band-1 edge opened strictly before band 2"
+        );
+        assert!(
+            imports_find(&storage, Some(&scope), "glamour2", before_c2)
+                .await
+                .expect("imports_find Before band-2 name")
+                .items
+                .is_empty(),
+            "the band-2 edge did not open before band 2, so its name answers nothing here"
         );
     }
 

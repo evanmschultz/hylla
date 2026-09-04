@@ -42,7 +42,7 @@ use crate::{SearchError, imports, rank};
 /// on `inner_query` untouched — only the storage adapter that minted the
 /// cursor knows how to interpret it.
 ///
-/// `query.snapshot` (the temporal pin, unit G14-B1) rides through on
+/// `query.snapshot` (the temporal pin) rides through on
 /// `inner_query.clone()` for the FTS branch and is handed to
 /// [`imports::imports_find`] for the facet branch — threaded unchanged, never
 /// re-defaulted to HEAD in this layer.
@@ -57,7 +57,7 @@ pub async fn search(
     if let Some(import_name) = query.imports.as_deref() {
         // Thread the temporal pin through unchanged (no re-defaulting): the
         // imports facet applies it to its edge stream, same as the FTS branch
-        // below carries `query.snapshot` on `inner_query` (unit G14-B1).
+        // below carries `query.snapshot` on `inner_query`.
         let mut page =
             imports::imports_find(storage, query.scope.as_ref(), import_name, query.snapshot)
                 .await?;
@@ -460,7 +460,7 @@ mod tests {
         assert_eq!(page.items[0].language, None);
     }
 
-    /// Unit G14-B1: the thin `hylla_search::search` FTS projection must thread
+    /// The thin `hylla_search::search` FTS projection must thread
     /// `query.snapshot` down to `Storage::search`, not silently read HEAD. One
     /// identity, two committed windows sharing FTS token `temporaltok`: `None`
     /// sees the latest window, `At(committed(1))` sees window 1 and NOT
