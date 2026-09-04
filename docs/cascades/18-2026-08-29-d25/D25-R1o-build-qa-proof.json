@@ -1,0 +1,36 @@
+{
+  "id": "D25-R1o-build-qa-proof",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for D25-R1o",
+  "objective": "Grade the session rows in the lock-budget table, the executed single-row mutant, and whether any production write in hylla-settings still lacks the budget.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1o"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/session.rs",
+    "crates/hylla-settings/src/retry.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R1o",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

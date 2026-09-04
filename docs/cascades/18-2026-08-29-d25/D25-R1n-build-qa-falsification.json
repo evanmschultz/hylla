@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1n",
   "objective": "Grade the ranging lock-budget table against the real set of write fns in hylla-settings, the executed single-row mutant, and the retry.rs docstring's claims.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1n"

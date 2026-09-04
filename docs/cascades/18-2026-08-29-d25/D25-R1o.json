@@ -1,0 +1,41 @@
+{
+  "id": "D25-R1o",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "session writes carry the shared lock-retry budget and sit in the declared table",
+  "objective": "SUCCESSOR TO D25-R1n (builder finding, out of R1n paths). crates/hylla-settings/src/session.rs and crates/hylla-settings/src/retry.rs. SEAM: session.rs holds three production write statements (~:124, ~:218, ~:251; mod tests from ~:268) that run a bare execute with no budget, so a rival-connection busy reaches Backend (500) while every other settings write answers LockRetryExhausted (503). ORACLE, RED-FIRST: the three session write fns (re-derive their names) go through execute_with_lock_retry as single atomic statements (if any runs more than one statement, report BLOCKED by name rather than wrapping), and each gains a ROW in retry.rs budgeted_writes(); RED at HEAD because those rows return Backend; GREEN after. MUTANT (executed, restored): one session fn reverted to its bare execute -> exactly its row RED by name. GUARDS: rg -ln 'use crate::retry' crates/hylla-settings/src now lists session.rs; the retry.rs table docstring's omission list re-trued; settings suite count unchanged (rows, not new tests) or grown, none removed; fe-api --all-features green; workspace check; clippy; fmt. Section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1n"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/session.rs",
+    "crates/hylla-settings/src/retry.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: every session write fn is a row in budgeted_writes() asserting LockRetryExhausted at the cap under a held lock; MUTANT (executed, restored): one reverted to a bare execute -> its row RED by name. REFUTING OBSERVATION: a session write still reaching Backend under contention, the mutant green, or a removed test.",
+    "GUARDS, may only say NO: session.rs imports crate::retry; the table docstring's omission list names only fns that genuinely lack a row; fe-api green; workspace check, clippy and fmt clean. REFUTING OBSERVATION: a red run or a false omission claim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 25,
+    "test_loc": 10,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast; -p hylla-fe-api --all-features; cargo check --workspace --all-targets --all-features; clippy; fmt. SERIALIZER: settings lib mutator; after D25-R1n's lenses and after D25-R2k's lenses on the same suite."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
