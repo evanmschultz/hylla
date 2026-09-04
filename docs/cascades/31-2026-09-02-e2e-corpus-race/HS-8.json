@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the contention tests must assert that a retry actually happened",
   "objective": "BLOCKING-2 FROM THE HS-5 FALSIFICATION LENS, UPHELD BY THE ORCHESTRATOR AT THE BYTES OVER A PROOF LENS THAT CONCLUDED THE OPPOSITE. HS-5 four new contention tests HAVE NO CONTENTION ORACLE. At retry.rs:116-151 the sequence is barrier, sleep 5ms, release_write_lock. If the spawned contender does not reach its statement inside that 5ms window -- spawn plus scheduling plus the normalize_abs_gated / now_rfc3339 prelude, two worker threads, loaded machine -- the holder has ALREADY COMMITTED and the contender writes UNCONTENDED, FIRST TRY. Every assertion in all four tests is \"the row landed\", which is satisfied identically on that path AND BY UNWRAPPED CODE. Nothing detects the lost race. The 63ms budget bounds how long a retry MAY survive; it does not establish the contender ARRIVED in time to need one. THE CRATE ALREADY KNOWS HOW TO DO THIS AND HS-5 REGRESSED IT: setting_create_with_retry_observer (settings.rs:52) and harness_upsert_with_retry_observer (harness.rs:149) thread an on_retry hook that the test blocks inside until the holder commits, then assert_eq!(retry_count, 1) at settings.rs:309 and harness.rs:908 -- an assertion that CANNOT PASS without an observed SQLITE_BUSY. HS-5 built no observer variant for its new paths; every new call site hardwires the hook to a no-op at trust.rs:270, :290, :355, :545, :566, :617, and in event_log.rs and skills.rs. ADOPT THE EXISTING PATTERN, do not invent a second one. CONSEQUENCE ALREADY MEASURED: the builder one observed red on skills_set was conditional on the timing gamble landing that run -- a flaky refutation, not a proof, and silent about the other three. RE-DERIVE every coordinate; note the cfg(test) boundary in trust.rs is at :860, not the :851 that two earlier reports carried.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "HS-7",
@@ -50,6 +50,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T15:05:00Z",
+      "author": "orchestrator",
+      "body": "BINDING ADDITIONS. (1) Baseline is now 187 passed (retry.rs gained begin_with_lock_retry, migrate.rs gained per-step commits since this record was cut); count BEFORE and AFTER from the real run. (2) Carried prose residuals from D25-R1w's falsification, to land in the same retry.rs edit since this droplet touches that file: the begin_with_lock_retry paragraph (~:146-151) says WRITER where the contended axis is ANY holder of SHARED (a writer on its way to RESERVED also holds SHARED), and says commit_migration_tx spends 'exactly that one' budget where record_dropped_env_names' marker upsert (migrate.rs ~:577-587, invoked ~:926) is a second budgeted inner statement whose spill path no test drives. Reword to: RESERVED closes only the write axis; any other connection holding SHARED refuses the RESERVED-to-EXCLUSIVE upgrade COMMIT needs under journal_mode=delete (and a page-cache spill can need sooner); two statements spend that budget, commit_migration_tx (test-driven) and the marker upsert (spill path undriven). Docstring lines only for that part. (3) begin_with_lock_retry now exists in retry.rs; the observer pattern must cover it if any of the four contention tests routes through it."
+    }
+  ],
   "outcome": null
 }

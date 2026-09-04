@@ -1,0 +1,41 @@
+{
+  "id": "EV-3k",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "every pin site in imports_find trips a named assertion, and the returned hit is locked",
+  "objective": "SUCCESSOR TO EV-3j (kept work), from its falsification. imports_find has FOUR pin sites: EdgeQuery.snapshot (~:79), target hydration (~:87), IMPORTER hydration (~:98), NodeQuery.snapshot inside hydrate_endpoint (~:157). Setting ONLY the importer hydration (~:98) to None leaves all 82 tests GREEN because in every fixture the importer rows are open from c1 and never closed, so HEAD hydration returns the same row. MAJOR-2: the docstring at ~:39-46 claims the RETURNED HIT reads the pinned row, but nothing asserts SearchHit name/kind - only the import-name match is locked. Also concept_group.rs ~:75 still carries a G14-B4b unit reference. TEST-ONLY plus docstring lines. Re-derive every line number.",
+  "status": "in_progress",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-search/src/imports.rs",
+    "crates/hylla-search/src/analytics/concept_group.rs"
+  ],
+  "crates": [
+    "hylla-search"
+  ],
+  "acceptance": [
+    "ORACLE: the EV-3j rename test (or a sibling) gains an IMPORTER whose row is renamed at band 2 (band-1 row closed, successor opened under the same path id with a new name/kind), and asserts that imports_find At(committed(1)) returns a hit whose name (and kind) are the BAND-1 spelling. REFUTING OBSERVATION, executed by the builder: setting the importer hydration pin (~:98) to None leaves the suite GREEN. Each of the four pin sites set to None one at a time must turn at least one named assertion RED; the builder records site -> assertion.",
+    "GUARDS: the docstring at ~:39-46 names the test that locks the returned hit; concept_group.rs ~:75 G14-B4b narrative removed; no production logic change (diff over non-doc production lines empty); search suite 82 -> 83 (or the same test widened, stated); clippy, fmt clean."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 4,
+    "test_loc": 60,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-search --no-fail-fast; cargo clippy -p hylla-search --all-targets -- -D warnings; cargo fmt --all -- --check. FALSIFIERS: each of the four pin sites -> None in turn; each RED on a named assertion; restore. SERIALIZER: hylla-search suite; after EV-3j's twins (terminal); no builder may mutate storage-libsql meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
