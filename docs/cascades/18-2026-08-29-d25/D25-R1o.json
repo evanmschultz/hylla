@@ -36,6 +36,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T05:10:00Z",
+      "author": "orchestrator",
+      "body": "SCOPE ADDITION from D25-R1n falsification MAJOR-1 and MAJOR-2, same file retry.rs, prose only: (1) replace retry.rs:10-13 with the lens's exact text: Nothing here can make a module import it. The table in budgeted_writes below is the set this test DRIVES, not the set the executor covers - a budgeted fn may be absent from it, and a bare-execute fn is invisible to it, so a missing row is a reviewer's job, never a failing one. (2) In the table docstring (~:285-288) DELETE the enumerated omission list and its count and reason; state only that the table is declared and that budgeted fns may be absent from it. A count of omissions is a number that drifts; do not replace it with a new number. rg -n -F 'is unbudgeted and invisible' retry.rs exits 1 and rg -n -F 'the set this test DRIVES' exits 0 join the guards."
+    }
+  ],
   "outcome": null
 }

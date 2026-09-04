@@ -39,7 +39,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T05:10:00Z",
+      "author": "orchestrator",
+      "body": "VERDICT SPLIT: proof SUPPORTED, falsification REFUTED (2 MAJOR, both prose), OPUS FALLBACK, Sol pass owed. ORACLE survives; work KEPT. MAJOR-1: retry.rs:12-13 says a write fn missing from the table is unbudgeted, which is false of eight budgeted fns absent from it (setting_create, trust_revoke, trust_bind, trust_release_write, trust_settle_durable, seed_default_harness_profiles, harness_upsert, route_upsert). MAJOR-2: the table docstring's omission count of two is false (eight), and the fixture-parent reason is true of only two of them; this outcome repeated the false count. Both repairs are carried into D25-R1o, which already touches retry.rs: the lens's exact replacement text for :10-13, and the omission enumeration DELETED in favour of stating the table as the set this test drives."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
