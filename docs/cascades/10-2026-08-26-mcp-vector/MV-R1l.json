@@ -1,0 +1,42 @@
+{
+  "id": "MV-R1l",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The guard's module doc claims only what its cited tests assert",
+  "objective": "SUCCESSOR TO MV-R1k (split; falsification MAJOR-1/2, MINOR-1/2). xtask/src/test_doubles_guard.rs ONLY, DOC COMMENTS ONLY (no test or production line changes). (1) ~:35-39: delete 'so the section a reader is sent to exists in the manifest'; state the label rule as what the tests assert -- the header's own spelling where the header's kind decided (labels_a_target_header_violation_with_the_headers_own_spelling, flags_a_quoted_dependencies_header), else the bare [kind] which a headerless manifest does not contain (flags_a_nested_inline_dependencies_table) -- the reported file:line is what locates it. (2) ~:31-33 and the docstring of does_not_flag_a_dependencies_table_nested_in_a_dev_value_under_a_target_header (~:1326-1330): restore the truth -- a component below a kind position is a dependency NAME by the rule at ~:20-21, so the inner dependencies is a dev dependency named dependencies and the silence is CORRECT, not a false NO; the test stays as the value-path regression lock and the sentence names it as such; the 'given up' framing goes. (3) ~:672: replace 'the alternative is reading every member from here' with the truth (the sweep already reads every member; the alternative is cross-manifest correlation of inheritance kind, not done). (4) ~:16 inventory: add one entry for the workspace dev-only-inheritance false NO, marked accepted with no test, so the inventory is complete. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1k"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE (ranging): for every sentence in the module doc that names a test, the lens reads that test's assertion and confirms the sentence states what it asserts -- none states its negation; rg -n 'exists in the manifest|given up|reading every member' xtask/src/test_doubles_guard.rs exits 1. REFUTING OBSERVATION: a sentence contradicted by its cited test, or a surviving phrase.",
+    "GUARD, may only say NO: git diff -U0 hunks are all doc comments (no line inside a fn body or attribute); nextest -p xtask 96 passed unchanged; guard 29. REFUTING OBSERVATION: a non-doc hunk or a count moved."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 10,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask test-doubles-guard; cargo fmt --all -- --check. SERIALIZER: none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

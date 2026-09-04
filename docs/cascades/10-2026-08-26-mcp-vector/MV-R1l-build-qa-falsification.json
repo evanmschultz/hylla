@@ -1,0 +1,35 @@
+{
+  "id": "MV-R1l-build-qa-falsification",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MV-R1l",
+  "objective": "Grade MV-R1l by ranging over every module-doc sentence naming a test: each states what the test asserts; doc-only diff; counts unchanged.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1l"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R1l's acceptance is met. REFUTING OBSERVATION: a sentence its cited test contradicts."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R1l",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

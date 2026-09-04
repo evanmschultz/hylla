@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the canonical admit statement names symbols not lines, and every pointer to it resolves from the workspace root",
   "objective": "SUCCESSOR TO D25-A2m (split; falsification MAJOR-1/2/3, MINOR-1/2, byte-verified). COMMENT-ONLY. Paths: crates/hylla-runtime/src/admission.rs, crates/hylla-audit/src/{model.rs,migrate.rs,lib.rs,error.rs}, crates/hylla-workflow/src/lineage.rs. (1) admission.rs canonical docstring (~:197-210): replace EVERY in-file line anchor (:253 :256 :260 :262 :266 :270 :273-276 :280 :286 :287-288) with the symbol or expression it names -- AdmissionLineage::Unique, record.artifact_id != / record.branch != / record.snapshot != with AdmissionError::ScopeMismatch { column }, serde_json::from_str::<Vec<String>> with AncestryNotDecodable, ancestry.iter().any(...) with DefinitionNotInAncestry, AdmissionLineage::Absent, AdmissionLineage::Ambiguous { workflow_run_ids } with AmbiguousLineage -- so the statement is rg-locatable and edit-stable; MINOR-1: 'Absent -- the lookup returned no row -- refuses NotAdmitted' (the SELECT always runs). (2) The three mint citations 'admission.rs:56-83' (model.rs ~:221, migrate.rs ~:150, lineage.rs ~:50) -> the symbol mint_root_admission with no range. (3) Every pointer 'hylla-runtime/src/admission.rs' -> 'crates/hylla-runtime/src/admission.rs' (seven sites; rg to range). (4) model.rs depth docstring (~:216-226): restore the own-column premise as one clause -- 'and admit reads this field on none of its three arms' -- before the pointer, so the surviving 'therefore' has its ground. (5) lib.rs ~:2512-2515: 'would match a request carrying \"\"' -> 'would be admitted against a request carrying \"\" (equality on this column)'. No other line changes. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-A2m"
@@ -45,5 +45,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat names only the six paths (+34/-30); non-comment changed-line filter empty; orchestrator re-ran rg 'admission.rs:[0-9]' over the six paths (exit 1), counted three crates/-prefixed pointers in model.rs, found 'none of its three arms' at model.rs:222, fmt --all --check 0. Canonical docstring (:201-212) now names AdmissionLineage::Unique / record.artifact_id != ... / serde_json::from_str::<Vec<String>>(&record.definition_ancestry) / ancestry.iter().any(...) / AdmissionLineage::Absent (the lookup returned no row) / AdmissionLineage::Ambiguous { workflow_run_ids } with intra-doc links to the four AdmissionError variants; every symbol re-derived against admit's body (:256, :259, :263, :265, :269, :277-280, :289, :290). Three mint citations lost their :56-83 range (model.rs, migrate.rs:150, lineage.rs:49-51). Seven pointers prefixed crates/ (model.rs:203/:223/:239, migrate.rs:337, lib.rs:857/:2516, error.rs:161). Depth premise restored before the pointer (model.rs:220-226). lib.rs:2513-2516 'would be admitted against ... (equality on this column)'. Builder: nextest -p hylla-workflow -p hylla-audit -p hylla-runtime 297 passed 1 skipped; clippy 0; cargo doc -p hylla-runtime --no-deps zero warnings (four new intra-doc links resolve); span-restricted anchor rg exit 1 (remaining :NN hits are format specifiers outside the docstring). Attachment PRESENT (bare, MCP-instructions block) and REFUSED; one stray sed -n in a probe denied by the hook (conduct note)."
+    ],
+    "ts": "2026-09-04T06:11:48Z"
+  }
 }

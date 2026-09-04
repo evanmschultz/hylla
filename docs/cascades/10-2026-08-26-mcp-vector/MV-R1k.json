@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:11:48Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED (two false module-doc sentences minted by this round: 'the section a reader is sent to exists in the manifest' is contradicted by its own cited test, and the given-up limit is an empty class whose silence is CORRECT). Work KEPT (e9eaf17d; the three tests stay). Successor MV-R1l: DOC-ONLY, the two sentences and :672, nothing else."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

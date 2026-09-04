@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-A2n",
   "objective": "Grade D25-A2n: no line anchor survives in the admit/mint prose across the six paths; every named symbol resolves; pointers prefixed crates/; depth premise restored; comment-only; counts unchanged; doc clean.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-A2n"
