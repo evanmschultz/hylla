@@ -291,6 +291,29 @@ mod tests {
         assert!(found.is_empty(), "secret leaves emitted at {found:?}");
     }
 
+    /// POSITIVE CONTROL for `declaration_names_no_secret`, whose only assertion
+    /// is that the collected set is EMPTY — a scanner that collects nothing
+    /// satisfies it, so absence there means nothing until the scanner is shown
+    /// to find something. The leaf sits three levels down inside the provider
+    /// subtree, so a walk that never descends is caught here rather than read as
+    /// a clean fixture.
+    ///
+    /// The name is a sentinel, not a variable anyone sets, and it carries no
+    /// value a credential could be mistaken for.
+    #[test]
+    fn the_secret_scanner_reports_a_nested_secret_leaf() {
+        let doc = "[providers.fixture]\nkey_env_var = \"HYLLA_POSCTL_SENTINEL\"\n"
+            .parse::<toml::Table>()
+            .expect("synthetic positive-control document is TOML");
+        let mut found = Vec::new();
+        secret_paths(&toml::Value::Table(doc), "", &mut found);
+        assert_eq!(
+            found,
+            vec![".providers.fixture.key_env_var".to_string()],
+            "the scanner standing behind declaration_names_no_secret cannot see a secret leaf"
+        );
+    }
+
     /// A TOML basic string admits U+0080-U+009F verbatim; rejecting them would
     /// refuse a valid `base_url`.
     #[test]
