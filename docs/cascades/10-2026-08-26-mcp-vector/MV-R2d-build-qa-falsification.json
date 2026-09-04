@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "MV-R2d build-QA falsification",
   "objective": "Grade MV-R2d: exact per-file test-attribute counts, equality refuter, both fn pipeline callers, r3 twins re-quoting. Falsification: try to delete a migrated test without changing any recorded count.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R2d"
@@ -33,5 +33,11 @@
   "target_id": "MV-R2d",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK declared (node not RISKY). Attachment ABSENT. Landed by the orchestrator from the lens report. BLOCKING: MV-R2d's guard said clauses 1/3/5 unchanged while clause 3 WAS repaired (0371c413) on the orchestrator's mid-task instruction; the proof twin silently graded '1/5'. The guard was the orchestrator's stale wording -- amended on MV-R2d to 1/5 with the clause-3 widening named. MEDIUM: clause 2's count equality is still inert-satisfiable by a COMPENSATED same-file deletion (delete a fan-out test in xfile_references.rs -- 24 attributes, 1 ::new hit -- and add a placeholder #[tokio::test], or even a doc comment containing the attribute since rg -c is comment-blind, cf. tests/pipeline.rs:50); the observable must be the NAMED set from cargo nextest --list. MEDIUM: clause 3's 'inside either of the two test modules' is not diff-checkable for vector_apply_retry_tests (a declaration at :1775-1776 whose body is another file); reword to cfg(test)-gated. LOW: clause 3 omits src/pipeline/vector_apply_retry_tests.rs from its enumeration; MV-R2d objective's bare src/pipeline.rs:1954; falsification-r3's objective retro-edited to quote an array it never graded. SURVIVED: counts exact (18/8/18/24/5 = 73), zero ignores in the five, crate-wide three; clause 4 partition CLEAN (disjoint, union = 20, no non-hit entries, both pipeline callers named); e1 untouched; r3 twins quote 5/5."
+    ],
+    "ts": "2026-09-04T01:55:12Z"
+  }
 }

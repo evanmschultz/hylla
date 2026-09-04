@@ -1,0 +1,42 @@
+{
+  "id": "MV-R2e",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "MV-B4-e2's migrated-test observable is a named set and its hunk clause is cfg-gated",
+  "objective": "RECORDS-ONLY SUCCESSOR TO MV-R2d (split; see MV-R2d-build-qa-falsification's evidence). Two clause edits on MV-B4-e2's acceptance via node.py replace (whole array; clauses 1/4/5 byte-identical): (clause 2) the migrated-test observable becomes the NAMED SET: 'CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --list' filtered to the five migrated files' test binaries yields the names recorded here -- RECORD THEM (run the --list command; it is a listing, not a suite run, and is allowed for a records agent only if the persona gate permits cargo; if it refuses, derive the set by rg -n 'fn [a-z_0-9]+\\(' following each #[test]/#[tokio::test] attribute and record that) -- refuter: any recorded name absent from the listing, or any newly #[ignore]d; keep the attribute counts as telemetry only; (clause 3) 'inside either of that file's two test modules' -> 'every hunk in crates/hylla-ingest/src/pipeline.rs is cfg(test)-gated: inside mod tests { (:1779) or on the #[cfg(test)] mod vector_apply_retry_tests; declaration (:1775-1776)'; enumerate all SIX declared hylla-ingest paths incl. src/pipeline/vector_apply_retry_tests.rs. Then set both live twins' objectives (proof-r3, falsification-r4) to quote the final array. e1 untouched. Report attachment PRESENT/ABSENT.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2d"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json",
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2-build-qa-proof-r3.json",
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2-build-qa-falsification-r4.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: clause 2 names every migrated test by name (set recorded), its refuter is membership not count, and deleting any one of them with a compensating placeholder is caught by name. REFUTING OBSERVATION: a migrated test deletable with all five clauses green.",
+    "GUARD, may only say NO: clauses 1/4/5 and e1 byte-unchanged; clause 3 cfg-gated wording enumerates six paths; live twins quote the final array. REFUTING OBSERVATION: a diff in 1/4/5 or e1, five paths, or a stale twin quotation."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "rg -n '#\\[(tokio::)?test\\]' -A1 over the five files to derive names (or nextest --list if permitted); check_nodes zero new problems naming e2/twins/MV-R2d/MV-R2e."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

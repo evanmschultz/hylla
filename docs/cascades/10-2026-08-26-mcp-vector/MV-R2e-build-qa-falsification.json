@@ -1,0 +1,37 @@
+{
+  "id": "MV-R2e-build-qa-falsification",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "MV-R2e build-QA falsification",
+  "objective": "Grade MV-R2e: named-set membership observable; cfg-gated clause 3 over six paths; untouched clauses and e1 byte-identical; twins re-quoted.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2e"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "rg derivation of the named set; check_nodes"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

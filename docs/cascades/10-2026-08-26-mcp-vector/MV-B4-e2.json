@@ -139,6 +139,11 @@
       "ts": "2026-09-04T01:49:39Z",
       "author": "orchestrator",
       "body": "Contract repaired a fourth time by MV-R2d (attribute-count equality; clause 3 scoped; clause 4 by-name partition). Falsification rerun as r4 against the final array; proof r3's executed suite evidence (345/345) stands and its clause reading is superseded by r4's falsification -- if r4 supports, the node closes on r3-proof + r4-falsification."
+    },
+    {
+      "ts": "2026-09-04T01:55:33Z",
+      "author": "orchestrator",
+      "body": "RATIFIED: falsification r4 SUPPORTED against the MV-R2d array (345 passed 3 skipped exit 0; 1 MEDIUM + 2 MINOR contract-sensitivity, none refuting the shipped code). With proof r3 SUPPORTED, this node now has an executed proof and a supporting falsification. MV-R2e's named-set and cfg-gating edits refine the contract further; no further twin rerun unless MV-R2e's own lenses refute."
     }
   ],
   "outcome": {

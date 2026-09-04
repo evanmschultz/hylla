@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "D25-A2i build-QA proof",
   "objective": "Grade D25-A2i over the WHOLE of its five files: unscoped universals about bounds/budgets/reentry/ledgers; misattributed admit() comparisons; dangling SPEC or unit-id narrative.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-A2i"
@@ -37,5 +37,16 @@
   "target_id": "D25-A2i",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "PROOF LENS (Opus, kind=qa-proof). Attachment: ABSENT -- no system-reminder preferring shell I/O received this session. Git read-only. graphify-first: graph_stats 18545/48083 + query_graph 'workflow lineage audit model migrate DDL_V3' + get_node SpawnLineage. HEAD == 6acb4af6 for all five paths (git log 6acb4af6..HEAD over them = empty). Diff read myself: 23/47/33/17/24 lines per file, 81+/63-.",
+      "acceptance[1] ORACLE VERIFIED: rg -n 'SPEC\\.md:[0-9]|SPEC .?14\\.2|client-invented|DECLARED budget|declared budget|NO depth bound|no depth bound|D2\\.5' over the five paths -> ORACLE_EXIT=1 (no hits).",
+      "acceptance[2] GUARD VERIFIED over the WHOLE five files (swept budget|ledger|reentry|recursion|ceiling|unbounded|bound|admit|never|anywhere). Every bounds universal is representation- or path-scoped: lineage.rs:11-13 and :37-39 'Below the u32 representation this carrier applies no bound' (the A2h SITE-2 defect and the 'none is applied anywhere at HEAD' universal are both GONE); workflow lib.rs:34-35 same scoping; model.rs:216-225 'Below the i64 representation this field carries no bound or default ... UNENFORCED AT HEAD'; audit lib.rs:789-791 'This write path applies no ceiling'; migrate.rs:143-148 scoped to the COLUMN and disjoins MAX_NESTING / loop.max_iterations. Every admit() attribution matches bytes I read at hylla-runtime/src/admission.rs: three != EQUALITY arms artifact_id :242, branch :246, snapshot :248-250, and ancestry MEMBERSHIP via .any(granted == requested) :259-262 -- asserted identically at model.rs:200-204, migrate.rs:125-128, migrate.rs:333-335, audit lib.rs:856-860, audit lib.rs:2515-2516, and the 'chain ids read and returned, not compared' clause holds (record returned whole at admission.rs:264; root/parent ids compared nowhere in admit). model.rs:219-221 'the only site that mints a record, mint_root_admission, sets depth 0' RE-DERIVED TRUE: sole production record_admission caller is admission.rs:114 inside mint_and_record_root (:106 mints), depth: 0 at admission.rs:73; sole production mint caller hylla-cli/src/cmd/capability.rs:77. WorkflowDefinition def.rs:40-51 confirmed FOUR fields (id/name/schema_version/graph) under #[serde(deny_unknown_fields)] :41, so 'no field to carry a ceiling' is byte-true. DL-171 (MVP_DECISIONS_LOG.md:6053-6054 typed MissingSpawnLineage fail-closed; :6061-6063 DEFERS spawn_budget + the durable cross-process ledger) matches migrate.rs:128-130's cite exactly.",
+      "acceptance[3] GUARD VERIFIED: git show 6acb4af6 -- <five paths> piped through the ///|//! filter leaves ZERO non-prose +/- lines (NONPROSE_EXIT=1). Counts unchanged: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-workflow -p hylla-audit --no-fail-fast -> 'Summary [3.502s] 251 tests run: 251 passed, 1 skipped', NEXTEST_EXIT=0, identical to the A2h baseline. (First invocation died in cargo metadata on a concurrent sibling's mv-r1d-control/crates/test-doubles manifest reference; git status shows hylla-ingest/Cargo.toml unmodified and rg finds no such dep at HEAD -- torn read per HYLLA.md section 11, retried clean, NOT a finding.)",
+      "MINOR, non-blocking, routed-inventory incompleteness (not an acceptance clause): the outcome's ROUTED survivor list enumerates 21 prose hits + 1 false positive; my re-derived repo sweep returns 23 hits across 20 files and includes one the list omits -- crates/hylla-runtime/src/lib.rs:30 'The named D2.5 gap', pre-existing, owner hylla-runtime, outside the node's paths. Fold into D25-SPECCITE. hylla-config/src/models.rs:953 confirmed a regex false positive (test expect string).",
+      "SIZING re-derived from the real diff vs planner: prod_symbols 0 vs 0 MATCH; prod_files 5 vs 5 MATCH; prod_loc 81+/63- doc-comment lines vs planner 12; test_loc doc lines on test items vs planner 4. Drift reported as telemetry only (DL-241): zero executable lines changed, so no oracle is affected."
+    ],
+    "ts": "2026-09-03T22:40:00Z"
+  }
 }
