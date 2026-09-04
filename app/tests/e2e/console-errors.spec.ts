@@ -48,7 +48,10 @@ const COLLECTOR_MODULE = "console-collectors.ts";
  * catch: computed event names, bracket access (`page["on"]`), `.call`,
  * `Reflect.apply`, channel strings built by concatenation, substitution
  * templates, `page.waitForEvent`, a comment between `(` and the channel, and
- * whitespace between the method and its paren.
+ * whitespace between the method and its paren — every claim above and every
+ * miss here is asserted BY NAME over constant fixtures in `the registration
+ * pattern matches every spelling its docstring claims and none it declares
+ * missed`, so this list cannot drift from the pattern silently.
  *
  * Written so the pattern does not match its own source, which would name this
  * file.
@@ -70,6 +73,11 @@ function typescriptFilesUnder(dir: string, prefix = ""): string[] {
   return out.sort();
 }
 
+/** 1-based line holding `index` in `text`. */
+function lineOfIndex(text: string, index: number): number {
+  return text.slice(0, index).split("\n").length;
+}
+
 /**
  * `file:line` per match outside the collector module. Scanned as whole file
  * text, not line by line, so a wrapped call is seen; the reported line is that
@@ -85,12 +93,64 @@ function registrationsOutsideCollectors(): string[] {
     LISTENER_REGISTRATION.lastIndex = 0;
     let match = LISTENER_REGISTRATION.exec(text);
     while (match !== null) {
-      out.push(`${file}:${text.slice(0, match.index).split("\n").length}`);
+      out.push(`${file}:${lineOfIndex(text, match.index)}`);
       match = LISTENER_REGISTRATION.exec(text);
     }
   }
   return out;
 }
+
+/**
+ * Assembled at run time. A literal caught spelling in THIS file's bytes would be
+ * found by the ranging lock and name this file, so the fixtures below cannot
+ * spell the channel directly.
+ */
+const CONSOLE_CHANNEL = ["con", "sole"].join("");
+const PAGE_ERROR_CHANNEL = ["page", "err", "or"].join("");
+
+/** Spellings the pattern's docstring claims to reach; `[name, source]`. */
+const CAUGHT_SPELLINGS: ReadonlyArray<readonly [string, string]> = [
+  ["double-quoted", `page.on("${CONSOLE_CHANNEL}", handler);`],
+  ["single-quoted", `page.on('${CONSOLE_CHANNEL}', handler);`],
+  [
+    "newline after the paren",
+    `page.on(\n  "${PAGE_ERROR_CHANNEL}",\n  handler,\n);`,
+  ],
+  ["plain backtick template", `page.on(\`${CONSOLE_CHANNEL}\`, handler);`],
+  ["receiver split onto its own line", `page\n  .on("${CONSOLE_CHANNEL}", h);`],
+  ["once", `page.once("${CONSOLE_CHANNEL}", handler);`],
+  ["addListener", `page.addListener("${PAGE_ERROR_CHANNEL}", handler);`],
+  ["prependListener", `page.prependListener("${CONSOLE_CHANNEL}", handler);`],
+  [
+    "prependOnceListener",
+    `page.prependOnceListener("${PAGE_ERROR_CHANNEL}", handler);`,
+  ],
+];
+
+/** The declared misses, so a spelling that starts being caught goes RED. */
+const MISSED_SPELLINGS: ReadonlyArray<readonly [string, string]> = [
+  [
+    "computed event name",
+    `const channel = "${CONSOLE_CHANNEL}";\npage.on(channel, handler);`,
+  ],
+  ["bracket access", `page["on"]("${CONSOLE_CHANNEL}", handler);`],
+  [".call", `page.on.call(page, "${CONSOLE_CHANNEL}", handler);`],
+  [
+    "Reflect.apply",
+    `Reflect.apply(page.on, page, ["${CONSOLE_CHANNEL}", handler]);`,
+  ],
+  ["concatenated channel", `page.on("con" + "sole", handler);`],
+  ["substitution template", `page.on(\`\${channel}\`, handler);`],
+  ["waitForEvent", `page.waitForEvent("${CONSOLE_CHANNEL}");`],
+  [
+    "comment between the paren and the channel",
+    `page.on(/* channel */ "${CONSOLE_CHANNEL}", handler);`,
+  ],
+  ["whitespace before the paren", `page.on ("${CONSOLE_CHANNEL}", handler);`],
+];
+
+/** Registration opens on line 3; the two lines above it are the offset under test. */
+const WRAPPED_IN_CONTEXT = `const handler = () => {};\nconst other = 1;\npage.on(\n  "${CONSOLE_CHANNEL}",\n  handler,\n);\n`;
 
 test.describe("console + pageerror collector control", () => {
   test("captures a real console error and a real page error with their text", async ({
@@ -157,6 +217,35 @@ test.describe("console + pageerror collector control", () => {
     // the two assertions below.
     await expect.poll(() => merged).toContain(MERGED_CONSOLE_MARKER);
     await expect.poll(() => merged).toContain(MERGED_PAGE_MARKER);
+  });
+
+  test("the registration pattern matches every spelling its docstring claims and none it declares missed", () => {
+    // The live constant, not a copy: a narrowing of the pattern must reach here.
+    // `lastIndex` is reset per fixture because the pattern is global.
+    for (const [name, source] of CAUGHT_SPELLINGS) {
+      LISTENER_REGISTRATION.lastIndex = 0;
+      expect(
+        LISTENER_REGISTRATION.test(source),
+        `CAUGHT row not matched: ${name}`,
+      ).toBe(true);
+    }
+    for (const [name, source] of MISSED_SPELLINGS) {
+      LISTENER_REGISTRATION.lastIndex = 0;
+      expect(
+        LISTENER_REGISTRATION.test(source),
+        `DECLARED-MISS row now matched: ${name}`,
+      ).toBe(false);
+    }
+
+    LISTENER_REGISTRATION.lastIndex = 0;
+    const wrapped = LISTENER_REGISTRATION.exec(WRAPPED_IN_CONTEXT);
+    if (wrapped === null) {
+      throw new Error("wrapped registration in context was not matched at all");
+    }
+    expect(
+      lineOfIndex(WRAPPED_IN_CONTEXT, wrapped.index),
+      "reported line for a wrapped registration",
+    ).toBe(3);
   });
 
   test("only console-collectors.ts registers browser error listeners", () => {
