@@ -84,13 +84,17 @@ where
 /// Retrying a later step would be worse than useless: it would replay a
 /// statement whose earlier rows the caller already consumed.
 ///
-/// One row is the whole answer here: the caller's `RETURNING` is keyed on a
-/// primary key, so a second row cannot exist.
+/// One row is the whole answer: each caller issues a statement keyed on a
+/// primary key, so a second row cannot exist for the cursor to carry.
 ///
-/// No `budgeted_writes` row exercises this: the only caller reaches it after an
-/// INSERT that has itself already run the full budget, so under a whole-budget
-/// held lock the INSERT exhausts first and a table row could never get here. The
-/// unit tests below are the observable instead.
+/// No `budgeted_writes` row drives this shape, so that table says nothing about
+/// what happens here under contention — and an argument about which caller can
+/// reach a held lock goes stale the moment a caller is added. Execution settles
+/// it instead:
+/// `query_first_row_lock_retry_exhausts_the_cap_on_a_real_returning_update`
+/// contends this executor directly, and
+/// `trust_acquire_first_write_exhausts_the_shared_cap_under_a_held_lock` runs a
+/// caller's whole path against a real held lock.
 pub(crate) async fn query_first_row_with_lock_retry<Query, QueryFuture, OnRetry, RetryFuture>(
     mut query: Query,
     on_retry: OnRetry,
