@@ -9,9 +9,7 @@
   "objective": "Grade ECR-33 (app/tests/e2e/settled-summary.spec.ts + NEW app/tests/e2e/readiness-bound-lock.ts). Verify the fixture carries an anchored literal that readsReadiness refuses and a bounded one it accepts, with its ledger entry claimant(1, [renderer:\\\\s*ready]); that the honesty section's paragraphs no longer contradict the uncovered enumeration; that the unaccounted docstring and failure message state ONE contract. Re-run pnpm test:e2e against the real backend, three viewports, REDIRECTED to a log and the verdict read from the file (expect 166 collected: 165-166 passed / 68 skipped; the settings-harness.spec.ts:213 desktop failure is a known intermittent under investigation as ECR-34 - report it, do not grade it against ECR-33). Grade the promoted captures docs/evidence/ECR33_M1_REVERT_FILTER_RED.txt (+_DIFF.txt: RED x3 on the new claimant) and ECR33_M2_WIDE_WINDOW_GREEN.txt (+_DIFF.txt: GREEN, the enumerated uncovered class).",
   "status": "complete",
   "risky": false,
-  "blocked_by": [
-    "ECR-33"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

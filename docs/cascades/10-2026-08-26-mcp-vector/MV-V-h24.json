@@ -95,6 +95,11 @@
       "ts": "2026-09-03T00:10:00Z",
       "author": "planner",
       "body": "SCHEDULING, DECIDED AT PLAN TIME. Test scope is ONE command: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp, unfiltered. EVERY open node whose paths carry crates/hylla-mcp/src/lib.rs runs that SAME command, so none of them is parallel work with this one - they are serial work, and the order is recorded rather than left to scheduling. blocked_by: MV-SEAL (DL-236 barrier), MV-D, MV-POSCTL-SPANS, MV-R3 plus BOTH MV-R3 build-QA twins, and MV-V-h19. The twins are included because a twin re-runs a required RED, which mutates production, so a twin is a WRITER of lib.rs and not a reader - ordering behind the target alone is not enough. crates/hylla-mcp/src/registry.rs is in this droplet paths and no other OPEN node lists it, so it adds no further edge. RECORDS HYGIENE DONE IN THE SAME PASS, on nodes I do not own and touching ONLY the ordering field: twenty-two pre-existing file-overlap failures on crates/hylla-mcp/src/lib.rs were closed by node.py block. All participants are COMPLETE records - MV-D-a, MV-D-c, MV-D-c1, MV-V-e, MV-V-h2, MV-V-h23 and their twins - so a complete node cannot be reordered and the edges change no dispatch; they exist because the checker demands an ordering between two writers of one file and it cannot tell a historical pair from a live one. Direction chosen uniformly TOWARD MV-V-h23, which is complete with an outcome, because the alternative direction the messages suggest would have closed a cycle through MV-D-a and its own twins. Also serialized the MV-V-h23 twin pair, falsification behind proof, exactly as the checker prescribed."
+    },
+    {
+      "ts": "2026-09-04T01:06:01Z",
+      "author": "orchestrator",
+      "body": "DESIGN FORK RULED: (a) WIDEN THE SCAN. The oracle exists to catch wire-name drift in the prose surfaces it claims; narrowing the declared scope to backticked text would leave registry.rs:399's class (a live unbackticked wire name in a // line) unchecked, which is exactly the drift the tripwire is for. Acceptance clause 1 stands as written. Second unknown stands: non-reproduction of the green pre-state under the widened scan is BLOCKED, not a repair."
     }
   ],
   "outcome": null

@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "ECR-6"
+    "ECR-6",
+    "ECR-7"
   ],
   "paths": [],
   "crates": [],

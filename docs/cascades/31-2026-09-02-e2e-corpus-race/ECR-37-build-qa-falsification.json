@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "ECR-37"
+    "ECR-37",
+    "ECR-35"
   ],
   "paths": [
     "app/tests/e2e/settled-summary.spec.ts"

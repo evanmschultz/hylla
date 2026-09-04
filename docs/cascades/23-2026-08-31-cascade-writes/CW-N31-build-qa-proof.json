@@ -1,0 +1,39 @@
+{
+  "id": "CW-N31-build-qa-proof",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "qa-proof lens on CW-N31",
+  "objective": "PROOF LENS on CW-N31. THE WHOLE GRADE IS ONE COMPARISON: read the repaired docstring beside the list the function returns and check the sentence against the list in BOTH directions - nothing promised that is absent, nothing present that is uncovered. Do not grade the builder report. Then confirm the true universal over the PATH_SHAPED members survived with its universal wording intact, because trading a false universal for a lost true one is the failure mode this repair invites. Re-derive every coordinate; the coordinates in the CW-N22 record went stale once already. Run the suite and REPORT THE COUNT YOU OBSERVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N31"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "GRADE THE THREE CLAUSES CW-N31 CARRIES, against bytes. REFUTED-AT-HEAD and HOLDS-BUT-NOT-THIS-DROPLET are honest verdicts and are preferred to laundering an unattributable grade into a pass."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py - the narrowest command covering CW-N31. Report the count YOU observe.",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes - confirm the problem count did not move.",
+    "READ-ONLY. This persona holds no write tool. Never mutate the repository and never create a file under .claude/skills/cascade/ - the second-writer guard globs that directory on the real tree."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N31",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

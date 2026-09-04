@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "HS-7"
+    "HS-7",
+    "HS-6-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-settings/src/retry.rs",

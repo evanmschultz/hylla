@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "ECR-36"
+    "ECR-36",
+    "ECR-36-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-settings/src/util.rs",

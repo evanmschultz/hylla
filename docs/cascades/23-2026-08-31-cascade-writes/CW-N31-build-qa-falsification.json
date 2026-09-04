@@ -1,0 +1,39 @@
+{
+  "id": "CW-N31-build-qa-falsification",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "qa-falsification lens on CW-N31",
+  "objective": "FALSIFICATION LENS on CW-N31. ATTACK TO REFUTE. FIRST TARGET, the repair itself: is the new sentence true, or merely vaguer? A softened universal that is unfalsifiable is not a repair - it is the same defect wearing hedged wording, and the objective forbids that trade by name. Read the returned list and construct an eaten-piece shape the sentence still promises but the list does not hold. SECOND TARGET, collateral: sweep the WHOLE file for other universals - every, any, all, no - and for each ask what the check does when a NEW instance appears tomorrow. A sweep that stops at the one passage the record names has graded the record rather than the file, and this cascade has already found that class four times over. THIRD TARGET, behaviour: diff and prove every changed line is a docstring line, and that the suite count did not move. Mutate only copies under a uniquely-named subdirectory of /private/tmp/hylla-gate and never mutate the repository.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N31"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "REFUTE IF YOU CAN. A single BLOCKING or MAJOR finding surviving byte verification IS the verdict for this node, whatever the other lens returns."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py - the narrowest command covering CW-N31. Report the count YOU observe.",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes - confirm the problem count did not move.",
+    "MUTATE ONLY COPIES under a uniquely-named subdirectory of /private/tmp/hylla-gate. NEVER mutate the repository, and never create a file under .claude/skills/cascade/ - the second-writer guard globs that directory on the real tree and a stray file makes the suite report a false second writer."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N31",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

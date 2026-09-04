@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "ECR-34"
+    "ECR-34",
+    "HS-8-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-settings/src/util.rs",

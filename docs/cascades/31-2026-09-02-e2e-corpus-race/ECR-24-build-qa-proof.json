@@ -9,9 +9,7 @@
   "objective": "Grade ECR-24, which repairs ECR-23's three EXECUTED vacuous passes. It claims: spec discovery RANGED via a directory read that throws when the derived set is empty; STATELESS evaluation by stripping g and y before rebuilding; comment shadowing closed TWO ways, by stripping comments AND by line-anchoring the declaration matcher so a doc-block example can never be the match; a second declaration REFUSED LOUD naming the file and the count; and rejected suffixes GENERATED over printable ASCII asserting both directions. It also references the constant name through a variable so no line of the checker can be read back as a declaration. VERIFY EACH BY EXECUTION, and verify the RANGING specifically - the builder reports a fourth declaring spec was picked up with ZERO edits to the check, which is the property that distinguishes ranging from enumeration. Confirm the empty-set throw exists, because a ranged form that matches nothing is vacuous and that is the exact failure mode being repaired.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [
-    "ECR-24"
-  ],
+  "blocked_by": [],
   "paths": [
     "app/tests/e2e/settled-summary.spec.ts"
   ],

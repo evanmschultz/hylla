@@ -11,7 +11,9 @@
   "risky": false,
   "blocked_by": [
     "FE-4",
-    "FE-4-build-qa-proof"
+    "FE-4-build-qa-proof",
+    "ECR-13",
+    "ECR-34"
   ],
   "paths": [],
   "crates": [],

@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "ECR-35"
+    "ECR-35",
+    "ECR-35-build-qa-proof"
   ],
   "paths": [
     "app/tests/e2e/settled-summary.spec.ts"

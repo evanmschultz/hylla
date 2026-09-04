@@ -1,0 +1,41 @@
+{
+  "id": "CW-N33",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the second-writer guard has no committed positive control",
+  "objective": "placeholder replaced immediately",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N21",
+    "CW-N24",
+    "CW-N27",
+    "CW-N28",
+    "CW-N31"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "placeholder"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 0,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "placeholder"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "ECR-6",
-    "ECR-6-build-qa-proof"
+    "ECR-6-build-qa-proof",
+    "ECR-7"
   ],
   "paths": [],
   "crates": [],

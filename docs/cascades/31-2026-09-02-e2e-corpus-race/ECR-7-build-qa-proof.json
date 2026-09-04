@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "ECR-7"
+    "ECR-7",
+    "ECR-6-build-qa-falsification"
   ],
   "paths": [],
   "crates": [],

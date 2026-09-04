@@ -9,9 +9,7 @@
   "objective": "Grade ECR-23. It shipped a new spec that reads the readiness regex LITERAL BODY AND FLAGS out of each of three spec files, rebuilds it with new RegExp, and asserts both directions - the bare readiness word ACCEPTED, a longer word beginning with it REJECTED. The point is that it holds NO COPY of the pattern: a check carrying its own copy tests the copy. VERIFY THAT PROPERTY SPECIFICALLY. The builder reports three separate falsifier runs, one per definition, each going red and NAMING the drifted file, with the browser tier staying GREEN in all three - which is the evidence that the tier cannot see this defect and is why the check must exist separately. Re-run what you can.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [
-    "ECR-23"
-  ],
+  "blocked_by": [],
   "paths": [
     "app/tests/e2e/settled-summary.spec.ts"
   ],
