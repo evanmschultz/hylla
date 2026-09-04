@@ -1,0 +1,42 @@
+{
+  "id": "D25-R1q",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the migration's settings upsert carries the lock-retry budget and trust.rs stops claiming the unbudgeted set",
+  "objective": "SUCCESSOR TO D25-R1o (builder observations 2 and 3). crates/hylla-settings/src/migrate.rs, crates/hylla-settings/src/retry.rs, crates/hylla-settings/src/trust.rs. SEAM: migrate.rs ~:570 is a production settings upsert running a bare execute; re-derive whether it is reachable from a SettingsDb open on a live file (it is, on every open) and wrap it as a single atomic statement through execute_with_lock_retry, adding a budgeted_writes row that drives it if a public entry reaches it, or a direct cap test if only migrate does. RED-FIRST; MUTANT (executed, restored): the wrap reverted -> that row or test RED by name. PROSE, deletion-only: trust.rs ~:407-410 comment asserting its two statements are the crate's only contended writes outside the shared retry is DELETED (a claim about the whole crate that no test in trust.rs locks); keep only what trust.rs's own code justifies. If the DDL transaction at migrate.rs ~:745 is a contention surface, DECLARE it in the retry.rs table docstring as outside the budget and why (a transaction is not a single re-runnable statement); do not wrap it. GUARDS: rg -n -F 'only contended writes' trust.rs exits 1 (re-derive the phrase); settings suite grows or holds, none removed; fe-api green; workspace check; clippy; fmt. Section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1p"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/migrate.rs",
+    "crates/hylla-settings/src/retry.rs",
+    "crates/hylla-settings/src/trust.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: the migrate.rs settings upsert runs through execute_with_lock_retry and a row or cap test drives it to LockRetryExhausted under a held lock; MUTANT (executed, restored): the wrap reverted -> RED by name. REFUTING OBSERVATION: the upsert still bare, the mutant green, or a removed test.",
+    "GUARDS, may only say NO: the trust.rs crate-wide claim is gone; the DDL transaction is declared outside the budget with a reason or shown not to be a contention surface; suites green; workspace check, clippy and fmt clean. REFUTING OBSERVATION: the claim surviving or a red run."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 20,
+    "test_loc": 25,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast; -p hylla-fe-api --all-features; cargo check --workspace --all-targets --all-features; clippy; fmt. SERIALIZER: settings lib mutator; after D25-R1p's lenses."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

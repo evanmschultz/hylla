@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R1o",
   "objective": "Grade the session rows in the lock-budget table, the executed single-row mutant, and whether any production write in hylla-settings still lacks the budget.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1o"

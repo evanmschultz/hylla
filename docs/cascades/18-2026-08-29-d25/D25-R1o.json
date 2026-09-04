@@ -7,7 +7,7 @@
   "lens": null,
   "title": "session writes carry the shared lock-retry budget and sit in the declared table",
   "objective": "SUCCESSOR TO D25-R1n (builder finding, out of R1n paths). crates/hylla-settings/src/session.rs and crates/hylla-settings/src/retry.rs. SEAM: session.rs holds three production write statements (~:124, ~:218, ~:251; mod tests from ~:268) that run a bare execute with no budget, so a rival-connection busy reaches Backend (500) while every other settings write answers LockRetryExhausted (503). ORACLE, RED-FIRST: the three session write fns (re-derive their names) go through execute_with_lock_retry as single atomic statements (if any runs more than one statement, report BLOCKED by name rather than wrapping), and each gains a ROW in retry.rs budgeted_writes(); RED at HEAD because those rows return Backend; GREEN after. MUTANT (executed, restored): one session fn reverted to its bare execute -> exactly its row RED by name. GUARDS: rg -ln 'use crate::retry' crates/hylla-settings/src now lists session.rs; the retry.rs table docstring's omission list re-trued; settings suite count unchanged (rows, not new tests) or grown, none removed; fe-api --all-features green; workspace check; clippy; fmt. Section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1n"
@@ -43,5 +43,12 @@
       "body": "SCOPE ADDITION from D25-R1n falsification MAJOR-1 and MAJOR-2, same file retry.rs, prose only: (1) replace retry.rs:10-13 with the lens's exact text: Nothing here can make a module import it. The table in budgeted_writes below is the set this test DRIVES, not the set the executor covers - a budgeted fn may be absent from it, and a bare-execute fn is invisible to it, so a missing row is a reviewer's job, never a failing one. (2) In the table docstring (~:285-288) DELETE the enumerated omission list and its count and reason; state only that the table is declared and that budgeted fns may be absent from it. A count of omissions is a number that drifts; do not replace it with a new number. rg -n -F 'is unbudgeted and invisible' retry.rs exits 1 and rg -n -F 'the set this test DRIVES' exits 0 join the guards."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified. session.rs gdd_session_bind_or_check (:112, write :134), gdd_session_clear (:217, write :230), gdd_session_clear_generation (:255, write :270) now run their single INSERT/DELETE statements through execute_with_lock_retry mirroring settings.rs; mod tests at :286. retry.rs budgeted_writes grows 12 -> 15 rows. Builder RED at HEAD (gdd_session_bind_or_check: got Backend(SqliteFailure(5))), GREEN after; MUTANT executed and restored on the middle row (gdd_session_clear reverted) RED by name. Orchestrator: settings 172/172 (rows, not tests; none removed), fe-api --all-features 67/67, cargo check --workspace --all-targets --all-features exit 0, clippy --all-targets exit 0, fmt exit 0. numstat retry.rs 25/10, session.rs 57/38; only the two declared paths dirty under crates.",
+      "GUARDS MET: rg -ln use crate::retry lists nine modules, session.rs included; retry.rs:10-13 carries the lens's exact text (the set this test DRIVES at :11); the table docstring's omission enumeration, count and reason DELETED, no new number; rg -F is unbudgeted and invisible exits 1. Attachment PRESENT, REFUSED. OUT OF SCOPE, FOUND BY THE BUILDER, carried to successors: session.rs:161 is an UPDATE ... RETURNING generation issued through query(), which the u64-returning executor cannot wrap, so it stays unbudgeted (unreachable under a whole-budget lock because the preceding INSERT exhausts first) -> D25-R1p; migrate.rs:570 is an unbudgeted production upsert and trust.rs:407-410's comment about the crate's only unbudgeted contended writes is now false in the other direction -> D25-R1q."
+    ],
+    "ts": "2026-09-05T07:00:00Z"
+  }
 }
