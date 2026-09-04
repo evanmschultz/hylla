@@ -1,0 +1,33 @@
+{
+  "id": "EV-5c-build-qa-falsification",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: EV-5c",
+  "objective": "Grade EV-5c: the god_nodes cross-scope bullet is true at HEAD (Corpus disjoint, None unreachable on the wire), docstring-only diff.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-5c"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-5c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
