@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1r",
   "objective": "Grade whether the first step of a row-returning write is inside the retried unit, against the pinned libsql local source, and whether the held-lock test is real.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1r"
