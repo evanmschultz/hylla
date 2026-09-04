@@ -10,7 +10,9 @@
 //! model, URL, timeout, or output mode is synthesized here; a shape Hylla cannot express is a
 //! typed [`RuntimeError`], never a default.
 
-use hylla_harness::{ApiConfig, AuthMode, ConfigSeed, HarnessProfile, OutputMode};
+use std::path::Path;
+
+use hylla_harness::{ApiConfig, AuthMode, ConfigSeed, HarnessProfile, OutputMode, Policy};
 use hylla_settings::{
     ApiAuthMode, HarnessProfile as DeclaredProfile, OutputMode as DeclaredOutputMode,
 };
@@ -93,6 +95,22 @@ pub fn to_harness_profile(declared: &DeclaredProfile) -> Result<HarnessProfile, 
     };
     profile.validate()?;
     Ok(profile)
+}
+
+/// Loads a sealed base [`Policy`] — the capability CEILING an overlay may only narrow — from a
+/// `packaging/lagom` projection.
+///
+/// Routes through `lagom_config::load` because the flat human TOML surface is NOT the core
+/// `Policy` shape: a raw `toml::from_str::<Policy>` coerces `default-presence = "drop"` to `Keep`,
+/// silently turning a sealed allowlist into an open one. `hylla-harness` stays on `lagom-core` by
+/// layering ruling (`gate.rs` boundary note), so the load belongs above it — here.
+///
+/// # Errors
+/// [`RuntimeError::Policy`] carrying `lagom_config::ConfigError`, which names the offending PATH.
+/// A missing or malformed projection is a refusal, NEVER an empty `Policy` — empty under the
+/// `Keep` default is an open sandbox.
+pub fn load_base_policy(path: impl AsRef<Path>) -> Result<Policy, RuntimeError> {
+    Ok(lagom_config::load(path)?)
 }
 
 #[cfg(test)]
@@ -255,5 +273,65 @@ mod tests {
     fn absent_mcp_seed_lowers_to_json_null() {
         let profile = to_harness_profile(&declared()).expect("row lowers");
         assert!(profile.config_seed.mcp_seed.is_null());
+    }
+
+    /// The shipped sealed projection, resolved from the crate manifest so the test is
+    /// cwd-independent (nextest gives no cwd guarantee).
+    fn enrichment_toml() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/lagom/enrichment.toml")
+    }
+
+    /// THE ORACLE: the sealed ceiling actually reaches the caller. `Drop` is neither the serde
+    /// default nor `Policy::default()`/`passthrough()`, so any implementation that parses nothing,
+    /// or defaults, reads `Keep` and fails here — the allowlist degrading to open is the whole
+    /// hazard the load exists to prevent.
+    ///
+    /// `Presence` is not nameable in this crate (only `Policy` crosses via `hylla-harness`), so
+    /// the two presences are taken from the constructors that define them.
+    #[test]
+    fn sealed_base_policy_loads_drop_and_keeps_the_five_declared_tools() {
+        let drop = Policy::sealed().default_presence;
+        let keep = Policy::passthrough().default_presence;
+        // Positive control: the two presences are distinct, so the assertions below cannot pass
+        // by the constructors collapsing onto one value.
+        assert_ne!(drop, keep, "sealed and passthrough presences must differ");
+
+        let policy = load_base_policy(enrichment_toml()).expect("shipped projection loads");
+
+        assert_eq!(policy.default_presence, drop);
+        for tool in [
+            "hylla_enrichment_context",
+            "hylla_submit_summary",
+            "hylla_enrichment_ready",
+            "hylla_search",
+            "hylla_node_full",
+        ] {
+            let declared_tool = policy
+                .tools
+                .get(tool)
+                .unwrap_or_else(|| panic!("{tool} missing from the loaded ceiling"));
+            assert_eq!(declared_tool.presence, Some(keep), "{tool}");
+        }
+    }
+
+    /// GUARD: an unreadable projection is a typed refusal naming the PATH, never an empty or
+    /// default `Policy` — a silently-empty ceiling under `Keep` is an OPEN sandbox.
+    #[test]
+    fn missing_projection_is_a_typed_refusal_naming_the_path() {
+        let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/lagom/no-such.toml");
+
+        let err = load_base_policy(&missing).expect_err("absent projection must refuse");
+
+        let rendered = format!("{err}");
+        assert!(
+            rendered.contains("no-such.toml"),
+            "refusal does not name the path: {rendered}"
+        );
+        match err {
+            RuntimeError::Policy(lagom_config::ConfigError::Io { path, .. }) => {
+                assert_eq!(path, missing);
+            }
+            other => panic!("expected Policy(Io), got {other:?}"),
+        }
     }
 }
