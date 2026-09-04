@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for EV-3f",
   "objective": "Attack whether the import read's predicate variant is band-filtered by storage at all.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3f",

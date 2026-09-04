@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for EV-3f",
   "objective": "Verify the import-edge reads answer exactly what storage yields at every pin.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3f"

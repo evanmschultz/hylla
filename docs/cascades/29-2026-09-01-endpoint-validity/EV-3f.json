@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the import-edge reads carry no Rust-side band test; storage decides",
   "objective": "SIBLING OF EV-3e (found by its build proof). crates/hylla-search/src/imports.rs applies a Rust-side working-band test to pinned reads (docstring ~:129, code near ~:149; re-derive by rg is_working). Same ruling as EV-3e: the SQL rule already excludes scaled working rows at a committed pin, keeps legacy band-0 raw rows, and resolves the overlay at a working pin, so the Rust test is redundant where right and wrong where live. Delete it; the docstring says storage owns the band rule. If the read there is issued with a predicate the storage layer does NOT band-filter (check push_snapshot_predicate for the exact variant used), STOP and report BLOCKED with the variant named. WHY only in comments.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-3e-build-qa-proof",
@@ -48,5 +48,11 @@
       "body": "WIDENED by EV-3e's falsification (SURVIVES, MAJOR out of paths): crates/hylla-search/src/analytics/concept_group.rs ~:127-131 applies the same Rust-side working-band test on the EDGE side, in the sole consumer of open_node_ids. Same ruling: delete it; storage decides; the oracle gains a concept_group arm (a member edge whose window is a legacy band-0 raw row is kept at a committed pin exactly as the storage edge read yields it). paths now include concept_group.rs."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified. imports.rs hydrate_endpoint (~:160) and concept_group.rs member_at edge side (~:129-131): both Rust-side band tests deleted; both issue the caller's predicate unchanged into NodeQuery/EdgeQuery, and the builder confirmed in reads.rs that push_snapshot_predicate band-filters every variant (None -> open windows, At(committed) -> push_exclude_working_band, At(working) -> half-open overlay window, inequalities -> push_committed_only), node and edge sharing one builder; docstrings rewritten to say storage owns the band rule. No site was locked as deliberate behaviour. Two tests, one property: imports_find_equals_the_storage_reads_at_a_working_pin_a_committed_pin_and_head and membership_equals_the_storage_reads_at_a_working_pin_a_committed_pin_and_head - three-arm fixture over embedded libsql (a legacy band-0 raw row and edge via apply at Snapshot::new(7); a working row and edge through production advance_working_set Open + EdgeOpen; a shared endpoint), each pin's answer equal to the answer composed from the storage streams at that pin, with positive controls on the storage side. RED-first at both sites (left [] vs right [legacy.rs, wip.rs]); GREEN; FALSIFIERS A and B (each site's test restored): its oracle RED at the working arm while the other 79 stay green; the pre-existing a_working_band_member_counts_at_head_but_not_at_a_committed_pin stayed green under both, the executed form of EV-3c's MAJOR 2. Orchestrator: search 80/80 (78 -> 80, none removed, none modified), clippy 0, fmt 0, rg is_working|is_committed|DL- over both files exit 1, numstat concept_group.rs 149/8 imports.rs 164/6. Attachment PRESENT, REFUSED; no denied calls. EV-3g unblocks behind this node's twins."
+    ],
+    "ts": "2026-09-06T11:40:00Z"
+  }
 }
