@@ -40,9 +40,10 @@ export interface ConsoleCollectorOptions {
    * measured to leave `location().url` empty: an init script evaluated before
    * any document script, the only such MAIN-FRAME origin of the four tried, and
    * — under the dev server — a `javascript:` child frame, which reaches the same
-   * sink because the filter below has no frame component. A built target's CSP
-   * (`src-tauri/tauri.conf.json`, `frame-src` without `javascript:`) removes that
-   * second origin, so nothing here is claimed about it.
+   * sink because the filter below has no frame component. Both were measured
+   * under the dev server; a built target ships a CSP
+   * (`src-tauri/tauri.conf.json`) under which neither was measured, so nothing
+   * here bounds either there.
    */
   readonly withSource?: boolean;
 }
@@ -50,15 +51,17 @@ export interface ConsoleCollectorOptions {
 /**
  * Type filter for the collectors below. A narrowing that drops a
  * `console.error` goes RED in `console-errors.spec.ts`'s positive controls.
- * ONE shape is the whole of what they sample: `message.type()` is all this
- * reads, and `ConsoleMessage` carries no frame accessor, so the child-frame
- * control is a second measured ORIGIN of that same shape rather than a second
- * shape this can tell apart. A narrowing still admitting it — one
- * excluding `Failed to load resource` texts, say —
- * stays GREEN there and is caught by nothing in this suite. Widening is
- * invisible to those controls, their `toContain` being monotone under extra
- * entries, and reaches the consumer specs' `toHaveLength(0)` only for traffic
- * those specs do not themselves filter out.
+ * ONE shape is what this FILTER reads: `message.type()` is all of it, and
+ * `ConsoleMessage` carries no frame accessor, so the child-frame control is a
+ * second measured ORIGIN of that same shape rather than a second shape this can
+ * tell apart. The two `location().url` values the controls present are read by
+ * the PREFIX branch above, never here. A narrowing ON `message.type()` that
+ * still admits `error` stays GREEN in those controls. A narrowing on TEXT is
+ * caught only where it excludes one of the five controls' own messages: one
+ * excluding `Failed to load resource` texts is caught by nothing in this suite.
+ * Widening is invisible to those controls, their `toContain` being monotone
+ * under extra entries, and reaches the consumer specs' `toHaveLength(0)` only
+ * for traffic those specs do not themselves filter out.
  */
 function isConsoleError(message: ConsoleMessage): boolean {
   return message.type() === "error";

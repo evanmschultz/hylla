@@ -21,13 +21,22 @@ import {
  * dropped attach, or a narrowing that drops a `console.error`, goes RED, and so
  * does a skipped `withSource` branch. All five sample a `console.error`; the
  * first two additionally sample a page exception, and the last two sample the
- * empty-url `console.error` the fallback arm needs. The FILTER sees ONE shape
- * across all of them — `ConsoleMessage` carries no frame accessor, so the fifth
- * control is a second measured ORIGIN of the same shape, evidence that the arm
- * is reachable from a child frame and not a shape the filter can distinguish —
- * so a narrowing still admitting a `console.error` stays GREEN across the whole
- * describe. A WIDENED filter is monotone under their `toContain` and reaches the
- * consumer specs only for traffic those specs do not themselves filter out.
+ * empty-url `console.error` the fallback arm needs. The FILTER reads ONE thing,
+ * `message.type()`, across all of them — `ConsoleMessage` carries no frame
+ * accessor, so the fifth control is a second measured ORIGIN of the same shape,
+ * evidence that the arm is reachable from a child frame and not a shape the
+ * filter can distinguish. So a narrowing ON `message.type()` that still admits
+ * `error` stays GREEN across the whole describe; a narrowing on TEXT goes RED
+ * only where it excludes one of these five messages, and one excluding `Failed
+ * to load resource` texts is caught by nothing here. A WIDENED filter is
+ * monotone under their `toContain` and reaches the consumer specs only for
+ * traffic those specs do not themselves filter out.
+ *
+ * The five run in ONE project: the collector has no viewport-dependent path, so
+ * the ten skipped runs forfeit only the incidental `#root`-mount smoke at mobile
+ * and tablet, which the viewport specs cover for themselves. The two node-only
+ * tests below carry no such skip — they read constants and disk bytes, never the
+ * live app, so repeating them across projects costs no browser.
  *
  * A spec defining its own listeners is outside every control's reach, so
  * `only console-collectors.ts registers browser error listeners` reads the `*.ts`
@@ -177,7 +186,7 @@ test.describe("console + pageerror collector control", () => {
   }, testInfo) => {
     test.skip(
       testInfo.project.name !== "desktop-1280x800",
-      "collector wiring is viewport-agnostic; runs once",
+      "collector wiring is viewport-agnostic; one project",
     );
     const consoleErrors = collectConsoleErrors(page);
     const pageErrors = collectPageErrors(page);
@@ -212,7 +221,7 @@ test.describe("console + pageerror collector control", () => {
   }, testInfo) => {
     test.skip(
       testInfo.project.name !== "desktop-1280x800",
-      "collector wiring is viewport-agnostic; runs once",
+      "collector wiring is viewport-agnostic; one project",
     );
     // `collectBrowserErrors` has its own sink and its own registration order, so
     // the single-channel control above cannot say NO about it, and a consumer's
@@ -243,7 +252,7 @@ test.describe("console + pageerror collector control", () => {
   }, testInfo) => {
     test.skip(
       testInfo.project.name !== "desktop-1280x800",
-      "collector wiring is viewport-agnostic; runs once",
+      "collector wiring is viewport-agnostic; one project",
     );
     const sourced = collectConsoleErrors(page, { withSource: true });
 
@@ -276,7 +285,7 @@ test.describe("console + pageerror collector control", () => {
   }, testInfo) => {
     test.skip(
       testInfo.project.name !== "desktop-1280x800",
-      "collector wiring is viewport-agnostic; runs once",
+      "collector wiring is viewport-agnostic; one project",
     );
     const sourced = collectConsoleErrors(page, { withSource: true });
 
@@ -288,8 +297,8 @@ test.describe("console + pageerror collector control", () => {
     // alone with no frame component, so a child-frame message reaches the same
     // sink; `docs/evidence/ECR47_ATTEMPT_3.txt` is that capture. That second
     // origin is CONTROLLED, by the sibling below, so neither path is claimed
-    // unique; a built target's CSP (`src-tauri/tauri.conf.json`, `frame-src`
-    // without `javascript:`) removes it, leaving this one.
+    // unique. Both were measured under the dev server; a built target ships a
+    // CSP (`src-tauri/tauri.conf.json`) under which neither was measured.
     await page.addInitScript((marker) => {
       console.error(marker);
     }, FALLBACK_CONSOLE_MARKER);
@@ -309,7 +318,7 @@ test.describe("console + pageerror collector control", () => {
   }, testInfo) => {
     test.skip(
       testInfo.project.name !== "desktop-1280x800",
-      "collector wiring is viewport-agnostic; runs once",
+      "collector wiring is viewport-agnostic; one project",
     );
     // The fallback arm's SECOND origin, so its sibling above cannot claim to be
     // the only one: `attachConsole` carries no frame component, so a message
@@ -317,8 +326,8 @@ test.describe("console + pageerror collector control", () => {
     // `location().url` — reaches the page-level sink and takes the same arm.
     // The filter cannot tell this apart from its sibling's message, so what
     // this adds is the arm's REACHABILITY from a child frame, not a second
-    // shape. Dev server only: a built target's CSP (`src-tauri/tauri.conf.json`,
-    // `frame-src` without `javascript:`) has no such frame to reach it from.
+    // shape. Measured under the dev server only; a built target ships a CSP
+    // (`src-tauri/tauri.conf.json`) under which it was not measured.
     const sourced = collectConsoleErrors(page, { withSource: true });
 
     await page.goto("/");
