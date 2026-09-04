@@ -1,0 +1,36 @@
+{
+  "id": "MD-47-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MD-47",
+  "objective": "Grade the committed wedge test, the per-line lossy drain on both readers, the executed mutant, and the re-trued docstring.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-47"
+  ],
+  "paths": [
+    "crates/hylla-cli/tests/common/mod.rs",
+    "crates/hylla-cli/tests/lagom_compat.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-47",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,39 @@
+{
+  "id": "MD-47",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a serve child's stderr drain survives bad bytes and is locked by a committed wedge test",
+  "objective": "SUCCESSOR TO MD-46 (falsification MAJOR-1, MAJOR-2, MINOR b). crates/hylla-cli/tests/common/mod.rs and one consumer test file (lagom_compat.rs). SEAM: the ServeIo readers. (1) ORACLE, RED-FIRST, COMMITTED (not executed-and-restored): a test attaches ServeIo to a probe child (sh -c: write one stderr line containing a NON-UTF-8 byte, then a second plain line, then sleep well past the ceiling) and drives the response wait with a ONE-SECOND ceiling supplied as a parameter (split the env-reading wrapper from an inner fn taking the Duration so the test never touches the environment); it catches the ceiling panic with std::panic::catch_unwind and asserts the payload contains the SECOND line (lossy-rendered first line optional). RED at HEAD because map_while(Result::ok) at ~:110 ends the drain on the first decode error; GREEN once both readers (~:92 stdout, ~:110 stderr) read bytes per line (read_until newline plus String::from_utf8_lossy, or equivalent) so a bad line is rendered lossily and the drain continues to EOF. MUTANT (executed, restored): revert the stderr reader to read_to_end -> the test RED by name, because the line never reaches the sink while the child is alive. (2) GUARDS: docstring at ~:125-128 re-trued: a trailing partial line is NOT visible in the ceiling panic (state it as the bound, no so-clause asserting it away); the universal every COMPLETE line holds only after the decode fix, so say what the sink holds and stops there. Section 8. Both cli test binaries green; clippy --tests; fmt; no new wall-clock literal beyond the probe's own sleep and the parameter.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-cli/tests/common/mod.rs",
+    "crates/hylla-cli/tests/lagom_compat.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: a committed test drives a wedged child that emits a non-UTF-8 stderr line followed by a plain line and asserts the ceiling panic payload carries the plain line; RED at HEAD, GREEN after; MUTANT (executed, restored): stderr reader reverted to read_to_end -> that test RED by name. REFUTING OBSERVATION: the test absent from the tree, green at HEAD, or the mutant green.",
+    "GUARDS, may only say NO: rg -n -F map_while crates/hylla-cli/tests/common/mod.rs exits 1; rg -n -F 'still gets to speak' crates/hylla-cli/tests/common/mod.rs exits 1; both cli test binaries green; clippy --tests and fmt clean; rg -n 'from_secs|from_millis|sleep' crates/hylla-cli/tests shows only the pre-existing sites plus the new test's own probe sleep and ceiling parameter. REFUTING OBSERVATION: any hit or a red run."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 60,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli --test lagom_compat --test search_after_cli_ingest --no-fail-fast; cargo clippy -p hylla-cli --tests -- -D warnings; cargo fmt --all -- --check. SERIALIZER (cross-cascade, held by the orchestrator): after the D25-R1m BUILDER returns, because these binaries link hylla-settings which R1m mutates; may run beside R1m's twins, which only read."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

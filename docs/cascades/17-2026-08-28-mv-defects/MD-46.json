@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T23:05:00Z",
+      "author": "orchestrator",
+      "body": "VERDICT SPLIT: proof SUPPORTED, falsification REFUTED (2 MAJOR), OPUS FALLBACK LENS. Work KEPT, target stays complete. MAJOR-1 is a code regression: common/mod.rs:110 map_while(Result::ok) ends the drain at the first non-UTF-8 stderr line, losing every later line and leaving the pipe undrained so the child can block on it; the prior read_to_end plus from_utf8_lossy never failed that way. MAJOR-2 is a planner defect in this record: the probe was specified executed-and-restored, so no committed test distinguishes the streaming reader from read_to_end (both consumers drive a child that exits). Successor MD-47 fixes both and re-trues the docstring at :125-128. The stdout reader at :92 carries the same map_while pattern and is in MD-47 scope as the same seam."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
