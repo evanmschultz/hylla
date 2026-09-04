@@ -1,0 +1,35 @@
+{
+  "id": "MV-R2h-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MV-R2h",
+  "objective": "Grade MV-R2h's three wording edits against MV-B4-e2's bytes; execute every command string; clauses 1/4/5 unchanged.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2h"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R2h's acceptance is met. REFUTING OBSERVATION: the ambiguous direction wording surviving, or a command that errors."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2h",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

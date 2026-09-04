@@ -1,0 +1,40 @@
+{
+  "id": "MV-R2h",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "MV-B4-e2's fn-attribution rule is unambiguous and its pins are declared point-in-time",
+  "objective": "RECORDS-ONLY SUCCESSOR TO MV-R2g (split on the planner's acceptance sentence; see MV-R2g-build-qa-falsification's evidence -- paste its wording, do not paraphrase). Edits via node.py replace only (whole arrays; clauses 1/4/5 byte-verbatim). On MV-B4-e2 clause 2: (1) replace 'the LAST listed fn line at or below that hunk new-side start' with 'the last fn line whose line number is LESS THAN OR EQUAL TO the hunk's new-side start (numeric comparison, not file position)'; (2) add the inserted-fn caveat: a hunk that INSERTS a fn (e.g. @@ -2608,0 +2610,15 @@ adding all_committed_rows at src/pipeline.rs:2614) is attributed by the rule to the preceding fn (node_rows :2590); such hunks are outside the 74 and the gut oracle concerns deletions inside existing bodies, whose fn line precedes the hunk start; (3) state that the three pinned numstat rows and the enumerated post-landing commits are a MIGRATION LOCK re-derived at each grading against the then-current HEAD, and that a legitimate later edit to a declared path is recorded here by appending its SHA and rows rather than treated as a refutation. Execute every command you write, once, and paste its first line in your planner comment. Report attachment PRESENT/ABSENT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2g,MV-R2g-build-qa-proof"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: MV-B4-e2 clause 2 contains the numeric-comparison wording verbatim, the inserted-fn caveat naming +2610/all_committed_rows/node_rows, and the migration-lock re-derivation sentence; clauses 1/4/5 byte-verbatim vs 92973497. REFUTING OBSERVATION: the old 'at or below' wording surviving, or a diff in 1/4/5.",
+    "GUARD, may only say NO: every command string in clauses 2 and 3 and the validation_plan still executes as written (first lines pasted). REFUTING OBSERVATION: a command that errors."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest list -p hylla-ingest; git diff --numstat 9f8aa2f2 -- <six paths>; git diff -U0 9f8aa2f2 -- <six paths>; python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/10-2026-08-26-mcp-vector (lines naming e2/twins must not grow)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
