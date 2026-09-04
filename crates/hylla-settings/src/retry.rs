@@ -72,25 +72,42 @@ where
 /// carry. Same cap, same classifier, same exhaustion variant: a caller must not
 /// have to know which shape a write used to tell contention from a fault.
 ///
-/// The rows are returned UNSTEPPED, so a lock met while STEPPING them is outside
-/// this budget; every current caller steps a `RETURNING` result the statement has
-/// already produced.
+/// The FIRST STEP is inside the budget and later steps are not, which is why
+/// this returns the first row rather than the cursor. libsql's local `query`
+/// steps the statement and STASHES the outcome, replaying it from the first
+/// `next`, so a contended write reports its busy THERE — hand back an unstepped
+/// cursor and the budget can never see the only error this statement has.
+/// Retrying a later step would be worse than useless: it would replay a
+/// statement whose earlier rows the caller already consumed.
+///
+/// One row is the whole answer here: the caller's `RETURNING` is keyed on a
+/// primary key, so a second row cannot exist.
 ///
 /// No `budgeted_writes` row exercises this: the only caller reaches it after an
 /// INSERT that has itself already run the full budget, so under a whole-budget
 /// held lock the INSERT exhausts first and a table row could never get here. The
 /// unit tests below are the observable instead.
-pub(crate) async fn query_with_lock_retry<Query, QueryFuture, OnRetry, RetryFuture>(
-    query: Query,
+pub(crate) async fn query_first_row_with_lock_retry<Query, QueryFuture, OnRetry, RetryFuture>(
+    mut query: Query,
     on_retry: OnRetry,
-) -> Result<libsql::Rows, SettingsError>
+) -> Result<Option<libsql::Row>, SettingsError>
 where
     Query: FnMut() -> QueryFuture,
     QueryFuture: Future<Output = Result<libsql::Rows, libsql::Error>>,
     OnRetry: FnMut(u32) -> RetryFuture,
     RetryFuture: Future<Output = ()>,
 {
-    run_with_lock_retry(query, on_retry).await
+    run_with_lock_retry(
+        || {
+            let issued = query();
+            async move {
+                let mut rows = issued.await?;
+                rows.next().await
+            }
+        },
+        on_retry,
+    )
+    .await
 }
 
 /// The ONE retry loop, generic over what the statement answers.
@@ -472,7 +489,7 @@ mod tests {
     #[tokio::test]
     async fn query_lock_retry_exhausts_the_shared_cap_with_the_typed_variant() {
         let calls = std::cell::Cell::new(0_u32);
-        let outcome = super::query_with_lock_retry(
+        let outcome = super::query_first_row_with_lock_retry(
             || {
                 calls.set(calls.get() + 1);
                 std::future::ready(Err::<libsql::Rows, _>(locked()))
@@ -500,7 +517,7 @@ mod tests {
     #[tokio::test]
     async fn query_lock_retry_passes_a_non_lock_error_through_as_backend_at_once() {
         let calls = std::cell::Cell::new(0_u32);
-        let outcome = super::query_with_lock_retry(
+        let outcome = super::query_first_row_with_lock_retry(
             || {
                 calls.set(calls.get() + 1);
                 std::future::ready(Err::<libsql::Rows, _>(constraint()))
@@ -519,32 +536,109 @@ mod tests {
         assert_eq!(calls.get(), 1, "a non-lock error must not be retried");
     }
 
-    /// A lock that clears INSIDE the budget yields the rows — the whole point of
-    /// the budget. Real libsql rows, so the success arm carries a value the
-    /// production caller can actually step.
-    #[tokio::test]
-    async fn query_lock_retry_returns_rows_once_the_lock_clears_inside_the_cap() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
-        let calls = std::cell::Cell::new(0_u32);
-        let mut rows = super::query_with_lock_retry(
-            || {
-                calls.set(calls.get() + 1);
-                let attempt = calls.get();
-                let conn = db.conn().clone();
-                async move {
-                    if attempt < 3 {
-                        Err(locked())
-                    } else {
-                        conn.query("SELECT 1", ()).await
-                    }
-                }
-            },
-            |_| std::future::ready(()),
+    /// Puts the row the claim UPDATE re-stamps in place BEFORE the lock is taken,
+    /// so the contended statement is the production one — an UPDATE that MATCHES,
+    /// not a no-op whose contention could be argued away.
+    async fn seed_bound_session(holder: &SettingsDb) {
+        holder
+            .conn()
+            .execute(
+                "INSERT INTO gdd_sessions
+                     (artifact_id, branch, band, session_id, shadow_id, bound_at, generation)
+                 VALUES ('art', 'main', 1, 'sess', NULL, '2026-01-01T00:00:00Z', 1)",
+                (),
+            )
+            .await
+            .expect("seed the session pin");
+    }
+
+    /// `gdd_session_bind_or_check`'s claim statement: a WRITE that answers ROWS,
+    /// so its busy is delivered at the first step rather than by `query` itself.
+    const CLAIM_GENERATION_SQL: &str = "UPDATE gdd_sessions
+            SET generation = 2
+          WHERE artifact_id = 'art' AND branch = 'main' AND band = 1
+        RETURNING generation";
+
+    /// A row-returning write meets contention at its FIRST STEP, and that step is
+    /// inside the budget.
+    ///
+    /// libsql's local `query` steps the statement and STASHES the outcome, so the
+    /// busy is replayed by the first `next`. A shape that hands back unstepped
+    /// rows therefore resolves `Ok` on attempt one and leaks the lock as
+    /// `Backend` — the variant reserved for server faults, which no transport
+    /// above can answer 503 for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn query_first_row_lock_retry_exhausts_the_cap_on_a_real_returning_update() {
+        let (_dir, holder, contender) = open_contending_pair().await;
+        seed_bound_session(&holder).await;
+        hold_write_lock_forever(&holder).await;
+
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            super::query_first_row_with_lock_retry(
+                || contender.conn().query(CLAIM_GENERATION_SQL, ()),
+                |_| std::future::ready(()),
+            ),
         )
         .await
-        .expect("a lock clearing inside the budget must succeed");
+        .expect("the contended row-returning write must not hang");
 
-        assert_eq!(calls.get(), 3);
-        assert!(rows.next().await.expect("step").is_some());
+        match outcome {
+            Err(SettingsError::LockRetryExhausted {
+                attempts,
+                primary_code,
+            }) => {
+                assert_eq!(attempts, LOCK_RETRY_MAX_ATTEMPTS);
+                assert!(
+                    matches!(primary_code, 5 | 6),
+                    "exhaustion must report the busy/locked family, got {primary_code}"
+                );
+            }
+            Err(other) => panic!("expected LockRetryExhausted, got {other:?}"),
+            Ok(_) => panic!("expected LockRetryExhausted, got a row out of a locked database"),
+        }
+    }
+
+    /// A REAL lock that clears INSIDE the budget yields the row the caller acts
+    /// on — the whole point of the budget, and the arm a retry that classified
+    /// correctly but never recovered would still fail.
+    ///
+    /// The holder commits from `on_retry`, so the release is ordered by the
+    /// budget itself rather than by a sleep two tasks might reorder. The returned
+    /// value is read, because a shape handing back an unstepped cursor would
+    /// satisfy an `is_some` check while carrying nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn query_first_row_lock_retry_returns_the_row_once_a_real_lock_clears() {
+        let (_dir, holder, contender) = open_contending_pair().await;
+        seed_bound_session(&holder).await;
+        hold_write_lock_forever(&holder).await;
+
+        let retries = std::cell::Cell::new(0_u32);
+        let row = tokio::time::timeout(
+            Duration::from_secs(5),
+            super::query_first_row_with_lock_retry(
+                || contender.conn().query(CLAIM_GENERATION_SQL, ()),
+                |attempt| {
+                    retries.set(attempt);
+                    let holder = &holder;
+                    async move {
+                        if attempt == 2 {
+                            release_write_lock(holder).await;
+                        }
+                    }
+                },
+            ),
+        )
+        .await
+        .expect("the contended row-returning write must not hang")
+        .expect("a lock clearing inside the budget must succeed")
+        .expect("the matching RETURNING update must yield its row");
+
+        assert!(retries.get() >= 2, "the lock must really have been met");
+        assert_eq!(
+            row.get::<i64>(0).expect("generation"),
+            2,
+            "the row must carry the value the claim wrote"
+        );
     }
 }

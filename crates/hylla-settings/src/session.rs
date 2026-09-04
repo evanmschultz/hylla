@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use libsql::Value;
 
-use crate::retry::{execute_with_lock_retry, query_with_lock_retry};
+use crate::retry::{execute_with_lock_retry, query_first_row_with_lock_retry};
 use crate::util;
 use crate::{SettingsDb, SettingsError};
 
@@ -162,7 +162,7 @@ impl SettingsDb {
             Value::Text(now),
             Value::Integer(generation),
         ];
-        let mut updated = query_with_lock_retry(
+        let updated = query_first_row_with_lock_retry(
             || {
                 self.conn().query(
                     "UPDATE gdd_sessions
@@ -176,7 +176,7 @@ impl SettingsDb {
             |_| std::future::ready(()),
         )
         .await?;
-        if updated.next().await?.is_some() {
+        if updated.is_some() {
             return Ok(SessionBind::Matched { generation });
         }
         // No row updated: either a DIFFERENT identity holds the band, or a
