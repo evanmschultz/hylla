@@ -7,7 +7,7 @@
   "lens": null,
   "title": "every pin site in imports_find trips a named assertion, and the returned hit is locked",
   "objective": "SUCCESSOR TO EV-3j (kept work), from its falsification. imports_find has FOUR pin sites: EdgeQuery.snapshot (~:79), target hydration (~:87), IMPORTER hydration (~:98), NodeQuery.snapshot inside hydrate_endpoint (~:157). Setting ONLY the importer hydration (~:98) to None leaves all 82 tests GREEN because in every fixture the importer rows are open from c1 and never closed, so HEAD hydration returns the same row. MAJOR-2: the docstring at ~:39-46 claims the RETURNED HIT reads the pinned row, but nothing asserts SearchHit name/kind - only the import-name match is locked. Also concept_group.rs ~:75 still carries a G14-B4b unit reference. TEST-ONLY plus docstring lines. Re-derive every line number.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": true,
   "blocked_by": [],
   "paths": [
@@ -37,5 +37,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified (search 83/83, 82 -> 83; clippy 0; fmt 0; git diff -U0 = three /// hunks plus one pure addition inside mod tests, zero production logic lines; section 8 filter empty). Four pin sites re-derived: imports.rs ~:84 EdgeQuery.snapshot, ~:92 target hydration, ~:103 importer hydration, ~:162 NodeQuery.snapshot in hydrate_endpoint. REFUTING OBSERVATION EXECUTED AND OVERTURNED: site ~:103 set to None BEFORE the test existed, then the new sibling imports_find_at_a_pin_returns_the_hit_under_its_band_one_name_and_kind went RED as the sole failure (83 run, 82 passed, 1 failed) at its assertion 'the hit carries the row whose window straddles the pin, never the HEAD row', diff (early2.rs, code.Module) vs (early.rs, code.File); restored 83/83. site -> assertion map, each mutation alone and restored: ~:84 -> ~:540; ~:92 -> ~:540; ~:103 -> ~:629 only; ~:162 -> ~:629 and ~:540. Oracle fixture renames AND re-kinds the importer at band 2 under the same path-derived id with a HEAD control so the pinned assertion cannot pass for the wrong reason (the shared path id makes an id-only assertion structurally blind). Docstring imports.rs ~:43-52 now names one locking test per half; concept_group.rs ~:75 G14-B4b removed. Attachment PRESENT, REFUSED; no denied calls. RESIDUAL (pre-existing, EV-3f class): site ~:84 does not redden imports_find_honors_the_snapshot_pin_on_the_edge_stream because its target is absent at the pin; still tripped by ~:540."
+    ],
+    "ts": "2026-09-06T16:05:00Z"
+  }
 }

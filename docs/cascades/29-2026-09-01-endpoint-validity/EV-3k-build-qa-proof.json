@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: EV-3k",
   "objective": "Grade EV-3k: all four imports_find pin sites trip a named assertion; the returned hit's band-1 name/kind is locked; docstrings true; no production logic change.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3k"
