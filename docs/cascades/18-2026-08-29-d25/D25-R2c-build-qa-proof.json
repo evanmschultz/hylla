@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R2c",
   "objective": "Grade D25-R2c against bytes and executed mutants.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R2c"
@@ -31,5 +31,17 @@
   "target_id": "D25-R2c",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE SUPPORTED, re-derived at HEAD: devserver.rs:575 .route(/routes, delete(routes_delete)) with the delete import at :31; RouteKeyParam :1047-1050; routes_delete :1060-1074 takes state.write_lock at :1065, calls SettingsDb::routes_delete at :1066, Ok(true) -> NO_CONTENT :1067, Ok(false) -> SettingsHttpError::NotFound :1069-1072 which maps to 404 at :638. InvalidRouteKey reaches 400 in the read match arm at :662 and LockRetryExhausted 503 at :722-724 with Retry-After 1 at :730-735; hylla-settings/src/routes.rs:139-152 check_route_key first (:179-189 refuses empty or untrimmed) then affected > 0, so a padded key is Err before any delete and an absent key is Ok(false).",
+      "MUTANT JUDGED FROM BYTES, supported: with Ok(false) -> 200 and 204 kept on true, the test devserver.rs:1579 passes :1629 CONFLICT, :1634 NO_CONTENT, :1639 routes_get None and :1648 profile NO_CONTENT, then fails at the second-delete assert :1653-1657 left 200 right 404. The builder cited RED at :1650 left 200 right 404 under the mutated file, which is exactly this assert shifted by the 3 lines the 4-line Err block loses when replaced by one Ok line. The broad no-op the acceptance text names would instead die at :1639, and discarding it as collateral was correct.",
+      "GATES EXECUTED, CARGO_TARGET_DIR=/private/tmp/hylla-gate: cargo nextest run -p hylla-fe-api --all-features --no-fail-fast Summary 0.196s 68 tests run: 68 passed, 0 skipped, with route_delete_is_the_door_out_of_the_profile_in_use_conflict PASS 60/68; cargo check --workspace --all-targets --all-features Finished, exit 0; cargo clippy -p hylla-fe-api --all-features --all-targets -D warnings CLIPPY_EXIT=0; cargo fmt --all --check FMT_EXIT=0. Count 67 -> 68, no test removed: the diff is additive except the routing import and two comment lines.",
+      "GUARDS MET: the ProfileInUse arm comment at devserver.rs:691-697 is true of the code at HEAD and now names the door as DELETE /routes; every added comment states why, no date, DL number, round or prior-version narrative, so section 8 holds on the added lines; git show 7cb1273f --numstat is one file, crates/hylla-fe-api/src/bin/devserver.rs 132/3, so api.rs is untouched.",
+      "RESIDUAL HONESTLY BOUNDED: the test constructs Query and State directly, so the path string /routes and the delete method binding are checked only by compilation of :575. Corroborated, not merely asserted: rg finds no tower or ServiceExt dev-dep in the crate and devserver.rs:1297 already records that absence for the sibling handlers, so the residual is the crate-wide convention rather than a shortfall unique to this droplet.",
+      "SIZING re-derived and recorded via node.py sizing: prod_symbols 2 (planner 1), prod_loc 34 (30), test_loc 98 (40), prod_files 1 (2). Drift is telemetry only per DL-241; the test_loc figure is a 96-line docstring-plus-test block at :1568-1663 and prod_files fell because api.rs proved not to hold the route surface.",
+      "auto_mode shell-IO attachment: ABSENT in every tool-result envelope this lens received; nothing to refuse. This persona holds neither Edit nor Write, so no source or git mutation occurred; one cd attempt was refused by the gate and the command was re-run without it."
+    ],
+    "ts": "2026-09-05T16:12:00Z"
+  }
 }

@@ -44,5 +44,36 @@
       "GUARDS MET: the ProfileInUse 409 comment at :690-696 re-trued, the no-door clause replaced by the DELETE /routes remedy, sentence kept because it tells a 409 recipient what to do (closes D25-R2b MINOR-3 and the HTTP half of D25-R1f MAJOR-3). Attachment PRESENT, REFUSED. DECLARED: the test calls handlers directly, not through the router (no tower::ServiceExt dev-dep), so the route string /routes and the delete method binding are locked by compile of :575 only, not by an HTTP round trip."
     ],
     "ts": "2026-09-05T15:10:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T16:10:00Z",
+      "by": "build-qa",
+      "basis": "re-derived from git show 7cb1273f numstat 132/3 one file: RouteKeyParam devserver.rs:1048 and routes_delete :1060 are two prod symbols; prod added lines are the delete import, .route :575, the 409 comment rewording and :1045-1074; test block :1568-1663",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 34,
+        "test_loc": 98,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 34
+        },
+        "test_loc": {
+          "recorded": 40,
+          "measured": 98
+        },
+        "prod_files": {
+          "recorded": 2,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

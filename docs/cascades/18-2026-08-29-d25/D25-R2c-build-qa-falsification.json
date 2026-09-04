@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R2c",
   "objective": "Grade D25-R2c against bytes and executed mutants.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R2c"
@@ -31,5 +31,17 @@
   "target_id": "D25-R2c",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK LENS, Sol usage-limited, D25-R2 is RISKY and a Sol falsification pass is still owed. EXECUTED CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast: Summary 0.188s 68 tests run: 68 passed, 0 skipped, exit 0. route_delete_is_the_door_out_of_the_profile_in_use_conflict PASS at index 63/68.",
+      "ORACLE SURVIVES. a NOT refuted. The acceptance clause names handler behaviour and is falsifiable: the mutant it names turns the test red at the 404 assertion. Attack a traced, NOT applied: devserver.rs:575 is the only router binding and Router::new appears once, at :547 inside main, which no test calls; the test at :1621-1627 constructs Query RouteKeyParam and calls routes_delete directly, so retyping :575 to a wrong path string or to post instead of delete compiles and leaves the test GREEN. That gap is the droplet TITLE, not the oracle, and it is DECLARED verbatim in D25-R2c.json outcome evidence 2. Declaration re-verified honest and complete: no tower dep or dev-dep in crates/hylla-fe-api/Cargo.toml and none in workspace Cargo.toml:57, which lists axum only, so a router round trip needed a NEW EXTERNAL dev-dep an agent may not add per HYLLA section 2; and there was nothing to mirror -- rg for Router::new, ServiceExt, oneshot, Request::builder over crates/hylla-fe-api yields only :547 and the module-doc text at :1297. b tag: declared-residual honesty HOLDS.",
+      "GUARDS HOLD. c write lock: :1065 takes state.write_lock, the same single Arc Mutex at AppState:245 that every other mutating handler takes at :463, :886, :1015, :1034, :1117, :1138, :1262, :1279, held across the await; moot in practice because the devserver exposes NO routes_set handler at all, rg finds routes_set only in tests at :1518, :1590, :1700. d 204 matches harness_delete:1036 and the prompt and model_settings deletes, so one FE shape. e the ProfileInUse comment at :691-698 is TRUE at HEAD: the door exists at :575, retires at :1066, and the test proves the resubmitted profile delete then answers 204. f section 8 CLEAN: the diff adds no date, no round, no was-X-now-Y, and the replaced clause states current truth; the only nit is the ENV-2 unit-id pointer at :1064, identical to seven pre-existing sibling sites. g git show 7cb1273f --stat is one file, 132 insertions 3 deletions, api.rs untouched, no test removed.",
+      "MINOR-1 UNDECLARED, missing-parameter shape. routes_delete:1062 takes a bare axum Query, so a request omitting agent_type is rejected by the extractor with axum's DEFAULT PLAINTEXT body, bypassing the uniform typed error-body doctrine this bin states at :741-745 for WireJson. The handler docstring at :1052-1054 enumerates 204, 404, 400 and 503 and omits this case, so it is incomplete rather than contradictory. SUSPECTED not verified: the exact status, 400 versus 422, was not confirmed at axum 0.8.9 -- Context7 returned no status mapping and the registry source is outside the worktree. Pre-existing crate-wide, identical at NameParam:1031 and the prompt and model_settings deletes, so this droplet propagates it rather than creating it.",
+      "MINOR-2 UNDECLARED, the remedy names a door the FE cannot open. app/src/lib/hylla/client.ts ships harnessDelete at :409-421 and NO route surface whatsoever, so a user hitting the 409 from the delete button at app/src/settings/sections/HarnessSection.tsx:255 has no in-product remedy; DELETE /routes is reachable only by curl. Not created by this droplet -- the pre-existing re-point remedy was equally unreachable -- and app/src is outside the droplet paths, but the record declares no residual for it. OWED NON-WRITABLE FIELD EDIT: none; route as an UNKNOWN to the D25-R2 parent.",
+      "MINOR-3 UNKNOWN ROUTED, nothing anywhere exercises /routes over HTTP. The bin test-module doc at :1296-1300 cites curl round-trips, which are unretained manual steps and not evidence, and no Playwright spec touches /routes because the FE client has no caller. So the path string and the delete verb at :575 are asserted by NO test in any tier. Successor work: either a tower dev-dep round trip, orchestrator-approved, or an e2e spec once an FE routes surface exists.",
+      "Auto-mode / bypass-permissions shell-I/O attachment: ABSENT in every tool-result envelope this session; nothing to refuse. Read-only throughout: no source edit, no git mutation, no cd, nothing outside the worktree, no python3 -c in any spelling; the settings and cli suites were NOT run."
+    ],
+    "ts": "2026-09-04T19:40:00Z"
+  }
 }
