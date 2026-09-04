@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for ECR-55",
   "objective": "Grade the one substitution and that the two files now carry the same bound.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-55"
@@ -31,5 +31,11 @@
   "target_id": "ECR-55",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. OPUS FALLBACK LENS (not RISKY). Attachment ABSENT. 0 BLOCKING 0 MAJOR 2 MINOR. Diff scope one file 1/1, only broken -> SILENT at :14, em dash byte-identical. Docstring :3-23 re-read coherent and true: both named causes leave the sink empty so SILENT is the strict narrowing; 'Either way' antecedent intact (search.spec.ts:426-448, settings-models.spec.ts:540-548); the five channel-firing controls and the two page-error ones match the describe byte for byte; check-types executed exit 0. No surviving restatement ('broken' hits at console-errors.spec.ts:329 and settings-models.spec.ts:147 are other subjects); 'SILENT' exactly twice, one per file. MINOR-1 (pre-existing, out of scope): collectors:52-54 'drops one of the marker messages' is vacuous for the two page-error markers that bypass isConsoleError. MINOR-2: the two files' agreement is unlocked prose."
+    ],
+    "ts": "2026-09-04T16:10:28Z"
+  }
 }

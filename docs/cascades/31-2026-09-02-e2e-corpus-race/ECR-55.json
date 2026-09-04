@@ -34,7 +34,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T16:10:28Z",
+      "author": "orchestrator",
+      "body": "Both lenses SUPPORTED (live 11/10). The ECR console-filter docstring chain (ECR-46..ECR-55) CLOSES here. DECLARED RESIDUALS: 'marker messages' at collectors:52-54 is vacuous for the two page-error markers that never traverse isConsoleError; 'five' and the cross-file agreement are prose with no mechanical lock. Judging a docstring's scope against a filter's reach is a test-quality oracle; a further round would be an eleventh reword of one paragraph, which DL-241 does not license."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

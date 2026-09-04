@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for ECR-55",
   "objective": "Grade the one substitution and that the two files now carry the same bound.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-55"
@@ -31,5 +31,20 @@
   "target_id": "ECR-55",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "DIFF: git show e64bffc5 -U0 -- app = ONE hunk, app/tests/e2e/console-collectors.ts:14, comment-only ('broken one' -> 'SILENT one'), no wrap. numstat 1/1, one file. Path discipline HELD: only the droplet's declared path touched in code; the other four files in the commit are docs/cascades records (orchestrator authority).",
+      "ORACLE 1: rg -n -F 'from a broken one' app/tests/e2e -> exit 1, zero hits. ORACLE 2: rg -n -F 'from a SILENT one' app/tests/e2e -> two hits, console-collectors.ts:14 and console-errors.spec.ts:13. Read-verified both bodies carry the SAME bound: collectors:14-15 'cannot tell a working listener from a SILENT one - a wrong event name or a filter matching nothing passes it'; spec:12-14 same clause with 'since'.",
+      "TYPES: env -C app pnpm check-types -> 'tsc --noEmit && tsc --noEmit -p tsconfig.e2e.json', exit 0 (re-run by this lens, not the builder's claim).",
+      "LIVE-BACKEND PLAYWRIGHT (re-run, not trusted): env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts -> 11 passed / 10 skipped, exit 0, 16.1s. REAL backend confirmed in webServer log: cargo compiled hylla-ingest/hylla-storage-libsql/hylla-fe-api then ran 'target/debug/devserver --seed-fixture --settings-db .../e2e-settings.db' plus Vite - NOT a binding-less standalone Vite. Three breakpoint projects executed: mobile-375x667, tablet-768x1024, desktop-1280x800; the 5 browser-firing positive controls run desktop-only BY SPEC DESIGN (the 10 skips), the 2 static ranging/registration locks run on all three.",
+      "SIZING re-derived from the real diff: prod_symbols 0, prod_loc 0, test_loc 1, prod_files 0. Planner's sizing block (ECR-55.json:23-28) states the identical four values. ZERO DRIFT.",
+      "COMMENT POLICY (HYLLA.md sec 8): new wording states a present-tense property, names no date/round/DL and does not describe a prior version. CONFORMS.",
+      "MINOR-1 (telemetry, not blocking): acceptance is a TEXT oracle, so the change is INERT at runtime - nothing observable fails if it is reverted except the two rg. Legitimate for a declared doc-correction successor to ECR-54's out-of-paths finding; recorded so the class is visible, not as a defect.",
+      "INFO-1: worktree carries an unrelated dirty file OUTSIDE this droplet's paths, ' M crates/hylla-cli/src/cmd/ingest.rs' (git status --short). NOT red - the devserver built clean in the Playwright webServer step - so this is sibling WIP, not BLOCKED-by-sibling-WIP.",
+      "INFO-2: webServer log shows pre-existing browser-context Tauri-API failures (getCurrentWindow 'Cannot read properties of undefined (reading metadata)' via explorer/lib/watch.ts:714 and agents/lib/useWindowFocus.ts:12). Unrelated to a comment substitution, unaffected by revert, out of this droplet's scope.",
+      "AUTO-MODE SHELL-I/O ATTACHMENT: ABSENT. No block headed 'While auto mode is active', 'While bypass permissions mode is active', nor a bare shell-preferring appendix arrived in any tool-result envelope this session. Nothing to refuse. Read/Grep used for every file read regardless."
+    ],
+    "ts": "2026-09-04T16:20:00Z"
+  }
 }
