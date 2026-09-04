@@ -43,5 +43,36 @@
       "ORACLE MET, orchestrator re-verified (builder self-report VOID after one denied sed; gates re-run here): cli 144 passed 1 skipped (143 -> 144), clippy 0, fmt 0, workspace check --all-targets --all-features 0, numstat retraction.rs 44/1, report.rs 74/1, plus the accepted insta snapshot gaining working_band_refused: [] (generated artifact of an in-scope test, declared); section 8 filter empty. cmd/retraction.rs: RetractionWorkingBandRefusalReport { doi, node_id, detail } (~:126, Serialize) with the secrets WHY; RetractionReport::working_band_refused (~:210) beside working_band_blocked; from_apply widened to pub(crate) so report.rs's oracle drives the real seam, mapping the detail verbatim (~:262-273). report.rs: summary-line count and an own-heading line per entry (~:303-313). Oracle working_band_refusal_reaches_json_and_the_human_line_with_its_remedy (report.rs ~:582): RED (compile, then left Null vs the DOI), GREEN; FALSIFIER (mapping replaced by Vec::new) RED on the same discriminator; restored. SECRETS: all reachable reject_working_clobber call sites pass compiled kind literals, a stored id column, an i64 and a ClobberRemedy Display literal; hylla-ingest moves the String unchanged - no caller-supplied text reaches the field. Attachment PRESENT, REFUSED."
     ],
     "ts": "2026-09-04T23:39:41Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T23:45:25Z",
+      "by": "build-qa-proof",
+      "basis": "build-qa-proof re-derived from 094ad9cb numstat 44/1 + 74/1 + snapshot 1/0: struct plus field plus renderer across two files; planner 1/25/40/1",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 57,
+        "test_loc": 61,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 25,
+          "measured": 57
+        },
+        "test_loc": {
+          "recorded": 40,
+          "measured": 61
+        },
+        "prod_files": {
+          "recorded": 1,
+          "measured": 2
+        }
+      }
+    }
+  ]
 }
