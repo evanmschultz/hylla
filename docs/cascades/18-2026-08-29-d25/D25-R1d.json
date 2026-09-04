@@ -7,7 +7,7 @@
   "lens": null,
   "title": "foreign key enforcement on settings.db is declared ON at open and a dangling profile_name is refused",
   "objective": "SUCCESSOR TO D25-R1 (split; M1). crates/hylla-settings/src/lib.rs (the open path), crates/hylla-settings/src/migrate.rs (pragma helper, mirroring the secure_delete pattern ~:437 which turns a pragma ON and PROVES it took), crates/hylla-settings/src/routes.rs (test). (1) Every SettingsDb connection runs PRAGMA foreign_keys = ON and reads it back, failing loud (typed) if the read is not 1 -- enforcement must not rest on the driver default (rg foreign_keys crates/ exits 1 at HEAD). (2) Test: routes_set with profile_name naming no harness_profiles row returns Err and routes_list is empty afterwards; positive control with a seeded profile persists. The test asserts the pragma value on a fresh connection too. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1c"

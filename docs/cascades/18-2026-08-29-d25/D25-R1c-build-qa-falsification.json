@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1c",
   "objective": "Grade D25-R1c: blank and padded agent_type refused by a typed variant before any statement; positive control round-trips; false docstring gone; workspace check clean.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1c"
@@ -31,5 +31,11 @@
   "target_id": "D25-R1c",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. OPUS FALLBACK LENS declared (parent D25-R1 RISKY; Sol pass owed). Attachment ABSENT. Executed nextest -p hylla-settings 162 passed exit 0. ORACLE holds (guard first at :62; variant error.rs:219; six forms; routes_list empty also settles refusal-vs-normalisation). Mutants: both branches load-bearing (drop is_empty -> '' accepted; drop the trim compare -> ' ' accepted). No bypass: the only writer of agent_routes is ROUTE_UPSERT_SQL via routes_set (other hits DDL, SELECTs, table list, cfg(test) raw SQL); routes_set has zero production callers (the D25 assembly gap). Display echoes no client text; match exhaustive. 0 BLOCKING 2 MAJOR 4 MINOR. MAJOR-1 routes.rs:48-50 'NAMES ... never their values, which have a home in the environment and never on disk' restates the deleted false guarantee 38 lines above: routes_set serializes upstream_env_names verbatim with no screen (unlike harness_upsert's reject_env_values), so a value literal lands in settings.db today; the pinned-string guard rg cannot fail for the class -- owed to D25-R2 (the screen), not lost. MAJOR-2 undeclared residual: str::trim trims Unicode White_Space only; U+200B/U+FEFF/U+2060 are not White_Space, so a ZWSP-prefixed key is accepted and persists unresolvable by the written name -- exactly the hazard the WHY sentence (error.rs:207-211) claims the variant prevents; the rule sentence is exact, the WHY over-claims (interior whitespace, NUL and overlong keys ARE declared accepted). MINOR-1 reason discriminant unlocked (matches!(.. { .. })). MINOR-2 (pre-existing) profile_name FK enforces nothing without foreign_keys (D25-R1d). MINOR-3 harness_profiles.name has no blank/pad guard. MINOR-4 (pre-existing) sibling BAD_REQUEST arms echo client text (paths, timeout name)."
+    ],
+    "ts": "2026-09-04T06:25:36Z"
+  }
 }

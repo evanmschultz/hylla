@@ -70,6 +70,11 @@
       "ts": "2026-09-04T05:35:23Z",
       "author": "orchestrator",
       "body": "acceptance[0] REPLACED per D25-R1-build-qa-falsification M4: AgentRouteRow has no value channel (upstream_env_names: Vec<String>), so 'an env entry with a VALUE' was unbuildable; the refusal is a NAME-SHAPE screen. Anchors in this node's objective are stale (harness.rs :356-358/:398/:334 -> ~:449-451/:491/:440); re-derive. Ordered after D25-R1e (settings suite serializer)."
+    },
+    {
+      "ts": "2026-09-04T06:25:36Z",
+      "author": "orchestrator",
+      "body": "ADDED SCOPE from D25-R1c's falsification: (a) routes.rs ~:48-50 'never their values ... never on disk' must become TRUE by this droplet's screen and name the screen's test in-sentence, or be deleted; (b) error.rs ~:207-211 (InvalidRouteKey's WHY) over-claims -- either declare the residual (str::trim trims Unicode White_Space only; U+200B/U+FEFF/U+2060 pass) or widen check_route_key to refuse any char in Unicode categories Cf/Zs/Zl/Zp and lock it with the three code points; choose and say why."
     }
   ],
   "outcome": null

@@ -50,6 +50,11 @@
       "ts": "2026-09-04T06:17:29Z",
       "author": "orchestrator",
       "body": "DISPATCHED: the A2n twins (runtime suite) and the ECR-45 proof (Playwright devserver) have landed, so no run compiles hylla-settings now; ECR-46 is held behind this droplet's twins for the same reason."
+    },
+    {
+      "ts": "2026-09-04T06:25:36Z",
+      "author": "orchestrator",
+      "body": "BOTH LENSES SUPPORTED -> CLOSED. Carry-overs routed: MAJOR-1 (routes.rs:48-50 restates the values-never-on-disk guarantee before the screen exists) and MAJOR-2 (the WHY sentence over-claims; non-White_Space residual undeclared) go to D25-R2, which owns the name-shape screen and the module header; MINOR-3 (harness_profiles.name has no blank/pad guard) is recorded as a candidate droplet after R1b. D25-R1d dispatches now (settings lane clear)."
     }
   ],
   "outcome": {
