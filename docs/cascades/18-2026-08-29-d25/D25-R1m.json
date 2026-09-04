@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "D25-R2"
+    "D25-R2",
+    "D25-R2f"
   ],
   "paths": [
     "crates/hylla-settings/src/retry.rs",

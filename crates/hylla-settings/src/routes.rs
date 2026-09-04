@@ -10,6 +10,7 @@
 //! Secrets: [`AgentRouteRow::upstream_env_names`] holds variable NAMES
 //! (HYLLA.md §12). Values are read from the environment at spawn time.
 
+use hylla_config::EnvVarName;
 use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
@@ -46,7 +47,14 @@ pub struct AgentRouteRow {
     /// `harness_profiles.argv`).
     pub upstream_args: Vec<String>,
     /// NAMES of the environment variables the upstream command needs — never
-    /// their values, which have a home in the environment and never on disk.
+    /// their values, which have a home in the environment and never on disk:
+    /// [`reject_non_name_env_names`] refuses an element that is not a canonical
+    /// variable NAME ahead of serialization, so a pasted VALUE never reaches the
+    /// column (locked by
+    /// `routes_set_refuses_an_env_name_that_is_not_a_variable_name`). Unlike
+    /// [`AgentRouteRow::upstream_args`], a screen here discards nothing a caller
+    /// could have meant: an element that is not a NAME cannot resolve at spawn
+    /// time either way. RESIDUAL: a SHORT name-shaped paste still passes.
     pub upstream_env_names: Vec<String>,
     /// Last-write time (UTC), set by the repo on every write.
     pub updated_at: OffsetDateTime,
@@ -57,9 +65,12 @@ impl SettingsDb {
     ///
     /// # Errors
     /// [`SettingsError::InvalidRouteKey`] when `agent_type` is not a usable
-    /// lookup key; JSON serialization, timestamp formatting, or driver failures.
+    /// lookup key; [`SettingsError::InvalidRouteEnvName`] when an
+    /// `upstream_env_names` element is not a variable NAME; JSON serialization,
+    /// timestamp formatting, or driver failures.
     pub async fn routes_set(&self, route: &AgentRouteRow) -> Result<(), SettingsError> {
         check_route_key(&route.agent_type)?;
+        reject_non_name_env_names(&route.upstream_env_names)?;
         let args_json = serde_json::to_string(&route.upstream_args)?;
         let env_names_json = serde_json::to_string(&route.upstream_env_names)?;
         let now = util::now_rfc3339()?;
@@ -145,6 +156,37 @@ fn check_route_key(agent_type: &str) -> Result<(), SettingsError> {
     }
     Ok(())
 }
+
+/// Refuses an `upstream_env_names` element that is not a canonical variable
+/// NAME, through the SAME [`EnvVarName::parse`] the config cascade resolves a
+/// declared key through — one definition, so this persistence door and the
+/// resolution door cannot decide the same input differently. Runs ahead of
+/// serialization, so a refused declaration writes nothing.
+///
+/// The rejected element is never rendered: it may BE the pasted VALUE the
+/// screen exists to catch. The COLUMN name is what reaches the validator as its
+/// declaration site, so the refusal chain names the column and the rule and
+/// carries no caller string at all.
+///
+/// RESIDUAL: a SHORT name-shaped secret still passes, exactly as it does on
+/// `harness_profiles.api_key_env_var` — nothing here reads the environment, so
+/// a terse uppercase token is indistinguishable from a variable name.
+fn reject_non_name_env_names(names: &[String]) -> Result<(), SettingsError> {
+    for (position, declared) in names.iter().enumerate() {
+        if let Err(source) = EnvVarName::parse(ENV_NAMES_COLUMN, declared.clone()) {
+            return Err(SettingsError::InvalidRouteEnvName {
+                column: ENV_NAMES_COLUMN,
+                position,
+                source: Box::new(source),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The screened column, single-sourced so the refusal and the validator's
+/// declaration-site label cannot drift from the column they describe.
+const ENV_NAMES_COLUMN: &str = "upstream_env_names";
 
 /// The `SELECT` column list — 9 names, positions `0..=8`, EXACTLY the order
 /// [`row_to_route`] indexes. Index contract: a name moved/added/removed here
@@ -249,8 +291,9 @@ mod tests {
             base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["-p".to_owned(), "--json".to_owned()],
-            // Synthetic NAMES; no real credential value appears in a fixture.
-            upstream_env_names: vec!["HYLLA_TEST_TOKEN_NAME".to_owned()],
+            // Synthetic NAME, outside the reserved `HYLLA_` config prefix
+            // `EnvVarName::parse` refuses; no real credential appears here.
+            upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
             updated_at: OffsetDateTime::UNIX_EPOCH,
         }
     }
@@ -399,6 +442,90 @@ mod tests {
         let listed = db.routes_list(None).await.expect("list");
         assert_eq!(listed.items.len(), 1, "control must round-trip");
         assert_eq!(listed.items[0].agent_type, "enricher");
+    }
+
+    /// An `upstream_env_names` element that is not a variable NAME is refused
+    /// before any statement executes, the table stays empty, and the refusal
+    /// renders the POSITION and the COLUMN and no declared string — through
+    /// every formatter a caller reaches, including the `source()` chain, since
+    /// the rejected element may BE the pasted secret. The control writes a route
+    /// whose every element parses, so the refusal is the rule and not a broken
+    /// write door.
+    #[tokio::test]
+    async fn routes_set_refuses_an_env_name_that_is_not_a_variable_name() {
+        use std::error::Error;
+
+        let db = open_seeded().await;
+        // Synthetic paste, credential-SHAPED and credential-free: one
+        // undifferentiated run over MAX_SEGMENT_LEN.
+        let pasted = "SK7QP2ZM9X4TVB8CNH3GLW6RYD1EJF5AU0KOI2PS9TXQ4MZV7BND8CGH3RLW6YEJ1F5A";
+        let mut route = sample("enricher");
+        route.upstream_env_names = vec!["SYNTHETIC_TOKEN_NAME".to_owned(), pasted.to_owned()];
+
+        let err = db.routes_set(&route).await.expect_err("must refuse");
+        assert!(
+            matches!(
+                err,
+                SettingsError::InvalidRouteEnvName {
+                    column: "upstream_env_names",
+                    position: 1,
+                    ..
+                }
+            ),
+            "refusal must name the column and the offending position: {err:?}"
+        );
+        let chain = err.source().expect("source chain must survive boxing");
+        let renderings =
+            format!("{err}|{err:#}|{err:?}|{err:#?}|{chain}|{chain:#}|{chain:?}|{chain:#?}");
+        assert!(
+            !renderings.contains(pasted),
+            "rejected element leaked into the refusal: {renderings}"
+        );
+        assert!(
+            !renderings.contains("SYNTHETIC_TOKEN_NAME"),
+            "an accepted element leaked into the refusal: {renderings}"
+        );
+        assert!(
+            renderings.contains("upstream_env_names") && renderings.contains("element 1"),
+            "refusal must render the column and the position: {renderings}"
+        );
+        assert!(
+            db.routes_list(None).await.expect("list").items.is_empty(),
+            "a refused declaration must leave no row"
+        );
+
+        db.routes_set(&sample("enricher")).await.expect("control");
+        let listed = db.routes_list(None).await.expect("list");
+        assert_eq!(listed.items.len(), 1, "control must round-trip");
+        assert_eq!(
+            listed.items[0].upstream_env_names,
+            vec!["SYNTHETIC_TOKEN_NAME".to_owned()]
+        );
+    }
+
+    /// The DECLARED residual of [`check_route_key`]: [`str::trim`] strips
+    /// Unicode `White_Space` only, so a format-character pad is accepted and
+    /// mints a row unreachable by the name the caller wrote. Locked so the
+    /// docstring on [`SettingsError::InvalidRouteKey`] is checkable rather than
+    /// asserted, and so widening the rule later shows up here.
+    #[tokio::test]
+    async fn zero_width_padded_agent_type_persists_as_an_unresolvable_key() {
+        let db = open_seeded().await;
+        for pad in ['\u{200b}', '\u{feff}', '\u{2060}'] {
+            let padded = format!("{pad}enricher");
+            db.routes_set(&sample(&padded))
+                .await
+                .expect("not White_Space, so the trim rule does not reach it");
+            assert!(
+                db.routes_get(&padded).await.expect("get").is_some(),
+                "the padded key stored: {pad:?}"
+            );
+            assert_eq!(
+                db.routes_get("enricher").await.expect("get"),
+                None,
+                "and is not resolvable by the name written: {pad:?}"
+            );
+        }
     }
 
     /// A corrupt array column names the COLUMN and the ROUTE and renders no

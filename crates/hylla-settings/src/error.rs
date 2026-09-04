@@ -232,10 +232,40 @@ pub enum SettingsError {
     /// them would compile in the vocabulary HYLLA.md §1 forbids. The offending
     /// string is omitted because it is by construction blank or a padded form of
     /// a name the caller already holds; `reason` carries the rule it broke.
+    /// RESIDUAL, declared rather than closed: [`str::trim`] strips Unicode
+    /// `White_Space` only, so a key padded with a format character — U+200B,
+    /// U+FEFF, U+2060 — is accepted and is then a row nobody resolves by the
+    /// name they wrote (locked by
+    /// `zero_width_padded_agent_type_persists_as_an_unresolvable_key`).
+    /// Refusing every `Cf`/`Zs`/`Zl`/`Zp` char instead needs a Unicode
+    /// general-category table this crate does not carry, and the wider rule
+    /// would decide which spellings of a DECLARATION exist — the compiled
+    /// vocabulary HYLLA.md §1 forbids.
     #[error("agent_type is not a usable route key: {reason}")]
     InvalidRouteKey {
         /// Which half of the rule the key broke.
         reason: &'static str,
+    },
+
+    /// An `agent_routes.upstream_env_names` element is not a canonical variable
+    /// NAME. The column holds NAMES so values stay in the environment
+    /// (HYLLA.md §1), and a VALUE written where a NAME belongs is a secret this
+    /// crate would otherwise serialize — so the write is refused before any
+    /// statement executes rather than stored and later read back.
+    /// The rejected element is NEVER carried: it may BE the secret. `position`
+    /// locates it in the declared vector, which the caller still holds, and the
+    /// column name is what reaches the shared validator as its declaration
+    /// site, so the `source` chain also renders only the column and the rule.
+    /// Boxed for the same reason as [`SettingsError::InvalidApiKeyEnvVar`].
+    #[error("agent_routes.{column} element {position} is not a variable name: {source}")]
+    InvalidRouteEnvName {
+        /// The offending element's column.
+        column: &'static str,
+        /// The offending element's index in the declared vector.
+        position: usize,
+        /// The shared validator's refusal, naming the column and the rule only.
+        #[source]
+        source: Box<hylla_config::ConfigError>,
     },
 
     /// `harness_delete` targeted a profile that `agent_routes` rows still name.

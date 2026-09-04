@@ -7,7 +7,7 @@
   "lens": null,
   "title": "A route declaring an env VALUE is refused before serialization, and the refusal is locked on disk",
   "objective": "HYLLA.md section 1 secrets rule: a declared env VALUE MUST be REFUSED, never stored. Key NAMES persist in settings.db and values are supplied at spawn time from the environment. Schema v10 dropped the plaintext env column and crates/hylla-settings/src/harness.rs:398 synthesizes env: BTreeMap::new() on every read (the discipline is stated in the row_to_profile docstring at :356-358; :388-391 is a CorruptRow for a non-string argv element and is NOT the synthesis site), so harness_profiles is closed -- but the agent_routes write path D25-R1 opened is a NEW serialization boundary with no such refusal, and DL-169 records that parse boundaries outside hylla-settings are unaudited. This droplet closes it.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": true,
   "blocked_by": [
     "D25-R1",
@@ -94,7 +94,29 @@
       "ts": "2026-09-04T15:09:16Z",
       "author": "orchestrator",
       "body": "RE-CUT for one seam: this node keeps the name-shape screen as its oracle with the two doc items (routes.rs :48-50 truth; InvalidRouteKey residual) as guards. routes_delete and its devserver endpoint are split to D25-R2b and D25-R2c (same files, serial). The typed dangling-profile refusal stays with the assembly caller (D25-N2d) unless R2b touches that error path. Sol is limited until 2026-09-06: the Opus fallback grades this RISKY node with the executed falsifiers, and a Sol pass is owed after."
+    },
+    {
+      "ts": "2026-09-04T16:14:55Z",
+      "author": "builder",
+      "body": "BUILDER, D25-R2: the screen LANDED in scope (routes.rs reject_non_name_env_names, error.rs InvalidRouteEnvName) and both falsifiers were executed RED then restored. ONE OWED OUT-OF-SCOPE EDIT blocks a green crate suite: crates/hylla-settings/src/migrate.rs:2542 is a test fixture declaring upstream_env_names: vec![\"HYLLA_TEST_TOKEN_NAME\".to_owned()], and HYLLA_ is hylla_config::layers::ENV_PREFIX, so EnvVarName::parse now refuses it (EnvVarNameRefusal::ReservedPrefix). migrate.rs is outside this droplet's paths, so the builder did not touch it. EXACT REPLACEMENT, one line, migrate.rs:2542: replace the string \"HYLLA_TEST_TOKEN_NAME\" with \"SYNTHETIC_TOKEN_NAME\" (and, at :2541, the comment may read: Synthetic NAME outside the reserved HYLLA_ config prefix EnvVarName::parse refuses.). Observed failure verbatim: crates/hylla-settings/src/migrate.rs:2545 panicked, write route: InvalidRouteEnvName { column: \"upstream_env_names\", position: 0, source: InvalidProviderKeyEnvVar { provider: \"upstream_env_names\", reason: ReservedPrefix } }. DESIGN CONSEQUENCE worth a ruling, stated not decided here: whole-parse means a route can no longer declare a HYLLA_-prefixed upstream env name (e.g. HYLLA_DATA_DIR) for its spawned command. Narrowing the screen to skip the ReservedPrefix arm would be a carve-out that refuses LESS than the mandated mechanism, so the builder kept parse whole per acceptance[0]."
+    },
+    {
+      "ts": "2026-09-04T16:16:24Z",
+      "author": "orchestrator",
+      "body": "PLANNER DEFECT, NOT A BUILD FAILURE: paths omitted migrate.rs, whose v11->v12 fixture at :2542 declares upstream_env_names [HYLLA_TEST_TOKEN_NAME]; HYLLA_ is hylla_config's reserved prefix, so the new screen refuses it and the settings suite is 169/170 with only that red. The screen itself is right and both falsifiers went RED (routes.rs:492 no-row assertion; :481 names-only assertion with the synthetic 68-byte placeholder). Work KEPT uncommitted until D25-R2f renames the fixture to a synthetic non-reserved name; the two land in one commit. OPEN DEVELOPER DECISION carried to HANDOFF: with EnvVarName::parse applied whole, a route can no longer declare a HYLLA_-prefixed upstream env name (e.g. HYLLA_DATA_DIR for a spawned agent); skipping the ReservedPrefix arm would refuse LESS than the mandated mechanism, so the stricter screen ships and the consequence is declared. Guard (b): residual declared and LOCKED (zero_width_padded_agent_type_persists_as_an_unresolvable_key) because a Unicode category table is a dependency a builder may not add and a wider rule would compile a vocabulary of declaration spellings. RISKY: Opus fallback declared, Sol pass owed."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE PASSES: routes::tests::routes_set_refuses_an_env_name_that_is_not_a_variable_name - typed matches! on column=upstream_env_names position=1, no declared string across Display/alt-Display/Debug/alt-Debug/source chain, routes_list empty, control route persists",
+      "FALSIFIER 1 (screen moved after execute_with_lock_retry) RED: routes.rs:492 panicked 'a refused declaration must leave no row'; restored",
+      "FALSIFIER 2 (rejected element interpolated into #[error]) RED: routes.rs:481 panicked 'rejected element leaked into the refusal: agent_routes.upstream_env_names element 1 (SK7QP...)'; restored",
+      "GUARD b CHOICE = DECLARE THE RESIDUAL, locked by routes::tests::zero_width_padded_agent_type_persists_as_an_unresolvable_key (U+200B/U+FEFF/U+2060 store and are unresolvable by the written name); widening to Cf/Zs/Zl/Zp needs a Unicode general-category table this crate does not carry and would compile in a key vocabulary",
+      "GUARD c: nextest -p hylla-settings -E test(routes) --run-ignored ignored-only = 0 tests run, 170 skipped; git diff -U0 adds no #[ignore]",
+      "COUNTS 168 -> 170, none removed; fmt clean; clippy -p hylla-settings --all-targets -D warnings clean; numstat error.rs +30/-0, routes.rs +131/-4",
+      "STATUS failed NOT because the oracle failed but because ONE OWED OUT-OF-SCOPE EDIT remains: migrate.rs:2542 fixture uses the reserved HYLLA_ prefix and is now refused; exact replacement in the builder comment"
+    ],
+    "ts": "2026-09-04T16:14:55Z"
+  }
 }

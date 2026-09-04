@@ -1,0 +1,35 @@
+{
+  "id": "D25-R2g-build-qa-falsification",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for D25-R2g",
+  "objective": "Grade the 400 arm, its test, the executed mutant, and that no rejected value can reach the body.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "D25-R2g"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "D25-R2g's acceptance is met. REFUTING OBSERVATION: a body that could carry the rejected string, or the mutant green."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R2g",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

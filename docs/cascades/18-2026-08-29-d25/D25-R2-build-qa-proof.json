@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R2",
   "objective": "Grade the agent_routes name-shape screen: refusal before any row, error names position and column only, the persisting control, both executed falsifiers, the never-ignored lock. RISKY: Opus fallback declared, Sol pass owed.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R2"

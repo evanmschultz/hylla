@@ -658,7 +658,15 @@ impl IntoResponse for SettingsHttpError {
                     // key → rejected caller input. The variant carries a
                     // `&'static str` rule name and never the offending string,
                     // so `e.to_string()` echoes nothing the client supplied.
-                    | SettingsError::InvalidRouteKey { .. } => StatusCode::BAD_REQUEST,
+                    | SettingsError::InvalidRouteKey { .. }
+                    // A declared upstream env NAME is not a variable name → the
+                    // caller's own declaration is malformed and only the caller
+                    // can correct it, so it belongs with the sibling 400s and
+                    // not with the 500 group, which blames the server. The
+                    // variant and its ConfigError source render the column, the
+                    // position and the rule only — the rejected element may BE
+                    // the pasted secret, so `e.to_string()` cannot echo it.
+                    | SettingsError::InvalidRouteEnvName { .. } => StatusCode::BAD_REQUEST,
                     SettingsError::PromptNotFound { .. }
                     | SettingsError::LspNotRegistered { .. } => StatusCode::NOT_FOUND,
                     // This group's criterion: a well-formed request the CURRENT
@@ -1503,6 +1511,66 @@ mod tests {
         assert_eq!(
             delete_claude().await.into_response().status(),
             StatusCode::NO_CONTENT
+        );
+    }
+
+    /// A route declaring a non-NAME `upstream_env_names` element is a 400, not a
+    /// 500: the declaration is the caller's and only the caller can correct it,
+    /// so a 500 would blame the server and tell the FE to retry an unfixable
+    /// request. The refusal is raised by the REAL repo and mapped through the
+    /// REAL `IntoResponse`, because a `SettingsError`-level check passes
+    /// whatever the transport does. The body must locate the element — column
+    /// plus position, which the caller still holds — and must NOT carry the
+    /// element itself: it may BE the pasted secret the screen exists to catch.
+    #[tokio::test]
+    async fn route_env_name_refusal_is_a_400_locating_the_element_without_echoing_it() {
+        // Credential-SHAPED and credential-free: one undifferentiated run past
+        // MAX_SEGMENT_LEN, at position 1 so a hardcoded 0 cannot pass.
+        let placeholder = "QZSYNTHETICPLACEHOLDERVALUE9X4TVB8";
+        let db = SettingsDb::open_in_memory().await.expect("open settings");
+        db.seed_default_harness_profiles().await.expect("seed");
+        let donor = db
+            .harness_list(Some(1))
+            .await
+            .expect("list")
+            .items
+            .into_iter()
+            .next()
+            .expect("seeded row");
+        let route = AgentRouteRow {
+            agent_type: "enricher".to_owned(),
+            kind: "claude-code".to_owned(),
+            profile_name: donor.name.clone(),
+            model: "opus".to_owned(),
+            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            upstream_command: "claude".to_owned(),
+            upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
+            upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned(), placeholder.to_owned()],
+            updated_at: donor.updated_at,
+        };
+
+        let err = db.routes_set(&route).await.expect_err("must refuse");
+        assert!(
+            matches!(err, SettingsError::InvalidRouteEnvName { .. }),
+            "the screen raised something else: {err:?}"
+        );
+        let response = SettingsHttpError::from(err).into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let text = String::from_utf8(body.to_vec()).expect("utf8 body");
+        assert!(
+            text.contains("upstream_env_names"),
+            "400 body does not name the column: {text}"
+        );
+        assert!(
+            text.contains("element 1"),
+            "400 body does not locate the position: {text}"
+        );
+        assert!(
+            !text.contains(placeholder),
+            "400 body echoed the rejected element: {text}"
         );
     }
 

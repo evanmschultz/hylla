@@ -2539,7 +2539,7 @@ mod tests {
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["-p".to_owned(), "--json".to_owned()],
             // Synthetic NAMES; no column on this table can hold a value.
-            upstream_env_names: vec!["HYLLA_TEST_TOKEN_NAME".to_owned()],
+            upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
             updated_at: time::OffsetDateTime::UNIX_EPOCH,
         };
         db.routes_set(&declared).await.expect("write route");
