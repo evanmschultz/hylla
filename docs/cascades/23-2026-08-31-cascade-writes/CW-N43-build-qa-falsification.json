@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for CW-N43",
   "objective": "Grade the four exact substitutions and that each surviving sentence is true of its referent.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "CW-N43"

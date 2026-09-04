@@ -66,7 +66,7 @@ for f in sorted(d.glob("*.json")):
     # 0 all collapse to an empty list, so each rule keyed on the field is SKIPPED over a record
     # that validated — fail-open in the direction that looks fine. A str is worse than skipped:
     # it iterates CHARACTERS, and a blocked_by holding one id reports a dangling blocker per
-    # letter. Three shapes kill the run outright, and a crash prints NO verdict while still
+    # letter. Some shapes kill the run outright, and a crash prints NO verdict while still
     # exiting non-zero, so it reads as a red suite while reporting nothing at all.
     #
     # Quarantined to [] after reporting, never before: the problem is on the record, and the

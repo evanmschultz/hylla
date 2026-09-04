@@ -766,7 +766,7 @@ RESULTS = [
     # --- PRESENCE IS NOT TYPE. Every consumer reads a schema list as `or []`, so a non-list
     # collapses to empty and each rule keyed on the field is skipped over a record that
     # validated. Measured GREEN with problems=0 on unknowns, acceptance and context_blocks
-    # null; three further shapes killed the run with NO verdict printed. ---
+    # null; further ranged shapes killed the run with NO verdict printed. ---
     *[case(f"[NEW] {field} is null, not a list", "RED",
            lambda d, f=field: edit(d, "PC-B1.json", lambda n: n.__setitem__(f, None)),
            needle=f"PC-B1: '{field}' is NoneType, not a list")
@@ -907,8 +907,9 @@ RESULTS = [
          needle="PC-B2: validation_plan names no falsifier",
          absent="PC-B1: validation_plan names no falsifier"),
 
-    # A DUTY-SHAPED CLAUSE CANNOT FAIL. Every clause fed in below is verbatim from a record that
-    # shipped in this tree and was later refuted.
+    # A DUTY-SHAPED CLAUSE CANNOT FAIL. Each duty-shaped clause below is verbatim from a record
+    # that shipped in this tree and was later refuted; the suppressor cases beside them are
+    # constructed.
     case("[NEW] duty clause: work declared in scope", "GREEN",
          acceptance("PC-B1.json",
                     ["Caller wiring is in scope, or the declaration cannot reach the writer"]),
