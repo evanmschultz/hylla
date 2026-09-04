@@ -168,9 +168,9 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
     let mut feature_key: Option<String> = None;
     // Bracket depth of a `features = [` value a previous line left open.
     let mut open_features = 0i32;
-    // The dotted key of the line that left that array open, so a headerless
-    // `dependencies.foo = { features = [` still names its table on the line
-    // that holds the element — see
+    // The key PATH down to the array the previous line left open, so a
+    // headerless `dependencies.foo = { features = [` still names its table on
+    // the line that holds the element — see
     // `flags_a_headerless_dotted_dependency_across_a_multiline_array`.
     let mut open_key: Option<Vec<String>> = None;
     for (idx, raw) in content.lines().enumerate() {
@@ -192,17 +192,28 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
         // Scanned on EVERY line, used on some: the carried depth is only right
         // if every line advances it.
         let was_open = open_features > 0;
-        let dep_values = feature_values(line, &mut open_features);
+        let mut nested = Vec::new();
+        let dep_values = feature_values(line, &mut open_features, &mut nested);
+        // The path DOWN to the array, not merely the key left of the first
+        // `=`: an inline table may spell the dependency table inside the VALUE
+        // — see `flags_a_nested_inline_dependencies_table`.
+        let line_path = match &line_key {
+            Some(key) => Some(key.iter().cloned().chain(nested).collect::<Vec<String>>()),
+            None if !nested.is_empty() => Some(nested),
+            None => None,
+        };
         if !was_open && open_features > 0 {
-            open_key = line_key.clone();
+            open_key = line_path.clone();
         }
-        // While the array stays open, the key of the line that OPENED it owns
-        // every line inside it. A line inside one may still carry a key of its
-        // own — closing the array and starting a further field puts a
-        // top-level `=` on it, and `dotted_key` then reads the element plus the
-        // `]` as the key — so the carried key must win, not merely fill in.
-        // See `flags_a_headerless_dotted_dependency_closing_with_a_trailing_field`.
-        let section_key = if was_open { &open_key } else { &line_key };
+        // A line inside an open array may still carry a key of its own —
+        // closing the array and starting a further field puts a top-level `=`
+        // on it, and `dotted_key` then reads the element plus the `]` as the
+        // key — so the carried key must win, not merely fill in, per
+        // `flags_a_headerless_dotted_dependency_closing_with_a_trailing_field`.
+        // A line that closes one array and opens a SECOND keeps the first
+        // opener's key, which sits under the same top-level table there, per
+        // `flags_a_second_array_opened_on_the_line_that_closed_the_first`.
+        let section_key = if was_open { &open_key } else { &line_path };
 
         let section = match feature_key.as_deref() {
             // The same-name passthrough IS the declaration of the feature;
@@ -244,9 +255,10 @@ fn parse_header(trimmed: &str) -> Option<Header> {
 /// The production dependency table a line belongs to, if any. A DOTTED key
 /// carries its own table path (`dependencies.x = …` before any header names
 /// the table a `[dependencies]` header would), so it is appended before the
-/// classification. `key` is the line's own dotted key, or — while a
-/// `features = [` array left open by an earlier line is still open — the key of
-/// the line that opened it.
+/// classification. `key` is the path down to the line's `features` array — its
+/// own dotted key plus any inline-table keys the array sits under — or, while
+/// an array an earlier line left open is still open, the path of the line that
+/// opened it.
 fn production_section(header: Option<&Header>, key: Option<&[String]>) -> Option<String> {
     let mut parts: Vec<String> = header.map(|h| h.parts.clone()).unwrap_or_default();
     let named_by_header = kind_of(&parts).is_some();
@@ -396,12 +408,20 @@ fn feature_key_values(line: &str) -> Vec<&str> {
 /// feature on, while a `path`, `git`, `package` or `registry` value may spell
 /// one and enable nothing (`path = "../test-doubles"`). `open` carries the
 /// bracket depth of an array a previous line left unterminated.
-fn feature_values<'a>(line: &'a str, open: &mut i32) -> Vec<&'a str> {
+///
+/// `nested` is written with the INLINE-TABLE keys the opened array sits under,
+/// below the line's own key: a dependency table spelled inside the VALUE
+/// (`x = { dependencies = { b = { features = [`) is named by nothing left of
+/// the first `=`, so without it that shape classifies as no table at all —
+/// see `flags_a_nested_inline_dependencies_table`.
+fn feature_values<'a>(line: &'a str, open: &mut i32, nested: &mut Vec<String>) -> Vec<&'a str> {
     let cs: Vec<(usize, char)> = line.char_indices().collect();
     let mut out = Vec::new();
     let mut depth = *open;
     // What an `=` would assign to; only `features` opens a value list.
     let mut key: Option<&str> = None;
+    // The key each still-open inline table was assigned to, outermost first.
+    let mut braces: Vec<Option<&str>> = Vec::new();
     let mut i = 0;
     while i < cs.len() {
         let (at, c) = cs[i];
@@ -438,6 +458,18 @@ fn feature_values<'a>(line: &'a str, open: &mut i32) -> Vec<&'a str> {
                 && cs[v].1 == '['
             {
                 depth = 1;
+                nested.clear();
+                // The outermost brace repeats the key `dotted_key` already
+                // returns, so only the ones below it are new information.
+                nested.extend(braces.iter().skip(1).flatten().map(|k| k.to_string()));
+                key = None;
+                i = v + 1;
+                continue;
+            }
+            if let Some(v) = value_at
+                && cs[v].1 == '{'
+            {
+                braces.push(key);
                 key = None;
                 i = v + 1;
                 continue;
@@ -454,6 +486,9 @@ fn feature_values<'a>(line: &'a str, open: &mut i32) -> Vec<&'a str> {
             key = Some(&line[at..cs.get(j).map_or(line.len(), |&(b, _)| b)]);
             i = j;
             continue;
+        }
+        if c == '}' {
+            braces.pop();
         }
         // A dot joins a dotted key (`dependencies.foo.features`); whitespace
         // separates a key from its `=`. Anything else ends the key, so
@@ -974,6 +1009,76 @@ mod tests {
         assert_eq!(violations[0].section, "[dependencies]");
     }
 
+    /// A fully-inline nested table names its dependency component INSIDE the
+    /// value, so nothing left of the first `=` says `dependencies` and the
+    /// section can only come from walking the inline keys down to the array.
+    /// Reported as `[dependencies]`, the spelling every headerless key gets —
+    /// see `flags_a_file_scope_dotted_dependency_key`.
+    #[test]
+    fn flags_a_nested_inline_dependencies_table() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "target.'cfg(unix)' = { dependencies = { b = { path = \"../b\", features = [\"test-doubles\"] } } }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 1);
+        assert_eq!(violations[0].section, "[dependencies]");
+    }
+
+    /// The same shape with the array split over lines: the walked path must be
+    /// what the opener CARRIES, or the element line falls back to a key naming
+    /// no table.
+    #[test]
+    fn flags_a_nested_inline_dependencies_table_across_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "target.'cfg(unix)' = { dependencies = { b = { features = [\n    \"test-doubles\",\n] } } }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 2);
+        assert_eq!(violations[0].section, "[dependencies]");
+    }
+
+    /// …and the walk classifies as precisely as a header does, so it is no
+    /// blanket flag: the dev spelling of that nested shape stays exempt.
+    #[test]
+    fn does_not_flag_a_nested_inline_dev_dependencies_table() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "target.'cfg(unix)' = { dev-dependencies = { b = { features = [\"test-doubles\"] } } }\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
+    }
+
+    /// A continuation line may close one entry's array and open a sibling's on
+    /// the same line: the carried key still names `a` while the element belongs
+    /// to `b`, and both sit under the one top-level table the section reports.
+    #[test]
+    fn flags_a_second_array_opened_on_the_line_that_closed_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "dependencies = { a = { features = [\n    \"x\" ] }, b = { features = [\"test-doubles\"] } }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 2);
+        assert_eq!(violations[0].section, "[dependencies]");
+    }
+
     /// `features` must be the WHOLE key: `-` is a bare-key character in
     /// [`is_key_char`], so `x-features` is ONE token and opens no list. Drop the
     /// `-` there and this line flags.
@@ -1155,7 +1260,9 @@ mod tests {
     /// silently unswept, and no expected count is written down here. ONE-WAY on
     /// purpose: an UNTRACKED manifest in the working tree is swept, is nobody's
     /// defect, and is state this test does not own, so extras are PRINTED and
-    /// never asserted.
+    /// never asserted. The tracked side is asserted NON-EMPTY first: a
+    /// `git ls-files` returning nothing — a foreign or freshly `init`ed index —
+    /// leaves the subset comparison true over nothing at all.
     #[test]
     fn every_tracked_manifest_is_swept() {
         let root = repo_root();
@@ -1176,6 +1283,10 @@ mod tests {
             .filter(|p| is_manifest(p))
             .collect();
         tracked.sort();
+        assert!(
+            !tracked.is_empty(),
+            "git ls-files matched no manifest — the oracle is vacuous"
+        );
 
         let mut swept: Vec<PathBuf> = manifests(&root)
             .unwrap()
