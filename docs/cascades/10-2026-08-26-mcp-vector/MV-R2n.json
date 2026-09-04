@@ -17,7 +17,7 @@
   ],
   "crates": [],
   "acceptance": [
-    "ORACLE: MV-R2m-build-qa-falsification's CE-4 (gut tests/embedding_pipeline.rs:206's member; name an assertion present at :301 inside the :260 member) is REFUTED by the indentation-aware span (the :206 member ends at :259), and CE-3 stays refuted in src/pipeline.rs; the lens executes the index command on all six paths and reports the member count it yields per file (18, 1, 8, 18, 24, 5). REFUTING OBSERVATION: CE-4 passing, or an index count that differs from the per-file member counts.",
+    "ORACLE: MV-R2m-build-qa-falsification's CE-4 (gut tests/embedding_pipeline.rs:206's member; name an assertion present at :301 inside the :260 member) is REFUTED by the indentation-aware span (the :206 member ends at :259), and CE-3 stays refuted in src/pipeline.rs; the lens executes the index command on all six paths and reports the index LINE count per file (45, 8, 14, 31, 39, 9 at the last grading) -- it exceeds the member census 18/1/8/18/24/5 because helper fns at the member's indentation are what bound a span, and only a count BELOW the census refutes. REFUTING OBSERVATION: CE-4 passing, or an index count below the member census.",
     "GUARD, may only say NO: the landing commit changes MV-B4-e2.json only inside the acceptance array; rg -F 'AT THE MEMBER'S OWN INDENTATION' and 'transient RED mutation' present; every clause-2 command executes exit 0. REFUTING OBSERVATION: a hunk outside the array, a missing phrase, or a command error."
   ],
   "context_blocks": [],
@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:34:49Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED (two of three on MY text: the index-count clause of this node and the exemptions I wrote into clause 2). Applied as MV-R2o (recut_e2_o.py): exemption (a) requires the RED mutation recorded on the grader's own live node BEFORE it is applied; exemption (b) requires the named sibling's paths AND acceptance to cover the observed hunk with the hunk bytes and droplet id recorded, a mismatch refutes; this node's acceptance[0] now reads the index LINE count (45/8/14/31/39/9) and refutes only BELOW the census."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

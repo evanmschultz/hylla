@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R2n",
   "objective": "Grade the orchestrator's clause-2 edit: CE-4 refuted by the indentation-aware span; the index yields the per-file member counts; the exemptions are bounded; commands execute.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R2n"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2n",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS declared (records-only). Attachment ABSENT. 2 BLOCKING 1 MAJOR 2 MINOR, all (c). BLOCKING-1 MV-R2n's own ORACLE (mine) demanded the index count EQUAL the member census; executed index line counts at member indentation are 45/8/14/31/39/9 -- they MUST exceed the census because helper fns at that indentation are what bound a span (all_committed_rows :2614 ends node_rows at :2613); the clause refuted correct behaviour. BLOCKING-2 exemption (b) self-contradicts the main arm (same trigger, opposite outcomes) and launders: ES-ACC (pending, declares pipeline.rs, its comment declares mutate-and-restore footprints in pipeline.rs and tests/embedding_pipeline.rs) can be named to exempt any uncommitted gut of the 74 in two of the six paths; nothing matched the hunk to the named droplet. MAJOR-1 exemption (a) 'reverted before its verdict lands' is a future-tense promise with no artifact. MINOR-1 the pattern misses pub(crate)/const/unsafe fn (absent at HEAD). MINOR-2 an impl block between two column-0 members would be swallowed (none exhibited). SURVIVED: CE-4 refuted (:206 spans 206..259); CE-3 refuted; helpers truncate correctly, deeper inner fns and closures correctly inside; CE-5 (EOF) has no counterexample -- the last member is the last fn in every file; GUARD holds (one hunk inside the array; phrases; all commands exit 0; list 345); the indentation pin correct in all six."
+    ],
+    "ts": "2026-09-04T06:34:49Z"
+  }
 }

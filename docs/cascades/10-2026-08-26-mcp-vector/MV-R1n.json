@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The guard's module doc names the patch/replace root arm and the fourth shape, and claims no sweep beyond the workspace root",
   "objective": "SUCCESSOR TO MV-R1m (split; falsification MAJOR-1/2/3, MINOR-1/2). xtask/src/test_doubles_guard.rs ONLY, DOC COMMENTS ONLY. (1) ~:12-14: delete 'so a manifest spelling outside those shapes is outside the gate'; the enumeration gains 'and inline-table keys inside a value' (the fourth shape feature_values' brace stack reads) naming flags_a_nested_inline_dependencies_table. (2) ~:18-21: add the root arm in one sentence -- 'A [patch] or [replace] root is production by position (flags_a_patch_table_entry, flags_a_replace_table_entry) and only at the root (does_not_flag_a_dev_dependency_named_patch)'. (3) ~:58-60: delete 'so a new member, a nested manifest or a workspace exclusion is swept the day it lands'; state 'walked under the workspace root; out-of-tree members and symlinked directories are not descended (manifests' docstring)'. (4) the new test's docstring (~:700-705): delete 'never correlates' or name the code line; declare the member fixture as a future-fix tripwire (correlation -> zero violations -> red), not a discriminator of dev-only vs production inheritance, so its name is read as the scenario it instantiates. (5) ~:16 'or marked ACCEPTED' -- delete the dead alternative (the one ACCEPTED entry names a test). Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1m"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat xtask/src/test_doubles_guard.rs +20/-12, every changed line //! or /// (non-doc filter empty). Builder: nextest -p xtask 97 passed, guard 29 exit 0, fmt clean. (1) :13-15 enumeration gains 'inline-table keys inside a value' naming feature_values' brace stack and flags_a_nested_inline_dependencies_table; the false consequent gone. (2) root-arm sentence: [patch]/[replace] production by POSITION ahead of the outermost rule (flags_a_patch_table_entry, flags_a_replace_table_entry), root only (does_not_flag_a_dev_dependency_named_patch). (3) :63-67 walk claim bounded to every Cargo.toml under the workspace root; out-of-tree members and symlinked dirs NOT descended, naming manifests. (4) workspace test docstring: the members are a TRIPWIRE carrying no features array; a correlating scan drops the count to zero and reddens; 'never correlates' gone. (5) :17 dead 'or marked ACCEPTED' alternative deleted. COMMIT PENDING: tree rustfmt-dirty from the co-scheduled D25-R1d builder (hylla-settings error.rs), commit guard holds until it lands; twins grade the working tree. Attachment PRESENT (headed, MCP-instructions block) and REFUSED."
+    ],
+    "ts": "2026-09-04T06:34:49Z"
+  }
 }

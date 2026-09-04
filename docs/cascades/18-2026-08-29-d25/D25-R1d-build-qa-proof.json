@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R1d",
   "objective": "Grade D25-R1d: foreign_keys declared ON and proven on every connection; a dangling profile_name is refused; the pragma-deletion mutant reddens by name.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1d"

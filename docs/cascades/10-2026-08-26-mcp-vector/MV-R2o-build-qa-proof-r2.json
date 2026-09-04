@@ -1,0 +1,35 @@
+{
+  "id": "MV-R2o-build-qa-proof-r2",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MV-R2o",
+  "objective": "Grade the orchestrator's exemption repair: the ES-ACC route and the self-asserted-RED route are refuted; the index-count clause corrected; commands execute.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2o"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R2o's acceptance is met. REFUTING OBSERVATION: a laundering route through either exemption still passing."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2o",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

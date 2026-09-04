@@ -1,0 +1,41 @@
+{
+  "id": "MV-R2o-build-qa-proof",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MV-R2o",
+  "objective": "Grade the orchestrator's exemption repair: the ES-ACC route and the self-asserted-RED route are refuted; the index-count clause corrected; commands execute.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2o"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R2o's acceptance is met. REFUTING OBSERVATION: a laundering route through either exemption still passing."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2o",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED on a torn premise: the lens was dispatched in the same message as the Bash call that would have applied recut_e2_o.py and minted MV-R2o, and the commit guard denied that whole call (rustfmt-dirty settings WIP from the co-scheduled D25-R1d builder), so at grading time no MV-R2o record existed, the (B) phrases were absent, and MV-R2n acceptance[0] still read the old census clause. BLOCKING-1..4 are all that absence. Retained: MAJOR-1 re-walk of the ES-ACC route confirms the hole under the OLD text (ES-ACC declares pipeline.rs and tests/embedding_pipeline.rs, its acceptance is split-retrieval only and covers no e2 member) and states the proposed (B) text would REFUTE it; MAJOR-2 the old transient-RED exemption is self-asserted. Clause-2 instruments executed, all exit 0 (list 345; numstat 51/10, 1/0, 4/0; 16 hunks; index 45 lines first :458 lookup; clause 3 30 hunks inside 1779..2815). Attachment ABSENT. Records applied after this verdict; round superseded by rerun."
+    ],
+    "ts": "2026-09-04T06:36:00Z"
+  }
+}

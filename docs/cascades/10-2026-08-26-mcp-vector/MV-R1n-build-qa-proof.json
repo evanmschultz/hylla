@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R1n",
   "objective": "Grade MV-R1n by ranging over the whole module doc and the workspace test docstring: the three R1m constructions are now stated; no surviving sentence has a constructible counterexample; doc-only.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1n"
@@ -31,5 +31,11 @@
   "target_id": "MV-R1n",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. 0 BLOCKING 0 MAJOR 1 MINOR 1 INFO. Executed: nextest -p xtask 97 passed exit 0; xtask test-doubles-guard 29 manifests exit 0. GUARD: -U0 = 4 hunks +20/-12 one file, every line //! or ///, 97 unchanged; graded against the working tree (commit held by the fmt guard at grading time). ORACLE ranged: (1) fourth shape stated, flags_a_nested_inline_dependencies_table :1150-1162 asserts it, brace stack :514/:557/:567, bare key :576/:606; (2) patch/replace root arm: kind_at:378 short-circuits at index 0, production_section:337-344 labels h.raw, tests :921/:936/:951; (3) walk bounded: manifests:154-179 seeds workspace_root only, is_dir on the entry's own file_type :165-171, docstring :147-153 carries the bound; (4) tripwire docstring :707-713, fixture :716-733 members carry no features array; (5) :17 dead alternative gone. Every test named in the //! block exists at the spelling used. MINOR-1 :63-64 'every Cargo.toml under the workspace root' survives as a universal with SKIPPED_DIRS (target/, node_modules/, .git/) never entered (:145, :169, asserted by skips_build_output_vendored_js_and_the_git_dir :1566); mitigated by the delegation to manifests whose docstring names SKIPPED_DIRS. INFO sizing 0/8/0/1 no drift. Sibling settings WIP outside paths, xtask has no edge. Attachment ABSENT."
+    ],
+    "ts": "2026-09-04T06:36:00Z"
+  }
 }

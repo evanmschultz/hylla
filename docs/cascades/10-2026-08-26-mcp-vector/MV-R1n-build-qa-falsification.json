@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R1n",
   "objective": "Grade MV-R1n by ranging over the whole module doc and the workspace test docstring: the three R1m constructions are now stated; no surviving sentence has a constructible counterexample; doc-only.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R1n"

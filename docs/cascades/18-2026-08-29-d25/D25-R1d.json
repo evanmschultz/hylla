@@ -7,7 +7,7 @@
   "lens": null,
   "title": "foreign key enforcement on settings.db is declared ON at open and a dangling profile_name is refused",
   "objective": "SUCCESSOR TO D25-R1 (split; M1). RE-CUT after a BLOCKED build (see comment). Paths: crates/hylla-settings/src/lib.rs (open path), crates/hylla-settings/src/migrate.rs (pragma helper mirroring enable_secure_delete ~:451-463, re-derive), crates/hylla-settings/src/error.rs (new variant ForeignKeysUnavailable { observed: i64 } mirroring SecureDeleteUnavailable), crates/hylla-settings/src/routes.rs (tests), crates/hylla-fe-api/src/bin/devserver.rs (the exhaustive match's new arm, INTERNAL_SERVER_ERROR beside SecureDeleteUnavailable). (1) enable_foreign_keys(conn): runs PRAGMA foreign_keys = ON, reads it back, returns Err(ForeignKeysUnavailable { observed }) unless it reads 1; called on every SettingsDb connection at open, next to enable_secure_delete. (2) THE ONE ORACLE is the FIRING positive control on the read-back: a unit test opens a raw connection, sets PRAGMA foreign_keys = OFF, BEGINs a transaction, then calls enable_foreign_keys -- inside a transaction the ON is a no-op and reads back 0 (probe-verified), so the helper must return the typed error naming observed 0; a positive control calls it outside a transaction and gets Ok. (3) The dangling-profile_name refusal test (routes_set with no harness_profiles row -> Err, routes_list empty; seeded -> persists) is added as a REGRESSION LOCK and its docstring says it rests on enforcement that is now declared at open but was previously the driver default -- it is NOT the mutant's oracle and must not be reported as one. ADDING A VARIANT: cargo check --workspace --all-targets --all-features before reporting. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1c"
@@ -49,5 +49,11 @@
       "body": "BUILDER BLOCKED (correctly, DL-242), tree restored: (1) libsql's default PRAGMA foreign_keys already reads 1 on a fresh connection (executed: 'MEASURED default=1 in_tx_after_on=0'), so both acceptance assertions pass BEFORE any production line and the named mutant cannot redden -- clause 1 was satisfiable by an inert change (planner defect, mine); (2) the typed fail-loud needs a SettingsError variant, which needs devserver.rs's exhaustive match, not in paths. RE-CUT below per the builder's probe-verified recommendation."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Re-cut build verified against bytes: numstat devserver.rs +3, error.rs +17, migrate.rs +66/-1, routes.rs +37. Production: enable_foreign_keys at migrate.rs:479 (PRAGMA ON, read back, Err(ForeignKeysUnavailable { observed }) unless 1), called at migrate.rs:799 after enable_secure_delete and ahead of the user_version read; both open and open_in_memory route through migrate so lib.rs needed no edit; cfg(test) begins at :936 so every production hit precedes it. Variant error.rs:219; devserver arm :677 in the INTERNAL_SERVER_ERROR group beside SecureDeleteUnavailable. ORACLE migrate::tests::enable_foreign_keys_refuses_when_the_pragma_cannot_take (:1633): raw libsql connection, PRAGMA OFF, BEGIN, helper returns ForeignKeysUnavailable { observed: 0 }; control outside the transaction Ok. REGRESSION LOCK routes::tests::routes_set_refuses_a_dangling_profile_name with its docstring naming the oracle. Builder mutant (read-back dropped to Ok(())): 163/164 with the oracle the sole failure, restored. Orchestrator re-ran nextest -p hylla-settings: 164 passed exit 0; fmt --all --check 0; builder ran cargo check --workspace --all-targets --all-features exit 0 and clippy on settings+fe-api clean. Attachment PRESENT (MCP-instructions block) and REFUSED. Twins grade."
+    ],
+    "ts": "2026-09-04T06:36:00Z"
+  }
 }
