@@ -30,7 +30,13 @@
   "require_children_complete": false,
   "target_id": "D25-R1f",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T07:12:47Z",
+      "author": "orchestrator",
+      "body": "CONDUCT: self-recorded against the brief. ACCEPTED after content verification (the orchestrator re-ran 165, 64 and the workspace check at fd253615). Sizing 0/23/91/3 telemetry."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
