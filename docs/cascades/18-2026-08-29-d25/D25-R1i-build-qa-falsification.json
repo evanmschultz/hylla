@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1i",
   "objective": "Grade the eight-shape oracle, the 503 mapping and the qualified docstrings against bytes and executed mutants.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-R1i"
@@ -31,5 +31,11 @@
   "target_id": "D25-R1i",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS (Sol usage-limited; the parent chain D25-R1 is RISKY, Sol pass owed). Attachment ABSENT. 0 BLOCKING 3 MAJOR 7 MINOR. Executed: nextest -p hylla-settings 169, -p hylla-fe-api --all-features 65. MAJOR-1 (a) harness.rs:436-440 and :1441 still say the Raced arm is 'unprovokable in-process' while the diff's own :263-268 says the shared Arc connection has no isolation for a same-connection write mid-SELECT and that window is what the retry absorbs; :437-439's reason ('lands wholly before or wholly after') is a non-sequitur, since after the DELETE is exactly the DELETE-to-SELECT window. R1g MAJOR-1's qualifier was applied at 2 of 4 sites. MAJOR-2 (a) harness.rs:259 promises 'ONE delete plus ONE classifying read' while item 7's early return at :281-283 makes the successful path issue zero reads. MAJOR-3 (a) harness.rs:426-430 'the creation case removes the rival's fresh row and answers Ok(true) -- linearizable' is false when the rival also declares a route before the retry's DELETE: the retry returns ProfileInUse (:473-478). MINOR-1 (c) classify_delete_calls_a_rival_creation_raced_not_absent asserts the tuple already asserted at :1417; the pure fn cannot distinguish creation from retirement, so item 3's 'lock through the pure fn' was unsatisfiable. MINOR-2 (c) :1429-1431 cites delete_race_retry_returns_the_first_settled_verdict as locking Ok(true); that test drives a stub closure and locks loop control only. MINOR-3 (b) devserver.rs:631-633 enumerates the status classes and was not extended for 503. MINOR-4 (b) :725-726 'clears in well under a second' is unmeasured and the error is raised after eight failed attempts; Retry-After 1 is a compiled constant. MINOR-5 (c) the Tauri leg (settings_cmds.rs:245 Result<bool, String>) carries no status; out of paths, routed as UNKNOWN. MINOR-6 (c) classify_delete_never_calls_a_present_unreferenced_profile_absent was removed by name (subsumed), so 'none removed' is read two ways. MINOR-7 (c) the outcome's grep count claim was inaccurate (:263 wraps to :264; :393 carries the qualifier on the line). SURVIVED: branch precedence has exactly one green order (each pairwise swap killed by a named tuple); no ninth degree of freedom (affected in {0,1} by the ON CONFLICT key; a take(1) silent cap dies at :940-960); the affected>0 early return is sound under FK enforcement proven ON at open; 503 raised by exactly one arm and Retry-After gated on status; yield_now changes no accounting and does not panic outside a runtime (tokio context.rs:174-184); section 8 clean."
+    ],
+    "ts": "2026-09-04T15:35:05Z"
+  }
 }

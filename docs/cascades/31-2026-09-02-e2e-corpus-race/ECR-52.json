@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the console-filter passages are pointers at the controls, nothing else",
   "objective": "SUCCESSOR TO ECR-51 (falsification MAJOR-1, MAJOR-2, MINOR-1..3). app/tests/e2e/console-collectors.ts (the isConsoleError and collector docstrings) and app/tests/e2e/console-errors.spec.ts (the header comment), comments only. REDUCE, do not reword: each passage keeps at most (i) one sentence saying WHY the filter exists, (ii) one sentence pointing at the five positive controls in console-errors.spec.ts by describe/test title (rg-findable), and (iii) the evidence pointer docs/evidence/ECR47_ATTEMPT_3.txt where it already sits. DELETE every other sentence, including: 'at mobile and tablet'; the claim that smoke.spec.ts carries no project skip; the consumer-derivatives toHaveLength(0) universal; 'width is not what they lock'; 'goes RED at all five'; the equality-vs-suffix description of the controls (the controls ARE the description); 'so that mount runs in every project'; the two-node-only-tests sentence. A reader who wants to know what the filter locks reads the controls. Section 8: telegraphic, no history. Run env -C app pnpm check-types only; NO Playwright. Report the auto_mode attachment PRESENT/ABSENT and refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-51"
@@ -37,5 +37,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder reduced both passages: console-collectors.ts:51-55 (5 lines) is one WHY sentence plus a pointer at the describe 'console + pageerror collector control'; console-errors.spec.ts:11-20 (10 lines) is the WHY, the five-controls pointer and the ranging-lock test title. Orchestrator re-read both blocks: none of the ten words (mobile, tablet, project, toHaveLength, width, all five, every project, node-only, equality, suffix) appears in either block; rg -F finds the describe at spec:159 and the test title at spec:368; numstat 3/13 and 7/31; the non-comment hunk filter over app is empty; builder ran check-types exit 0. The five titles are not spelled individually (they cannot fit the 6-line bound), so the pointer names the enclosing describe, which the acceptance's 'describe/test title' permits. auto_mode attachment PRESENT, REFUSED. Playwright deferred to the proof (after D25-R1j releases the settings compile)."
+    ],
+    "ts": "2026-09-04T15:35:43Z"
+  }
 }

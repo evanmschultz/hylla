@@ -12,7 +12,10 @@
   "blocked_by": [
     "MD-SEAL"
   ],
-  "paths": [],
+  "paths": [
+    "crates/hylla-cli/src/cmd/mod.rs",
+    "crates/hylla-storage-libsql/src/lib.rs"
+  ],
   "crates": [],
   "acceptance": [
     "THE CONTROL-BYTE REMEDY IS ASSERTED TO BE UNRUNNABLE, NOT MERELY UNBRANDED. The fallback is checked by shell-splitting it and requiring that the result is not a command a shell would execute -- an empty token vector, or a first token that is not an executable name. REFUTING OBSERVATION: a fallback string that shell-splits into a runnable command, whether or not it contains 'hylla'. This is THE oracle, and the substring check must be REPLACED rather than supplemented, since leaving it invites the same reasoning back.",
@@ -34,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:35:04Z",
+      "author": "orchestrator",
+      "body": "PARTIAL at HEAD: the port oracle is met (hylla-storage error.rs:990-993 shlex::split(&remedy).is_none(), b0df9e23). Still open: hylla-cli cmd/mod.rs:466 asserts !remedy.contains(\"hylla\") and :467 adds a clap try_parse oracle, neither of which an sh -c fallback fails; and LibsqlError::IngestPayloadVersionUnsupported (hylla-storage-libsql lib.rs:192-206) renders the remedy at :195 with no hostile-key test. Paths re-cut to those two files."
+    }
+  ],
   "outcome": null
 }

@@ -1,0 +1,35 @@
+{
+  "id": "CW-N28-build-qa-falsification",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for CW-N28",
+  "objective": "Grade the word-spelled count repairs, the widened recogniser and the executed fourth-case oracle against bytes and a re-run of node_test.py.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "CW-N28"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "CW-N28's acceptance is met. REFUTING OBSERVATION: a surviving count a ranged generator can falsify, or a recogniser claim the planted controls do not exercise."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N28",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

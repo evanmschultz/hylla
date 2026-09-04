@@ -40,6 +40,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:32:49Z",
+      "author": "orchestrator",
+      "body": "Re-derived at HEAD: no re-evaluating-expansion handling exists in subagent_gate.py (rg for the expansion forms returns nothing; rg, not ugrep); the nearest coverage is command-word only (:2026-2029). Suite baseline 674/674, the only correct count in this cascade's records. Builds alone on a quiesced tree."
+    }
+  ],
   "outcome": null
 }

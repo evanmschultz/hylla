@@ -1,0 +1,35 @@
+{
+  "id": "MV-R1u-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-R1",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MV-R1u",
+  "objective": "Grade the two comment corrections against Cargo's manifest semantics and the predicate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1u"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R1u's acceptance is met. REFUTING OBSERVATION: a surviving sentence claiming Cargo acceptance the manifest does not have."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R1u",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

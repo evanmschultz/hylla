@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:35:05Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED on three docstring contradictions inside the diff itself. Work kept at 7334e875. Successor D25-R1j (docstrings and one test, harness.rs + devserver.rs): the unprovokable-in-process sentences at ~:436-440 and ~:1441 deleted or inverted to match :263-268; :259's ONE read promise updated for the early return; :426-430 qualified with the ProfileInUse case; the non-discriminating rival-creation test removed and the false-guarantee citation deleted; devserver :631-633 enumeration extended with 503; :725-726 bounded to what is measured; MINOR-5 (Tauri leg carries no status) routed to D25-R2c's lane as an UNKNOWN."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

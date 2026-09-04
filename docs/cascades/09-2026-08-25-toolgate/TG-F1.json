@@ -12,7 +12,9 @@
   "blocked_by": [
     "TG-SEAL"
   ],
-  "paths": [],
+  "paths": [
+    ".claude/hooks/subagent_gate_test.py"
+  ],
   "crates": [],
   "acceptance": [
     "THE SUITE CREATES NOTHING UNDER docs/cascades/ AND NOTHING UNDER THE WORKTREE. Run it, then git status --porcelain is byte-identical before and after. REFUTING OBSERVATION: any path under the worktree appearing, or any change in git status across the run.",
@@ -33,6 +35,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:32:49Z",
+      "author": "orchestrator",
+      "body": "PATHS WERE EMPTY, filled. WIDER THAN RECORDED: three fixtures live under docs/cascades/, not one -- ESCAPE_LINK (:14, gf_b1_escape_fixture), RECORD_LINK (:18, tg_f6_record_fixture) and PLANTED_DIR (:1591, tg_f21_planted_fixture). Moving only ESCAPE_LINK satisfies the letter and leaves the defect; the acceptance ranges over all of them. tempfile is already imported at :6."
+    }
+  ],
   "outcome": null
 }

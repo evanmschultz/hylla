@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a refusal must not reintroduce the credential it refused",
   "objective": "crates/hylla-settings/src/error.rs:154 states 'The rejected string is NEVER carried here -- it may BE the secret.' That guarantee is FALSE by one path: crates/hylla-settings/src/harness.rs:334 copies the caller-controlled profile.name RAW into SettingsError::InvalidApiKeyEnvVar, and the #[error] attribute at crates/hylla-settings/src/error.rs:158 renders it as {name:?}. A caller that sets BOTH profile.name and api_key_env_var to the same credential gets it back: the inner ConfigError sanitizes its own label, and the outer error reintroduces the credential through name. Derived Debug exposes it too. SCOPE HONESTLY: nothing reaches settings.db, because the preflight runs before serialization, and whether a logger persists it is UNKNOWN rather than established. What is established is that a docstring on the secret seam makes an absolute NEVER claim the code does not honour, and the existing test cannot detect it because it uses a benign profile name. Under HYLLA \u00a71 the refusal must name the offending VARIABLES only. TWO REPAIRS ARE POSSIBLE AND THE CHOICE IS THE DROPLET'S: make the rendering safe, or narrow the docstring to what the code actually guarantees. PREFER THE FIRST -- a docstring that documents a leak is not a fix -- but a narrowed claim that is TRUE beats an absolute claim that is false.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"
@@ -35,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLOSED BY ANOTHER LANDING, not built under this id. Premise sweep at HEAD 76422087 by two read-only Opus lenses (2026-09-04), orchestrator spot-checked the symbol and the closing commit. Closing commit a50bda90: harness.rs:601-614 mints the label once through SettingsError::api_key_refusal_label, which yields <undisclosed> when the name contains the rejected string; upsert_refuses_a_credential_named_profile_without_echoing_it locks it. That landing carried its own build-QA twins; this record closes so the checker stops reporting a live droplet for a fixed defect."
+    ],
+    "ts": "2026-09-04T15:32:49Z"
+  }
 }

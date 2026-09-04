@@ -9,38 +9,14 @@ import {
 } from "./console-collectors";
 
 /**
- * POSITIVE CONTROLS plus RANGING LOCK for `console-collectors.ts`.
+ * POSITIVE CONTROLS plus RANGING LOCK for `console-collectors.ts`. Consumers
+ * assert emptiness, so a wrong event name or a filter matching nothing passes
+ * such an assertion; the shared module is otherwise unfalsifiable.
+ * The five controls in `console + pageerror collector control` fire for real.
  *
- * Consumers assert emptiness, so a listener wired to the wrong event or a filter
- * matching nothing passes such an assertion: the shared module is otherwise
- * unfalsifiable. Five controls here fire the channels for real against the live
- * app and assert the capture — `collectConsoleErrors` with `collectPageErrors`
- * in the first, `collectBrowserErrors` in the second, and `collectConsoleErrors`
- * under `{ withSource: true }` in the remaining three, which range the option's
- * url-truthy arm and both measured origins of its `<console>` fallback — so a
- * dropped attach, or a narrowing that drops a `console.error`, goes RED, and so
- * does a skipped `withSource` branch. All five sample a `console.error`; the
- * first two additionally sample a page exception, and the last two sample the
- * empty-url `console.error` the fallback arm needs. The FILTER reads ONE thing,
- * `message.type()`, across all of them — `ConsoleMessage` carries no frame
- * accessor, so the fifth control is a second measured ORIGIN of the same shape,
- * evidence that the arm is reachable from a child frame and not a shape the
- * filter can distinguish. Four of the five assert their marker by array-element
- * equality and the `: `-terminator control asserts exactly one suffix match, so
- * a TEXT exclusion hiding any of these five messages goes RED at all five;
- * width is not what they lock. An exclusion of `Failed to load resource` texts
- * hides none of the five, and the consumer derivatives that would meet it
- * assert `toHaveLength(0)`, which an exclusion only makes easier.
- *
- * The five skip outside `desktop-1280x800`. What the skipped (test, project)
- * cells forfeit is the incidental `#root`-mount smoke at mobile and tablet, and
- * `smoke.spec.ts`'s `loads with zero console errors` carries no project skip,
- * so that mount runs in every project. The two node-only tests below take no
- * `page` fixture and carry no such skip.
- *
- * A spec defining its own listeners is outside every control's reach, so
- * `only console-collectors.ts registers browser error listeners` reads the `*.ts`
- * files under this directory off disk and names the sites it finds.
+ * `only console-collectors.ts registers browser error listeners` reads the
+ * `*.ts` files under this directory off disk, because a spec defining its own
+ * listeners is outside every control's reach.
  */
 
 /** Unique literals, so a capture can be matched exactly rather than by substring. */

@@ -13,7 +13,10 @@
     "TG-SEAL",
     "TG-F6"
   ],
-  "paths": [],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
   "crates": [],
   "acceptance": [
     "AN UNDECODABLE OR UNPARSEABLE PAYLOAD DENIES, LOUDLY, naming decode failure as the reason. REFUTING OBSERVATION: a payload with a trailing invalid byte allowing, or denying with empty stderr -- today it allows silently.",
@@ -34,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:32:49Z",
+      "author": "orchestrator",
+      "body": "PATHS WERE EMPTY, filled. Re-derived at HEAD: sys.stdin.read() at subagent_gate.py:1983 inside the outer try, subagent = True at :1999, handler :2032, deny only if subagent at :2045, else return 0 at :2060 -- a decode or parse raise still ALLOWS. Suite baseline 674/674. MD-32 (mv-defects) describes the SAME seam on the same lines; it is blocked on this node and closes with it. Serializer: every subagent EXECUTES this hook, so this builds alone on a quiesced tree."
+    }
+  ],
   "outcome": null
 }

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "all three temporal arms are exercised, not one",
   "objective": "The production change mapped THREE temporal arms -- At, Before and AtOrBefore -- onto the query bound, and the sole bound test spot-checks only AtOrBefore(2). Hard-coding the literal 2, or regressing the Before arm entirely, keeps that test GREEN. The proof lens graded the clause supported because its assert_ne control is genuine and non-vacuous, which it is -- the control is fine and the COVERAGE is not. Two-thirds of the mapping has no oracle. This is a real oracle defect rather than a record defect, and it is the kind that survives review precisely because the one test present is a good test.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MP-RANK"
@@ -34,5 +34,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLOSED BY ANOTHER LANDING, not built under this id. Premise sweep at HEAD 76422087 by two read-only Opus lenses (2026-09-04), orchestrator spot-checked the symbol and the closing commit. Closing commit 4b1cbe8d: api.rs:1351 every_upper_bounded_arm_decays_from_its_own_query_bound iterates At, Before, AtOrBefore over bounds [2, 7] with the assert_ne control kept. That landing carried its own build-QA twins; this record closes so the checker stops reporting a live droplet for a fixed defect."
+    ],
+    "ts": "2026-09-04T15:32:49Z"
+  }
 }

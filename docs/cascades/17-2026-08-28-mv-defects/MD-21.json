@@ -16,7 +16,8 @@
   ],
   "paths": [
     "app/playwright.config.ts",
-    "crates/hylla-test-support/src/fixtures.rs"
+    "crates/hylla-test-support/src/fixtures.rs",
+    "app/tests/e2e/fixtures/embedding-declaration.json"
   ],
   "crates": [
     "hylla-test-support"

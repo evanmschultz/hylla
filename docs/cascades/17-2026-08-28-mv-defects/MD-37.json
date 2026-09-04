@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the migration refusal carries the same promise and the same leak",
   "objective": "THE THIRD LEG OF THE SAME DISCLOSURE, found by the builder that closed the first two and left honestly out of scope. crates/hylla-settings/src/error.rs:177 promises 'Only the row's NAME is carried; the rejected string never is' for StoredApiKeyEnvVarInvalid -- the same absolute claim the sibling variant made and broke. Its only production construction site is crates/hylla-settings/src/migrate.rs:572, which passes a raw DB-row prefix as name. THIS ROW POPULATION IS PRECISELY THE ONE THAT MAY HOLD A PASTED CREDENTIAL -- the variant exists because a migration must not carry a secret forward unexamined -- so the argument most likely to be a credential is the one rendered verbatim. The instrument already exists: SettingsError::api_key_refusal_label at error.rs:225 mints a label that substitutes <undisclosed> wholesale when the name would reproduce the rejected string, and treats an empty rejected value as not-a-secret so an ordinary name is not redacted. Reuse it; do not mint a second rule. A second rule is how the config crate ended up with a length threshold that a real credential walked straight through.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"
@@ -35,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLOSED BY ANOTHER LANDING, not built under this id. Premise sweep at HEAD 76422087 by two read-only Opus lenses (2026-09-04), orchestrator spot-checked the symbol and the closing commit. Closing commit bedc0020: migrate.rs:647 mints the label through api_key_refusal_label; v11_refusal_redacts_a_row_prefix_that_is_itself_the_credential locks it with the zero-mutation and ordinary-prefix guards. That landing carried its own build-QA twins; this record closes so the checker stops reporting a live droplet for a fixed defect."
+    ],
+    "ts": "2026-09-04T15:32:49Z"
+  }
 }

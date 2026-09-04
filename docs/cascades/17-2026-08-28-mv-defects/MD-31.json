@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the migration refusal is graded by a substring and an unreopened handle",
   "objective": "TWO ORACLE DEFECTS in one test, both on the same observable -- what the v11 refusal actually guarantees. First, acceptance requires that a REOPENED CONNECTION report the schema version still 10, and the test never closes or reopens: it checks the handle it created. The discriminating case is real -- swap the path for a v11 database while the old handle stays attached to the previous inode and the shipped assertions pass while the prescribed observer goes red. Second, the profile-name oracle is assert msg.contains(leaky), which passes when the profile field is omitted entirely and unrelated text contains unleaky. The refusal itself is byte-supported and runs before the transaction; what is weak is how it is graded.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-SEAL",
@@ -60,5 +60,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLOSED BY ANOTHER LANDING, not built under this id. Premise sweep at HEAD 76422087 by two read-only Opus lenses (2026-09-04), orchestrator spot-checked the symbol and the closing commit. Closing commit 16be6d89: migrate.rs:2138-2143 reopens the file on a fresh Builder and asserts user_version 10; :2211 matches StoredApiKeyEnvVarInvalid { name } == leaky typed, the quoted rendering permitted by the clause. That landing carried its own build-QA twins; this record closes so the checker stops reporting a live droplet for a fixed defect."
+    ],
+    "ts": "2026-09-04T15:32:49Z"
+  }
 }

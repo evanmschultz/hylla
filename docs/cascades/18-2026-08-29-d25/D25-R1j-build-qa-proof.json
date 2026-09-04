@@ -1,0 +1,35 @@
+{
+  "id": "D25-R1j-build-qa-proof",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for D25-R1j",
+  "objective": "Grade every surviving docstring in the delete path against the code it describes.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1j"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "D25-R1j's acceptance is met. REFUTING OBSERVATION: a docstring in harness.rs's delete path or devserver's status mapping that the code beside it falsifies."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R1j",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -13,7 +13,8 @@
     "CW-SEAL"
   ],
   "paths": [
-    ".claude/hooks/agent_audit.py"
+    ".claude/hooks/agent_audit.py",
+    ".claude/hooks/agent_audit_test.py"
   ],
   "crates": [],
   "acceptance": [
@@ -37,6 +38,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:35:04Z",
+      "author": "orchestrator",
+      "body": "Re-derived: git_mutates at agent_audit.py:95 splits on [|;&]+ then whitespace (:104-105), so x)git and then(git stay unflagged. NO test surface exists for this hook; the acceptance's fixture test requires creating agent_audit_test.py (convention: subagent_gate_test.py). Paths widened. PostToolUse-executed by every dispatch: builds alone on a quiesced tree."
+    }
+  ],
   "outcome": null
 }

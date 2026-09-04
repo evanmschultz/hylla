@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the e2e corpus is shared and mutating, so results depend on worker order",
   "objective": "playwright.config.ts sets fullyParallel with six workers against ONE shared corpus that sibling specs MUTATE mid-run: graph-data.spec.ts:122 and graph.spec.ts:311 POST /ingest for graph-e2e-growth, and the trust specs ingest disposable hylla-trust-* repos. MEASURED CONSEQUENCE: artifacts.spec.ts:48 asserts at least two artifact rows and FAILED at mobile while PASSING at tablet and desktop -- not because the viewports differ but because mobile ran it as test #1 at 1.3 seconds, before any sibling had ingested. Its own snapshot shows exactly one row; a later snapshot from the same run lists SEVEN artifacts. The assertion is satisfied by whatever the neighbours happened to have done by then. A test whose verdict depends on scheduling order is not measuring the product. It is also the likeliest explanation for a separate cluster of intermittent fold failures, which a probe is currently discriminating.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "GF-SEAL",
@@ -44,5 +44,11 @@
       "body": "PATHS AND CRATES WERE EMPTY ON A BUILD DROPLET, filled by the orchestrator before dispatch. This is not tidiness: check_nodes.py's concurrent-write detector finds two siblings sharing a file by comparing declared paths, so an empty list SILENTLY DISABLES the detector for this node against every sibling. The same defect was found on EB-B3a and EB-B10 in another cascade and filling them immediately exposed five real collisions that had been invisible."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLOSED BY ANOTHER LANDING, not built under this id. Premise sweep at HEAD 76422087 by two read-only Opus lenses (2026-09-04), orchestrator spot-checked the symbol and the closing commit. Closing commit 585dbc67: artifacts.spec.ts:34 provisions its own SCOPE_ARTIFACT with a two-file repo and a per-millisecond version, asserts identity not a count, pins the scope in the URL; fullyParallel stays true, which is the isolation the node's guard wanted. That landing carried its own build-QA twins; this record closes so the checker stops reporting a live droplet for a fixed defect."
+    ],
+    "ts": "2026-09-04T15:32:49Z"
+  }
 }

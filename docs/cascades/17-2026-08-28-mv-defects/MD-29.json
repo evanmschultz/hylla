@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the ChangeSet rustdoc claims an invariant the type does not enforce",
   "objective": "crates/hylla-model/src/changeset.rs:42 states that a single ChangeSet NEVER MIXES SCOPES. The type does not enforce that and cannot: every field is public, so a caller can construct or deserialize a valid batch scope alongside a node carrying a DIFFERENT ArtifactRef. Batch validation passes, then node validation returns Node(InvalidScope) -- which is correct behaviour and exactly the reachable construction the docstring says does not exist. This matters beyond tidiness because Hylla INGESTS this repo and generates summaries from these bytes, so a false invariant in a docstring becomes a false fact in the graph. State what validate() ACTUALLY guarantees: the batch scope is checked first and its fault outranks item faults, and item scopes are checked independently.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-SEAL",
@@ -54,5 +54,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLOSED BY ANOTHER LANDING, not built under this id. Premise sweep at HEAD 76422087 by two read-only Opus lenses (2026-09-04), orchestrator spot-checked the symbol and the closing commit. Closing commit 16be6d89: changeset.rs:42-48 states the ordering guarantee instead of the false non-mixing invariant; valid_batch_scope_does_not_shield_a_mixed_item_scope at :255 asserts the counterexample. That landing carried its own build-QA twins; this record closes so the checker stops reporting a live droplet for a fixed defect."
+    ],
+    "ts": "2026-09-04T15:32:49Z"
+  }
 }

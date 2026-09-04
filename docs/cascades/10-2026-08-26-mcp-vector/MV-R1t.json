@@ -35,7 +35,18 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:35:05Z",
+      "author": "orchestrator",
+      "body": "Proof SUPPORTED (116/116, guard exit 0, walk sentence gone); ruled the carried INSIDE-vs-AT-OR-BELOW residual a one-sentence close, no droplet. Falsification in flight."
+    },
+    {
+      "ts": "2026-09-04T15:36:24Z",
+      "author": "orchestrator",
+      "body": "Both lenses SUPPORTED. CORRECTION to this outcome's evidence: the new test's manifest is not one Cargo would accept as written (a virtual manifest with [dependencies] is rejected, and a [workspace.dependencies] entry is only an enable once a member says workspace = true), so 'every asserted violation is a real Cargo enable' overstates it; the guard reads the DOM, not Cargo's acceptance, and the depth discrimination the test locks is unaffected. Successor MV-R1u: fix the test comment at ~:1887-1889 and the INSIDE vs AT OR BELOW docstring at ~:340; one-sentence closes, one droplet."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

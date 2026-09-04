@@ -946,6 +946,26 @@ RESULTS = [
          lambda d: ([f.unlink() for f in d.glob("*.json")],
                     (d / "PC-B1.json").write_text("{not json")),
          needle="INVALID JSON"),
+
+    # --- ONE MALFORMED RECORD MUST NOT ABANDON THE SWEEP VERDICTLESS. `RESULT: RED` is pinned
+    # beside each message because a traceback ALSO exits non-zero: without that needle a crash and
+    # a report are the same observation, and the case would pass over the defect it exists to
+    # catch. The last two shapes are already reported and are locked here so they stay that way. ---
+    case("[SE-B19] a top-level JSON null is reported, and the sweep still ends", "RED",
+         lambda d: (d / "PC-B1.json").write_text("null"),
+         needle=["top-level JSON is NoneType", "RESULT: RED"]),
+    case("[SE-B19] a top-level JSON scalar is reported, and the sweep still ends", "RED",
+         lambda d: (d / "PC-B1.json").write_text("7"),
+         needle=["top-level JSON is int", "RESULT: RED"]),
+    case("[SE-B19] a null entry inside context_blocks is reported, sweep still ends", "RED",
+         lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__("context_blocks", [None])),
+         needle=["context_blocks entry is NoneType", "RESULT: RED"]),
+    case("[SE-B19] blocked_by null is reported, and the sweep still ends", "RED",
+         lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__("blocked_by", None)),
+         needle=["'blocked_by' is NoneType", "RESULT: RED"]),
+    case("[SE-B19] acceptance as a bare string is reported, and the sweep still ends", "RED",
+         lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__("acceptance", "one clause")),
+         needle=["'acceptance' is str", "RESULT: RED"]),
 ]
 
 print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")

@@ -12,7 +12,9 @@
   "blocked_by": [
     "MD-SEAL"
   ],
-  "paths": [],
+  "paths": [
+    "crates/hylla-cli/src/cmd/ingest.rs"
+  ],
   "crates": [],
   "acceptance": [
     "NEITHER TOUCHED SITE NAMES A DL NUMBER, AND BOTH STILL CARRY THEIR WHY. rg -n 'DL-161' crates/hylla-cli/src/cmd/ingest.rs returns ZERO, and the two comments state the contentless-ingest rule in self-resolvable words. REFUTING OBSERVATION: either site reduced to a bare statement of what the code does with the justification deleted -- that trades a banned reference for a comment \u00a78 bans on the other side, since a comment must say WHY, never HOW.",
@@ -34,6 +36,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:35:04Z",
+      "author": "orchestrator",
+      "body": "PARTIAL at HEAD: site 1 closed by de8c4a4c (ingest.rs:270-272 states the rule without the DL number); site 2 LIVE at ingest.rs:716 '(DL-161)' in the test rustdoc. Paths filled. The file now carries 25 DL- lines; the guard's enumerated line list is stale, re-derive, and the sweep scope stays the two touched sites."
+    }
+  ],
   "outcome": null
 }

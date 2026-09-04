@@ -46,6 +46,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:35:04Z",
+      "author": "orchestrator",
+      "body": "Re-derived: the detail string is now apply.rs:683-695 (the context_block ref :637 is stale, repoint when building). It still names no commit, abandon or re-ingest remedy."
+    }
+  ],
   "outcome": null
 }

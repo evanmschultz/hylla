@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [],
   "paths": [
-    "crates/hylla-storage-libsql/src/vector.rs"
+    "crates/hylla-storage-libsql/src/vector.rs",
+    "crates/hylla-storage-libsql/tests/embedding_window_overlap.rs"
   ],
   "crates": [
     "hylla-storage-libsql"

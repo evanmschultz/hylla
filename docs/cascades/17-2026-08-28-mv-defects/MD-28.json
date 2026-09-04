@@ -14,7 +14,8 @@
   ],
   "paths": [
     "crates/hylla-ingest/src/builder/code.rs",
-    "crates/hylla-ingest/src/builder/doc.rs"
+    "crates/hylla-ingest/src/builder/doc.rs",
+    "crates/hylla-ingest/src/builder/docload.rs"
   ],
   "crates": [
     "hylla-ingest"
@@ -47,6 +48,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:35:04Z",
+      "author": "orchestrator",
+      "body": "docload.rs added to paths: hylla-config ingest.rs:66-67 names it as the doc.Doc mint site. Re-derived: file_root_kinds has zero hits in crates/hylla-ingest/src; the config tests at ingest.rs:60 and :75 agree with themselves only. Sink hazard: hylla-ingest is compiled by fe-api, cli and mcp; schedule in a quiet window."
+    }
+  ],
   "outcome": null
 }

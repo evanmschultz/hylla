@@ -1531,23 +1531,48 @@ SELF = [pathlib.Path(__file__).resolve(),
 _PAIR_TOTAL = re.compile(r"\d+\s*(?:\w+\s+)?(?:/|of)\s*(?:\w+\s+)?\d+")
 
 
+def _comment_runs(src: str) -> list[tuple[int, str]]:
+    """Runs of comment lines JOINED, as `(first line, one text)`.
+
+    A wrapped comment is several tokens, so a pair straddling the wrap is invisible to a scan
+    that reads one token at a time — and the prose at issue is wrapped, so the wrap is where a
+    regression lands rather than an exotic corner. Adjacency is by line NUMBER, so an inline
+    comment beside code joins the block under it; the scan may only say NO, and an over-join
+    costs a false refusal an author reads, while a split costs a silent miss nothing reports.
+    """
+    runs: list[list] = []
+    prev = -2
+    for t in tokenize.generate_tokens(io.StringIO(src).readline):
+        if t.type != tokenize.COMMENT:
+            continue
+        text = t.string.lstrip("#").strip()
+        if runs and t.start[0] == prev + 1:
+            runs[-1][1] += " " + text
+        else:
+            runs.append([t.start[0], text])
+        prev = t.start[0]
+    return [(n, s) for n, s in runs]
+
+
 def _prose_pair_totals(src: str) -> list[str]:
     """Pair-form numbers in COMMENT and bare-string statements of <src>, as `line: text`.
 
     Code is deliberately outside the scan: the suite's own total is an expression over the case
     list and must stay writable. Prose is the half nothing re-derives, so it is the half where a
     number becomes a measurement claim no run can contradict.
+
+    Both halves are flattened before the search — comment runs joined, a multi-line string
+    collapsed to one line — so the reported line is where the PROSE starts, not where the number
+    happens to sit. The wrap must not be a hiding place.
     """
-    hits = [f"{t.start[0]}: {t.string.strip()[:70]}"
-            for t in tokenize.generate_tokens(io.StringIO(src).readline)
-            if t.type == tokenize.COMMENT and _PAIR_TOTAL.search(t.string)]
+    hits = [f"{n}: {text[:70]}" for n, text in _comment_runs(src) if _PAIR_TOTAL.search(text)]
     for stmt in ast.walk(ast.parse(src)):
         if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)
                 and isinstance(stmt.value.value, str)):
             continue
-        hits += [f"{stmt.lineno + off}: {line.strip()[:70]}"
-                 for off, line in enumerate(stmt.value.value.splitlines())
-                 if _PAIR_TOTAL.search(line)]
+        flat = " ".join(stmt.value.value.split())
+        if _PAIR_TOTAL.search(flat):
+            hits.append(f"{stmt.lineno}: {flat[:70]}")
     return sorted(hits, key=lambda h: int(h.split(":", 1)[0]))
 
 
@@ -1562,17 +1587,30 @@ def suite_total_literals_stay_out_of_this_files_own_prose() -> bool:
     POSITIVE CONTROL, IN-PROCESS, PER BRANCH: the detector reads comments through `tokenize`
     and bare-string statements through `ast`, and those are two independent scans. One control
     covering a single branch leaves the other gutted-and-green, so each is planted alone and
-    each must FIRE by itself.
+    each must FIRE by itself. The WRAPPED spelling of each is planted beside its flat one: the
+    flattening is what makes a straddling pair visible, so a flatten that silently stopped
+    working would otherwise read as green.
 
     BLIND SPOTS — named AS blind spots, never as coverage. Each is a spelling that reaches prose
-    unseen: a total spelled in WORDS; a BARE total with no pair form; a pair SPLIT ACROSS A
-    WRAPPED comment line, which is the live risk because the passages at issue are wrapped; a
-    U+2044 FRACTION SLASH in place of the ASCII one; a bare f-string statement, which is a
-    JoinedStr rather than a Constant and so is not a string statement to `ast`; and a separator
-    carrying MORE THAN ONE word on a side — the pattern admits exactly one, so `N tests out of
-    M` reads as covered and is not, which is the same wrapped-prose spelling an author reaches
-    for first. Strings that are assigned or passed as arguments are outside the population by
-    design, not by oversight.
+    unseen: a total spelled in WORDS; a BARE total with no pair form; a U+2044 FRACTION SLASH in
+    place of the ASCII one; a bare f-string statement, which is a JoinedStr rather than a Constant
+    and so is not a string statement to `ast`; and a separator carrying MORE THAN ONE word on a
+    side — the pattern admits exactly one, so `N tests out of M` reads as covered and is not.
+    Strings that are assigned or passed as arguments are outside the population by design, not by
+    oversight. A pair SPLIT ACROSS A WRAP is no longer among these: comment runs and multi-line
+    strings are flattened before the search.
+
+    THE WORD-SPELLED COUNT IS NOT MACHINE-CHECKED HERE, AND A REVIEWER OWES IT BY EYE. `all four
+    arms refuse`, `these three stay closed`, `the fifth spelling is covered` are the same rot in
+    words, and they rot faster, because the case lists they describe are RANGED and a generator
+    moves the referent without touching the sentence. A pattern over `all|these|those` beside a
+    number word was TRIED across these suites and nearly every hit was innocent prose about
+    branches, fixtures or bullet items, so as a gate it would fire on prose it must not and be
+    turned off. WHAT TO DO INSTEAD, on any diff that adds or removes a case: read the comments
+    bracketing the case list touched, and reject any sentence whose truth depends on HOW MANY
+    cases sit above or below it. To narrow the reading, not to decide it:
+        rg -n "(all|these|those|the) (one|two|three|four|five|six)" .claude/skills/cascade
+    Its output is mostly innocent; the judgement is the reader's.
 
     FALSE POSITIVES are a declared class too, because a guard that fires on innocent prose gets
     disabled: `\\w+` admits DIGITS, so an ordinal beside a count — `step N of the M` — matches
@@ -1582,7 +1620,10 @@ def suite_total_literals_stay_out_of_this_files_own_prose() -> bool:
     label = "no pair-form suite total in this directory's own comment or docstring prose"
     n = "119"  # built, so the control's shape never lands in this file as matchable prose
     branches = {"comment": f'"""fixture"""\n# the run showed {n}/{n} passed\n',
-                "bare string": f'"""fixture"""\n"the run showed {n} out of {n} passed"\n'}
+                "wrapped comment": f'"""fixture"""\n# the run showed {n}/\n# {n} passed\n',
+                "bare string": f'"""fixture"""\n"the run showed {n} out of {n} passed"\n',
+                "wrapped bare string":
+                    f'"""fixture"""\n"the run showed {n} out of\\n{n} passed"\n'}
     dead = [b for b, src in branches.items() if not _prose_pair_totals(src)]
     hits = [(f.name, h) for f in SELF for h in _prose_pair_totals(f.read_text())]
     ok = not hits and not dead
@@ -2210,9 +2251,9 @@ R = [
     # The cases RANGE over PATH_SHAPED because the acceptance names a set: a member left
     # unoracled takes the whole set's coverage on trust. ---
     *path_shaped_piece_cases(),
-    # The four spellings above are a SAMPLE. These range over the grammar itself, and over
-    # every verb production lets write the field, so the fifth spelling and the second verb
-    # are covered before either is written.
+    # The spellings above are a SAMPLE. These range over the grammar itself, and over every
+    # verb production lets write the field, so a spelling nobody has written yet, and a
+    # second verb, are covered before either exists.
     *piece_grammar_cases(),
     # The property a piece-counting fix applied to every field would destroy: a doubled
     # comma in PROSE is punctuation, not an eaten value, and the clause stays one element.
@@ -2451,13 +2492,13 @@ R = [
     # universal is read off production instead, with one very deep executed pair beside it.
     ancestry_walk_carries_no_bound(),
     deep_cycle_is_refused_and_a_deep_chain_is_not(),
-    # A guard refusing every re-parent would satisfy all five refusals above, so the
-    # ordinary move up the tree is asserted beside them.
+    # A guard refusing EVERY re-parent satisfies every refusal above, however many stand
+    # there, so the ordinary move up the tree is asserted beside them as the control.
     case("re-parenting onto a real sibling is accepted", "OK",
          "set", "--id", "PC-B2", "--field", "parent", "--value", "PC-B1",
          after=lambda d: node(d, "PC-B2")["parent"] == "PC-B1"),
 
-    # --- THE CONTRACT WAS NARROWED, NOT OPENED. These three stay create-only. ---
+    # --- THE CONTRACT WAS NARROWED, NOT OPENED. The fields below stay create-only. ---
     case("seams is still not settable", "REFUSE",
          "set", "--id", "PC-B1", "--field", "seams", "--value", "[]",
          after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
@@ -2467,9 +2508,9 @@ R = [
     case("sizing is still not settable — it has an append-beside verb", "REFUSE",
          "set", "--id", "PC-B1", "--field", "sizing", "--value", "{}",
          after=lambda d: (d / "PC-B1.json").read_text() == pristine_text("PC-B1")),
-    # Those three are a SAMPLE of the closed side. The set itself is pinned and the closed
-    # side is derived from a real record's keys, so a fourth create-only field, and the
-    # opening of an existing one, are both graded without being listed.
+    # The cases above are a SAMPLE of the closed side. The set itself is pinned and the
+    # closed side is derived from a real record's keys, so a create-only field added later,
+    # and the opening of an existing one, are both graded without being listed.
     the_contract_was_narrowed_not_opened(),
 
     metachar_prose_survives_amendment(),

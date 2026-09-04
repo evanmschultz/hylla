@@ -7,7 +7,7 @@
   "lens": null,
   "title": "one malformed record must not abandon the sweep verdictless",
   "objective": "Only json.loads is guarded, at check_nodes.py:25-27. Everything from :28 to the print at :879-883 is unguarded, so a single malformed record raises and the process exits with NO problems= line and NO RESULT: token -- after every diagnosis has already been computed. Four shapes reach it, three of which the file itself documents as occurring: a top-level JSON null or scalar (:28 n.get), a null entry inside context_blocks (:50 cb.get), blocked_by null (:332 uses n.get(\"blocked_by\", []), the only site not using 'or []', so null yields None and TypeError), and a bare-string acceptance (:868 str + list). On that last one :801-802 says outright that both fields 'arrive as bare strings', but the advisory that handles it is scoped to incomplete build droplets at :793-795 while :866 runs over EVERY node. Exit code is 1, so a caller reading $? fails closed -- but a human, and the suite's own run() helper, read the RESULT: token, and there is none.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B18",
@@ -35,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Premise PARTIALLY live at HEAD: two of the four shapes (blocked_by null, bare-string acceptance) were already quarantined by LIST_FIELDS_ALWAYS (check_nodes.py:65-71); the other two aborted verdictless (line 38 n.get on a top-level null or scalar; line 78 cb.get on a null context_blocks entry). Builder added the non-dict top-level report-and-continue and a per-entry non-dict context_blocks report with the entries filtered before the three anchor loops; five tests pin the diagnosis string AND RESULT: RED (a traceback also exits non-zero, so the second needle is what separates a crash from a report). RED-FIRST executed against a git show HEAD: copy: the two unguarded shapes rc=1 with no problems= and no RESULT: line; after: all five True/True. Suite 134 -> 139, orchestrator re-ran 139/139. GUARD: because sibling agents write docs/cascades/ live, the HEAD copy and the patched checker were run back-to-back over all 32 directories: differing=0, missing_RESULT=0 (30 RED, 2 EMPTY). numstat 22/0 check_nodes.py, 20/0 check_nodes_test.py; anchor rules untouched (SE-B15's lane). Attachment PRESENT, REFUSED for every repo file; the builder self-reported one lapse on its own scratch files (a redirect and a python heredoc building a probe), redone with Write, no repo file touched through a shell vector."
+    ],
+    "ts": "2026-09-04T15:35:04Z"
+  }
 }

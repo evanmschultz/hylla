@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a record that cites bytes without anchoring them passes the anchor check vacuously",
   "objective": "The anchor-resolution rules validate anchor_state only INSIDE context_blocks entries. A node with an EMPTY context_blocks array therefore has nothing to validate and passes silently, however many concrete file:line and symbol citations its objective and acceptance carry. Measured across the whole tree: six cascades have ZERO nodes carrying anchor_state, including temporal-proof at 0 of 361 and mcp-vector at 0 of 213. The anchor check has never run on most of the tree. This is not hypothetical -- it is the mechanism behind concrete false anchors already found by an external lens, where a cited line resolved to a non-production fallback whose own rustdoc says production does not go through it. Close the vacuum: a build or plan node whose objective or acceptance cites a path, a file:line, or a code symbol MUST carry a context_block anchoring it, and a node that cites and anchors nothing FAILS.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "SE-B14",

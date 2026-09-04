@@ -49,19 +49,9 @@ export interface ConsoleCollectorOptions {
 }
 
 /**
- * Type filter for the collectors below. A narrowing that drops a
- * `console.error` goes RED in `console-errors.spec.ts`'s positive controls.
- * ONE shape is what this FILTER reads: `message.type()` is all of it, and
- * `ConsoleMessage` carries no frame accessor, so the child-frame control is a
- * second measured ORIGIN of that same shape rather than a second shape this can
- * tell apart. The two `location().url` values the controls present are read by
- * the PREFIX branch above, never here. Four of those controls assert their
- * marker by array-element equality and the `: `-terminator control asserts
- * exactly one suffix match, so a TEXT exclusion hiding any of the five messages
- * goes RED at all five; width is not what they lock. An exclusion of `Failed to
- * load resource` texts hides none of the five, and the consumer derivatives
- * that would meet it assert `toHaveLength(0)`, which an exclusion only makes
- * easier.
+ * Type filter for the collectors below. A narrowing that drops a `console.error`
+ * goes RED in `console-errors.spec.ts`'s positive controls, under
+ * `console + pageerror collector control`.
  */
 function isConsoleError(message: ConsoleMessage): boolean {
   return message.type() === "error";

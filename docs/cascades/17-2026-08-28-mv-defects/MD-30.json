@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a fragment oracle stands under a verbatim claim in the label test",
   "objective": "The non-vacuity test for declaration_label says the ordinary label must SURVIVE VERBATIM and then asserts only rendered.contains(claude_code). That passes if the label comes back decorated -- prefix_claude_code_suffix -- or if unrelated text in the rendering happens to contain the string. The clause describes equality and the assertion tests containment, so the oracle is weaker than the claim it is written under. This is the same fragment-oracle class already killed twice in this tree, and it is the LOAD-BEARING half of the pair: without a working non-vacuity control, an implementation returning a constant redaction for every input would satisfy the leak test.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-SEAL",
@@ -61,5 +61,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLOSED BY ANOTHER LANDING, not built under this id. Premise sweep at HEAD 76422087 by two read-only Opus lenses (2026-09-04), orchestrator spot-checked the symbol and the closing commit. Closing commit a4b685d4: providers.rs:1115 assert_eq!(provider, \"claude_code\") equality on the destructured field; the contains at :1116-1119 remains only as a reachability control. That landing carried its own build-QA twins; this record closes so the checker stops reporting a live droplet for a fixed defect."
+    ],
+    "ts": "2026-09-04T15:32:49Z"
+  }
 }

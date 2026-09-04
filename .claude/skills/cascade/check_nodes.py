@@ -35,6 +35,15 @@ for f in sorted(d.glob("*.json")):
         n = json.loads(f.read_text())
     except Exception as e:
         problems.append(f"{f.name}: INVALID JSON — {e}"); continue
+    # VALID JSON IS NOT A RECORD. Every rule below reads the node as a mapping, so a bare null or
+    # scalar raises on the first `.get` and the process dies with no problems= line and no RESULT:
+    # token — after every other record has already been diagnosed and before any of it is printed.
+    # Reported on the offending file, so the run keeps speaking for all the rest.
+    if not isinstance(n, dict):
+        problems.append(
+            f"{f.name}: top-level JSON is {type(n).__name__}, not an object — a record is a "
+            f"mapping of fields; nothing here can read this one")
+        continue
     nid = n.get("id")
     if not nid:
         problems.append(f"{f.name}: no id"); continue
@@ -69,6 +78,19 @@ for f in sorted(d.glob("*.json")):
                 f"does so as `or []`, so a non-list silently SKIPS them all while the record "
                 f"validates. Write [] for none")
             n[k] = []
+    # Same quarantine, one level down. The list is typed above while its ENTRIES are not, and four
+    # later loops read each as `cb.get`, so a single non-object aborts the sweep verdictless at
+    # whichever loop reaches it first. Dropped after reporting, never before: the defect belongs to
+    # this record and the anchor rules must keep running over every other block in the tree.
+    _cbs = n.get("context_blocks")
+    if isinstance(_cbs, list) and not all(isinstance(cb, dict) for cb in _cbs):
+        for cb in _cbs:
+            if not isinstance(cb, dict):
+                problems.append(
+                    f"{nid}: context_blocks entry is {type(cb).__name__}, not an object — every "
+                    f"anchor rule reads it as a mapping of ref/anchor_state. Write the block, or "
+                    f"drop the entry")
+        n["context_blocks"] = [cb for cb in _cbs if isinstance(cb, dict)]
     if n.get("kind","").startswith("qa"):
         if not n.get("target_id"):
             problems.append(f"{nid}: QA node without target_id")

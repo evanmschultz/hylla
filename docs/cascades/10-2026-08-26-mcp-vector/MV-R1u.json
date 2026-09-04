@@ -1,0 +1,39 @@
+{
+  "id": "MV-R1u",
+  "cascade": "mcp-vector",
+  "parent": "MV-R1",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the guard's own test comments claim only what the DOM walk decides",
+  "objective": "SUCCESSOR TO MV-R1t (falsification MAJOR (c), carried MINOR). xtask/src/test_doubles_guard.rs comments only. (1) ~:1887-1889 (re-derive; the comment above flags_a_production_dependency_named_metadata_at_every_kind_position): replace 'Cargo enables the feature at all three kind positions here' with what is true -- the guard walks the manifest DOM and reports the three kind positions regardless of whether Cargo would accept the manifest as a whole (a virtual manifest with [dependencies] is rejected; workspace.dependencies is an enable only once a member says workspace = true); the test locks depth discrimination, nothing more. (2) ~:340 is_opaque_metadata docstring: INSIDE becomes AT OR BELOW (the predicate is true at stack.len() == 2). Section 8: no history. nextest -p xtask unchanged at 116; fmt; clippy.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1t"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "GUARD-ONLY droplet: rg -n -F 'Cargo enables the feature' xtask/src/test_doubles_guard.rs exits 1; the is_opaque_metadata docstring says AT OR BELOW (rg -n -F 'AT OR BELOW' hits inside its doc); the diff is comment-only; nextest -p xtask 116 passed; fmt and clippy clean. REFUTING OBSERVATION: any hit, a non-comment hunk, or a red run."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 4,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "the two rg; non-comment hunk filter; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask; clippy -p xtask; fmt. SERIALIZER: xtask lane."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

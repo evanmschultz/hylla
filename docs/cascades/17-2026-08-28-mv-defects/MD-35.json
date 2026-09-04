@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the label door echoes any credential short enough to look like a name",
   "objective": "A SECOND LIVE CREDENTIAL DISCLOSURE, on the OTHER argument from MD-33, and the shipped test is tuned to miss it. crates/hylla-config/src/providers.rs:181-192 declaration_label admits ANY non-empty string of at most MAX_LEN bytes drawn from ASCII alphanumerics plus underscore, hyphen and dot, and returns it VERBATIM; everything else becomes <undisclosed>. That verbatim value lands in ConfigError::InvalidProviderKeyEnvVar's provider field and is rendered by crates/hylla-config/src/lib.rs:365. THE FIXTURE IS PADDED PAST THE BOUND IT TESTS. providers.rs:866-889 builds a 58-byte credential and then appends ten more bytes, asserting the result is 68 -- which clears MAX_LEN = 64 and is therefore redacted. ARITHMETIC, executed: the UNPADDED 58-byte string is entirely [A-Za-z0-9-] and satisfies is_identifier, so it is echoed WHOLE. The oracle passes because the fixture was sized to the constant, not because the door is shut -- an expectation computed from the value under test, in its most consequential form. THE RUSTDOC OVERSTATES IT TOO. providers.rs:136-137 claims neither argument can carry a long opaque value into a rendering, and :139 calls the residual a SHORT name-shaped secret. A 58-byte opaque value is not short and is carried. Which vendors are exposed is a function of key length: a ~108-byte key is redacted, a ~58-byte one is not. SCOPE: nothing reaches settings.db -- harness.rs:149 and :255 run the preflight before serialization, and the migration guard runs before any DDL. The credential reaches the returned error, every rendering of it, its source() chain, and hylla-cli's stderr. Whether a logger persists it is UNKNOWN and must not be claimed either way.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"
@@ -35,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLOSED BY ANOTHER LANDING, not built under this id. Premise sweep at HEAD 76422087 by two read-only Opus lenses (2026-09-04), orchestrator spot-checked the symbol and the closing commit. Closing commit 39b1a8f8 and a4b685d4: providers.rs declaration_label admits only ProviderRef::parse-valid keys with MAX_SEGMENT_LEN 16; env_var_name_refusal_leaks_neither_argument_when_both_are_the_credential uses the unpadded 58-byte value across four renderings and the source() walk. That landing carried its own build-QA twins; this record closes so the checker stops reporting a live droplet for a fixed defect."
+    ],
+    "ts": "2026-09-04T15:32:49Z"
+  }
 }

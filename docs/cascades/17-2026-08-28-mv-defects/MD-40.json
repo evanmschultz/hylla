@@ -7,7 +7,7 @@
   "lens": null,
   "title": "double-clicking a node to fold it silently does nothing under the detail panel",
   "objective": "A USER-FACING SILENT NO-OP, measured deterministically 10 out of 10 runs across both parallel and serial arms. THE FIRST CLICK OF THE DOUBLE-CLICK OPENS THE DETAIL PANEL; THE PANEL THEN COVERS THE CLICK POINT AND SWALLOWS THE SECOND CLICK. The user double-clicks to fold, and nothing happens -- no fold, no error, no feedback of any kind. MEASURED, not inferred. app/src/features/graph/NodeDetailPanel.tsx:144 is 'fixed inset-y-0 right-0 ... md:static md:w-80', so at md and up it is a 320px right-hand column and at mobile :137/:144 make it 'fixed inset-0' full-viewport. A probe measured, at tablet 768px: panel box x=448 width=320, COVERS PICK POINT true, and elementFromPoint at the pick returned testid=node-detail-summary-state rather than the canvas; foldedBefore=0 foldedAfter=0. At desktop 1280px the same scan lands at x=640, the panel occupies 960..1280, COVERS PICK POINT false, and the fold WORKS: foldedAfter=1 hidden=1. VIEWPORT IS NOT THE CAUSE -- panel-versus-pick-point GEOMETRY is. Viewport only decides where the grid scan happens to land first. On a 768px window the panel is 42% of the canvas, so a large share of nodes are unfoldable by double-click and the user is given no reason. REFUTED AND RULED OUT BY THE SAME PROBE, so do not re-chase them: camera and world position were BYTE-IDENTICAL before and after; a re-hover returned the SAME node still hasChildren=true; the node genuinely has a child via /graph_view status 200; zero /ingest ran so no graph_head refetch and no re-mount occurred; and a CONTROL fresh-pick dblclick on an uncovered node gave foldedAfter=1 hidden=1. The fold mechanism works. The click does not arrive.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"
@@ -35,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLOSED BY ANOTHER LANDING, not built under this id. Premise sweep at HEAD 76422087 by two read-only Opus lenses (2026-09-04), orchestrator spot-checked the symbol and the closing commit. Closing commit 4c84f7db: GraphCanvas.tsx:397 reclaimCoveredClick folds on the repeat click the panel would swallow; graph.spec.ts:213 locks it at tablet-768x1024 with HUD-count assertions. Behavioural confirmation not re-run by the sweep (Playwright barred); the landing's own twins ran it. That landing carried its own build-QA twins; this record closes so the checker stops reporting a live droplet for a fixed defect."
+    ],
+    "ts": "2026-09-04T15:32:49Z"
+  }
 }

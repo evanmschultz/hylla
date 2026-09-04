@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for ECR-52",
   "objective": "Grade the reduction: the surviving comment blocks must contain no sentence a change elsewhere in the repo could falsify.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-52"

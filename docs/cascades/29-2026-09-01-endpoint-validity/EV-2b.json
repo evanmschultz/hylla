@@ -66,6 +66,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:35:04Z",
+      "author": "orchestrator",
+      "body": "Re-derived: sweep_wiring_coverage.rs does not exist; close_open_node_window still selects version_end IS NULL (apply.rs:3461-3463) and the closed-window coverage landed as separate pre-checks (reject_closed_window_overlap :3102), so the premise stands."
+    }
+  ],
   "outcome": null
 }

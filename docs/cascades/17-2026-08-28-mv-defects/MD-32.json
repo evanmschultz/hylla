@@ -38,6 +38,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:35:04Z",
+      "author": "orchestrator",
+      "body": "SAME SEAM AS TG-F7 in cascade 09-toolgate (subagent_gate.py:1983 to :2060, suite cases subagent_gate_test.py:1732-1734). A cross-cascade blocked_by is refused by node.py, so this stays pending and is closed by reference when TG-F7 lands; it is not built twice."
+    }
+  ],
   "outcome": null
 }
