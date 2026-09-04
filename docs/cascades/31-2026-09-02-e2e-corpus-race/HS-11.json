@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the harness_delete contention test asserts an observed retry",
   "objective": "SUCCESSOR TO HS-8 (kept work), its declared residual. retry::tests::harness_delete_survives_a_real_second_connection_lock (crates/hylla-settings/src/retry.rs, on race_a_real_second_connection_lock) still asserts only that the row landed, so it passes at zero contention and against unwrapped code. Its write path is harness_delete in crates/hylla-settings/src/harness.rs, which HS-8's guard froze. Adopt the existing harness.rs _with_retry_observer pattern (harness_upsert_with_retry_observer ~:157) for harness_delete: private observer fn + no-op-defaulted public wrapper, move the test beside the others using the shared cfg(test) contention rig, release from inside on_retry on attempt 1, assert retries == 1. Re-derive every coordinate.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,6 +36,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T22:38:46Z",
+      "author": "orchestrator",
+      "body": "BINDING GUARD from HS-8's falsification MAJOR-1 (may only say NO): retry.rs ~:369-371 on harness_delete_survives_a_real_second_connection_lock claims 'this makes it an observable' while its only assertions are removed == true and harness_get is_none (row-landed-only) behind a five-millisecond timing gamble. This droplet lands the observer variant for harness_delete and DELETES or replaces that test, so the phrase and the row-landed-only assertions must both be gone. REFUTING OBSERVATION: the phrase still present, or a harness_delete contention test whose assertion passes at zero contention. Also carried from that record: retry.rs's shared contention rig now serves five modules - keep ONE rig."
+    }
+  ],
   "outcome": null
 }
