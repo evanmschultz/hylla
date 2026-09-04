@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R2k",
   "objective": "Grade the orchestrator's clause-2 edit: re-walk the honestly-described-gut counterexample; the landing commit touches only the acceptance array; phrases present; commands execute.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R2k"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2k",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 1 MINOR (2 MEDIUM carry-overs from R2j outside scope). Attachment ABSENT. ORACLE: the honestly-described gut (empty a member to {}, commit G, append 'removed every assertion, +0/-37') now FIRES the working-tree-body disjunct and the fourth-path/deleted-line disjuncts because 'accounted' is defined by the ACCOUNTABLE-ONLY-IF sentence whose new conjunct 'THE FORM MUST NAME WHAT THE BODY STILL ASSERTS ... a member left asserting nothing ... is a GUT and REFUTES however honestly its entry describes it' fails; R2j MAJOR-1 closed. R2j MEDIUM-3 closed: c047e6dc absent file-wide (rg -F exit 1); MINOR-1/2 dissolve. GUARD: git show -U0 d3fdc89d on the path = exactly one hunk @@ -36 +36 @@, numstat 1 1; three phrases present; every clause-2 command executed exit 0 with pins unchanged (345; three numstat rows both forms; 16 hunks at the pinned starts; rg fn index pins). Sizing 0/0/0/1 matches. MINOR (new): the surviving-assertion half names no instrument (git show <SHA>:<path> was the specified fix; a false 'still asserts X' over a PARTIAL gut is uncheckable from -U0 alone; a total gut is visible in the deletions). CARRY-OVER open: R2j MEDIUM-1 (an uncommitted edit to the six paths can never be enumerated -> unconditional refuter; live collision MV-B4-e3 with e2's r4 on pipeline.rs) and MEDIUM-2 (ignore inventory '345 passed 3 skipped' unpinned)."
+    ],
+    "ts": "2026-09-04T06:04:07Z"
+  }
 }
