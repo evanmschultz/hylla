@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! ELEVEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! TWELVE versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -17,7 +17,8 @@
 //! durable `migration.v10.env_dropped` marker, under `secure_delete` + a
 //! truncating checkpoint so freed pages cannot retain secret VALUES, v11
 //! rebuilds `harness_profiles` as `name` PK + ONE `argv` array, collapsing
-//! `prefix|cmd|headless_cmd|args`). Each future change appends a `DDL_V{n}`
+//! `prefix|cmd|headless_cmd|args`, v12 `agent_routes`, the user-declared
+//! agent-type route surface). Each future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
 //! later reshapes are new steps, never edits to an old block.
@@ -31,7 +32,7 @@ use serde_json::Value as JsonValue;
 use crate::{SettingsError, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch`. The `user_version` stamp is a SEPARATE `execute_batch`
@@ -371,6 +372,44 @@ INSERT INTO harness_profiles_v11 (name, argv, cwd, config_dir, mcp_seed, output_
 SELECT prefix, json_array(cmd), cwd, config_dir, mcp_seed, output_mode,
     timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at
 FROM harness_profiles;
+"#;
+
+/// The v12 DDL: `agent_routes`, the user-DECLARED binding from an
+/// `agent_type` to the harness profile, model, sealed base policy and upstream
+/// command a spawn uses (DL-188). Without it every one of those bindings is a
+/// compiled-in convention, which HYLLA.md §1 forbids outright.
+///
+/// The column set is EXACTLY the nine DL-188's follow-up ruling fixed, and its
+/// ABSENCES are the load-bearing half. No `task_text`/`extra_seed_files`
+/// (per-invocation, not per-route), no `agent_id` (per workflow × node), no
+/// `pin_tools` (in-process), no `bind_gdd_identity` (derivable from the sealed
+/// policy, so a column would be a second source of truth), and NO credentials
+/// column OF ANY KIND INCLUDING A DISCRIMINANT — the auth mode already lives on
+/// `harness_profiles.api_auth_mode`, and a value never lands on disk
+/// (HYLLA.md §12). `upstream_env_names` therefore holds variable NAMES only;
+/// `lagom_core::UpstreamCommand` carries `env` VALUES, so persisting it whole
+/// would reintroduce the leak the v10 step exists to have closed.
+///
+/// `base_policy_ref` names a lagom policy asset rather than embedding it: the
+/// policy is loaded and SEALED at spawn, and a copy on this row could diverge
+/// from the file the seal actually reads.
+///
+/// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent, so unlike v5/v6/v8
+/// (`ALTER ADD COLUMN`) and v10 (`DROP COLUMN`) it needs no [`column_exists`]
+/// guard: a crash between this DDL and its `user_version` stamp re-enters
+/// cleanly. FROZEN once shipped.
+const DDL_V12: &str = r#"
+CREATE TABLE IF NOT EXISTS agent_routes (
+    agent_type         TEXT PRIMARY KEY NOT NULL,
+    kind               TEXT NOT NULL,
+    profile_name       TEXT NOT NULL REFERENCES harness_profiles(name),
+    model              TEXT NOT NULL,
+    base_policy_ref    TEXT NOT NULL,
+    upstream_command   TEXT NOT NULL,
+    upstream_args      TEXT NOT NULL CHECK (json_valid(upstream_args)),
+    upstream_env_names TEXT NOT NULL CHECK (json_valid(upstream_env_names)),
+    updated_at         TEXT NOT NULL
+);
 "#;
 
 /// True iff `table` already has a column named `column`, via `PRAGMA
@@ -808,7 +847,11 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
                 // a multi-step rebuild must probe the SURVIVOR.
                 collapse_profiles_to_argv(conn).await?;
             }
-            // Unreachable while SCHEMA_VERSION == 11: every gap has a step above.
+            11 => {
+                // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+                conn.execute_batch(DDL_V12).await?;
+            }
+            // Unreachable while SCHEMA_VERSION == 12: every gap has a step above.
             other => {
                 return Err(SettingsError::CorruptRow(format!(
                     "no migration step from schema version {other}"
@@ -2123,7 +2166,7 @@ mod tests {
     }
 
     /// The CONTROL: a guard that refuses everything satisfies the refusal test
-    /// and fails here. A valid NAME and a NULL both migrate to v11 intact.
+    /// and fails here. A valid NAME and a NULL both migrate forward intact.
     #[tokio::test]
     async fn v11_carries_valid_and_null_api_key_env_var_forward() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2133,7 +2176,7 @@ mod tests {
 
         migrate(&conn).await.expect("valid names must migrate");
 
-        assert_eq!(user_version(&conn).await.expect("uv"), 11);
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
         assert_eq!(
             read_key_var(&conn, "named").await.as_deref(),
             Some("ANTHROPIC_API_KEY")
@@ -2183,7 +2226,7 @@ mod tests {
     const V10_COLUMNS: &str = "prefix,cmd,headless_cmd,args,cwd,config_dir,mcp_seed,output_mode,\
                                timeout_ms,api_auth_mode,api_key_env_var,api_base_url,updated_at";
 
-    /// A real v10 FILE reaches `user_version = 11` with `name`(PK) + `argv`
+    /// A real v10 FILE reaches the current version with `name`(PK) + `argv`
     /// present and every split column GONE, and `argv` is byte-exact
     /// `[cmd] ++ args`.
     #[tokio::test]
@@ -2193,9 +2236,9 @@ mod tests {
         seed_v10_profile(&conn, "claude", "claude", "claude", r#"["-p"]"#).await;
         seed_v10_profile(&conn, "codex", "codex", "codex", r#"["exec","--json"]"#).await;
 
-        migrate(&conn).await.expect("migrate 10 -> 11");
+        migrate(&conn).await.expect("migrate 10 -> current");
 
-        assert_eq!(user_version(&conn).await.expect("uv"), 11);
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
         assert_eq!(profile_column_list(&conn).await, V11_COLUMNS);
         assert!(
             profile_columns(&conn)
@@ -2285,7 +2328,7 @@ mod tests {
             table_present(&conn, "harness_profiles").await,
             "F3: harness_profiles PERMANENTLY LOST"
         );
-        assert_eq!(user_version(&conn).await.expect("uv"), 11);
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
         assert_eq!(profile_column_list(&conn).await, V11_COLUMNS);
         assert_eq!(
             read_argv(&conn, "claude").await.as_deref(),
@@ -2293,7 +2336,7 @@ mod tests {
         );
     }
 
-    /// A second full `migrate` over an already-v11 file is a
+    /// A second full `migrate` over an already-current file is a
     /// clean no-op — no re-rebuild, no argv rewrite, no staging residue.
     #[tokio::test]
     async fn v11_migration_is_idempotent() {
@@ -2304,7 +2347,7 @@ mod tests {
         migrate(&conn).await.expect("first migrate");
         migrate(&conn).await.expect("second migrate is a no-op");
 
-        assert_eq!(user_version(&conn).await.expect("uv"), 11);
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
         assert_eq!(profile_column_list(&conn).await, V11_COLUMNS);
         assert!(!table_present(&conn, "harness_profiles_v11").await);
         assert_eq!(
@@ -2328,5 +2371,254 @@ mod tests {
                 .await
                 .expect("missing table must not error"),
         );
+    }
+
+    /// The nine columns DL-188's follow-up ruling fixed, in `table_info` order.
+    const V12_ROUTE_COLUMNS: &str = "agent_type,kind,profile_name,model,base_policy_ref,\
+                                     upstream_command,upstream_args,upstream_env_names,updated_at";
+
+    /// Comma-joined column names of `table`, in `PRAGMA table_info` order.
+    async fn table_column_list(conn: &Connection, table: &str) -> String {
+        let mut rows = conn
+            .query(&format!("PRAGMA table_info({table})"), ())
+            .await
+            .expect("table_info");
+        let mut names = Vec::new();
+        while let Some(row) = rows.next().await.expect("next") {
+            names.push(row.get::<String>(1).expect("name"));
+        }
+        names.join(",")
+    }
+
+    /// One prompt template's body by its composite PK, or `None`.
+    async fn read_template(conn: &Connection, node_type: &str, action: &str) -> Option<String> {
+        let mut rows = conn
+            .query(
+                "SELECT template FROM prompt_templates WHERE node_type = ?1 AND action = ?2",
+                [
+                    Value::Text(node_type.to_string()),
+                    Value::Text(action.to_string()),
+                ],
+            )
+            .await
+            .expect("query template");
+        rows.next()
+            .await
+            .expect("next")
+            .map(|r| r.get::<String>(0).expect("template"))
+    }
+
+    /// Advances a seeded v10 FILE to a real v11 file through the PRODUCTION
+    /// rebuild, so the v12 step runs against the same bytes a shipped v11
+    /// install holds — a hand-written v11 schema could diverge from what
+    /// `collapse_profiles_to_argv` actually produces.
+    async fn advance_to_v11(conn: &Connection) {
+        collapse_profiles_to_argv(conn).await.expect("v11 rebuild");
+        conn.execute_batch("PRAGMA user_version = 11")
+            .await
+            .expect("stamp 11");
+    }
+
+    /// THE ORACLE. A v11 file carrying pre-existing `harness_profiles` and
+    /// `prompt_templates` rows migrates to the current version, and on a FRESH
+    /// CONNECTION every pre-existing row is still readable AND a route written
+    /// after the migration reads back column-for-column.
+    ///
+    /// The REOPEN is the observation: the migrating handle stays bound to what
+    /// it opened and cannot tell durable state from its own in-flight view.
+    #[tokio::test]
+    async fn v11_file_migrates_to_v12_survivors_and_route_survive_a_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = v10_file_conn(&dir).await;
+        seed_v10_profile(&conn, "claude", "claude", "claude", r#"["-p"]"#).await;
+        conn.execute(
+            "INSERT INTO prompt_templates (node_type, action, template, updated_at)
+             VALUES ('code.fn', 'summarize', ?1, '2020-01-01T00:00:00Z')",
+            [Value::Text("⟪HYLLA_DATA⟫ pre-existing body".to_string())],
+        )
+        .await
+        .expect("seed template");
+        advance_to_v11(&conn).await;
+        assert_eq!(user_version(&conn).await.expect("uv"), 11, "fixture is v11");
+        drop(conn);
+
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("migrate 11 -> 12");
+
+        // Read the survivors on the MIGRATING handle first: the route write
+        // below has a foreign key into `harness_profiles`, so a migration that
+        // destroyed that table would abort the write and never reach an
+        // assertion placed after it.
+        assert_eq!(
+            read_argv(db.conn(), "claude").await.as_deref(),
+            Some(r#"["claude","-p"]"#),
+            "pre-existing harness_profiles row lost across the migration"
+        );
+        assert_eq!(
+            read_template(db.conn(), "code.fn", "summarize")
+                .await
+                .as_deref(),
+            Some("⟪HYLLA_DATA⟫ pre-existing body"),
+            "pre-existing prompt_templates row lost across the migration"
+        );
+
+        let declared = crate::AgentRouteRow {
+            agent_type: "enricher".to_owned(),
+            kind: "claude-code".to_owned(),
+            profile_name: "claude".to_owned(),
+            model: "opus".to_owned(),
+            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            upstream_command: "claude".to_owned(),
+            upstream_args: vec!["-p".to_owned(), "--json".to_owned()],
+            // Synthetic NAMES; no column on this table can hold a value.
+            upstream_env_names: vec!["HYLLA_TEST_TOKEN_NAME".to_owned()],
+            updated_at: time::OffsetDateTime::UNIX_EPOCH,
+        };
+        db.routes_set(&declared).await.expect("write route");
+        drop(db);
+
+        let reopened = crate::SettingsDb::open(&path).await.expect("reopen");
+        assert_eq!(
+            user_version(reopened.conn()).await.expect("uv"),
+            SCHEMA_VERSION
+        );
+
+        assert_eq!(
+            read_argv(reopened.conn(), "claude").await.as_deref(),
+            Some(r#"["claude","-p"]"#),
+            "pre-existing harness_profiles row lost across the migration"
+        );
+        assert_eq!(
+            read_template(reopened.conn(), "code.fn", "summarize")
+                .await
+                .as_deref(),
+            Some("⟪HYLLA_DATA⟫ pre-existing body"),
+            "pre-existing prompt_templates row lost across the migration"
+        );
+
+        let read = reopened
+            .routes_get("enricher")
+            .await
+            .expect("read route")
+            .expect("route row present after reopen");
+        assert_eq!(read.agent_type, declared.agent_type);
+        assert_eq!(read.kind, declared.kind);
+        assert_eq!(read.profile_name, declared.profile_name);
+        assert_eq!(read.model, declared.model);
+        assert_eq!(read.base_policy_ref, declared.base_policy_ref);
+        assert_eq!(read.upstream_command, declared.upstream_command);
+        assert_eq!(read.upstream_args, declared.upstream_args);
+        assert_eq!(read.upstream_env_names, declared.upstream_env_names);
+        assert!(
+            read.updated_at > declared.updated_at,
+            "durable updated_at is the repo's stamp"
+        );
+    }
+
+    /// GUARD. `agent_type` is the key: a row that omits it, and a row that
+    /// declares it NULL, are both refused BY THE SCHEMA. Neither is coerced to
+    /// an empty-string key, which would make an unnamed route silently
+    /// resolvable.
+    #[tokio::test]
+    async fn agent_routes_refuses_an_absent_or_null_agent_type() {
+        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        // `profile_name` is a live foreign key on this driver, so the positive
+        // control below needs a real referent or it would fail for a reason
+        // that says nothing about the key under test.
+        db.seed_default_harness_profiles()
+            .await
+            .expect("seed referents");
+        let tail = "'k', 'claude', 'm', 'policy', 'claude', '[]', '[]', '2020-01-01T00:00:00Z'";
+
+        let omitted = db
+            .conn()
+            .execute(
+                &format!(
+                    "INSERT INTO agent_routes (kind, profile_name, model, base_policy_ref,
+                     upstream_command, upstream_args, upstream_env_names, updated_at)
+                     VALUES ({tail})"
+                ),
+                (),
+            )
+            .await
+            .expect_err("an absent agent_type must be refused");
+        let omitted = format!("{omitted}");
+        assert!(
+            omitted.contains("agent_routes.agent_type"),
+            "refusal must name the key column: {omitted}"
+        );
+
+        let nulled = db
+            .conn()
+            .execute(
+                &format!(
+                    "INSERT INTO agent_routes (agent_type, kind, profile_name, model,
+                     base_policy_ref, upstream_command, upstream_args, upstream_env_names,
+                     updated_at) VALUES (NULL, {tail})"
+                ),
+                (),
+            )
+            .await
+            .expect_err("a NULL agent_type must be refused");
+        let nulled = format!("{nulled}");
+        assert!(
+            nulled.contains("agent_routes.agent_type"),
+            "refusal must name the key column: {nulled}"
+        );
+
+        // The refusals left NOTHING — in particular no row keyed to "".
+        assert!(
+            db.routes_list(None).await.expect("list").items.is_empty(),
+            "a refused insert must leave no row, empty-keyed or otherwise"
+        );
+
+        // Positive control: the same tail with a real key DOES insert, so the
+        // two refusals above are the missing key and not a malformed statement.
+        db.conn()
+            .execute(
+                &format!(
+                    "INSERT INTO agent_routes (agent_type, kind, profile_name, model,
+                     base_policy_ref, upstream_command, upstream_args, upstream_env_names,
+                     updated_at) VALUES ('enricher', {tail})"
+                ),
+                (),
+            )
+            .await
+            .expect("a declared agent_type inserts");
+        assert_eq!(db.routes_list(None).await.expect("list").items.len(), 1);
+    }
+
+    /// GUARD. The table holds EXACTLY the ruled nine columns. Equality is the
+    /// oracle — it forbids an unruled column as strongly as it requires a ruled
+    /// one — and the named FORK fields are checked separately only so the
+    /// diagnostic says which one appeared.
+    #[tokio::test]
+    async fn agent_routes_columns_are_exactly_the_ruled_nine() {
+        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        let columns = table_column_list(db.conn(), "agent_routes").await;
+        assert_eq!(columns, V12_ROUTE_COLUMNS);
+
+        // A column minted to hold an unruled field is the compiled-in policy
+        // HYLLA.md §1 forbids; `credentials` additionally reintroduces the
+        // secret-on-disk hazard the v10 step closed.
+        let present: Vec<&str> = columns.split(',').collect();
+        for forked in [
+            "task_text",
+            "agent_id",
+            "pin_tools",
+            "bind_gdd_identity",
+            "extra_seed_files",
+            "credentials",
+            "api_auth_mode",
+            "env",
+        ] {
+            assert!(
+                !present.contains(&forked),
+                "FORK-classified field {forked} minted as a column"
+            );
+        }
     }
 }

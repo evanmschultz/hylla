@@ -32,6 +32,7 @@ mod migrate;
 mod profile_name;
 mod prompt;
 mod retry;
+mod routes;
 mod session;
 mod settings;
 mod skills;
@@ -46,6 +47,7 @@ pub use lsp::LspServer;
 pub use migrate::SCHEMA_VERSION;
 pub use profile_name::{DEFAULT_PROFILE, ProfileName, ProfileNameError};
 pub use prompt::PromptTemplate;
+pub use routes::AgentRouteRow;
 pub use session::SessionBind;
 pub use settings::SettingEntry;
 pub use skills::UsageSkill;
@@ -150,7 +152,7 @@ mod tests {
 
         let v = pragma_user_version(&db).await;
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(v, 11);
+        assert_eq!(v, 12);
 
         for table in [
             "settings",
@@ -162,6 +164,7 @@ mod tests {
             "lsp_servers",
             "gdd_sessions",
             "usage_skills",
+            "agent_routes",
         ] {
             let mut rows = db
                 .conn()
