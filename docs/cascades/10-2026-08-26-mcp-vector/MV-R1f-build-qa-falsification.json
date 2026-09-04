@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R1f",
   "objective": "Grade MV-R1f: the closing-line-with-trailing-field shape is flagged, the line-first mutant is red by name (derive), the universals are gone, the sweep test is renamed and its message names both miss causes.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R1f"

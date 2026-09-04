@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for ECR-40",
   "objective": "Grade the shipped bytes of ECR-40 against its own acceptance: the ranging oracle over app/tests/e2e, the unchanged assertion semantics per site, and the suite counts.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-40"

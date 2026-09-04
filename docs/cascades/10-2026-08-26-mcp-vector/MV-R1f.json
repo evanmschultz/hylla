@@ -7,7 +7,7 @@
   "lens": null,
   "title": "A continuation line that closes the features array cannot shadow the carried key",
   "objective": "SUCCESSOR TO MV-R1e (split; see MV-R1e-build-qa-falsification's evidence, byte-verified at :206). xtask/src/test_doubles_guard.rs ONLY. (1) scan_manifest ~:206 passes line_key.as_deref().or(open_key.as_deref()) to production_section; on a continuation line that closes the array and carries a further field (dependencies.foo = { features = [ NEWLINE \"test-doubles\" ], package = \"bar\" }) the line key is garbage and wins, kind_of returns None, and the production enable is SILENT. Select the key by was_open (the carried key while the array was open at line start; the line key otherwise). Add the failing test for exactly that shape (headerless dotted, element and closing bracket plus a trailing field on one line) and the headered sibling. (2) Delete the false universals at ~:169-171 and ~:239-240 ('a continuation line carries no key of its own') and the pre-existing one at ~:297; state the specific case (the key of the line that OPENED the array is the section's key while it stays open). (3) check's docstring ~:45-47 and the test name the_swept_set_equals_every_tracked_manifest contradict the subset-only assertion: rename the test to every_tracked_manifest_is_swept and make the docstring say subset, with extras reported. (4) The sweep test's assertion message names both causes of a MISS (a tracked manifest deleted but unstaged; a tracked manifest under SKIPPED_DIRS) so a red is attributed correctly. (5) Delete the unobservable reset at ~:193-194 or give it a firing test; say which in the report. HYLLA.md section 8 for every comment; every universal names its establishing site in the same sentence. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused; a denied shell read is a finding, do not issue one.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1e"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat xtask/src/test_doubles_guard.rs 73/20 only; orchestrator re-ran nextest -p xtask 81 passed 0 skipped exit 0 (79 -> 81, +2, one renamed), fmt --check exit 0, rg for the .or selection exits 1. Shipped: section_key bound by was_open at :205 and passed to production_section at :214; flags_a_headerless_dotted_dependency_closing_with_a_trailing_field RED before (0 vs 1, 80/81) GREEN after; headered sibling green before and after as the control; line-first mutant RED on exactly that test with total unchanged at 81, restored (both spellings exit 1). Four false-universal sites deleted incl. feature_key_values' docstring carrying the same sentence (not named in the record, same class, comment-only). the_swept_set_equals_every_tracked_manifest -> every_tracked_manifest_is_swept; check's docstring says subset with extras reported; miss message names both causes (deleted-not-staged; force-tracked under SKIPPED_DIRS). The unobservable open_key reset DELETED with the reason stated. Guard 29 exit 0; clippy 0. Evidence docs/evidence/MV-R1f-01-red-before-fix.txt, MV-R1f-02-green-mutant-gates.txt. Attachment PRESENT (headed, MCP-instructions block) and REFUSED. Declared deviations: two scratchpad shell redirects before switching to Write; one denied sed in a pipeline for name normalisation (replaced with rg -o); no shell read or write of any repo file."
+    ],
+    "ts": "2026-09-04T04:58:23Z"
+  }
 }

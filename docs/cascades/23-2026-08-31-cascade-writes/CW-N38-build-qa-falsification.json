@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for CW-N38",
   "objective": "Grade CW-N38's shipped bytes: the self-prose guard must be red on a planted literal (derive; the builder executed it), node_guard_test's total must be computed, SKILL.md must carry no literal suite total.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "CW-N38"
