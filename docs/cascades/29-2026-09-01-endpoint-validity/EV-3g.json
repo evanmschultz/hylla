@@ -1,0 +1,62 @@
+{
+  "id": "EV-3g",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the open-node set is an id-only read, so a bounded traversal's memory stays bounded",
+  "objective": "SUCCESSOR TO EV-4 (falsification MAJOR, SURVIVES otherwise). open_node_ids (crates/hylla-search/src/analytics/endpoint.rs) drains the WHOLE scope node table per call through Storage::nodes, materialising full Node rows (NODE_COLUMNS in hylla-storage-libsql reads.rs includes content and enrichment_json) before the first edge query and even for the trivial from==to case, so shortest_path's node_budget no longer bounds peak memory while its docstrings (shortest_path.rs ~:30-36, ~:83-84) still say it does. THE SEAM: a narrow typed id-only read on the Storage trait (e.g. fn node_ids(&self, q: NodeQuery) -> BoxStream<Result<NodeId, StorageError>>) that projects only the id column under the same scope/kind/snapshot predicates as nodes(), implemented in hylla-storage-libsql, mirrored faithfully in the test-support InMemoryStorage double and locked by the shared contract suite; open_node_ids consumes it; shortest_path's docstrings state the true bound (memory proportional to the open-node id set for the scope, not to node payloads, and the node_budget bounds traversal entries only). HYLLA section 1 allows narrow typed reads on the trait; this is one. Also clear the two section 8 process-vocabulary residues the lens found at shortest_path.rs ~:528 and ~:743-744. WHY only in comments.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3",
+    "EV-3-build-qa-proof",
+    "EV-3-build-qa-falsification",
+    "EV-3c",
+    "EV-3c-build-qa-proof",
+    "EV-3e",
+    "EV-3e-build-qa-proof",
+    "EV-3e-build-qa-falsification",
+    "EV-4",
+    "EV-4-build-qa-proof",
+    "EV-4-build-qa-falsification",
+    "EV-3f-build-qa-proof",
+    "EV-3f-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-storage/src/traits.rs",
+    "crates/hylla-storage-libsql/src/reads.rs",
+    "crates/hylla-test-support/src/contract.rs",
+    "crates/hylla-test-support/src/inmemory.rs",
+    "crates/hylla-search/src/analytics/endpoint.rs",
+    "crates/hylla-search/src/analytics/shortest_path.rs"
+  ],
+  "crates": [
+    "hylla-storage",
+    "hylla-storage-libsql",
+    "hylla-test-support",
+    "hylla-search"
+  ],
+  "acceptance": [
+    "ORACLE, one named contract-suite assertion run against BOTH the real adapter and the double: node_ids(q) yields exactly the ids nodes(q) yields for the same query at HEAD, at a committed pin, and at a working pin (set equality, three arms, one fixture). REFUTING OBSERVATION: any query where the two reads diverge.",
+    "GUARDS: the libsql implementation's SELECT projects the id column only (verified by reading the SQL; a test asserting the statement text is acceptable as the guard); open_node_ids calls node_ids and no longer calls nodes; every EV-3e/EV-4 test green unmodified; shortest_path.rs docstrings no longer claim node_budget bounds memory, and rg for the two residue phrases exits 1; clippy, fmt, cargo check --workspace --all-targets --all-features clean. REFUTING OBSERVATION: a full-row SELECT surviving in the id read, or a stale memory claim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 60,
+    "test_loc": 60,
+    "prod_files": 5
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -p hylla-test-support -p hylla-search --no-fail-fast (report deltas); cargo clippy for each -- -D warnings; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. FALSIFIER, RUN AND OBSERVE RED: make the libsql node_ids ignore the snapshot predicate; the pinned arms of the contract assertion fail on the real adapter. Restore. SERIALIZER: mutates storage, storage-libsql, test-support and search - the widest lane in the wave: no agent may run ANY suite that compiles storage-libsql or test-support meanwhile (every crate but model, config, blob-fs, settings, harness); after EV-3f and after MD-27e's twins."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

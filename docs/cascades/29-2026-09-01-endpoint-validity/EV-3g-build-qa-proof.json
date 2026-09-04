@@ -1,0 +1,33 @@
+{
+  "id": "EV-3g-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build proof for EV-3g",
+  "objective": "Verify the id-only read matches nodes() under every predicate on adapter and double.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3g"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3g",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
