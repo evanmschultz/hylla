@@ -44,6 +44,11 @@
       "ts": "2026-09-04T16:13:48Z",
       "author": "orchestrator",
       "body": "CORRECTION: the successor is SE-B31 (SE-B20 was already taken by the right-edge capture droplet)."
+    },
+    {
+      "ts": "2026-09-04T16:14:12Z",
+      "author": "orchestrator",
+      "body": "Both lenses SUPPORTED on the four-shape acceptance (proof: guards at check_nodes.py:42-46 and :85-93, conjunctive needles, 151/151, 32/32 directories print RESULT). The ranging gap is SE-B31's."
     }
   ],
   "outcome": {
