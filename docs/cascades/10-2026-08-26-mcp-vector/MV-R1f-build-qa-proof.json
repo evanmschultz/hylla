@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R1f",
   "objective": "Grade MV-R1f: the closing-line-with-trailing-field shape is flagged, the line-first mutant is red by name (derive), the universals are gone, the sweep test is renamed and its message names both miss causes.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1f"
@@ -31,5 +31,11 @@
   "target_id": "MV-R1f",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 0 MINOR 2 INFO. Attachment ABSENT. Executed nextest -p xtask 81 passed 0 skipped exit 0 (both new tests and the renamed sweep test named in the run); guard 29 exit 0. Oracle derived independently: :194-198 was_open/open_key, :205 section_key selection, :214 consumer; fixture line 2's garbage dotted_key (top_level_eq :323-333 sees the = after ] drove depth negative) loses to open_key under was_open, production_section :250-265 yields [dependencies] line 2; the line-first mutant makes that test red while the headered control stays green (header Some blocks the garbage append) -- the control genuinely discriminates key selection from bracket depth. Evidence files confirm RED-before 80/81 and the mutant RED at total 81. Guard: fn names HEAD^ vs HEAD 48 -> 50 = rename + 2 new, 47 byte-identical, commit touched no other test file; miss message :1190-1192 names both required causes; every touched docstring's universal anchored in-sentence (:45-49, :132-134, :171-175, :199-204, :305-309, :384-386); all four 'continuation line carries no key' sites gone; reset deletion safe by trace (only read :205 under was_open; header arm clears :183; closed->open re-assigns :196-198). Sizing telemetry ~5 prod code, ~25 prod doc, ~43 test LOC vs planned 10/30. INFO-2: MV-R1e MINOR-2 (close-and-reopen on one line keeps the outer key) survives, no misclassification today."
+    ],
+    "ts": "2026-09-04T05:01:52Z"
+  }
 }
