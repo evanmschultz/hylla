@@ -26,7 +26,7 @@
 use std::collections::BTreeSet;
 
 use hylla_config::EnvVarName;
-use libsql::{Connection, TransactionBehavior, Value};
+use libsql::{Connection, Transaction, TransactionBehavior, Value};
 use serde_json::Value as JsonValue;
 
 use crate::{SettingsError, retry::execute_with_lock_retry, util};
@@ -664,6 +664,28 @@ async fn reject_stored_key_var_names(conn: &Connection) -> Result<(), SettingsEr
     Ok(())
 }
 
+/// THE ONLY place a migration opens a transaction, and it opens `IMMEDIATE`:
+/// the write lock is held from `BEGIN` rather than from the first write
+/// statement inside it.
+///
+/// A `DEFERRED` begin leaves the file unlocked until that first write, so a
+/// rival connection can land a write INSIDE the window a multi-statement
+/// rebuild believes it already owns. Centralised rather than spelled at each
+/// site because lock mode chosen per call is a habit: the next migration author
+/// inherits the driver's `DEFERRED` default by saying nothing.
+///
+/// BUSY POSTURE = FAIL LOUD, no retry: a rival is refused rather than made to
+/// spin, and a lock is never overwrite authority.
+///
+/// # Errors
+/// Driver failures, incl. BUSY when another connection already holds the write
+/// lock.
+async fn begin_migration_tx(conn: &Connection) -> Result<Transaction, SettingsError> {
+    Ok(conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?)
+}
+
 /// Rebuilds `harness_profiles` into the v11 shape: `name` PK + ONE `argv`
 /// (`[cmd] ++ args` — never a whitespace split of `headless_cmd`, the
 /// shell-splitting `hylla-harness/src/profile.rs` forbids).
@@ -748,9 +770,7 @@ async fn collapse_profiles_to_argv(conn: &Connection) -> Result<(), SettingsErro
         collapsed.push((prefix, serde_json::to_string(&argv)?));
     }
     drop(rows);
-    let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .await?;
+    let tx = begin_migration_tx(conn).await?;
     tx.execute_batch(DDL_V11).await?;
     for (name, argv) in collapsed {
         let touched = tx
@@ -2734,5 +2754,95 @@ mod tests {
                 "FORK-classified field {forked} minted as a column"
             );
         }
+    }
+
+    /// THE LOCK IS TAKEN AT `BEGIN`, and it takes TWO connections to see it: A
+    /// opens through [`begin_migration_tx`] and executes NOTHING inside the
+    /// transaction, so a refusal on B can only come from the begin itself.
+    /// The control — the identical write with no transaction open on A — is the
+    /// same observation run once more, and is what separates a held lock from a
+    /// fixture in which B could never write at all.
+    #[tokio::test]
+    async fn migration_helper_holds_the_write_lock_from_begin() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.db");
+        let db_a = Builder::new_local(&path).build().await.expect("build a");
+        let conn_a = db_a.connect().expect("connect a");
+        conn_a
+            .execute_batch("CREATE TABLE lock_probe (id INTEGER PRIMARY KEY)")
+            .await
+            .expect("probe table");
+
+        // A SECOND connection to the same FILE: a reentry on A's own connection
+        // sees no lock, so `:memory:` or a single connection cannot observe this.
+        let db_b = Builder::new_local(&path).build().await.expect("build b");
+        let conn_b = db_b.connect().expect("connect b");
+        // Refuse, never spin — a busy timeout would turn the refusal into a hang
+        // and the oracle into a wall-clock race.
+        conn_b
+            .execute_batch("PRAGMA busy_timeout = 0")
+            .await
+            .expect("busy_timeout");
+
+        let tx = begin_migration_tx(&conn_a).await.expect("begin");
+        let refused = conn_b
+            .execute("INSERT INTO lock_probe (id) VALUES (1)", ())
+            .await
+            .expect_err("B must be refused while A holds the write lock");
+        // The TYPED busy/locked family, never a message substring: any other
+        // driver error would mean the write failed for an unrelated reason.
+        assert!(
+            crate::retry::is_retryable_lock(&refused),
+            "refusal is outside the busy/locked family: {refused}"
+        );
+        tx.rollback().await.expect("rollback");
+
+        conn_b
+            .execute("INSERT INTO lock_probe (id) VALUES (1)", ())
+            .await
+            .expect("control write must succeed once A holds no transaction");
+    }
+
+    /// GUARD, may only say NO. EVERY transaction opened in this file is inside
+    /// the one helper, so the lock mode is a file invariant rather than a habit
+    /// at one call site. The needles are split across `concat!` so this
+    /// assertion's own source can never satisfy the property it checks.
+    #[test]
+    fn every_transaction_opener_in_this_file_is_inside_the_helper() {
+        const SRC: &str = include_str!("migrate.rs");
+        const HELPER: &str = "async fn begin_migration_tx";
+
+        let lines: Vec<&str> = SRC.lines().collect();
+        let start = lines
+            .iter()
+            .position(|line| line.starts_with(HELPER))
+            .expect("helper declaration must exist at column 0");
+        let end = start
+            + 1
+            + lines[start + 1..]
+                .iter()
+                .position(|line| *line == "}")
+                .expect("helper body must close at column 0");
+
+        let openers = [
+            concat!("transaction_with", "_behavior"),
+            concat!(".transaction", "("),
+        ];
+        let mut hits = 0_usize;
+        for (index, line) in lines.iter().enumerate() {
+            if !openers.iter().any(|needle| line.contains(needle)) {
+                continue;
+            }
+            hits += 1;
+            assert!(
+                (start..=end).contains(&index),
+                "migrate.rs:{} opens a transaction outside the helper: {}",
+                index + 1,
+                line.trim()
+            );
+        }
+        // Positive control on the instrument itself: a scan matching NOTHING
+        // would satisfy the loop above vacuously.
+        assert!(hits > 0, "no opener matched; the needles no longer bind");
     }
 }
