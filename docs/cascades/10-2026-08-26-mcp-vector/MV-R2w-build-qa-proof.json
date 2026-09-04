@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R2w",
   "objective": "Grade the seven-path substitution, the path-7 accounting arm and the measured four members; a refutation requires a laundering route through the whole contract.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R2w"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2w",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. 0 BLOCKING 0 MAJOR 0 MEDIUM 2 MINOR (telemetry). Attachment ABSENT. ORACLE: bare-SHA path-7 append UNACCOUNTED (own accounting arm plus 'a SHA appended with numstat rows alone is UNACCOUNTED' plus the FOURTH-of-the-seven arm); by-form under a complete node naming the file accounted; a pipeline.rs hunk under a records-only node not naming pipeline.rs fires via the acceptance[2] paths requirement. GUARD: decoded acceptance[1] 'the six paths' 0, 'FOUR named members assert through' 1, 'ITS OWN ACCOUNTING ARM' 1, 'THE SEVEN PATHS, wherever' 1, eight 'the seven paths' sites, '42 of the 74' 0; acceptance[2] 'its paths naming crates/hylla-ingest/src/pipeline.rs' 1; landing hunk @@ -36,2 +36,2 @@ inside the array. EXECUTED: the four load_golden call sites inside the four named members (141-233, 234-319, 304-347, 400-438), all four full ids in the listing; nextest list 345; seven-path numstat both forms the three rows with no row for xfile_fixtures.rs; 16 hunks with none in the seventh; index coordinates; clause 3 30 hunks inside 1779..2815 with attributes 26/1775/1778. Sizing 0/0/0/1 matches. MINOR-1 the landing commit bundles ten other records. MINOR-2 six prose-historical 'six' occurrences survive on line 36 and one on 37, none a command or accounting rule."
+    ],
+    "ts": "2026-09-04T14:58:11Z"
+  }
 }
