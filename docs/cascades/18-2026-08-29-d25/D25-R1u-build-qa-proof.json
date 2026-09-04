@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for D25-R1u",
   "objective": "Verify the docstrings are true of the v9->v10 arm and every other step.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1u"

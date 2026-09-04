@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the migration helper's docstrings say what a budget inside an immediate transaction can and cannot do",
   "objective": "SUCCESSOR TO D25-R1s (falsification MAJOR 1), work KEPT. Two docstrings state a universal 5f580117 made false: migrate.rs ~:681-682 ('nothing INSIDE the returned transaction is budgeted') and retry.rs ~:144-146 repeat it, but apply_step's v9->v10 arm calls record_dropped_env_names(tx) whose settings-marker upsert runs through execute_with_lock_retry - a budgeted retry inside the transaction (re-derive every line). Under BEGIN IMMEDIATE the write lock is already held, so a rival writer cannot produce busy inside the transaction: the inner budget is INERT there, not a second policy. Rewrite both docstrings to state the truth: the begin is the only contended acquisition of a migration step; statements inside run under the held lock and any retry wrapper they carry (kept for the same function's non-migration callers, if any - state whether there are any) cannot observe contention. If record_dropped_env_names has NO other caller, say so and leave the wrapper in place for a later droplet rather than widening scope here. Doc-comment lines only; zero executable change. Section 8: no history.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1s-build-qa-proof"
@@ -39,5 +39,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified. rg 'is budgeted' over migrate.rs and retry.rs exits 1; begin_migration_tx's paragraph (~:676-686) now states the BEGIN is a step's only contended acquisition, goes through the shared budget, exhausts as the typed LockRetryExhausted never Backend, and that statements inside run under the held write lock so a budgeted executor one of them carries buys nothing; begin_with_lock_retry's paragraph (~:143-149) states the same and qualifies it by behavior because the helper takes TransactionBehavior (under DEFERRED the first write still contends). Caller check (builder, re-derived by rg): record_dropped_env_names has one production caller, apply_step's v9->v10 arm inside the step tx; every other call site is in the test module, so its execute_with_lock_retry wrapper serves no caller that can observe contention - left for a later droplet, not written as history. GUARDS: numstat migrate.rs 5/2 retry.rs 6/3, every changed line a doc-comment line (filter empty); settings 186/186 none removed; clippy 0; fmt 0. CONDUCT: the builder reports re-running clippy with a shell redirect into the scratchpad to read an exit code; the brief forbade redirects; self-report treated as void and every gate re-run here. Attachment PRESENT, REFUSED."
+    ],
+    "ts": "2026-09-06T09:00:00Z"
+  }
 }
