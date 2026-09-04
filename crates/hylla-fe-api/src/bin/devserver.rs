@@ -601,8 +601,10 @@ async fn main() -> Result<(), BoxError> {
 /// here — this LOCAL type carries that impl. `Bad` = a malformed wire token
 /// (unknown kind/decision/output_mode/auth_mode) → 400; `NotFound` = a
 /// well-formed request whose target row is absent → 404 (never conflated with
-/// `Bad`); `Conflict` = a create-only collision → 409; all distinct from a
-/// 500.
+/// `Bad`); `Conflict` = a create-only collision → 409. That variant is ONE of
+/// three 409 sources here; the other two arrive typed from `hylla-settings` —
+/// a trust-reserve CAS refusal and `ProfileInUse` — so a 409 body is not
+/// evidence of a collision. All distinct from a 500.
 #[derive(Debug)]
 enum SettingsHttpError {
     /// Caller-supplied wire token outside the known set OR a malformed request
@@ -658,9 +660,12 @@ impl IntoResponse for SettingsHttpError {
                     SettingsError::PromptNotFound { .. }
                     | SettingsError::LspNotRegistered { .. } => StatusCode::NOT_FOUND,
                     // This group's criterion: a well-formed request the CURRENT
-                    // resource state refuses, which the caller can resolve and
-                    // resubmit unchanged (RFC 9110 15.5.10) — distinct from a
-                    // malformed 400 or an absent-row 404.
+                    // resource state refuses — distinct from a malformed 400 or
+                    // an absent-row 404. RFC 9110 15.5.10 says a conflict MIGHT
+                    // be resolvable, and the members differ: a `ProfileInUse`
+                    // caller retires the routes and resubmits, while a double
+                    // trust release holds no reservation any state could restore
+                    // — that is a caller BUG to report, not to retry.
                     //
                     // Refcounted trust-reserve CAS races (F2): a rival artifact
                     // already pinned the root, the trusted row vanished in the
@@ -1322,8 +1327,10 @@ mod tests {
     }
 
     /// The typed-error → status map: `Bad`/input-rejections = 400, absent-row =
-    /// 404 (delete-miss + `PromptNotFound`), create-only collision = 409, and
-    /// corruption/backend = 500. Locks the D2/Em4 transport contract.
+    /// 404 (delete-miss + `PromptNotFound`), the LOCAL `Conflict` variant = 409,
+    /// and corruption/backend = 500. Locks the D2/Em4 transport contract. The
+    /// two typed 409 sources — trust-reserve CAS and `ProfileInUse` — are NOT
+    /// asserted here, so this is not the whole 409 map.
     #[test]
     fn error_status_map() {
         let status = |e: SettingsHttpError| e.into_response().status();

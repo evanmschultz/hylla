@@ -233,12 +233,16 @@ impl SettingsDb {
     /// connection (the constraint `trust_acquire_first_write` documents), and an
     /// unguarded check-then-delete would let a rival writer add a route in the
     /// window and strand it. One statement is atomic, so THIS call cannot remove
-    /// a referent a live reference names; what holds that DB-wide, against every
-    /// other writer, is the foreign key `migrate::enable_foreign_keys` arms. The
-    /// key listing runs only AFTER a
-    /// zero-row delete, purely to name the routes; a rival that retires the last
-    /// one in that window yields `Ok(false)`, which is exactly true — this call
-    /// removed no row.
+    /// a referent a live reference names; what holds that against every writer on
+    /// a connection `hylla-settings` opened is the foreign key
+    /// `migrate::enable_foreign_keys` arms — the pragma is per-connection, so a
+    /// connection opened anywhere else is outside its reach.
+    ///
+    /// The classification is TWO statements: the key listing runs only AFTER a
+    /// zero-row delete, purely to name the routes. `Ok(false)` therefore reports
+    /// this call's row count and nothing beyond it — a rival retiring the last
+    /// route between the two statements reads the same as an absent profile, and
+    /// the two become distinguishable only once ONE statement decides both.
     ///
     /// # Errors
     /// [`SettingsError::ProfileInUse`] when a route still names the profile;
@@ -372,7 +376,9 @@ const PROFILE_UPSERT_SQL: &str = "INSERT INTO harness_profiles (
 /// The `NOT EXISTS` arm makes the reference check and the delete ONE atomic
 /// statement, so no rival writer can declare a route against a profile this call
 /// is removing. Zero rows affected therefore means EITHER no such profile OR a
-/// live reference, and [`SettingsDb::harness_delete`] distinguishes them.
+/// live reference; [`SettingsDb::harness_delete`] tells those apart with a
+/// FOLLOW-UP listing, so the two read the same when a rival retires the last
+/// route between the two statements.
 const PROFILE_DELETE_SQL: &str = "DELETE FROM harness_profiles WHERE name = ?1
      AND NOT EXISTS (SELECT 1 FROM agent_routes WHERE profile_name = ?1)";
 
