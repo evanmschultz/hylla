@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the skill tool's node_exists_at skips the working band by the pin's band",
   "objective": "RE-RULED BY EV-3c's falsification and WIDENED by EV-3e's proof: DELETE every Rust-side band test in the MCP tools; storage decides. Sites at HEAD (re-derive): crates/hylla-mcp/src/tools/skill.rs ~:109 (edge filter drops working rows unconditionally), ~:124-131 node_exists_at (skip_working = at.is_some()), ~:161 and ~:171 (node/edge keep filters), and crates/hylla-mcp/src/tools/search.rs ~:195 (unconditional working-row skip, docstring ~:176). Each duplicates or contradicts the SQL rule: push_exclude_working_band (reads.rs ~:740-744) already excludes every scaled working row at a committed pin and deliberately KEEPS legacy band-0 raw rows (version_start below SCALE) that is_working() would drop; at a working pin the read resolves the overlay and the Rust skip hides it; at HEAD the read returns open windows and the Rust skip hides in-flight rows the storage contract says are present. THE FIX: remove the Rust-side band tests so each check answers exactly what the storage read yields for its pin, and rewrite each docstring to say storage owns the band rule. If any site's unconditional skip is DELIBERATE product behaviour (a test or docstring stating a session-less tool must never see working rows), STOP on that site and report BLOCKED naming the test - do not delete a ruled behaviour. Serial after EV-3e. WHY only in comments.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-3c-build-qa-proof",
@@ -42,5 +42,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET FOR THE ONE UNBLOCKED SITE; three sites BLOCKED on a ruling and re-cut, orchestrator re-verified. search.rs read_node_at: the Rust-side is_working conjunct is deleted and the docstring states storage owns the band rule (committed At excludes the scaled overlay and keeps legacy band-0 raw content, working At resolves the session overlay, inequalities committed-only); production is free of band predicates (the sole is_working hit is prose). Test read_node_at_answers_exactly_what_the_storage_read_yields_at_each_pin: embedded libsql, a legacy band-0 raw node (Snapshot::new(7)), a committed located row and its scaled overlay opened through production advance_working_set, ranged over {working pin, committed pin} x {committed id, legacy id}, each arm asserting read_node_at equals a drain of the same predicate; a HEAD arm is inexpressible because read_node_at takes a non-Option SnapshotPredicate (coverage fact, not a skipped clause). RED-first at the working-pin arm (None vs the overlay row); GREEN; FALSIFIER (skip restored): the new test FAILS while the two working-row-never-surfaces tests PASS - redundant where right, wrong where live; restored. Orchestrator: mcp 495/495 (494 -> 495), clippy 0, fmt 0, workspace check 0, numstat 120/8 search.rs only. BLOCKED SITES (builder correct, DL-242): skill.rs outgoing_edges edge filter (~:107-110) is locked by hylla_skill_run_working_band_edge_never_surfaces, whose fixture mints Snapshot::new(1) - the LEGACY raw class - and calls it a working band; node_exists_at (~:124-131) is pinned by the GraphSource trait contract in hylla-skill group.rs (~:62-68) with a sibling impl in hylla-skill lib.rs (~:389-397), outside paths; CommittedOnlyReads (~:159-174) is locked by hylla_skill_run_check_pack_ignores_working_band_sites (same legacy-vs-working conflation) AND reads HEAD (snapshot None) where no SQL band guard applies. ORCHESTRATOR RULING: the two locking tests encode the working-band rule with a fixture that is not a working row; storage's rule stands; successors EV-3h (sites 1-2 plus the trait contract and the hylla-skill impl, fixtures rewritten to scaled overlays) and EV-3i (CommittedOnlyReads reads at the pin). Attachment PRESENT, REFUSED; one self-inflicted denied sed pipe, self-report treated as void and every gate re-run."
+    ],
+    "ts": "2026-09-06T10:00:00Z"
+  }
 }

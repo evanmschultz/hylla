@@ -1,0 +1,43 @@
+{
+  "id": "EV-3h",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the skill graph source answers existence and edges exactly as storage does at the pin",
+  "objective": "RE-CUT OF EV-3d's blocked sites 1 and 2 under the orchestrator's ruling. crates/hylla-mcp/src/tools/skill.rs: StorageSource::outgoing_edges drops any edge whose version_start.is_working() (~:107-110) and node_exists_at skips working rows whenever a pin is present (~:124-131); the GraphSource trait contract in crates/hylla-skill/src/group.rs (~:52-68) prescribes that skip and its docstring still cites read_node_at's deleted skip; the sibling impl in crates/hylla-skill/src/lib.rs (~:380-402) carries the same skip. The locking test hylla_skill_run_working_band_edge_never_surfaces (skill.rs ~:1108-1144) mints its 'working' edge with Snapshot::new(1), which is a LEGACY band-0 raw row, not a scaled working overlay - so the test asserts the wrong class. THE FIX, one seam: delete the Rust-side band tests at both impls and the trait contract's prescription; rewrite the trait docstring to say storage owns the band rule; rewrite the locking test's fixture to open a genuine working overlay through production advance_working_set (WorkingSetOp::Open / EdgeOpen) so it keeps asserting that ANOTHER session's in-flight edge never surfaces at a committed pin - which the SQL guard now guarantees - and add the legacy arm (a Snapshot::new(1) edge IS visible at a committed pin, as storage yields it). Sizing and lines re-derived by the builder. WHY only in comments.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs",
+    "crates/hylla-skill/src/group.rs",
+    "crates/hylla-skill/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp",
+    "hylla-skill"
+  ],
+  "acceptance": [
+    "ORACLE, one property ranged over both impls: for node_exists_at and outgoing_edges on StorageSource (hylla-mcp) and on the hylla-skill impl, a three-arm fixture over embedded libsql (a node and an edge opened through production advance_working_set; a legacy band-0 raw node and edge via apply with Snapshot::new(1)) asserts the answer at At(working pin), At(committed pin) and HEAD equals the storage read at that pin. REFUTING OBSERVATION: any impl disagreeing with storage on any arm.",
+    "GUARDS: rg -n 'is_working|is_committed|skip_working' over skill.rs, group.rs and hylla-skill lib.rs hits only test code or exits 1; hylla_skill_run_working_band_edge_never_surfaces still exists, now on a scaled overlay, and still passes; no other existing test modified; mcp and skill suites grow, none removed; clippy, fmt, cargo check --workspace --all-targets --all-features clean. REFUTING OBSERVATION: a band predicate surviving in production, or a removed test."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 20,
+    "test_loc": 90,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-skill -p hylla-mcp --no-fail-fast (report deltas); clippy for both -- -D warnings; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. FALSIFIER, RUN AND OBSERVE RED: restore one impl's skip; its legacy arm reddens while the rewritten working-overlay test stays green. Restore. SERIALIZER: hylla-skill and hylla-mcp mutated; after EV-3d's twins; no agent may run the mcp or cli suites meanwhile, and no builder may mutate settings, search, ingest or storage-libsql while this runs its suites."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

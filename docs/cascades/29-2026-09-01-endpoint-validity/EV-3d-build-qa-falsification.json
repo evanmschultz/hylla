@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for EV-3d",
   "objective": "Attack the duplicated predicate and any remaining presence-based skip in hylla-mcp.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3d",

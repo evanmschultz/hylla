@@ -12,7 +12,8 @@
   "blocked_by": [
     "T0-D2-e2",
     "T0-D2-e2-build-qa-proof",
-    "T0-D2-e2-build-qa-falsification"
+    "T0-D2-e2-build-qa-falsification",
+    "T0-D2-e2b"
   ],
   "paths": [
     "crates/hylla-ingest/src/evict_inventory.rs"
@@ -75,6 +76,11 @@
       "ts": "2026-09-04T20:21:00Z",
       "author": "planner",
       "body": "ROUND-2 EDITS from the e1r/e1b plan-QA. Owed proof edit applied: the objective citation of crates/hylla-ingest/src/parser.rs:195 is now anchored by a context_block at crates/hylla-ingest/src/parser.rs:189-196, re-derived at HEAD - :189 documents file_path as the path AS WALKED and :196 is ParsedNode.file_path. MINOR 7 closed: the command was the substring filter -E test(evict_inventory) and now names test(vanished_set_equals_expected_over_deletion_non_walked_sibling_and_present_but_unbuilt) exactly. MAJOR 5 ordering closed: blocked_by now carries T0-D2-e2-build-qa-proof and T0-D2-e2-build-qa-falsification alongside T0-D2-e2, since both twins write crates/hylla-ingest/src/evict_inventory.rs. FALSIFIER 2 REWRITTEN as a PRODUCTION mutation: it previously changed only what the TEST passed as the still-seen set, which proves nothing about the arm; it now narrows the difference inside the arm to subtract only still-seen paths ending in .rs, so the present-but-unbuilt doc-route file is retired and the same named assertion goes RED."
+    },
+    {
+      "ts": "2026-09-06T09:30:00Z",
+      "author": "orchestrator",
+      "body": "BINDING RE-POINT from T0-D2-e2's build falsification (MAJOR 2), a planner defect on the orchestrator's side: the located arm (T0-D2-e2) emits Cargo.lock and .github/workflows/ci.yml, but the walker's built+skipped set (walker.rs, re-derive the skip rules near ~:78 and ~:86) keeps exactly those files out, so a still-seen set derived from the walker would classify live build surfaces as unseen and evict them. Before this node builds, its objective and oracle must include the build-surface inputs in the still-seen set (the surfaces' own input paths, the same files the surfaces read), and its oracle must include a lockfile and a workflow that are still present and assert they are NOT evicted, alongside the removed file that is. Sizing and validation re-derived by the builder against the corrected clause; the falsifier that makes the still-seen set walker-only must go RED on the live-lockfile assertion. Serial after T0-D2-e2b (same file)."
     }
   ],
   "outcome": null

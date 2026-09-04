@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for EV-3d",
   "objective": "Verify the skill tool's existence check applies the band rule.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3d"
