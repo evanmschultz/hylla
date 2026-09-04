@@ -42,5 +42,28 @@
       "ORACLES MET, orchestrator re-verified (ingest 354 passed 3 skipped, 353 -> 354; clippy 0; fmt 0; numstat 125/49 evict_inventory.rs only; section 8 filter empty; builder's workspace check clean). Production: pub enum EvictionScope { WholeArtifact, Subtree(Utf8PathBuf) } (~:136-150); vanished_paths(inventory, located, scope, still_seen) (~:201) refuses a Subtree with no Utf8Component::Normal via the existing typed error (message now points the caller at WholeArtifact), and WholeArtifact applies no restriction - the caller's explicit choice for relative-root ingests whose stored names carry no root, which no spelling can infer. Zero production callers (rg over crates and app/src-tauri/src), so the signature change is free. still_seen docstring states the rule as the walker's own predicates (walker::walk drops everything skiplist::is_skipped or surfaces::classify::is_surface_owned before Built/Skipped) with intra-doc links and NO file-spelling enumeration; gh_actions.rs ~:83-86 accepts yml or yaml ASCII-case-insensitively, classify.rs ~:34-40 delegates to it. Fixture: alpha gains .github/workflows/release.yaml (in still_seen); VanishedFixture carries alpha2 and beta. Oracle 1 unchanged under Subtree(alpha); oracle 2 whole_artifact_scope_returns_the_artifact_wide_difference (~:633) asserts exactly {alpha/gone.rs, alpha/vanished.rs, alpha2/live.rs, beta/b.rs}; widened guard (~:662) refuses '', '/', '.', '..' with Subtree(alpha) as positive control. FALSIFIERS RUN, RED, restored: (a) release.yaml omitted from still_seen -> live yaml returned as vanished; (b) WholeArtifact made to infer alpha's restriction -> alpha2/live.rs and beta/b.rs dropped, oracle 1 green so the scope oracle discriminates; guard-quality: refusal narrowed to two spellings -> RED at '.'. Attachment PRESENT, REFUSED; no denied calls. DECLARED RESIDUALS for T0-D2-c: no production producer for the build-surface half of still_seen; both arms drain HEAD band-blind; lib.rs re-export asymmetry (MINOR 7) outside paths."
     ],
     "ts": "2026-09-04T22:41:45Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T00:20:00Z",
+      "by": "build-qa",
+      "basis": "re-derived from git show 6295e75e numstat 125/49: prod region +59/-28, test region +66/-21; prod_symbols = EvictionScope (new pub enum) + vanished_paths signature; ~20 of the 59 prod lines are code, remainder rustdoc. Planner 2/30/60/1.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 59,
+        "test_loc": 66,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 59
+        },
+        "test_loc": {
+          "recorded": 60,
+          "measured": 66
+        }
+      }
+    }
+  ]
 }
