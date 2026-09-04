@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: MD-28",
   "objective": "Grade MD-28: the mint-site lockstep test iterates the declared inventory through the real dispatcher, excluded kinds derived not listed, both falsifiers RED with hylla-config untouched.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-28"

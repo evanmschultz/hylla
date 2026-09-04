@@ -1,0 +1,40 @@
+{
+  "id": "EB-B5c",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the aggregate-cap classifier reaches the typed code in every captured envelope shape",
+  "objective": "SUCCESSOR TO EB-B5b (kept work), from its falsification (2 MAJOR). crates/hylla-llm/src/guard.rs: (1) ProviderErrorBody (~:300-306) deserializes code and message only - NO type field - so the OpenAI-canonical shape (code null, discriminant in type = max_tokens_per_request) takes code None, message Some, falls into the message arm and classifies None; (2) the message arm (~:388-390) RETURNS UNCONDITIONALLY, so the raw-scan aggregate fallback (~:395) is unreachable for any body that parses as an envelope and carries a message - a relay identical to the EB_P1 capture but with a STRING outer code (which parses) classifies None despite carrying the typed code twice. FIX, one seam: read type alongside code (typed discriminant = code OR type); and make the message arm fall through to the aggregate scan rather than returning, so a nested typed code is found whether the outer envelope parses or not. Re-derive every line number. WHY only in comments.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "ORACLE, one named test with arms: (a) the captured EB_P1 relay body with a STRING outer code (\"400\") classifies Aggregate; (b) the OpenAI-canonical shape {error:{message, type: max_tokens_per_request, code: null}} classifies Aggregate; (c) a per-item body {code: context_length_exceeded} still classifies Item; (d) a prose-only body classifies None (EB-B5b's oracle stays green). REFUTING OBSERVATION, executed as falsifiers: reverting the type read turns (b) RED; restoring the unconditional return in the message arm turns (a) RED.",
+    "GUARDS: EB-B5 and EB-B5b tests unmodified and green; the per-item Item path is never lowered to Aggregate when both codes appear (assert the safe direction: a body carrying context_length_exceeded in code and max_tokens_per_request only in prose classifies Item); llm suite +1; clippy --all-features, fmt clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 12,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features --no-fail-fast (62 -> 63); cargo clippy -p hylla-llm --all-targets --all-features -- -D warnings; cargo fmt --all -- --check. FALSIFIERS above, RUN, RED, restored. SERIALIZER: hylla-llm mutated; no agent may run ingest, concept, search, mcp, fe-api or cli suites meanwhile; after EB-B5b's twins (terminal)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

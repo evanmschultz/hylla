@@ -1,0 +1,33 @@
+{
+  "id": "EB-B5c-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: EB-B5c",
+  "objective": "Grade EB-B5c: the typed aggregate code is reached through code or type and whether or not the outer envelope parses; per-item never lowered; falsifiers RED.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B5c"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
