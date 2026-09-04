@@ -1,0 +1,33 @@
+{
+  "id": "EB-B4f-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: EB-B4f",
+  "objective": "Grade EB-B4f: the Tauri-side seam never claims the log logger; empty RUST_LOG falls back with a WARN, invalid fails loud; both falsifiers RED.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4f"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4f",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

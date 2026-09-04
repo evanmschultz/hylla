@@ -1,0 +1,43 @@
+{
+  "id": "EB-B4f",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the host log seam never claims the log crate's global logger on Tauri and never silently accepts an empty RUST_LOG",
+  "objective": "SUCCESSOR TO EB-B4e (kept work), from its falsification (2 BLOCKING). F1: app/src-tauri/src/lib.rs run() calls hylla_fe_api::init_logging() BEFORE tauri Builder::build; tracing-subscriber's init() also runs LogTracer::init() which claims the log crate's global logger, so tauri-plugin-log's set_boxed_logger inside build() returns Err and lib.rs's expect panics at desktop startup - no gate step calls run(), so nothing caught it. F2: RUST_LOG set-but-EMPTY makes EnvFilter::try_from_default_env succeed with zero directives, so the info fallback never runs and everything is dropped - a silent cap on the operator's own declaration. ORCHESTRATOR RULING: (1) the seam installs a tracing subscriber via set_global_default and NEVER touches the log crate on the Tauri host (tauri-plugin-log owns log there); the devserver keeps the log-to-tracing bridge it had, so the seam is two pub fns or one fn with an explicit bridge choice - name it in the report; (2) an EMPTY RUST_LOG is treated as unset (fallback to the default) and a WARN is emitted right after install saying the variable was empty; an INVALID directive fails loud (panic with the parse error) rather than falling back. Tauri's own log target routing (where a tracing WARN becomes visible in a desktop app) is OUT OF SCOPE here and is declared as the open residual. Re-derive every line number. WHY only in comments.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "app/src-tauri/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE (F1), executed: a test in hylla-fe-api installs a boxed log logger FIRST (log::set_boxed_logger with a no-op logger) and then calls the Tauri-side seam, asserting it returns Ok / does not panic and that tracing::event_enabled! WARN is true afterwards; the devserver-side seam under the same precondition either bridges or returns a typed error - state which and assert it. REFUTING OBSERVATION: the Tauri-side seam panicking or erroring when log already has a logger.",
+    "ORACLE (F2), executed: with RUST_LOG set to the empty string (set inside the test process before building the filter), default_log_filter admits WARN (fallback applied) and the seam records that the variable was empty; with RUST_LOG=garbage(( the filter construction fails loud with the parse error. REFUTING OBSERVATION: empty RUST_LOG yielding a filter that rejects WARN.",
+    "GUARDS: the EB-B4e oracle stays green; devserver.rs and app/src-tauri/src/lib.rs each call exactly one seam; no bare fmt::init survives; cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets clean; fe-api --all-features suite +2; clippy, fmt (workspace and app) clean; section 8; the Tauri visibility residual is declared in the fn docstring."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 30,
+    "test_loc": 40,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast (69 -> 71); cargo clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt --all -- --check; cargo fmt --manifest-path app/src-tauri/Cargo.toml -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features; CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets. FALSIFIERS, RUN AND OBSERVE RED: (a) make the Tauri-side seam call LogTracer::init again -> the F1 oracle RED; (b) treat empty RUST_LOG as a valid zero-directive filter -> the F2 oracle RED. Restore. SERIALIZER: fe-api and app/src-tauri mutated; no fe-api, cli or Playwright tier meanwhile; GATE_BLIND_SURFACES owed at the wave gate."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
