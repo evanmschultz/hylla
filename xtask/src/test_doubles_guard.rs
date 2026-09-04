@@ -293,7 +293,9 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
     Ok(out)
 }
 
-/// Walks EVERY table in the document, carrying the key path down to each value.
+/// Walks every table Cargo reads — the whole document except the
+/// `[package.metadata]` and `[workspace.metadata]` subtrees [`is_opaque_metadata`]
+/// refuses — carrying the key path down to each value.
 /// Not a listed set of tables: the outermost-kind rule is what decides, and a
 /// `dependencies` table written inside a VALUE is as real to Cargo as one a
 /// header named — `flags_a_nested_inline_dependencies_table`.
@@ -1879,6 +1881,22 @@ mod tests {
         assert_eq!(real.len(), 1);
         assert_eq!(real[0].line, 8);
         assert_eq!(real[0].file, PathBuf::from("crates/x/Cargo.toml"));
+    }
+
+    /// The skip is ANCHORED at depth 2 under `package`/`workspace`, and a
+    /// dependency may legitimately be NAMED `metadata`. Cargo enables the feature
+    /// at all three kind positions here, so a predicate matching `metadata`
+    /// anywhere in the key path is a false NO over a real edge.
+    #[test]
+    fn flags_a_production_dependency_named_metadata_at_every_kind_position() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            &dir.path().join("Cargo.toml"),
+            "[workspace]\nmembers = []\n\n[workspace.dependencies.metadata]\npath = \"crates/m\"\nfeatures = [\"test-doubles\"]\n\n[dependencies.metadata]\npath = \"crates/m\"\nfeatures = [\"test-doubles\"]\n\n[target.'cfg(unix)'.dependencies.metadata]\npath = \"crates/m\"\nfeatures = [\"test-doubles\"]\n",
+        );
+
+        let lines: Vec<usize> = sweep(dir.path()).into_iter().map(|v| v.line).collect();
+        assert_eq!(lines, vec![6, 10, 14]);
     }
 
     /// The whole gate over a fixture tree: enumerate, then scan what was

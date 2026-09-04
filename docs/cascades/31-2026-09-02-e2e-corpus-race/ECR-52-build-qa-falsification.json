@@ -1,0 +1,35 @@
+{
+  "id": "ECR-52-build-qa-falsification",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for ECR-52",
+  "objective": "Grade the reduction: the surviving comment blocks must contain no sentence a change elsewhere in the repo could falsify.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-52"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ECR-52's acceptance is met. REFUTING OBSERVATION: a surviving sentence whose truth depends on bytes outside the two files other than the test titles it names."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-52",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

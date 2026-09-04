@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:29:30Z",
+      "author": "orchestrator",
+      "body": "SPLIT: falsification REFUTED (proof in flight on the Playwright slot). Work kept at 76422087. Seventh consecutive docstring round on this passage; every reword has sprouted a new unlocked universal, so the successor ECR-52 REDUCES both passages to pointers at the controls and deletes every sentence that is neither a measured fact with its instrument named nor a control reference: 'at mobile and tablet' gone, the no-project-skip claim gone, the consumer-derivatives universal gone, 'width is not what they lock' gone, 'at all five' gone. A comment that a reader must verify against another file is the defect."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for ECR-51",
   "objective": "Grade the deletions against bytes; every surviving sentence in the passage must carry a lock or be a bounded measurement.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-51"
@@ -31,5 +31,11 @@
   "target_id": "ECR-51",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. 0 BLOCKING 0 MAJOR 1 MINOR. Opus proof lens. auto_mode attachment ABSENT (no Edit/Write held); refusal clause not triggered, nothing refused. LIVE-BACKEND PLAYWRIGHT RE-RUN (I held the slot): env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts --reporter=list -> 11 passed / 10 skipped, PLAYWRIGHT_EXIT=0, webServer built and ran target/debug/devserver --seed-fixture on :4952 plus vite; same split as ECR-50's proof. npx REFUSED by the persona gate; pnpm exec is the allowed spelling. ORACLE all four exit 1: rg -n -i -F 'ten skipped' / -F 'monotone' / -F 'viewport-dependent' / -F 'viewport specs cover' over app/tests/e2e. GUARD: git show 76422087 non-comment hunk filter over both TS files is EMPTY (numstat 7 7 console-collectors.ts, 11 11 console-errors.spec.ts); rg -n -F 'zero console errors' app/tests/e2e/smoke.spec.ts hits :37, test takes ({ page }) only, no test.skip in that describe (the only skip is :21 in 'backend liveness'), and playwright.config.ts:249/:253/:257 are the three projects, so the named cover does run everywhere; env -C app pnpm check-types exit 0. Six dispatch items all applied and byte-verified: count deleted (spec:35-37 now 'the skipped (test, project) cells'), 'monotone' replaced by the measured control statement (collectors:58-64, spec:28-33), type-axis 'stays GREEN' half deleted, 'no viewport-dependent path' deleted, smoke.spec.ts named as the real cover, browser-cost contrast deleted. SURVIVING PASSAGE RE-DERIVED FROM BYTES: four controls assert their marker by array-element toContain (spec:215, :246, :313, :348) and control 3 is sourced.filter(endsWith(': '+marker)) toHaveLength(1) (spec:274-280) -> 'four of the five ... and the ': '-terminator control asserts exactly one suffix match' is EXACT; the five markers are HYLLA_POSCTL_* (spec:47-53) so a 'Failed to load resource' exclusion hides none of them; consumer derivatives verified toHaveLength(0) at search.spec.ts:449-454 (the one that filters Failed to load resource:.*500) and settings-models.spec.ts:544-552/:780/:841/:984. NO count in the passage depends on repeatEach or project count -- every survivor counts TESTS or CONTROLS ('four of the five', 'the five skip outside desktop-1280x800', 'the two node-only tests' at :356/:392, both fixture-free and skip-free). Bounding caveats intact: CSP caveat backed by app/src-tauri/tauri.conf.json:28 non-null csp; docs/evidence/ECR47_ATTEMPT_3.txt exists (883B). Section 8 CLEAN on the diff: no date, round, DL number, or was-X-now-Y in either hunk. MINOR-1 (advisory, inherited verbatim from the dispatch wording, not builder drift): 'a TEXT exclusion hiding any of these five messages goes RED at all five' (collectors:60-61, spec:29-30) reads literally as one exclusion reddening all five controls; the true and intended reading is distributive -- each control catches an exclusion of ITS OWN message. SIZING re-derived vs planner {prod_symbols 0, prod_loc 0, test_loc 12, prod_files 0}: actual 0/0/18 comment lines changed per side across 2 test files/0 prod files -- test_loc drift +6, telemetry only (DL-241). PATH OBSERVATION, non-blocking: commit 76422087 also carries orchestrator status flips pending->in_progress on docs/cascades/07-.../SE-B19.json and 23-.../CW-N28.json, outside ECR-51's declared paths but orchestrator-authored record writes, not builder source."
+    ],
+    "ts": "2026-09-04T16:05:00Z"
+  }
 }
