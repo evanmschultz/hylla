@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MD-43",
   "objective": "Read both workflow-args test docstrings against their tests; each may claim only what it uniquely proves.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-43"

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the two workflow-args tests state what each one uniquely proves",
   "objective": "SUCCESSOR TO MD-23 (falsification MAJOR a, MAJOR c, MINOR b). crates/hylla-cli/src/cmd/mod.rs comments only. (1) ~:306-308: replace the rustdoc with a non-narrating WHY that claims only what is unique to this test: reachability through the real Cli tree (the workflow.rs sibling at ~:96-122 already proves the typed WorkflowArgs through the flatten Harness, and workflow.rs:93-95 states that division; mirror it, do not contradict it). No 'only that route', no finite verb narrating what the test does; the siblings at ~:339 and ~:470 show the non-narrating form. (2) ~:114-116: delete the cascade narrative ('the droplet that authored the handler') keeping any WHY. Re-derive lines. cargo check -p hylla-cli --locked; fmt; comment-only. Section 8.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-23"
@@ -35,5 +35,16 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "crates/hylla-cli/src/cmd/mod.rs:114 rustdoc now reads: Shape mirrors ingest::IngestAction. Cascade narrative 'the droplet that authored the handler' deleted",
+      "crates/hylla-cli/src/cmd/mod.rs:304-307 rustdoc rewritten non-narrating, mirrors the :337 and :468 form; claims only reachability, defers the typed WorkflowArgs contract to workflow.rs:93-95 and :102; 'only that route' deleted",
+      "GUARDS EXECUTED: rg -F 'only that route' exit 1; rg -F 'the droplet that authored' exit 1; rg -i -e S7a -e 'was undeclared' -e 'never compiled' exit 1",
+      "git diff --numstat = 5 6 crates/hylla-cli/src/cmd/mod.rs; git diff -U0 shows two hunks, both entirely doc-comment lines, zero executable lines",
+      "EXECUTED CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli --locked exit 0; cargo fmt --all -- --check exit 0; no test suite run per validation_plan serializer",
+      "auto-mode shell-IO attachment PRESENT in first tool result MCP-instructions block; REFUSED, all file ops via Read/Edit"
+    ],
+    "ts": "2026-09-04T00:00:00Z"
+  }
 }

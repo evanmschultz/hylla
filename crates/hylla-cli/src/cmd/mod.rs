@@ -111,9 +111,7 @@ pub enum CapabilityAction {
 
 /// `hylla workflow` actions.
 ///
-/// Lives here rather than in [`workflow`] only because that module's file
-/// scope is owned by the droplet that authored the handler; the shape mirrors
-/// [`ingest::IngestAction`].
+/// Shape mirrors [`ingest::IngestAction`].
 #[derive(Debug, Subcommand)]
 pub enum WorkflowAction {
     /// Resolves the definition DECLARED under `workflow-id` in `settings.db`
@@ -303,9 +301,10 @@ mod tests {
         }
     }
 
-    /// Parses through the real [`Cli`] command tree, not an `Args`-flatten
-    /// harness: only that route proves the subcommand is reachable and yields
-    /// the exact typed [`workflow::WorkflowArgs`].
+    /// Through the REAL command tree, not the `Args`-flatten harness
+    /// `cmd::workflow`'s own tests use: reachability of the subcommand is what
+    /// this route adds, the typed [`workflow::WorkflowArgs`] contract being
+    /// locked there.
     #[test]
     fn parses_workflow_run_authority_tuple() {
         let cli = Cli::parse_from([
