@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-A2k",
   "objective": "Grade D25-A2k's diff: the eight flagged sentences are gone or restored verbatim (rg oracle exits 1), and NO + line carries a new claim. Sweep every + line.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-A2k"
@@ -31,5 +31,11 @@
   "target_id": "D25-A2k",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 0 MINOR. Attachment ABSENT. Diff be882e79, 5 files +19/-28. ORACLE rg over five paths exit 1. GUARD 2 via word-diff: the only added words are 'store (SPEC INV-213):', 'agent.', 'row.', the bare pointer to crate::AdmissionRecord (x2), 'minter', 'workflow_admissions.', 'refuse.', 'derives.', the restored engine.rs sentence and reflowed markers; INV-213 verified at SPEC.md:718; 'sole minter' verified against admission.rs:65-66/:74; 'arms refuse' verified at admission.rs:272-274; engine.rs:1241-1244 byte-compared to a7416948^ :1239-1242 -- one differing token, (14.5) -> (SPEC INV-213), claim-neutral; lineage.rs:48 writer->minter is the declared deviation (phrase present at a7416948:49). GUARD 3 non-comment filter empty; executed nextest -p hylla-workflow -p hylla-audit 251 passed 1 skipped exit 0. A2j's 2 MAJOR + 6 MINOR each repaired; sizing matches 0/0/0/5."
+    ],
+    "ts": "2026-09-04T05:38:55Z"
+  }
 }

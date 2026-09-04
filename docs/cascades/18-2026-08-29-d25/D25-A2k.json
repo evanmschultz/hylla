@@ -43,7 +43,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:40:50Z",
+      "author": "orchestrator",
+      "body": "BOTH LENSES SUPPORTED -> CLOSED. Falsification's 2 MAJOR are surviving copies of the refuted admit description under other spellings (model.rs:225-227, migrate.rs:334, model.rs:243) plus lib.rs:780/:857 and coordinate drift; successor D25-A2l ranges a semantic sweep: every sentence in hylla-audit and hylla-workflow prose that describes what admit does either names the arm it holds on or is deleted."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

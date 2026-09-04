@@ -1,0 +1,52 @@
+{
+  "id": "D25-A2l",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "every admit-behaviour sentence in the audit and workflow prose names its arm or is deleted",
+  "objective": "SUCCESSOR TO D25-A2k (both lenses SUPPORTED; falsification MAJOR-1/2, MINOR-1/2/3, byte-verified). DELETE-OR-QUALIFY ONLY, no new claim. Paths: crates/hylla-audit/src/{model.rs,migrate.rs,lib.rs}, crates/hylla-workflow/src/lineage.rs. (1) Enumerate with rg -n 'admit' crates/hylla-audit/src crates/hylla-workflow/src/lineage.rs every comment line describing what admit does (compares / decides / reads / EQUALITY / MEMBERSHIP / before reading). For EACH: either it already names the arm the statement holds on (Unique for the three-column EQUALITY + ancestry MEMBERSHIP; Absent refuses without a row; Ambiguous reads workflow_run_ids from the rows and refuses), or qualify it by inserting 'on the Unique arm' / 'on the Absent arm' as the only added words, or delete the sentence. Known sites (re-derive): model.rs ~:203, ~:225-227 (delete 'before reading a column'), ~:243; migrate.rs ~:334; lib.rs ~:780 (delete 'before its first spawn'), ~:857-859, ~:2514. (2) Coordinate drift: mint_root_admission is at crates/hylla-runtime/src/admission.rs:56 (re-derive with rg -n 'pub fn mint_root_admission'); fix the ranges at migrate.rs ~:150, model.rs ~:224, lineage.rs ~:50 to the true span or delete the coordinate and keep the symbol. (3) Nothing else changes. Report every line you touched with before/after. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-A2k"
+  ],
+  "paths": [
+    "crates/hylla-audit/src/model.rs",
+    "crates/hylla-audit/src/migrate.rs",
+    "crates/hylla-audit/src/lib.rs",
+    "crates/hylla-workflow/src/lineage.rs"
+  ],
+  "crates": [
+    "hylla-audit",
+    "hylla-workflow"
+  ],
+  "acceptance": [
+    "ORACLE (ranging, not a phrase list): the lens enumerates every comment line matching rg -n 'admit' over the four paths and, for each line stating a comparison, read or decision, finds the arm named in the same sentence or the sentence gone; rg -n 'before reading a column|before its first spawn' over the four paths exits 1; every coordinate naming admission.rs resolves to the symbol's true span. REFUTING OBSERVATION: one admit-behaviour sentence with no arm, a surviving phrase, or a coordinate that does not resolve.",
+    "GUARD, may only say NO: comment-only diff (non-comment filter empty); nextest -p hylla-workflow -p hylla-audit 251 passed 1 skipped unchanged; the only added words are arm qualifiers, corrected coordinates and reflow. REFUTING OBSERVATION: a code line changed, a count moved, or an added word that is a new claim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 4
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-workflow -p hylla-audit --no-fail-fast (full count); cargo clippy -p hylla-workflow -p hylla-audit --all-targets --all-features -- -D warnings; cargo fmt --all -- --check. SERIALIZER: workflow/audit mutator -- no harness/runtime/mcp/cli suite concurrently; serial with any hylla-settings mutator."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-04T05:40:50Z",
+      "author": "orchestrator",
+      "body": "HELD (serializer named): MV-R6 runs the hylla-cli suite, which compiles workflow and audit. Dispatches when MV-R6 lands."
+    }
+  ],
+  "outcome": null
+}
