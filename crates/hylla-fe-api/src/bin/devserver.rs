@@ -654,24 +654,26 @@ impl IntoResponse for SettingsHttpError {
                     // key → rejected caller input. The variant carries a
                     // `&'static str` rule name and never the offending string,
                     // so `e.to_string()` echoes nothing the client supplied.
-                    | SettingsError::InvalidRouteKey { .. }
-                    // Client asked to delete a profile its own agent_routes
-                    // declarations still name → a precondition the caller states
-                    // and the caller clears by retiring those routes, so it is
-                    // rejected INPUT rather than the 409 group's concurrent-state
-                    // race. The variant carries the referencing keys only, so
-                    // `e.to_string()` echoes no other declared column.
-                    | SettingsError::ProfileInUse { .. } => StatusCode::BAD_REQUEST,
+                    | SettingsError::InvalidRouteKey { .. } => StatusCode::BAD_REQUEST,
                     SettingsError::PromptNotFound { .. }
                     | SettingsError::LspNotRegistered { .. } => StatusCode::NOT_FOUND,
+                    // This group's criterion: a well-formed request the CURRENT
+                    // resource state refuses, which the caller can resolve and
+                    // resubmit unchanged (RFC 9110 15.5.10) — distinct from a
+                    // malformed 400 or an absent-row 404.
+                    //
                     // Refcounted trust-reserve CAS races (F2): a rival artifact
                     // already pinned the root, the trusted row vanished in the
                     // gate->reserve window, or a double-release/settle hit a
-                    // reservation the caller never held. All are concurrent-state
-                    // conflicts on a well-formed request → 409, distinct from a
-                    // malformed 400 or an absent-row 404.
+                    // reservation the caller never held.
                     SettingsError::TrustReserveLost { .. }
-                    | SettingsError::TrustReleaseNotHeld { .. } => StatusCode::CONFLICT,
+                    | SettingsError::TrustReleaseNotHeld { .. }
+                    // The delete named an existing profile in a valid request;
+                    // what refuses it is the agent_routes rows that still name it,
+                    // which the caller retires before resubmitting the SAME
+                    // request. The variant carries the referencing keys only, so
+                    // `e.to_string()` echoes no other declared column.
+                    | SettingsError::ProfileInUse { .. } => StatusCode::CONFLICT,
                     SettingsError::UnsupportedSchemaVersion { .. }
                     | SettingsError::CorruptRow(_)
                     | SettingsError::Backend(_)
@@ -985,7 +987,8 @@ struct NameParam {
     name: String,
 }
 
-/// `DELETE /harness?name=<n>`: 204 if removed, 404 if the name was absent.
+/// `DELETE /harness?name=<n>`: 204 if removed, 404 if the name was absent, 409
+/// if an `agent_routes` row still names it.
 async fn harness_delete(
     State(state): State<AppState>,
     Query(q): Query<NameParam>,
@@ -1229,6 +1232,7 @@ mod tests {
     //! by the settings suite in `hylla-settings` + the curl round-trips.
 
     use super::*;
+    use hylla_settings::AgentRouteRow;
 
     /// Every known trust-kind token round-trips; an unknown token is a loud
     /// `Bad` (400), never a silent default.
@@ -1359,6 +1363,87 @@ mod tests {
                 "bad".into()
             ))),
             StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+
+    /// `DELETE /harness` on a profile an `agent_routes` row still names is a 409,
+    /// not a 400: the request is well-formed and the caller clears it by retiring
+    /// the naming route, then resubmits unchanged. Driven through the REAL handler
+    /// against a REAL `SettingsDb` so the status the FE sees is what is asserted —
+    /// a `SettingsError`-level check would pass while the transport mapped it to
+    /// anything at all. The body must name the referencing KEY and none of the
+    /// route's declaration columns; sentinels in argv / env-NAME catch a widening.
+    #[tokio::test]
+    async fn harness_delete_of_a_referenced_profile_is_a_conflict() {
+        let db = SettingsDb::open_in_memory().await.expect("open settings");
+        db.seed_default_harness_profiles().await.expect("seed");
+        let donor = db
+            .harness_list(Some(1))
+            .await
+            .expect("list")
+            .items
+            .into_iter()
+            .next()
+            .expect("seeded row");
+        let stamp = donor.updated_at;
+        let route = |profile: &str| AgentRouteRow {
+            agent_type: "enricher".to_owned(),
+            kind: "claude-code".to_owned(),
+            profile_name: profile.to_owned(),
+            model: "opus".to_owned(),
+            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            upstream_command: "claude".to_owned(),
+            upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
+            upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
+            updated_at: stamp,
+        };
+        db.routes_set(&route("claude")).await.expect("route");
+
+        let state = AppState {
+            api: Arc::new(LiveFeApi::new(Arc::new(
+                LibsqlStorage::open_in_memory().await.expect("corpus"),
+            ))),
+            settings: Arc::new(db),
+            harness_ts_donor: Arc::new(donor),
+            write_lock: Arc::new(Mutex::new(())),
+        };
+        let delete_claude = || {
+            harness_delete(
+                State(state.clone()),
+                Query(NameParam {
+                    name: "claude".to_owned(),
+                }),
+            )
+        };
+
+        let refused = delete_claude().await.into_response();
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(refused.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let text = String::from_utf8(body.to_vec()).expect("utf8 body");
+        assert!(text.contains("enricher"), "no referencing key: {text}");
+        for leaked in [
+            "--ARGV-SENTINEL",
+            "ENV_NAME_SENTINEL",
+            "packaging/lagom",
+            "opus",
+        ] {
+            assert!(
+                !text.contains(leaked),
+                "409 body leaked a non-key column {leaked:?}: {text}"
+            );
+        }
+
+        // Re-declaring the route onto another profile retires the reference.
+        state
+            .settings
+            .routes_set(&route("codex"))
+            .await
+            .expect("re-point");
+        assert_eq!(
+            delete_claude().await.into_response().status(),
+            StatusCode::NO_CONTENT
         );
     }
 

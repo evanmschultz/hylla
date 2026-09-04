@@ -241,9 +241,9 @@ pub enum SettingsError {
     /// `harness_delete` targeted a profile that `agent_routes` rows still name.
     /// Deleting it would strand every one of those declarations with a referent
     /// the assembly path cannot resolve at spawn time, so the delete is refused
-    /// and the caller is told exactly which routes to retire first — the driver's
-    /// bare foreign-key failure surfaced as [`SettingsError::Backend`], which a
-    /// caller can neither branch on nor act on.
+    /// and the caller is told exactly which routes to retire first: a bare
+    /// foreign-key failure reaches a caller as [`SettingsError::Backend`], which
+    /// it can neither branch on nor act on.
     /// `agent_types` carries the referencing KEYS only. Every other route column
     /// is the user's declaration (`upstream_args` verbatim, `upstream_env_names`,
     /// the sealed policy ref), and a diagnostic is no place to reproduce it.

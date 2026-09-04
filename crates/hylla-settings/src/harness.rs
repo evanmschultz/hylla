@@ -232,8 +232,10 @@ impl SettingsDb {
     /// `BEGIN IMMEDIATE` here would deadlock any CONCURRENT call on the same
     /// connection (the constraint `trust_acquire_first_write` documents), and an
     /// unguarded check-then-delete would let a rival writer add a route in the
-    /// window and strand it. One statement is atomic, so the referent can never
-    /// go while a live reference exists. The key listing runs only AFTER a
+    /// window and strand it. One statement is atomic, so THIS call cannot remove
+    /// a referent a live reference names; what holds that DB-wide, against every
+    /// other writer, is the foreign key `migrate::enable_foreign_keys` arms. The
+    /// key listing runs only AFTER a
     /// zero-row delete, purely to name the routes; a rival that retires the last
     /// one in that window yields `Ok(false)`, which is exactly true — this call
     /// removed no row.
@@ -803,6 +805,10 @@ mod tests {
     /// discrimination: `agent_types` reporting every route rather than the
     /// referencing ones would show here. Sentinels in the route's argv and
     /// env-NAME columns catch a refusal widened past the keys.
+    ///
+    /// TWO routes name the profile, seeded in the order that INVERTS their sort,
+    /// so the documented ascending order is falsifiable: a one-element vector is
+    /// sorted under every ORDER BY, including none at all.
     #[tokio::test]
     async fn harness_delete_refuses_a_profile_an_agent_route_still_names() {
         let db = SettingsDb::open_in_memory().await.expect("open");
@@ -821,6 +827,9 @@ mod tests {
         db.routes_set(&route("enricher", "claude"))
             .await
             .expect("route on claude");
+        db.routes_set(&route("auditor", "claude"))
+            .await
+            .expect("second route on claude");
         db.routes_set(&route("judge", "codex"))
             .await
             .expect("route on codex");
@@ -830,7 +839,10 @@ mod tests {
             panic!("wrong variant: {err:?}");
         };
         assert_eq!(name, "claude");
-        assert_eq!(agent_types, &vec!["enricher".to_string()]);
+        assert_eq!(
+            agent_types,
+            &vec!["auditor".to_string(), "enricher".to_string()]
+        );
         let rendered = format!("{err}|{err:?}");
         for leaked in [
             "--ARGV-SENTINEL",
@@ -849,9 +861,9 @@ mod tests {
         );
 
         db.conn()
-            .execute("DELETE FROM agent_routes WHERE agent_type = 'enricher'", ())
+            .execute("DELETE FROM agent_routes WHERE profile_name = 'claude'", ())
             .await
-            .expect("drop the reference");
+            .expect("drop the references");
         assert!(
             db.harness_delete("claude").await.expect("control"),
             "an unreferenced profile still deletes"
