@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T02:20:00Z",
+      "author": "orchestrator",
+      "body": "VERDICT SPLIT: proof SUPPORTED, falsification REFUTED (2 MAJOR, both claims), OPUS FALLBACK. Work KEPT. MAJOR (a): the acceptance's phrase response_ceiling is NOT the oracle is FALSE for the one case the droplet exists to catch: an alive-but-silent child has no liveness signal by construction, so the 30 s ceiling at common/mod.rs:195-201 is the only terminating verdict there, and the mutant was bounded by it (HYLLA_TEST_SERVE_RESPONSE_CEILING_SECS=3). Correction of this record: the wait's terminating verdicts are needle-present, child-exited, and the declared fixed backstop. MAJOR (a2): common/mod.rs:4-8 states every wait is liveness-decided, never a fixed wall clock, which was already false of recv_response's ceiling at baseline, so my guard could never say NO. Successor MD-49 replaces :4-8 with the lens's text. After MD-49, remaining prose findings on this harness are a DECLARED residual, not a sixth round."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

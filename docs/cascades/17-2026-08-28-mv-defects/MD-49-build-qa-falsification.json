@@ -1,0 +1,35 @@
+{
+  "id": "MD-49-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MD-49",
+  "objective": "Grade whether every sentence of the module docstring is true of both waits at HEAD; a still-false sentence refutes, a missing one does not.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-49"
+  ],
+  "paths": [
+    "crates/hylla-cli/tests/common/mod.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-49",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,40 @@
+{
+  "id": "MD-49",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the serve harness docstring names its fixed backstop",
+  "objective": "SUCCESSOR TO MD-48 (falsification MAJOR a2). crates/hylla-cli/tests/common/mod.rs ONLY, docstring :4-8 ONLY, citation-only: replace the sentence claiming every wait is decided by the child's liveness and never by a fixed wall clock with the lens's exact text: every wait is decided by the child's liveness where liveness can decide it; an alive-but-silent child has no liveness signal, so response_ceiling is a declared fixed backstop, and the exit arm gives the drain one LIVENESS_SLICE before judging. Keep the sentence about why a wall-clock deadline is unfair on a busy machine only if it is true of the backstop as stated. No other line changes. ORACLE: rg -n -F 'never by a fixed wall clock' crates/hylla-cli/tests/common/mod.rs exits 1 and rg -n -F 'declared fixed backstop' exits 0; both cli binaries green; clippy --tests; fmt. Section 8: no history.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MD-48"
+  ],
+  "paths": [
+    "crates/hylla-cli/tests/common/mod.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: rg -F 'never by a fixed wall clock' on common/mod.rs exits 1, rg -F 'declared fixed backstop' exits 0, and every sentence in :4-12 is true of recv_response and wait_for_stderr at HEAD. REFUTING OBSERVATION: a surviving sentence claiming a wait no clock decides.",
+    "GUARDS, may only say NO: git diff --numstat shows only common/mod.rs with doc-comment lines changed; both cli binaries green; clippy --tests and fmt clean. REFUTING OBSERVATION: any executable line changed or a red run."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 6,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli --test lagom_compat --test search_after_cli_ingest --no-fail-fast; clippy --tests; fmt. SERIALIZER: cli test reader; not beside a settings lib mutator."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
