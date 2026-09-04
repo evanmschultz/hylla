@@ -7,7 +7,7 @@
   "lens": null,
   "title": "every concept-submit variant that wraps a storage error carries its detail to the wire",
   "objective": "SUCCESSOR TO MD-27i (kept work), from its falsification MAJOR: storage refusals raised on the RESOLVE leg of concept submit surface as SubmitConceptsError::Resolve (which wraps the storage error), not ::Storage, and still hit the fixed literal 'concept submission failed' in the opaque arm of submit_error_data (crates/hylla-mcp/src/tools/concepts.rs ~:246-249). THE SEAM: classify by what the variant CARRIES, not by its name - any SubmitConceptsError whose source chain contains a StorageError renders that error's text onto the wire; only variants with no storage source keep the opaque literal (and the report names which those are after reading hylla-concept's SubmitConceptsError and ResolveError definitions). Re-derive every line number. WHY only in comments.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [

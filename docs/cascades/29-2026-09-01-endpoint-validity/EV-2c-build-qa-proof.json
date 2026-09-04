@@ -1,0 +1,33 @@
+{
+  "id": "EV-2c-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: EV-2c",
+  "objective": "Grade EV-2c: the sweep-wiring guard keyed on transaction owners is green at HEAD, reddens on an unswept committed owner, discriminates the working-band owner structurally, and lists its evaders by name.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-2c"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-2c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
