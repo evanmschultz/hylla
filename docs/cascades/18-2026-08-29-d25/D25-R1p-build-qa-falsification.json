@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1p",
   "objective": "Grade the query-shaped retry sibling's cap test, the session RETURNING wrap, the executed mutant, and whether the two shapes genuinely share one budget.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1p"
