@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a rustdoc comment is guarding the config-to-mint-site lockstep",
   "objective": "hylla-config declares which node kinds are named by the walked file path, and the claim that each mint site actually names them that way is guarded by a COMMENT. A build-QA lens confirmed by hand that the three path-named kinds and the three excluded kinds are correct TODAY, and equally confirmed no executable assertion exists -- the shipped test compares the config list to three string literals, which is the config agreeing with itself. hylla-config cannot depend on hylla-ingest, which is why the test was not written; the direction that WORKS is the reverse, because hylla-ingest already depends on hylla-config. Put the lockstep where the mint sites are and read the declaration from there.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"
@@ -60,5 +60,11 @@
       "body": "BINDING: the second falsifier must NOT edit hylla-config source (a base dependency compiled by every concurrently running suite). file_root_kinds is user data resolved through a declaration override (hylla-config ingest.rs resolve_file_root_kinds); exercise it by injecting a declared kind with no mint site through that override path inside the test, and observe RED. If no override reaches the test without editing config, report BLOCKED with the bytes rather than editing crates/hylla-config."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified (builder self-report VOID after one denied glob compound; gates re-run here): ingest 356 passed 3 skipped (354 -> 356), clippy 0, fmt 0, numstat 187/0 docload.rs only (code.rs and doc.rs byte-unchanged), section 8 filter empty, zero production symbols. mod file_root_kind_lockstep_tests (docload.rs ~:266) reads the declared inventory at run time through hylla_config::resolve_file_root_kinds over Cascade::new + Layer::defaults(INGEST_DEFAULTS_TOML) - never a hand-copied list - writes alpha.rs, beta.md, gamma.pdf to a tempdir, walks them with the production walker and routes each through crate::runner::run_file (the production dispatcher: DocLoadBuilder, DocBuilder, FileParser + CodeBuilder), pairing every minted node with its walked path; asserts each declared kind (code.File code.rs ~:657, doc.File doc.rs ~:316, doc.Doc docload.rs ~:204) mints its name equal to the walked path, and a second test derives the excluded kinds (every minted kind not in the inventory: code.function_item, doc.Chunk, doc.Page, doc.Section, registry.SlotAnchor) and asserts name != walked path with a checked > 0 guard. pdfium's native lib is not vendored so a faithful one-page DocLoader double supplies page payload into a real FsBlobStore; it cannot touch the name, which DocLoadBuilder derives from the walked path. GREEN on HEAD (the lockstep holds today). FALSIFIER 1 (code.rs name expression reduced to the basename) RED: left alpha.rs vs right the walked path; restored, code.rs diff empty. FALSIFIER 2 (declared kind doc.Nowhere injected through the resolver's override path inside the test, hylla-config untouched) RED naming the kind and the minted set; restored. Attachment PRESENT, REFUSED. RESIDUAL noted by the builder: rtk hook rewrites some rg output symbols (DocLoadBuilder rendered as n) - every symbol was confirmed by Read; an absence claim built on piped rg output would be corrupted."
+    ],
+    "ts": "2026-09-04T22:56:41Z"
+  }
 }
