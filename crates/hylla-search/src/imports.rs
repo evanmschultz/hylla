@@ -125,11 +125,22 @@ pub async fn imports_find(
 /// boundary — the row a live caller wants). `Some(at)` → the SAME honest
 /// O(scope) bounded drain `hylla-mcp`'s `read_node_at` uses: the `nodes` stream
 /// carries no id filter and `get_node` no snapshot arg, so the only pin-honoring
-/// read is draining `nodes` under `at` + matching the id, skipping working-band
-/// rows (`version_start.is_working()`) so a bound pinned read never surfaces
-/// another session's in-flight GDD keystrokes. [`StorageError::NodeNotFound`]
-/// when nothing matches — a dangling edge (endpoint evicted) or an endpoint that
-/// did not exist at the pin — so the caller's existing skip arm handles it.
+/// read is draining `nodes` under `at` + matching the id.
+///
+/// STORAGE OWNS THE BAND RULE — this hydration holds no predicate of its own, so
+/// there is one definition of "working" rather than a Rust copy that can drift
+/// from it. A COMMITTED `At` pin routes through `push_exclude_working_band`
+/// (`hylla-storage-libsql/src/reads.rs`), which excludes the scaled in-flight
+/// overlay (`version_start >= SCALE` off a boundary) while deliberately KEEPING
+/// legacy band-0 raw committed content (`version_start` below `SCALE`) — a
+/// Rust-side band test cannot express that, because `Snapshot`'s modulo reports
+/// such a raw row as in-flight. A WORKING `At` pin resolves that session's own
+/// overlay as a plain half-open window. Every inequality comparator excludes the
+/// working band via `push_committed_only`. HEAD is open windows only.
+///
+/// [`StorageError::NodeNotFound`] when nothing matches — a dangling edge
+/// (endpoint evicted) or an endpoint that did not exist at the pin — so the
+/// caller's existing skip arm handles it.
 async fn hydrate_endpoint(
     storage: &dyn Storage,
     scope: &Scope,
@@ -146,7 +157,7 @@ async fn hydrate_endpoint(
     });
     while let Some(node) = stream.next().await {
         let node = node?;
-        if &node.core.id == id && !node.version.version_start.is_working() {
+        if &node.core.id == id {
             return Ok(node);
         }
     }
@@ -158,10 +169,13 @@ async fn hydrate_endpoint(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, HashHex, Locator, Node, NodeCore,
         NodeIdBuilder, Snapshot, SnapshotWindow,
     };
+    use hylla_storage::{WorkingEdgeOpen, WorkingOpen, WorkingSetOp};
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
@@ -445,6 +459,150 @@ mod tests {
         assert!(
             pinned.items.is_empty(),
             "an edge that only opened at band 2 must not surface for an At(band 1) read"
+        );
+    }
+
+    /// The answer the STORAGE reads alone yield at `pin`: every importer of
+    /// `import_name` whose `imports` edge and whose two endpoints the edge and
+    /// node streams return at that same pin. The oracle [`imports_find`] must
+    /// equal — the facet owes no band rule of its own.
+    async fn storage_importers(
+        storage: &LibsqlStorage,
+        scope: &Scope,
+        import_name: &str,
+        pin: Option<SnapshotPredicate>,
+    ) -> Vec<NodeId> {
+        let mut names: HashMap<NodeId, String> = HashMap::new();
+        let mut nodes = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: pin,
+            ..Default::default()
+        });
+        while let Some(node) = nodes.next().await {
+            let node = node.expect("node row");
+            names.insert(node.core.id, node.core.name.to_string());
+        }
+
+        let mut importers = Vec::new();
+        let mut edges = storage.edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            kinds: vec![IMPORTS_EDGE_KIND.into()],
+            snapshot: pin,
+            ..Default::default()
+        });
+        while let Some(edge) = edges.next().await {
+            let edge = edge.expect("edge row");
+            if names.get(&edge.to).map(String::as_str) == Some(import_name)
+                && names.contains_key(&edge.from)
+            {
+                importers.push(edge.from);
+            }
+        }
+        importers.sort();
+        importers
+    }
+
+    async fn found_importers(
+        storage: &LibsqlStorage,
+        scope: &Scope,
+        import_name: &str,
+        pin: Option<SnapshotPredicate>,
+    ) -> Vec<NodeId> {
+        let page = imports_find(storage, Some(scope), import_name, pin)
+            .await
+            .expect("imports_find");
+        let mut ids: Vec<NodeId> = page.items.into_iter().map(|hit| hit.id).collect();
+        ids.sort();
+        ids
+    }
+
+    /// The facet answers exactly what storage answers, on all three pin shapes
+    /// that differ. A WORKING `At` pin resolves the session's own overlay, so
+    /// dropping it would call an importer absent that storage returns. A
+    /// COMMITTED pin is another caller's question and never sees that overlay.
+    /// A legacy band-0 RAW row (`version_start` below `SCALE`) reads as
+    /// in-flight by the modulo yet is committed content storage deliberately
+    /// KEEPS at a committed pin — the arm a Rust-side band predicate gets wrong.
+    #[tokio::test]
+    async fn imports_find_equals_the_storage_reads_at_a_working_pin_a_committed_pin_and_head() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let legacy_raw = Snapshot::new(7);
+        let working = Snapshot::working(1, 1).unwrap();
+
+        let opened_at = |n: Node, s: Snapshot| Node {
+            version: SnapshotWindow::open(s),
+            ..n
+        };
+        let package = opened_at(
+            node(&artifact, "pkg-glamour", "code.Import", "glamour"),
+            legacy_raw,
+        );
+        let legacy_importer = opened_at(
+            node(&artifact, "legacy.rs", "code.File", "legacy.rs"),
+            legacy_raw,
+        );
+        let mut legacy_edge = imports_edge(scope.clone(), &legacy_importer, &package);
+        legacy_edge.version = SnapshotWindow::open(legacy_raw);
+
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![package.clone(), legacy_importer.clone()],
+                edges: vec![legacy_edge],
+            })
+            .await
+            .expect("legacy apply");
+
+        let wip = opened_at(node(&artifact, "wip.rs", "code.File", "wip.rs"), working);
+        let mut wip_edge = imports_edge(scope.clone(), &wip, &package);
+        wip_edge.version = SnapshotWindow::open(working);
+        storage
+            .advance_working_set(vec![
+                WorkingSetOp::Open(WorkingOpen { node: wip.clone() }),
+                WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge: wip_edge }),
+            ])
+            .await
+            .expect("working open");
+
+        let mut both = vec![legacy_importer.core.id.clone(), wip.core.id.clone()];
+        both.sort();
+
+        let at_working = Some(SnapshotPredicate::at(working));
+        assert_eq!(
+            storage_importers(&storage, &scope, "glamour", at_working).await,
+            both,
+            "storage resolves the session's own overlay alongside the legacy row"
+        );
+        assert_eq!(
+            found_importers(&storage, &scope, "glamour", at_working).await,
+            storage_importers(&storage, &scope, "glamour", at_working).await,
+            "the facet is the storage read at a working pin"
+        );
+
+        let at_committed = Some(SnapshotPredicate::at(Snapshot::committed(2).unwrap()));
+        assert_eq!(
+            storage_importers(&storage, &scope, "glamour", at_committed).await,
+            vec![legacy_importer.core.id.clone()],
+            "storage keeps legacy band-0 raw committed content and drops the overlay"
+        );
+        assert_eq!(
+            found_importers(&storage, &scope, "glamour", at_committed).await,
+            storage_importers(&storage, &scope, "glamour", at_committed).await,
+            "the facet is the storage read at a committed pin"
+        );
+
+        assert_eq!(
+            storage_importers(&storage, &scope, "glamour", None).await,
+            both,
+            "HEAD is every open window"
+        );
+        assert_eq!(
+            found_importers(&storage, &scope, "glamour", None).await,
+            storage_importers(&storage, &scope, "glamour", None).await,
+            "the facet is the storage read at HEAD"
         );
     }
 }

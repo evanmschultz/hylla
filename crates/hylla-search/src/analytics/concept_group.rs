@@ -84,10 +84,17 @@ pub async fn get_concept_group(storage: &dyn Storage) -> Result<Vec<ConceptGroup
 /// pinned branch's members, and a member whose `expresses` edge is minted at a
 /// later band is invisible at an earlier pin (pin-N-cannot-see-N+1).
 ///
-/// Working-band `expresses` edges are skipped (`version_start.is_working()`):
-/// a pin resolves to a COMMITTED snapshot and a bound read must never surface
-/// another GDD session's in-flight membership even where an open working window
-/// would straddle the pin — the same guard [`crate`]'s node reads apply.
+/// STORAGE OWNS THE BAND RULE on both streams — this projection holds no
+/// predicate of its own, so there is one definition of "working" rather than a
+/// Rust copy that can drift from it. A COMMITTED `At` pin routes through
+/// `push_exclude_working_band` (`hylla-storage-libsql/src/reads.rs`), which
+/// excludes the scaled in-flight overlay (`version_start >= SCALE` off a
+/// boundary) while deliberately KEEPING legacy band-0 raw committed content
+/// (`version_start` below `SCALE`) — a Rust-side band test cannot express that,
+/// because `Snapshot`'s modulo reports such a raw row as in-flight. A WORKING
+/// `At` pin resolves that session's own overlay as a plain half-open window.
+/// Every inequality comparator excludes the working band via
+/// `push_committed_only`. HEAD is open windows only.
 ///
 /// An `expresses` edge outlives its source node — storage closes node and edge
 /// windows independently and declines to guarantee otherwise — so membership is
@@ -126,9 +133,6 @@ pub async fn get_concept_group_bounded(
         });
         while let Some(edge) = member_edges.next().await {
             let edge = edge?;
-            if edge.version.version_start.is_working() {
-                continue;
-            }
             if !present.contains(&edge.from) {
                 continue;
             }
@@ -152,7 +156,7 @@ mod tests {
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder,
         Snapshot, SnapshotWindow,
     };
-    use hylla_storage::{WorkingOpen, WorkingSetOp};
+    use hylla_storage::{WorkingEdgeOpen, WorkingOpen, WorkingSetOp};
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
@@ -514,6 +518,143 @@ mod tests {
             global[0].members.len(),
             2,
             "the global projection is unchanged"
+        );
+    }
+
+    /// The answer the STORAGE reads alone yield at `pin`: every `expresses`
+    /// source the edge stream returns at that pin whose node the node stream
+    /// also returns there. The oracle [`get_concept_group_bounded`] must equal —
+    /// the projection owes no band rule of its own.
+    async fn storage_members(
+        storage: &LibsqlStorage,
+        scope: &Scope,
+        concept: &NodeId,
+        pin: Option<SnapshotPredicate>,
+    ) -> Vec<NodeId> {
+        let present = open_node_ids(storage, Some(scope.clone()), pin)
+            .await
+            .expect("node read");
+        let mut members = Vec::new();
+        let mut edges = storage.edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            kinds: vec![EXPRESSES_EDGE_KIND.into()],
+            to: Some(concept.clone()),
+            snapshot: pin,
+            ..Default::default()
+        });
+        while let Some(edge) = edges.next().await {
+            let edge = edge.expect("edge row");
+            if present.contains(&edge.from) {
+                members.push(edge.from);
+            }
+        }
+        members.sort();
+        members
+    }
+
+    async fn bounded_members(
+        storage: &LibsqlStorage,
+        scope: &Scope,
+        pin: Option<SnapshotPredicate>,
+    ) -> Vec<NodeId> {
+        let groups = get_concept_group_bounded(storage, Some(scope.clone()), pin)
+            .await
+            .expect("get_concept_group_bounded");
+        assert_eq!(groups.len(), 1, "the corpus concept is listed at every pin");
+        let mut members = groups[0].members.clone();
+        members.sort();
+        members
+    }
+
+    /// Membership answers exactly what storage answers, on all three pin shapes
+    /// that differ. A WORKING `At` pin resolves the session's own overlay edge,
+    /// so dropping it would hide membership storage returns. A COMMITTED pin is
+    /// another caller's question and never sees that overlay. A legacy band-0
+    /// RAW edge (`version_start` below `SCALE`) reads as in-flight by the modulo
+    /// yet is committed content storage deliberately KEEPS at a committed pin —
+    /// the arm a Rust-side band predicate gets wrong.
+    #[tokio::test]
+    async fn membership_equals_the_storage_reads_at_a_working_pin_a_committed_pin_and_head() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let legacy_raw = Snapshot::new(7);
+        let working = Snapshot::working(1, 1).unwrap();
+
+        let concept = concept_node("band-rule");
+        let mut legacy = member_node(&artifact, "legacy.rs");
+        legacy.version = SnapshotWindow::open(legacy_raw);
+        let mut legacy_edge = expresses_edge(scope.clone(), &legacy, &concept);
+        legacy_edge.version = SnapshotWindow::open(legacy_raw);
+
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![concept.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("concept apply");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![legacy.clone()],
+                edges: vec![legacy_edge],
+            })
+            .await
+            .expect("legacy apply");
+
+        let mut wip = member_node(&artifact, "wip.rs");
+        wip.version = SnapshotWindow::open(working);
+        let mut wip_edge = expresses_edge(scope.clone(), &wip, &concept);
+        wip_edge.version = SnapshotWindow::open(working);
+        storage
+            .advance_working_set(vec![
+                WorkingSetOp::Open(WorkingOpen { node: wip.clone() }),
+                WorkingSetOp::EdgeOpen(WorkingEdgeOpen { edge: wip_edge }),
+            ])
+            .await
+            .expect("working open");
+
+        let mut both = vec![legacy.core.id.clone(), wip.core.id.clone()];
+        both.sort();
+        let concept_id = concept.core.id.clone();
+
+        let at_working = Some(SnapshotPredicate::at(working));
+        assert_eq!(
+            storage_members(&storage, &scope, &concept_id, at_working).await,
+            both,
+            "storage resolves the session's own overlay alongside the legacy edge"
+        );
+        assert_eq!(
+            bounded_members(&storage, &scope, at_working).await,
+            storage_members(&storage, &scope, &concept_id, at_working).await,
+            "membership is the storage read at a working pin"
+        );
+
+        let at_committed = Some(SnapshotPredicate::at(Snapshot::committed(2).unwrap()));
+        assert_eq!(
+            storage_members(&storage, &scope, &concept_id, at_committed).await,
+            vec![legacy.core.id.clone()],
+            "storage keeps legacy band-0 raw committed content and drops the overlay"
+        );
+        assert_eq!(
+            bounded_members(&storage, &scope, at_committed).await,
+            storage_members(&storage, &scope, &concept_id, at_committed).await,
+            "membership is the storage read at a committed pin"
+        );
+
+        assert_eq!(
+            storage_members(&storage, &scope, &concept_id, None).await,
+            both,
+            "HEAD is every open window"
+        );
+        assert_eq!(
+            bounded_members(&storage, &scope, None).await,
+            storage_members(&storage, &scope, &concept_id, None).await,
+            "membership is the storage read at HEAD"
         );
     }
 }
