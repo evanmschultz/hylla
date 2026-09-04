@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R4",
   "objective": "Grade the shipped bytes of MV-R4 against its own acceptance. This node exists because a cross-family lens REFUTED the original claim; the repair must be checked against bytes, not against the repair's own account of itself.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R4",

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a production comment names a decision number in bytes Hylla ingests",
   "objective": "RE-SCOPED 2026-09-03 to its FIRST half only. The second half is STALE and is closed by cascade 17; the evidence is in this node comment. LIVE HALF, byte-verified at HEAD: crates/hylla-cli/src/cmd/ingest.rs:269-270 reads \"Refusing here would reject the contentless ingest DL-161 explicitly permits\" - a production comment naming a decision number as narrative. MV-B4-e4 clause 3 forbade exactly that and its own replacement comment landed outside its own constraint. HYLLA.md section 8 bans DL references as narrative in source because Hylla INGESTS this repo and agents generate summaries from these bytes, so the graph learns our changelog instead of our system; the rule states new and touched material conforms NOW, and this comment was written by this cascade. THE WHY MUST SURVIVE THE EDIT: the comment exists to explain that absence of a declaration is deliberately the pipeline guard call here, unlike serve which refuses a widthless corpus outright, because only the guard knows whether THIS walk carries eligible content. That reasoning stays; the number goes. SCOPE IS THAT COMMENT ONLY - the same file carries roughly twenty other DL references that are the deferred RM24 repo-wide sweep, not this node.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-SEAL",
@@ -80,7 +80,13 @@
       "body": "ADVISORY DISMISSED, AND IT IS A FALSE POSITIVE THE PLANNER CAUSED AND THEN FLAGGED ITSELF. check_nodes.py raises an OWED-non-writable-field advisory whenever a comment contains both trigger tokens. The planner comment on this node discusses owed field edits ON OTHER NODES and therefore contains both tokens incidentally, so the advisory fires against THIS node where NOTHING is owed. Nothing is owed here. The planner spotted its own false positive and told me rather than leaving me to chase it, which is the behaviour I want. NOTE THE TOOL DEFECT THIS EXPOSES, because it is the same class I measured on the dead-edge check earlier today: check_nodes.py matches on TOKEN PRESENCE rather than on whether the comment names a field OF THIS NODE. Any comment that merely DISCUSSES owed edits mints a permanent advisory that nothing can clear, because there is no verb to strike a comment. That is a slow leak of false signal into a report I rely on, and it compounds - I have now seen the checker bury a real finding twelve-to-one on dead edges and mint a phantom here. Recorded as a tooling finding, not repaired now: node.py and check_nodes.py are EXECUTED by every planner and every landing, so editing them mid-wave risks the torn-read hazard that already produced one impossible traceback in this project."
     }
   ],
-  "outcome": null,
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder result audited against bytes: ingest.rs numstat 2 2, hunk @@ -266,8 touching only :269-270; the block :261-273 above the match at :274 now reads 'Refusing here would reject a contentless ingest the guard legitimately permits' with the WHY intact (absence stays the pipeline guard's call unlike serve; MissingEmbeddingDeclaration the single enforcement point); no match-arm narration. Falsifier executed on production source: rg 'DL-' over :261-273 exit 0 before, exit 1 after, exit 0 with the token re-inserted, exit 1 again; 25 other DL lines in the file untouched (RM24). nextest -p hylla-cli -E test(ingest) 31 passed 112 skipped exit 0; cargo check -p hylla-cli exit 0; fmt exit 0. Attachment PRESENT (bare, MCP-instructions block) and REFUSED."
+    ],
+    "ts": "2026-09-04T01:56:24Z"
+  },
   "sizing_rederived": [
     {
       "ts": "2026-09-03T00:00:00Z",

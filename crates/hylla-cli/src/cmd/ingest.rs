@@ -266,8 +266,8 @@ pub async fn run(
     // widthless corpus outright: a long-lived server must hold a runtime for
     // every FUTURE ingest, while this one-shot ingest already knows its own
     // corpus, and only the guard knows whether THIS walk carries eligible
-    // content. Refusing here would reject the contentless ingest DL-161
-    // explicitly permits; deferring keeps the eligible-node-count reject
+    // content. Refusing here would reject a contentless ingest the guard
+    // legitimately permits; deferring keeps the eligible-node-count reject
     // (`IngestError::MissingEmbeddingDeclaration`) as the single enforcement
     // point. Anything wrong with a PRESENT declaration still fails loud here,
     // before a byte is written.
