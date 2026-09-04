@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1g",
   "objective": "Grade D25-R1g against bytes and executed mutants.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-R1g"
@@ -31,5 +31,11 @@
   "target_id": "D25-R1g",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED on the twin's second disjunct (a docstring universal without a lock), the oracle half MET. OPUS FALLBACK LENS declared (not RISKY). Attachment ABSENT. 0 BLOCKING 4 MAJOR 6 MINOR. Executed: nextest -p hylla-settings 168 passed; -p hylla-fe-api --all-features 64; the six prose guards zero hits. MAJOR-1 (a) 'decided against one snapshot' (harness.rs:261-264, :382-383) is false for an in-process rival on the SAME shared libsql connection (lib.rs:133): rows are streamed across awaits and SQLite defines no isolation for same-connection writes during a SELECT; the cross-process rival is covered; fix is a qualifier (holds against writers on other connections). MAJOR-2 (a) the whole-domain test (:1369-1378) asserts 4 of 8 shapes; swapping the first two classify branches (InUse before Removed) survives all 168 and would report ProfileInUse for a row that is gone under a foreign-connection route write. MAJOR-3 (a) DeleteOutcome::Raced's doc states one cause; a rival CREATING the profile between the DELETE and the SELECT also yields Raced, and the retry then deletes the rival's fresh row and returns Ok(true) -- linearizable but unstated and unlocked. MAJOR-4 (b) the 500 group WHY ('a backend condition the request cannot cause or correct') is violated by DeleteRaceExhausted, whose sustaining cause is a rival caller; the WHY never reaches 503 (RFC 9110 15.6.4, temporary, Retry-After), which fits an exhausted contention budget, and a 500 tells the client not to retry when a retry is what settles it. MINOR-1 (b) error.rs:260-262 'only a rival re-declaring and retiring a route' -- a rival looping harness_upsert with zero routes also sustains Raced. MINOR-2 (b) no backoff or yield between the 8 retries (every retry.rs sibling takes an on_retry hook). MINOR-3 (c) DeleteRaceExhausted's status is asserted by no test. MINOR-4 (c) nothing locks that harness_delete is wired through the loop (Raced unprovokable). MINOR-5 (c) the FK-impossible shapes (1,false,[k]) and (0,false,[k]) are handled without saying they are impossible. MINOR-6 (c) every successful delete now issues the classify SELECT and discards it. SURVIVED: one prepared statement; Raced is the correct verdict for the DELETE-to-SELECT window and the retry re-runs the DELETE; the ascending lock genuinely inverts insertion order; 'an Ok(false) was decided by a classification that SAW no profile row' is true; no silent caps, no swallowed errors."
+    ],
+    "ts": "2026-09-04T15:13:53Z"
+  }
 }
