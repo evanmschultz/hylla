@@ -1,0 +1,37 @@
+{
+  "id": "TDP-LOCK-build-qa-proof",
+  "cascade": "tool-doc-parity",
+  "parent": "TDP",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for TDP-LOCK",
+  "objective": "Grade the containment lock between a routed tool's wire description and its registry summary: one pure function, asserted over the whole combined router and over a synthetic control tool, anchored to the complete DL-250 warning sentence.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TDP-LOCK"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/registry.rs",
+    "crates/hylla-mcp/src/tools/ingest.rs",
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TDP-LOCK",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
