@@ -154,6 +154,11 @@
       "ts": "2026-09-04T05:53:00Z",
       "author": "orchestrator",
       "body": "CORRECTION to the previous comment: rerun was REFUSED because proof-r3 and falsification-r4 are live SUPPORTED rounds (a rerun supersedes only a REFUTED round). The e2 verdicts stand on the code; the orchestrator's clause-2 repair is graded by MV-R2j's twins instead."
+    },
+    {
+      "ts": "2026-09-04T15:17:09Z",
+      "author": "orchestrator",
+      "body": "MV-R2y both lenses SUPPORTED, zero laundering routes for the sixth consecutive round (R2t..R2y). DECLARED RESIDUAL, not a further round: an in-place content edit of a tracked corpus SOURCE file under crates/hylla-ingest/tests/fixtures/xfile that deletes the construct a forbidden row targets vacates other_langs_references_forbidden_hard_positives_skip_reported at the corpus side with every golden set untouched; the eighth arm's numstat FIRES on it (UNACCOUNTED unless entered by form), the on-disk set equality at xfile_fixtures.rs:270-273 catches add/delete, and the parse check at :284-286 is the only content guard. Judging whether a surviving corpus construct still exercises a forbidden row is a test-quality oracle and a second oracle splits (DL-241), the same ground as clause 2's vacuous-surviving-assertion residual. The record contract stands as cut at c3e70fad."
     }
   ],
   "outcome": {

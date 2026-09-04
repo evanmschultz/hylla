@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for ECR-50",
   "objective": "Grade the narrowing-axis sentences and the CSP retraction against bytes and the Playwright types.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-50"
@@ -31,5 +31,18 @@
   "target_id": "ECR-50",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "RUN (live-backend, config webServer: embeddings fixture + Rust devserver :4952 + Vite :1420): env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts -> 11 passed, 10 skipped, PW_EXIT=0. All 3 projects present in the run (mobile-375x667, tablet-768x1024, desktop-1280x800); the 5 live controls run only on desktop (test.skip on project name), the 2 node-only tests run on all 3 = 6+5 = 11 passed, 5x2 = 10 skipped. Count matches acceptance exactly.",
+      "GUARD non-comment hunk filter: git show -U0 6599d818 -- app/tests/e2e/ piped through rg stripping comment-prefixed lines yields EXACTLY ten lines = the five reason strings 'collector wiring is viewport-agnostic; runs once' -> '; one project' at console-errors.spec.ts:189,224,255,288,321. No assertion, no skip predicate, no import, no constant touched. numstat: console-collectors.ts +15/-12, console-errors.spec.ts +25/-16.",
+      "ORACLE (prose), all re-derived: rg -i -F 'frame-src' app/tests/e2e/*.ts EXIT=1; rg -i -F 'leaving this one' EXIT=1; rg -F 'runs once' console-errors.spec.ts EXIT=1; rg -F 'one project' = 5 hits. Every 'narrowing' hit lists the axis it quantifies over: collectors.ts:52 ('A narrowing that drops a console.error goes RED in the positive controls' - a RED claim, not a stays-GREEN universal), collectors.ts:58-61 ('A narrowing ON message.type() that still admits error stays GREEN'; 'A narrowing on TEXT is caught only where it excludes one of the five controls own messages: one excluding Failed to load resource texts is caught by nothing in this suite'), spec.ts:21 (RED claim, same shape as collectors:52), spec.ts:28-31 (type axis then TEXT axis, with the Failed-to-load-resource carve-out named), spec.ts:364 ('a narrowing of the pattern must reach here' - the regex-constant test, a different subject, axis = the pattern itself). ZERO surviving unqualified stays-GREEN universals.",
+      "MAJOR-1 (ECR-49) CLOSED: the quantifier that ranged over all narrowings admitting a console.error is gone; both sites now split type-axis (stays GREEN) from text-axis (RED only where it excludes one of the five) and name the uncaught text narrowing explicitly. MAJOR-2 CLOSED: the frame-src mechanism and the 'leaving this one' uniqueness are deleted at all three sites (collectors.ts:43-46, spec.ts:300-301, spec.ts:329-330); each now says only that both origins were measured under the dev server and a built target ships a CSP (src-tauri/tauri.conf.json) under which neither was measured. Cited artifact VERIFIED: app/src-tauri/tauri.conf.json:28 carries a 'csp' key. The new prose asserts no CSP mechanism, so the W3C webappsec-csp #127 objection has nothing left to grip.",
+      "MINORs: (3) collectors.ts:54-58 separates the filter's ONE shape (message.type()) from the two location().url values read by the PREFIX branch above - both stated. (4) 'one project' replaces 'runs once'; re-derived as correct at app/playwright.config.ts:193 repeatEach = isFe3bCanonicalRun ? 3 : 1, so 'runs once' was byte-false in the canonical run. The two node-only tests carry no skip and the reason is stated at spec.ts:37-39 ('they read constants and disk bytes, never the live app, so repeating them across projects costs no browser') - stated once in the describe docstring covering both, not duplicated per test. (5) the forfeit stated at spec.ts:35-37: 'the ten skipped runs forfeit only the incidental #root-mount smoke at mobile and tablet, which the viewport specs cover for themselves'. ECR47_ATTEMPT_3 pointer retained at spec.ts:298 and docs/evidence/ECR47_ATTEMPT_3.txt EXISTS (883 bytes).",
+      "GUARD env -C app pnpm check-types EXIT=0 (tsc --noEmit && tsc --noEmit -p tsconfig.e2e.json). Section 8 history-word scan over the added lines of 6599d818 (corrected|was X|now Y|round N|formerly|the former|previously|DL-n|ECR-n|2026-) EXIT=1, zero hits: no history, no dated provenance, no round references in the shipped prose.",
+      "SIZING telemetry re-derived vs planner (prod_symbols 0 / prod_loc 0 / test_loc 8 / prod_files 0): actual prod_symbols 0, prod_loc 0, prod_files 0 - all four changed regions are comments or a string literal in test files, so the prod figures match exactly. test_loc actual +40/-28 = net +12 across 2 test files vs stated 8. Drift +4 net, entirely docstring lines. Reported as telemetry per DL-241; not a finding.",
+      "AUTO-MODE ATTACHMENT: ABSENT. No 'While auto mode is active' / 'While bypass permissions mode is active' / bare shell-reads-heredoc-writes text was delivered in any system-reminder envelope this session; the first tool result carried only the MCP-server-instructions block plus the project instruction bundle. Consistent with the HYLLA.md section 11 toolset gate - this persona holds neither Edit nor Write, so the attachment cannot be emitted to it. Nothing to refuse. Separately: the persona write gate DENIED a scratchpad redirect for the Playwright log, so the run was executed in the foreground and read from stdout instead; and a 'cd' compound was refused by the allowlist and re-issued as absolute-path rg invocations."
+    ],
+    "ts": "2026-09-04T16:05:00Z"
+  }
 }

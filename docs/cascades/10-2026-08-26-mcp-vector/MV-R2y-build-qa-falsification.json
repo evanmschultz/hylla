@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R2y",
   "objective": "Grade the eighth arm and its data gut leg; a refutation requires a laundering route through the whole contract.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R2y"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2y",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. OPUS FALLBACK LENS (Sol usage-limited; MV-R2y not RISKY). 0 BLOCKING 1 MAJOR(b) 1 MEDIUM(a) 2 MINOR, ZERO ROUTE=yes. Attachment ABSENT. Oracle executed at HEAD 79643c43: eighth arm numstat both forms no row, exit 0, last touch 14ca8f5b; seven paths+dir numstat both forms the same three rows; -U0 16 hunks none in path 7 or the dir; 45 indented fns; nextest list 345 ids with all six member ids whole-line; clause 3: 30 hunks 10c2262d..HEAD new-side 1961..2812 inside mod tests 1779..2815, column-0 cfg(test) at :26 :1775 :1778, file ends 2815; no .gitattributes so the mod tests { funcname headers are correct. Guard counts on line 36 (acceptance[1]) and line 50 (validation_plan[0]): EIGHTH ARM, THE GOLDEN DATA 1; fixtures/xfile 2 (+1 vp); render as mod tests { 1; the golden data directory 2; those same six paths 0; recut hunks @@ -36 +36 @@ and @@ -50 +50 @@. Oracle half 1 by bytes: xfile_fixtures.rs:389-390 has_refs is a disjunction; other_langs_references_forbidden_hard_positives_skip_reported (xfile_references.rs:400-429) has assert_forbidden_absent as its only golden-ranging hard assertion. (b) MAJOR ROUTE=no: 44 tracked files under fixtures/xfile, 4 are expected.json; the arm's accounting vocabulary and GUT predicate range over SETS, so an in-place edit of a corpus SOURCE file deleting the construct a forbidden row targets vacates other_langs at the corpus side with every golden set untouched; partially closed by xfile_fixtures.rs:270-273 (golden.files == on-disk set, add/delete red) and :339-380 (every forbidden endpoint file must exist); residual = in-place edit of an existing tracked source guarded only by it still parses (:284-286); no present hunk. (a) MEDIUM ROUTE=no: a set reduced to one weak entry is clause 2's declared residual (vacuous surviving assertion, DL-241), clause-wide, inherited by the eighth arm, not restated. (c) MINOR :244 vs :245 as the proof found. (d) MINOR untracked fixture file yields no numstat row; closed by the on-disk equality. Tried: empty/reduce goldens, vacate a path-7 helper, hide a production hunk under an indented cfg(test), an input outside the eight arms, a stale instrument -- none breaks it."
+    ],
+    "ts": "2026-09-04T15:17:09Z"
+  }
 }

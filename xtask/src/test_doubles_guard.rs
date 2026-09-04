@@ -50,9 +50,20 @@
 //!   false NO: ACCEPTED, locked as a verdict by
 //!   `flags_a_workspace_dependency_inherited_only_under_dev`.
 //!
+//! - `[package.metadata]` and `[workspace.metadata]` are NOT walked. Cargo
+//!   defines both as free-form and reads no dependency data from either, so a
+//!   `dependencies` component below one is a tool's own key and a `features`
+//!   there stands where no list belongs — reading them as tables failed
+//!   manifests Cargo builds
+//!   (`does_not_read_a_package_metadata_subtree_as_a_dependency_table`,
+//!   `does_not_read_a_workspace_metadata_subtree_as_a_dependency_table`). The
+//!   exclusion is the SUBTREE, never the manifest —
+//!   `a_metadata_subtree_does_not_silence_the_real_dependency_table`.
+//!
 //! - A value standing where a feature LIST belongs but shaped as a scalar, a
 //!   table, or a list holding a non-string is REPORTED as unreadable, not
-//!   ignored: Cargo refuses it, so its edges are unknown to this gate too —
+//!   ignored: at a position Cargo requires a list of feature names, Cargo
+//!   refuses those shapes, so its edges are unknown to this gate too —
 //!   `reports_a_scalar_features_value`, `reports_a_non_string_features_element`,
 //!   `reports_a_features_key_below_the_features_table`. Bounded to positions a
 //!   well-formed list could have made a violation, so a dependency NAMED
@@ -292,6 +303,10 @@ fn visit(table: &DeTable<'_>, src: &str, stack: &mut Vec<Key>, out: &mut Vec<(us
             name: key.get_ref().to_string(),
             span: key.span(),
         });
+        if is_opaque_metadata(stack) {
+            stack.pop();
+            continue;
+        }
         match value.get_ref() {
             DeValue::Table(nested) => {
                 report_shape(src, stack, value.span().start, out);
@@ -318,6 +333,16 @@ fn visit(table: &DeTable<'_>, src: &str, stack: &mut Vec<Key>, out: &mut Vec<(us
         }
         stack.pop();
     }
+}
+
+/// Is this path INSIDE `[package.metadata]` or `[workspace.metadata]`? Cargo
+/// defines both subtrees as free-form and reads no dependency data from either,
+/// so no key below them is an edge and no `features` there stands where a list
+/// belongs — whatever the components below spell.
+fn is_opaque_metadata(stack: &[Key]) -> bool {
+    stack.len() >= 2
+        && matches!(stack[0].name.as_str(), "package" | "workspace")
+        && stack[1].name == "metadata"
 }
 
 /// The section to report for an element naming [`FEATURE`], or `None` where it
@@ -350,8 +375,9 @@ fn is_feature_list(names: &[&str]) -> bool {
 }
 /// Reports a value standing where a feature list belongs but shaped as
 /// something else — a scalar, a table, or a list element that is not a string.
-/// Cargo REFUSES such a manifest, so this gate cannot read its edges either,
-/// and it carries [`UNPARSED_SECTION`] for the same reason a manifest
+/// At a position Cargo requires a list of feature names, Cargo REFUSES those
+/// shapes, so this gate cannot read the manifest's edges either, and it carries
+/// [`UNPARSED_SECTION`] for the same reason a manifest
 /// [`DeTable::parse`] rejected does: staying silent would be a green line over
 /// bytes whose edges are unknown. Gated on [`classify`] so the report fires
 /// only where a well-formed list COULD have named a forbidden edge — a
@@ -408,9 +434,9 @@ fn header_span(src: &str, stack: &[Key]) -> Option<(usize, String)> {
 /// The header line a key span sits on, or `None` where the key was written as a
 /// dotted key or inside a value. A header is ONE line, so the line IS the
 /// spelling, and the LINE is what decides: it is a header only when the whole
-/// of it is one bracketed group. Reading the key's same-line PREFIX instead
-/// mistook the dominant real target spelling for a value, because a cfg
-/// predicate quotes an `=` — `labels_a_target_header_whose_cfg_carries_an_equals_sign`.
+/// of it is one bracketed group. A cfg predicate quotes an `=`, so the key's
+/// same-line prefix cannot separate a header from a value —
+/// `labels_a_target_header_whose_cfg_carries_an_equals_sign`.
 /// A key written inside a value cannot reach that shape: its line carries the
 /// key and its `=` outside any bracket pair. One further bound: an
 /// array-of-tables (`[[bin]]`) names no dependency table and is refused rather
@@ -1800,6 +1826,59 @@ mod tests {
         );
 
         assert!(check(dir.path()).is_err());
+    }
+
+    /// `[package.metadata]` is Cargo's free-form scratch space: Cargo reads no
+    /// dependency data from it, so a `features` key below it stands where a
+    /// feature list never belongs and its SHAPE decides nothing. A scalar there
+    /// is a manifest Cargo builds, and a gate reporting it red fails a clean
+    /// tree.
+    #[test]
+    fn does_not_read_a_package_metadata_subtree_as_a_dependency_table() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "x",
+            "[package]\nname = \"x\"\n\n[package.metadata.dependencies.x]\nfeatures = \"a\"\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
+    }
+
+    /// The workspace mirror, and the harder half: the element NAMES the feature,
+    /// so silence cannot come from the name failing to match. Nothing under
+    /// `[workspace.metadata]` is an edge, whatever it spells.
+    #[test]
+    fn does_not_read_a_workspace_metadata_subtree_as_a_dependency_table() {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(
+            &dir.path().join("Cargo.toml"),
+            "[workspace]\nmembers = []\n\n[workspace.metadata.dependencies.x]\nfeatures = [\"test-doubles\"]\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
+    }
+
+    /// The exclusion is a SUBTREE, never the manifest: a real production edge in
+    /// the same file still flags, at its own line and under its own label. Keyed
+    /// on the `[dependencies]` label so the assertion states what the exclusion
+    /// must not cost, independent of what the metadata subtree contributes.
+    #[test]
+    fn a_metadata_subtree_does_not_silence_the_real_dependency_table() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "x",
+            "[package]\nname = \"x\"\n\n[package.metadata.dependencies.x]\nfeatures = [\"test-doubles\"]\n\n[dependencies]\ny = { path = \"../y\", features = [\"test-doubles\"] }\n",
+        );
+
+        let real: Vec<Violation> = sweep(dir.path())
+            .into_iter()
+            .filter(|v| v.section == "[dependencies]")
+            .collect();
+        assert_eq!(real.len(), 1);
+        assert_eq!(real[0].line, 8);
+        assert_eq!(real[0].file, PathBuf::from("crates/x/Cargo.toml"));
     }
 
     /// The whole gate over a fixture tree: enumerate, then scan what was

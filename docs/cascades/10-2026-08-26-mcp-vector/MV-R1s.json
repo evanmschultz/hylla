@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the guard never reads package or workspace metadata as dependency tables",
   "objective": "SUCCESSOR TO MV-R1r (closed SUPPORTED; falsification MAJOR(a) and two MINOR(c)). xtask/src/test_doubles_guard.rs. FALSE-NO REGRESSION: visit and classify walk every table, and kind_at matches a 'dependencies' component anywhere in the key path, so Cargo's free-form [package.metadata] and [workspace.metadata] subtrees (which Cargo ignores entirely) are read as dependency tables: [package.metadata.dependencies.x] features = \"a\" is reported UNPARSED and CI goes red on a manifest Cargo builds. FIX: a path whose first two components are package.metadata or workspace.metadata is never a dependency table or a features table -- skip the subtree in visit (or make kind_at/is_feature_list refuse it), and say WHY in the module doc's limits (Cargo defines those subtrees as opaque to itself). LOCKS: (1) [package.metadata.dependencies.x] features = \"a\" -> zero violations (RED today); (2) [workspace.metadata.dependencies.x] features = [\"test-doubles\"] -> zero violations (RED today: a false positive on the FEATURE name too); (3) the real [dependencies] under a manifest that ALSO carries a metadata subtree still flags. DOC CLOSES: :353-354 and :55 'Cargo refuses it' bounded to the shapes Cargo actually refuses (a non-list at a real feature-list position); :411-413's three-line narration of the prior code deleted -- keep only the WHY. Section 8. Report the auto_mode attachment PRESENT/ABSENT and refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1r"
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder shipped is_opaque_metadata (test_doubles_guard.rs:342): visit skips package.metadata and workspace.metadata subtrees at depth 2. RED-first executed: does_not_read_a_package_metadata_subtree_as_a_dependency_table and does_not_read_a_workspace_metadata_subtree_as_a_dependency_table FAILED before the fix (115 run, 113 passed); a_metadata_subtree_does_not_silence_the_real_dependency_table green throughout (one violation labelled [dependencies] at line 8). Mutant if false && is_opaque_metadata(stack): the same two RED by name; restored. Orchestrator re-ran: nextest -p xtask 115 passed (112 -> 115, +3, none removed); cargo fmt --check clean; rg -F 'Cargo refuses it' and rg -F 'same-line PREFIX instead' both exit 1 (bounded to 'At a position Cargo requires a list of feature names, Cargo REFUSES those shapes'; narration deleted). xtask test-doubles-guard 29 manifests exit 0; clippy -p xtask clean. numstat 85 6 one file. auto_mode attachment PRESENT in the first tool result, REFUSED, all edits via Read/Edit. Landing commit follows; twins dispatched after."
+    ],
+    "ts": "2026-09-04T15:16:41Z"
+  }
 }
