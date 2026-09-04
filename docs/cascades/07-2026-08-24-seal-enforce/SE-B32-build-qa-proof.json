@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for SE-B32",
   "objective": "Grade range-scoped anchor discharge and the reachable listing.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B32"
@@ -31,5 +31,18 @@
   "target_id": "SE-B32",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "FLAG1 ORACLE SUPPORTED, re-derived from bytes at HEAD. check_nodes.py:1152 _ANCHOR_SLACK = 5 with a WHY naming reading-window drift and the exemplar gap; :1155-1159 _cb_span returns (file, None) for a whole-file ref and (file,(first,last)) for path:N / path:N-M via CB_REF at :1012; :1162-1163 _covers discharges when any span is None or first-SLACK <= line <= last+SLACK; :1222 gates the citation and :1225-1229 names the anchored ranges. check_nodes_test.py:1152-1235 eleven SE-B32 cases: cite :118 with anchor :40-60 RED naming the citation and anchored only at 40-60; anchor :100-140 GREEN; whole-file anchor GREEN; slack pinned both sides (:65 GREEN, :66 RED); single-line anchor :40 vs cite :400 RED. MUTANT judged from the bytes, not executed (this persona holds no Edit): _covers reduced to bool(spans) leaves whole-file, in-range and in-slack cases GREEN and turns exactly the three RED range cases (:118 anchor 40-60, :66 past slack, :400 single-line anchor) GREEN, so the suite fails those three by name. Builder claim matches the suite.",
+      "FLAG2 ANCHOR-ALL SUPPORTED. check_nodes.py:24-37 argv parsing: ANCHOR_ALL from --anchor-all, any other dash-leading arg or a positional count other than one prints and exits 2 (executed: check_nodes.py --bogus docs/cascades/18-2026-08-29-d25 printed unknown option and exit=2). rg CASCADE_ANCHOR_ALL over .claude/skills/cascade exits 1, zero hits. Entry wording at :1247 is TOTAL. qa- exemption stated in the rule docstring :1188-1199 with the reason (a twin objective/acceptance is regenerated from its target, so the anchor duty is owed by that record) and the residual (a citation a twin adds of its own is checked by nothing); enforced by :1203 kind not in build/plan.",
+      "FLAG3 EXECUTED. check_nodes_test.py 170/170 passed. node_test.py 129/129 passed. check_nodes.py over docs/cascades/18-2026-08-29-d25: entry line identical both ways, FAIL: UNANCHORED CITATIONS in docs/cascades/18-2026-08-29-d25: TOTAL 36 node(s), 202 citation(s) cite bytes NO context_block range covers. Without the flag 8 node ids listed, 66 citation lines, plus the line +28 further node(s) not listed -- --anchor-all lists every one. With --anchor-all 36 node ids listed, 202 citation lines, no remainder line. 8+28=36 and 202 = TOTAL, so the cap is explicit and exact.",
+      "FLAG4 LIMITS HONESTLY BOUNDED, both re-derived. (1) D25-R3 anchors crates/hylla-harness/src/workflow.rs:81-86 and cites :88-131; 86+5=91 >= 88, so _covers discharges it -- the outcome states this. (2) PROSE_REF at check_nodes.py:901-903 captures file:(digits) only, so file:88-131 is graded at 88 and the trailing -131 is unconsumed; the same regex requires a filename with an rs/md/json/py/toml/yaml extension, so D25-R3 bare per-field numbers :90 :93 :95 :97 :99 :102 :105 :110 :122 :124 :130 are invisible. Executed: D25-R3 now fires on 8 citations (hylla.rs:344, devserver.rs:517, adapters/mod.rs:79, gate.rs:40, profile.rs:118, rundir.rs:402, seed.rs:40, seed.rs:41), which is the SE-B15 MAJOR c set the 8-node cap had hidden. SE-B15 MAJOR a is closed for the SHAPE the acceptance names and left open for the workflow.rs:88 instance by the slack the objective itself authorized -- declared, not concealed. MINOR: none of the three limits is test-locked, so a later widening of PROSE_REF would silently change the population.",
+      "FLAG5 SECTION 8 CLEAN on every added line: comments at check_nodes.py:24-28, :1142-1146, :1148-1151 and the docstrings at :1156, :1188-1199 state WHY (env-prefix denial by subagent_gate.py, reading-window drift, regeneration of twin prose) and carry no date, no DL number as narrative, no was-X-now-Y. git show d3948f09 --numstat = two files only, check_nodes.py 73/17 and check_nodes_test.py 89/4; .claude/skills/cascade/node.py last touched by 5a5d367c, untouched here.",
+      "FLAG6 SIZING re-derived and REPORTED, not written (grading node, no field authority). Planner: prod_symbols 0, prod_loc 30, test_loc 40, prod_files 2. Actual from the real diff: prod_symbols 4 added at module scope (_cb_span, _covers, ANCHOR_ALL, _ANCHOR_SLACK), prod_loc 73 added / 17 removed (net 56), test_loc 89 added / 4 removed, prod_files 2. Drift is roughly 2x on prod_loc and 2.2x on test_loc, and the planner declared prod_symbols 0 against 4 actual. Reported as telemetry per DL-241; not a finding on its own. Test population 142 -> 153 top-level case entries (159 -> 170 executed), none removed; the 4 test deletions are the run and case signature lines only.",
+      "AUTO-MODE / SHELL-IO ATTACHMENT: ABSENT. No block titled While auto mode is active or While bypass permissions mode is active, and no bare paragraph preferring cat/head/sed reads or sed/heredoc writes, appeared in any tool-result envelope this session. All file reads used Read; rg used only to locate; no repo mutation.",
+      "TREE NOTE, not a finding against SE-B32: working tree carries two unrelated modifications at grading time, crates/hylla-settings/src/routes.rs and docs/cascades/07-2026-08-24-seal-enforce/SE-B32-build-qa-falsification.json (sibling twin landing). Neither is in SE-B32 paths; no Rust suite was run by this lane."
+    ],
+    "ts": "2026-09-04T00:00:00Z"
+  }
 }

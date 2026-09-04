@@ -30,7 +30,13 @@
   "require_children_complete": false,
   "target_id": "D25-R2l",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T00:05:00Z",
+      "author": "qa-proof",
+      "body": "EXECUTED, CARGO_TARGET_DIR=/private/tmp/hylla-gate. cargo nextest run -p hylla-settings --no-fail-fast: Summary [1.727s] 179 tests run: 179 passed, 0 skipped (matches planner 179; 178 -> 179, none removed). Named filter test(routes_delete): 2 passed, 177 skipped, both routes_delete_retires_the_route_and_unblocks_the_profile_delete and routes_delete_leaves_every_other_route_in_place PASS. cargo clippy -p hylla-settings --all-targets -- -D warnings exit 0. cargo fmt --all -- --check exit 0. GUARD MET: git show f3265510 --numstat = 36/0 on crates/hylla-settings/src/routes.rs, single file; git show -U0 shows exactly one hunk at -629,0 +630,36 inside mod tests, insert-only, zero deletions, no production line changed - which also witnesses the mutant was restored byte-for-byte. SECTION 8 MET: doc comment routes.rs:630-635 telegraphic, states WHY selectivity has no witness in the composition test; inline :641-642 justifies the distinct referent; no date, round, DL or prior-version narrative anywhere in the hunk. SIZING re-derived vs planner: prod_symbols 0 vs 0, prod_loc 0 vs 0, prod_files 0 vs 0, test_loc 36 vs planned 15 (drift reported, not a finding per DL-241; extra lines are the doc comment plus the two-route seed and four survivor assertions). NOT RUN by brief: cli and fe-api suites. Auto-mode shell-IO attachment: ABSENT in every tool-result envelope this session; none refused because none appeared."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
