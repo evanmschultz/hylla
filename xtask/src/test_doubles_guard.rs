@@ -50,9 +50,21 @@
 //!   false NO: ACCEPTED, locked as a verdict by
 //!   `flags_a_workspace_dependency_inherited_only_under_dev`.
 //!
+//! - A value standing where a feature LIST belongs but shaped as a scalar, a
+//!   table, or a list holding a non-string is REPORTED as unreadable, not
+//!   ignored: Cargo refuses it, so its edges are unknown to this gate too —
+//!   `reports_a_scalar_features_value`, `reports_a_non_string_features_element`,
+//!   `reports_a_features_key_below_the_features_table`. Bounded to positions a
+//!   well-formed list could have made a violation, so a dependency NAMED
+//!   `features` (`does_not_report_a_dependency_named_features`) and a malformed
+//!   list under `[dev-dependencies]`
+//!   (`does_not_report_a_malformed_features_value_under_the_dev_table`) stay
+//!   silent.
+//!
 //! - A violation is labelled by the component that DECIDED: the source header's
 //!   OWN spelling where a header supplied that component —
 //!   `labels_a_target_header_violation_with_the_headers_own_spelling`,
+//!   `labels_a_target_header_whose_cfg_carries_an_equals_sign`,
 //!   `flags_a_quoted_dependencies_header` — else the bare `[kind]`, which is
 //!   also what a path written wholly inside a value gets
 //!   (`flags_a_nested_inline_dependencies_table`). The label names the deciding
@@ -92,8 +104,9 @@ const FEATURE: &str = "test-doubles";
 /// The one dependency table where enabling it is legitimate.
 const ALLOWED_SECTION: &str = "dev-dependencies";
 
-/// The label a manifest [`DeTable::parse`] refused carries, so an unreadable
-/// manifest reads as a gate failure rather than as a table name.
+/// The label bytes this gate could not read as edges carry — a manifest
+/// [`DeTable::parse`] refused, or a feature list Cargo itself would reject — so
+/// they read as a gate failure rather than as a table name.
 const UNPARSED_SECTION: &str = "unparsed manifest";
 
 /// One manifest line enabling [`FEATURE`] outside [`ALLOWED_SECTION`].
@@ -280,7 +293,10 @@ fn visit(table: &DeTable<'_>, src: &str, stack: &mut Vec<Key>, out: &mut Vec<(us
             span: key.span(),
         });
         match value.get_ref() {
-            DeValue::Table(nested) => visit(nested, src, stack, out),
+            DeValue::Table(nested) => {
+                report_shape(src, stack, value.span().start, out);
+                visit(nested, src, stack, out);
+            }
             DeValue::Array(array) => {
                 for element in array.iter() {
                     match element.get_ref() {
@@ -289,12 +305,16 @@ fn visit(table: &DeTable<'_>, src: &str, stack: &mut Vec<Key>, out: &mut Vec<(us
                                 out.push((element.span().start, section));
                             }
                         }
-                        DeValue::Table(nested) => visit(nested, src, stack, out),
-                        _ => {}
+                        DeValue::String(_) => {}
+                        DeValue::Table(nested) => {
+                            report_shape(src, stack, element.span().start, out);
+                            visit(nested, src, stack, out);
+                        }
+                        _ => report_shape(src, stack, element.span().start, out),
                     }
                 }
             }
-            _ => {}
+            _ => report_shape(src, stack, value.span().start, out),
         }
         stack.pop();
     }
@@ -315,6 +335,33 @@ fn classify(src: &str, stack: &[Key]) -> Option<String> {
         return None;
     }
     production_section(src, stack)
+}
+
+/// Is this key path a position where Cargo requires a LIST of feature names —
+/// a `[features]` key, or a dependency entry's own `features`? A `features`
+/// component sitting AT a kind position is a dependency NAME, not a list:
+/// `[dependencies] features = "1"` is a crate called `features`, which is why
+/// the dependency arm demands two components below the kind.
+fn is_feature_list(names: &[&str]) -> bool {
+    if names.len() == 2 && names[0] == "features" {
+        return true;
+    }
+    names.last() == Some(&"features") && kind_at(names).is_some_and(|(at, _)| at + 2 < names.len())
+}
+/// Reports a value standing where a feature list belongs but shaped as
+/// something else — a scalar, a table, or a list element that is not a string.
+/// Cargo REFUSES such a manifest, so this gate cannot read its edges either,
+/// and it carries [`UNPARSED_SECTION`] for the same reason a manifest
+/// [`DeTable::parse`] rejected does: staying silent would be a green line over
+/// bytes whose edges are unknown. Gated on [`classify`] so the report fires
+/// only where a well-formed list COULD have named a forbidden edge — a
+/// malformed one under [`ALLOWED_SECTION`] hides nothing this gate rules on
+/// (`does_not_report_a_malformed_features_value_under_the_dev_table`).
+fn report_shape(src: &str, stack: &[Key], at: usize, out: &mut Vec<(usize, String)>) {
+    let names: Vec<&str> = stack.iter().map(|k| k.name.as_str()).collect();
+    if is_feature_list(&names) && classify(src, stack).is_some() {
+        out.push((at, UNPARSED_SECTION.to_string()));
+    }
 }
 
 /// The production dependency table a `features` element sits under, if any,
@@ -360,17 +407,19 @@ fn header_span(src: &str, stack: &[Key]) -> Option<(usize, String)> {
 
 /// The header line a key span sits on, or `None` where the key was written as a
 /// dotted key or inside a value. A header is ONE line, so the line IS the
-/// spelling. Two bounds: an `=` left of the key on that line means the key sits
-/// in a value, not a header; an array-of-tables (`[[bin]]`) names no dependency
-/// table and is refused rather than labelled.
+/// spelling, and the LINE is what decides: it is a header only when the whole
+/// of it is one bracketed group. Reading the key's same-line PREFIX instead
+/// mistook the dominant real target spelling for a value, because a cfg
+/// predicate quotes an `=` — `labels_a_target_header_whose_cfg_carries_an_equals_sign`.
+/// A key written inside a value cannot reach that shape: its line carries the
+/// key and its `=` outside any bracket pair. One further bound: an
+/// array-of-tables (`[[bin]]`) names no dependency table and is refused rather
+/// than labelled.
 fn header_line(src: &str, span: &std::ops::Range<usize>) -> Option<String> {
     let start = src[..span.start].rfind('\n').map_or(0, |i| i + 1);
     let end = src[span.end..]
         .find('\n')
         .map_or(src.len(), |i| span.end + i);
-    if src[start..span.start].contains('=') {
-        return None;
-    }
     let line = strip_comment(&src[start..end]).trim();
     let inner = line.strip_prefix('[')?.strip_suffix(']')?;
     (!inner.starts_with('[')).then(|| line.to_string())
@@ -1294,6 +1343,104 @@ mod tests {
         assert_eq!(violations.len(), 1);
         assert_eq!(violations[0].line, 2);
         assert_eq!(violations[0].section, "[target.'cfg(unix)'.dependencies]");
+    }
+
+    /// The cfg predicate real manifests write carries an `=` INSIDE its quotes.
+    /// The deciding `dependencies` component still sits in that header, so the
+    /// label is the header — naming `[dependencies]` would send a reader to a
+    /// table this manifest does not have.
+    #[test]
+    fn labels_a_target_header_whose_cfg_carries_an_equals_sign() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[target.'cfg(target_os = \"linux\")'.dependencies]\nx = { path = \"../x\", features = [\"test-doubles\"] }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 2);
+        assert_eq!(
+            violations[0].section,
+            "[target.'cfg(target_os = \"linux\")'.dependencies]"
+        );
+    }
+
+    /// A scalar where a feature list belongs: Cargo refuses the manifest, so
+    /// the edge is unknown and the gate says so rather than reading green.
+    #[test]
+    fn reports_a_scalar_features_value() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dependencies]\nx = { path = \"../x\", features = \"test-doubles\" }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 2);
+        assert_eq!(violations[0].section, UNPARSED_SECTION);
+    }
+
+    /// Same rule one level in: a list element that is not a string.
+    #[test]
+    fn reports_a_non_string_features_element() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dependencies]\nx = { path = \"../x\", features = [1] }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].section, UNPARSED_SECTION);
+    }
+
+    /// `[features]` holds arrays, so a table below it makes every key under it
+    /// a path Cargo cannot read as a feature — reported at the table.
+    #[test]
+    fn reports_a_features_key_below_the_features_table() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[features.extra]\nnested = [\"test-doubles\"]\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].section, UNPARSED_SECTION);
+    }
+
+    /// The bound on that report: `features` AT a kind position is a dependency
+    /// NAME, and a version string under it is a manifest Cargo builds.
+    #[test]
+    fn does_not_report_a_dependency_named_features() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dependencies]\nfeatures = \"1.0\"\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
+    }
+
+    /// The other bound: no shape under the allowed table can name a forbidden
+    /// edge, so an unreadable list there hides nothing this gate rules on.
+    #[test]
+    fn does_not_report_a_malformed_features_value_under_the_dev_table() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dev-dependencies]\nx = { path = \"../x\", features = \"test-doubles\" }\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
     }
 
     /// The NAME rule on the value path: a `dependencies` component inside the
