@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:07:10Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED (words-only predicate; twin-referent exception set). Work KEPT. TWELFTH round, applied by the orchestrator as MV-R2l (recut_e2_l.py, four anchored replacements plus one appended sentence): presence check via git show <SHA>:<path>; the truthfully-vacuous residual DECLARED ACCEPTED; the exception set defined ONCE as members carrying a by-form entry under an enumerated SHA (the twin referent gone; 'the 65 at this grading' -> the complement); the 345 inventory pinned to 9f8aa2f2 through dce37873; uncommitted edits declared unaccounted by construction. This is the LAST prose round the orchestrator spends on clause 2: MV-R2l's twins grade it, and any further residual is recorded as accepted in the twins' evidence, not re-cut."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

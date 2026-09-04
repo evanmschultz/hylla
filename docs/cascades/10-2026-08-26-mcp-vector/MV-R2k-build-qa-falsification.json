@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R2k",
   "objective": "Grade the orchestrator's clause-2 edit: re-walk the honestly-described-gut counterexample; the landing commit touches only the acceptance array; phrases present; commands execute.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R2k"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2k",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS declared (records-only). Attachment ABSENT. MV-R2k's own acceptance MET (the honestly-described total gut is refuted; landing commit d3fdc89d one hunk @@ -36 +36 @@ numstat 1 1); the node's second refuting observation fires. 0 BLOCKING 2 MAJOR 3 MEDIUM 2 MINOR. MAJOR-1 route NARROWED not closed: CE-2 rewrites rust_references_match_golden_exactly to a fixture non-empty assert and appends 'THE BODY STILL ASSERTS the golden row set is non-empty' -- every leg passes; the new sentence is words-only with no instrument (R2j asked for git show G:<path>). Recommendation: land a PRESENCE check on the named assertion, then declare the truthfully-vacuous residual ACCEPTED (judging meaning is a second oracle, DL-241). MAJOR-2 'the members the grading twin's evidence lists' is an undefined referent (which twin? free prose that listed helpers node_rows/all_committed_rows; an empty list turns the clause red on accounted work) and a second definition of the exception set beside the SHA-enumeration one. MEDIUM-1 granularity bar not landed; MEDIUM-2 uncommitted legitimate edit unenumerable (live: e2's r3/r4 twins collide with eight siblings on pipeline.rs in check_nodes); MEDIUM-3 ignore inventory '345 passed 3 skipped' unpinned. MINOR-1 'the 65 at this grading' bare and stale; MINOR-2 MV-R2j.json outcome evidence still reads 'numstat 1/1' (write-once; the comment explains). Commands re-executed at 19363e8e exit 0, pins hold; nextest run --list re-verified nonexistent at cargo-nextest 0.9.143; nextest list not re-run (no ingest/model/storage commit since)."
+    ],
+    "ts": "2026-09-04T06:07:10Z"
+  }
 }

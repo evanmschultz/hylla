@@ -1,0 +1,35 @@
+{
+  "id": "MV-R2l-build-qa-falsification",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MV-R2l",
+  "objective": "Grade the orchestrator's clause-2 edit: CE-2 is refuted or falls inside the declared residual with no third outcome; the exception set has one definition; one hunk inside the array; commands execute.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2l"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R2l's acceptance is met. REFUTING OBSERVATION: a passing counterexample outside the declared residual, or two definitions of the exception set."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2l",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
