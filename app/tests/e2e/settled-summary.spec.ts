@@ -70,7 +70,8 @@ import { expect, test } from "@playwright/test";
  *
  * TIER, STATED HONESTLY: `LEDGER` makes the FILE set total, and within a
  * claimant every recovered literal is either bound-checked or denied its
- * discount and left to surface as residue, and every unaccounted
+ * discount, so a `READINESS_CLAIM` hit inside a denied literal's bytes surfaces
+ * as residue and every unaccounted
  * readiness MATCH START is declared — one entry per `renderer` position paired
  * with its lazily-nearest `ready`, not per distinct text. So a second hit
  * repeating a declared entry's bytes still has to be declared, and two
@@ -79,7 +80,10 @@ import { expect, test } from "@playwright/test";
  * inside `READINESS_CLAIM`'s forty-character single-line window: split across
  * lines, assembled at runtime from fragments, routed through a variable or a
  * computed property, or spelled in any encoding that never puts those bytes
- * near each other. UNCOVERED TOO, and it is a masking mechanism rather than an
+ * near each other. A denied literal spelling its own `renderer` and `ready`
+ * more than forty characters apart is in that set: nothing holds it to the
+ * bound, and it raises no hit to surface, so it needs no declaration and
+ * arrives green. UNCOVERED TOO, and it is a masking mechanism rather than an
  * absence: an assertion whose asserting `ready` sits after a bound-checked
  * literal while the only `renderer` within the window is that literal's OWN.
  * The match
@@ -128,8 +132,11 @@ interface Claimant {
    * hit only when it starts at or before that hit AND ends at or after it.
    * A hit straddling a literal's boundary therefore lands here in EITHER
    * direction — one starting in live code and terminating inside the literal
-   * as much as one starting inside and reaching out. Each entry is text a
-   * reviewer read and judged to assert nothing.
+   * as much as one starting inside and reaching out. Each entry is a REVIEWED
+   * DECLARATION, never a finding that the text is harmless: benign prose and a
+   * readiness literal the bound check cannot reach both land here, and declaring
+   * is the only green path either has. So an entry may record a readiness read
+   * the bound does not cover — visibly, in a file that must be edited to move it.
    */
   readonly unaccounted: readonly string[];
 }
@@ -163,6 +170,10 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "graph.spec.ts": claimant(1),
   "hover-sweep.ts": "not-readiness",
   "kanban.spec.ts": "not-readiness",
+  // The anchored entry is a readiness literal the bound check cannot reach. It is
+  // declared, not blessed: the declaration is what a dropped bound-check filter
+  // would silently invalidate.
+  "readiness-bound-lock.ts": claimant(1, ["renderer:\\s*ready"]),
   "search.spec.ts": "not-readiness",
   "settings-harness.spec.ts": "not-readiness",
   "settings-models.spec.ts": "not-readiness",
@@ -551,7 +562,7 @@ for (const [file, declared] of claimants()) {
   test(`settled-summary readiness text is accounted for in ${file}`, () => {
     expect(
       unaccountedReadiness(scan(sourceOf(file), file)),
-      `${file}: readiness text no bound-checked regex literal accounts for. An assertion the tokenizer cannot recover — \`toContain\`, \`new RegExp\` over pieces — lands here, as does a readiness literal the bound check excludes, such as one anchored so it refuses the whole summary. Declare it in LEDGER only if it asserts nothing`,
+      `${file}: readiness text no bound-checked regex literal accounts for. An assertion the tokenizer cannot recover — \`toContain\`, \`new RegExp\` over pieces — lands here, as does a readiness literal the bound check excludes, such as one anchored so it refuses the whole summary. Declaring it in LEDGER is the only green path; the entry RECORDS the read rather than blessing it`,
     ).toEqual([...declared.unaccounted]);
   });
 

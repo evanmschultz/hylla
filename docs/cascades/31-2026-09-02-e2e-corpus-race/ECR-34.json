@@ -1,0 +1,39 @@
+{
+  "id": "ECR-34",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "settings-harness upsert intermittently 500s under fullyParallel",
+  "objective": "FOUND BY THE ECR-33 BUILDER, NOT ITS OWN. app/tests/e2e/settings-harness.spec.ts near :213, the upsert-persists-across-reload-and-delete-removes case, FAILED on desktop-1280x800 in two of three full runs with two symptoms: run 1 the harness-row testid never became visible (docs/evidence/ECR33_BUILD.txt near :256-263); run 3 a backend 500 caught by the console-error assertion near :283 (docs/evidence/ECR33_M2_WIDE_WINDOW_GREEN.txt near :256-262); run 2 passed. Attribution against the dirty tree at the time: the harness.rs diff was doc-comment only, and gate.rs and mcp lib.rs are outside fe-api's dependency closure, so nothing in flight reached the devserver. EXECUTED PROBE, read-only on source: reproduce with repeated runs of that spec alone and under the full parallel suite; capture the devserver stderr for the 500, the request that failed and the error text it returned; determine whether the 500 is a settings.db BUSY or LOCKED under concurrent writers (HYLLA.md section 9 says the storage boundary retries a bounded family then fails loud) or something else. Report the failing request, the server error text, the rate over N runs, and the narrowest reproduction. Do NOT fix anything; the fix is a separate droplet once the cause is named. Report the shell-I/O attachment as refused or ABSENT.",
+  "status": "in_progress",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "app/tests/e2e/settings-harness.spec.ts",
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "PROBE DELIVERABLE: the failing request and the server error text captured verbatim (no credential values), the failure rate over at least five runs of the spec alone and five under the full suite, and a named cause or a named unknown, never a guess.",
+    "GUARD, may only say NO: zero source edits; git status shows no new modification after the probe."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Runs REDIRECTED to logs under the session scratchpad; devserver stderr captured; verdicts read from files, never through a pipeline. ONE Playwright agent at a time: runs only when no other e2e run holds port 4952."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
