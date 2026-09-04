@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:24:43Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED (BLOCKING: my span index pattern assumed four-space indentation, which holds in src/pipeline.rs only -- the five test files have column-0 members). Applied as MV-R2n (recut_e2_n.py, two anchored replacements): the span runs to the next fn line AT THE MEMBER'S OWN INDENTATION or EOF, indexed by rg -n '^ *(pub )?(async )?fn ' filtered to the member's leading-space count; the uncommitted-edits sentence exempts a grader's transient RED and a named sibling droplet's in-flight edit (stated, not counted)."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

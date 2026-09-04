@@ -1,0 +1,35 @@
+{
+  "id": "MV-R2n-build-qa-falsification",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MV-R2n",
+  "objective": "Grade the orchestrator's clause-2 edit: CE-4 refuted by the indentation-aware span; the index yields the per-file member counts; the exemptions are bounded; commands execute.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2n"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R2n's acceptance is met. REFUTING OBSERVATION: CE-4 passing, an index count mismatch, or an exemption wide enough to launder a gut."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2n",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
