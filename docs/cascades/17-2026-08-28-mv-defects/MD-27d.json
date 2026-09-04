@@ -45,5 +45,28 @@
       "ORACLE MET, orchestrator re-verified (builder self-report VOID after one denied sed pipe; every gate re-run). apply.rs: the two VeracityWrite live-state refusals (anchored root, unnamed batch sibling; now ~:2512 and ~:2572) go through reject_working_clobber with ClobberRemedy::Ingest; the enrichment-submit containment-frontier EDGE refusal (~:2696) goes through the new sibling reject_working_frontier (~:746) whose sentence states the frontier is mid-edit and claims no close, with the shared 'To proceed: {remedy}.' tail; remedy text exists only in ClobberRemedy's Display arms - rg 'To proceed' hits the two funnels' format strings and the tests only. Test enrichment_submit_on_a_working_frontier_edge_states_its_remedy (~:8010) drives production apply_cas EnrichmentSubmit over embedded libsql with the contains edge re-seeded into the working band: RED before (no remedy), GREEN after; FALSIFIER (frontier site restored to its remedy-less inline CasDrift): the new test FAILS while MD-27b's and MD-27's stay green; restored. Orchestrator: storage-libsql 418/418 (417 -> 418, none removed), clippy 0, fmt 0, cargo check --workspace --all-targets --all-features 0, section 8 filter empty, numstat 109/25 apply.rs only. Attachment PRESENT, REFUSED. DECLARED RESIDUAL carried to the handoff: crates/hylla-test-support/tests/self_test.rs (~:1792, ~:1823, ~:1950) hard-codes the OLD remedy-less detail strings for the InMemoryStorage port double, so the double now diverges from the adapter on these three refusals - a candidate follow-up droplet on the contract suite."
     ],
     "ts": "2026-09-06T00:40:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T21:20:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show 331bf51f numstat 109/25 apply.rs only: prod hunks +44/-25 (net +19), test hunk +65; one new fn reject_working_frontier; planner stated 1/25/45/1 - prod_loc drift is added-vs-net accounting, no scope drift",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 44,
+        "test_loc": 65,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 25,
+          "measured": 44
+        },
+        "test_loc": {
+          "recorded": 45,
+          "measured": 65
+        }
+      }
+    }
+  ]
 }
