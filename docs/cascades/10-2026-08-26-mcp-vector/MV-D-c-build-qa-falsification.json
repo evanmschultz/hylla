@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "MV-D-c",
-    "MV-D-c-build-qa-proof"
+    "MV-D-c-build-qa-proof",
+    "MV-V-h23"
   ],
   "paths": [],
   "crates": [],

@@ -1,0 +1,41 @@
+{
+  "id": "HS-2-build-qa-proof",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for HS-2",
+  "objective": "DL-213 droplet QA on a RISKY unit. Grade HS-2 at the bytes. It makes a failing spawned harness agent surface its OWN stderr, which production previously nulled, and carries the text on the outcome type because a non-zero exit is an Ok outcome and never an error. Verify by re-deriving: drive a child that writes a distinctive marker to stderr and exits non-zero, and confirm the outcome reports Failed, carries the exit code, and contains the marker. Then verify the four guards, of which the bounded-capture guard and the no-secret guard matter most.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "HS-2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on HS-2 is graded EXPLICITLY.",
+    "The bound is confirmed to ANNOUNCE itself with an always-populated truncated-byte count. A larger buffer that truncates silently is the same defect with a nicer number and violates NO SILENT CAPS.",
+    "The transcript guard is verified by an EXPLICIT empty-transcript assertion for a child that wrote only to stderr, since a tee-into-transcript implementation would otherwise pass the oracle. And the redacting Debug impls are confirmed intact -- never print a credential in the verdict."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness. Report SELECTED test names, not just counts -- the filter is a SUBSTRING match and a filter matching nothing exits 0 and looks identical to a pass. Do NOT co-schedule with any agent mutating hylla-harness. Note the outcome type is consumed beyond this crate, so a per-crate command is blind to that.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "HS-2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

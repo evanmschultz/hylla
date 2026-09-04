@@ -1,0 +1,41 @@
+{
+  "id": "FE-4-build-qa-proof",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for FE-4",
+  "objective": "DL-213 droplet QA. Grade FE-4 at the bytes. The defect was an oracle ORDERING that is not a barrier: a poll for empty alert text returns on its FIRST iteration, so it asserts no alert exists at an instant when none could exist yet, and the green path became trivially satisfiable while the failing path became a race. Verify BOTH halves are repaired together -- deterministic real-error reporting on a failed delete, and a green-path assertion taken at a moment when the delete has DEMONSTRABLY completed. Verify the delete and upsert mock arms are byte-unchanged and no fixed sleep was introduced.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "FE-4"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on FE-4 is graded EXPLICITLY.",
+    "The determinism claim is checked by REPETITION, at least twenty iterations, not by one red. A single red is exactly the evidence that was insufficient before.",
+    "The green-path assertion is proven NON-VACUOUS by a positive control: make the component raise an alert on a SUCCESSFUL delete and confirm the healthy run reddens. An emptiness assertion that cannot fail is not evidence."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: env -C app pnpm exec playwright test tests/e2e/settings-harness.spec.ts at all three viewports against the live self-started backend. ONE PLAYWRIGHT AGENT AT A TIME -- port 4952 and one shared corpus; a prior lens left both ports bound and the config disables server reuse, so confirm 4952 and 1420 are free first and reap by EXACT PID afterwards, never pkill -f. Exit status on its OWN line.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "FE-4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

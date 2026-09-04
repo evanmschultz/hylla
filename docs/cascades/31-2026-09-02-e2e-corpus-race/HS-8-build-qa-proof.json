@@ -1,0 +1,42 @@
+{
+  "id": "HS-8-build-qa-proof",
+  "cascade": "HS",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for HS-8",
+  "objective": "DL-213 droplet QA. Grade HS-8 at the bytes. Four contention tests previously asserted only that the row landed, which is satisfied identically by an uncontended write AND by unwrapped code -- no contention oracle at all. HS-8 adopts the crate existing retry-observer pattern so each test asserts an OBSERVED retry. Verify the discriminating property directly: with the fix, an UNWRAPPED write path must FAIL each of the four. A test that passes against both wrapped and unwrapped code is not an oracle.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "HS-8",
+    "HS-7-build-qa-falsification"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on HS-8 is graded EXPLICITLY.",
+    "The discriminating property is checked for ALL FOUR tests, never one. One red plus three untested is the exact evidence shape the predecessor was refuted for.",
+    "The existing observer pattern is confirmed REUSED rather than a second spelling invented, and the observer variant is confirmed PRIVATE with the public API unchanged."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings with NO filter, counts BEFORE and AFTER. SHARED SUITE with the whole HS settings chain -- do NOT co-schedule with HS-6 or HS-7 lanes, and never with an agent mutating hylla-settings.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "HS-8",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

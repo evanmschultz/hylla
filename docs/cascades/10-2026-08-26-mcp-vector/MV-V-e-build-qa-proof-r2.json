@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "MV-V-e",
-    "MV-V-h2-build-qa-falsification"
+    "MV-V-h2-build-qa-falsification",
+    "MV-V-h23"
   ],
   "paths": [],
   "crates": [],

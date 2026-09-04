@@ -1,0 +1,42 @@
+{
+  "id": "ECR-POSCTL-CONSOLE-build-qa-falsification",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for ECR-POSCTL-CONSOLE",
+  "objective": "DL-213 droplet QA. Attack ECR-POSCTL-CONSOLE at HEAD. Break the listener wiring in the control -- change the event name, make the type filter match nothing, drop the page attachment -- and confirm it goes RED for each. If any break leaves it green, the control is itself a fake oracle and the finding it was minted to close is still open. Then attack coverage: does the control exercise the SAME helper the seven consumers use, or a private copy that proves nothing about them. A control over a different code path is a positive control on the wrong thing.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-POSCTL-CONSOLE",
+    "ECR-POSCTL-CONSOLE-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on ECR-POSCTL-CONSOLE is graded EXPLICITLY.",
+    "The mutation mutates the LISTENER WIRING, never the assertion. Each named break is run and its colour reported.",
+    "The verdict states whether the control covers the collectors the seven consumers actually call, by tracing the shared symbol -- a control on a private copy leaves every consumer as unfalsifiable as before."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts across all three viewports. ONE PLAYWRIGHT AGENT AT A TIME -- port 4952, one shared corpus. Reap by exact PID.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-POSCTL-CONSOLE",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,42 @@
+{
+  "id": "HS-8-build-qa-falsification",
+  "cascade": "HS",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for HS-8",
+  "objective": "DL-213 droplet QA. Attack HS-8 at HEAD. Run FOUR mutations and require FOUR reds: remove the retry wrap from each exercised write path in turn and confirm the matching test reddens each time, mutating production not the test, restoring byte-for-byte. Then attack the timing coupling -- the hold bound and the contender budget are independent, and lowering the retry ceiling silently inverts the invariant and makes all four intermittent with no compile error. Confirm that coupling is fixed or explicitly documented as a hazard, and that the two byte-frozen files are absent from the diff.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "HS-8",
+    "HS-8-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on HS-8 is graded EXPLICITLY.",
+    "FOUR independent reds are run and reported individually. A single red generalised to four is the refuted shape.",
+    "The oracle is checked for a POSITIVE CONTROL ON ITSELF: if the observer could return zero observed retries and the test still pass, the assertion is vacuous. State which construction rules that out."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings with NO filter, plus cargo clippy -p hylla-settings --all-targets --all-features -- -D warnings and cargo fmt -p hylla-settings -- --check. Each exit status on its OWN line with NOTHING after the command. SHARED SUITE -- serial with every other hylla-settings lane including the HS-8 proof twin.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "HS-8",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

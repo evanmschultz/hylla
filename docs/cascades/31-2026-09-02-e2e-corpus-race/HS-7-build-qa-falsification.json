@@ -1,0 +1,42 @@
+{
+  "id": "HS-7-build-qa-falsification",
+  "cascade": "HS",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for HS-7",
+  "objective": "DL-213 droplet QA. Attack HS-7 at HEAD. Find a bare contendable production write it missed -- widen beyond its declared paths to establish whether the PATHS themselves under-cut the range again, which is the exact defect that produced this droplet. Run the named falsifier: remove the wrap from the sharpest site and confirm its contention test reddens, mutating production not the test. If the observer pattern from the sibling droplet has not landed, say so and state that the red rests on the weaker landed-row assertion, which passes against unwrapped code too.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "HS-7",
+    "HS-7-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on HS-7 is graded EXPLICITLY.",
+    "The population is attacked as a RANGE over the crate, including files outside the target paths, and the verdict says whether the paths under-cut the oracle.",
+    "Any absence claim uses rg and is NOT stderr-suppressed. grep here is ugrep and rejects the ignore flag, so a suppressed search prints nothing and is indistinguishable from a clean zero-hit result."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings with NO filter, plus cargo clippy -p hylla-settings --all-targets --all-features -- -D warnings. Each exit status on its OWN line. SHARED SUITE -- serial with every other hylla-settings lane including the HS-7 proof twin.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "HS-7",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

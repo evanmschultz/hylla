@@ -1,0 +1,44 @@
+{
+  "id": "MV-V-h24-build-qa-falsification",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for MV-V-h24",
+  "objective": "DL-213 droplet QA, CROSS-FAMILY. Attack MV-V-h24 at the bytes. THE PRIOR ROUND ON THIS EXACT FINDING WAS GRADED BY AN OPUS FALLBACK LENS IN THE SAME FAMILY AS THE BUILDER, declared in its own verdict, so the independent lens was never obtained on it - obtain it here. THE HIGHEST-VALUE ATTACK IS THE ONE THAT FOUND THE ORIGINAL: does the repaired scan cover everything its sentence claims, or is the scope still narrower than the claim one dimension in? Look for the NEXT escape, not the one already named. Candidate directions, none pre-blessed: a comment marker form the sentence claims and the splitter does not read; a token spelling that reaches the surface without matching the prefix gates; a widened scan that now flags correct prose somewhere the target did not enumerate; and the deepest-span anchor going vacuous under the new reading.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-h24",
+    "MV-V-h24-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim in the verdict cites a file:line RE-DERIVED at HEAD.",
+    "Every acceptance clause on the target is graded EXPLICITLY - supported, refuted, or ungradeable-with-the-reason. A clause skipped in silence is a FAILED QA pass.",
+    "A COUNTEREXAMPLE IS TRACED THROUGH THE REAL BYTES OR DECLARED ABSENT AFTER A NAMED SEARCH. If this persona holds no Edit, say so and trace rather than execute - and label the trace UNEXECUTED, as the MV-V-h2 lens correctly did.",
+    "THE GUARD DIRECTION IS ATTACKED, NOT ONLY THE ORACLE DIRECTION. A widened scan buys reach and spends false-positive budget. Search for correct prose the repair newly flags; a guard that only says NO is refuted by one YES.",
+    "If a command you are told to run is REFUSED by the write gate for your persona, SAY SO and route it upward. Do NOT convert an unrun command into a claim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY on cascade records. Write NO node records: a self-landed verdict deletes the reconciliation step this acceptance rests on.",
+    "SERIALIZED BEHIND THE PROOF TWIN ON ONE COMMAND. Both twins run CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp and a required RED MUTATES PRODUCTION, so they are two writers of crates/hylla-mcp/src/lib.rs and crates/hylla-mcp/src/registry.rs. blocked_by the proof twin for that reason and no other.",
+    "If you mutate to produce a RED, restore byte-for-byte and verify with git status before reporting. Disclose every transient mutation, including any outside the target declared paths."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h24",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

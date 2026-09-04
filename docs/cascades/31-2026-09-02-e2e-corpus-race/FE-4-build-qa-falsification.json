@@ -1,0 +1,42 @@
+{
+  "id": "FE-4-build-qa-falsification",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for FE-4",
+  "objective": "DL-213 droplet QA. Attack FE-4 at HEAD. Try to make the failed-delete path report a bare count mismatch again: slow the alert render, slow the rejection, run under load, run at the viewport the flake favours. Then attack the green path -- find an instant at which the emptiness assertion passes before the operation resolves. Finally hunt for a fixed sleep or any unconditional delay, which converts a race into a slower race, and for any edit that crept into the delete or upsert mock arms.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "FE-4",
+    "FE-4-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on FE-4 is graded EXPLICITLY.",
+    "The determinism attack is run REPEATEDLY under injected failure and the losing-branch rate is reported as a number, not as a single observation.",
+    "The no-sleep and unchanged-mock-arm guards are checked from the diff, and any production edit outside the spec file is a refuting observation."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: env -C app pnpm exec playwright test tests/e2e/settings-harness.spec.ts at all three viewports, repeated under injected delete failure. ONE PLAYWRIGHT AGENT AT A TIME -- port 4952, one shared corpus. Reap by EXACT PID; this spec has a known intermittent desktop failure under fullyParallel that is NOT attributable to the droplet.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "FE-4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

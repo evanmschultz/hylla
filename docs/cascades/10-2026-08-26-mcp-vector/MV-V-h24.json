@@ -14,7 +14,9 @@
     "MV-D",
     "MV-POSCTL-SPANS",
     "MV-R3",
-    "MV-V-h19"
+    "MV-V-h19",
+    "MV-R3-build-qa-proof",
+    "MV-R3-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-mcp/src/lib.rs",
@@ -32,15 +34,23 @@
   ],
   "context_blocks": [
     {
-      "ref": "crates/hylla-mcp/src/lib.rs",
+      "ref": "crates/hylla-mcp/src/lib.rs:1899-1907",
       "anchor_state": "existing",
-      "anchor_text": "fn every_wire_name_in_the_registry_and_error_prose_names_a_registry_entry",
+      "anchor_text": "fn backticked_spans<",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the splitter that reads only backtick-delimited text"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs:2794-2827",
+      "anchor_state": "existing",
+      "anchor_text": "every_wire_name_in_the_registry_and_error_prose_names_a_registry_entry",
       "importance": "critical",
       "kind": "code",
       "label": "the oracle whose declared scope over-claims"
     },
     {
-      "ref": "crates/hylla-mcp/src/registry.rs",
+      "ref": "crates/hylla-mcp/src/registry.rs:396-401",
       "anchor_state": "existing",
       "anchor_text": "WgS and NON-mutating",
       "importance": "critical",
@@ -48,7 +58,7 @@
       "label": "the live unbackticked wire name in the claimed surface class"
     },
     {
-      "ref": "docs/cascades/10-2026-08-26-mcp-vector/MV-V-h2-build-qa-falsification.json",
+      "ref": "docs/cascades/10-2026-08-26-mcp-vector/MV-V-h2-build-qa-falsification.json:41-44",
       "anchor_state": "existing",
       "anchor_text": "FINDING 1",
       "importance": "high",
@@ -64,11 +74,11 @@
   },
   "validation_plan": [
     "NARROWEST COMMAND, and it is the only suite this droplet may run: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast, UNFILTERED, counts BEFORE and AFTER reconciled BY NAME with cargo nextest list. Baseline at HEAD is 493 passed, 0 skipped - re-derive it, do not assume it. A sibling lens hit the substring-filter hazard live on this crate: test() is a SUBSTRING match and a filter selecting nothing exits 0 and is byte-identical to a pass. Do not use a filter on the deciding run.",
-    "REFUTING OBSERVATION FIRST, THEN THE RED, MUTATING THE SCANNED SOURCE AND NEVER AN ASSERTION: plant the fabricated UNBACKTICKED hylla_shadow_purge at crates/hylla-mcp/src/registry.rs:399, record the GREEN pre-state with the git diff -U0 of the mutation and the full run summary, repair, then re-plant and record the RED. Restore byte-for-byte and verify with git status before reporting. Promote both captures to docs/evidence/ - clause 1 of MV-V-h2 asked for exactly this pre-state and its outcome retained no artifact, which is why its own falsification lens could not grade it.",
-    "RANGE, DO NOT SAMPLE. The defect is a SURFACE CLASS, not one line. Plant the unbackticked form in at least one span per scanned FILE and per comment marker form the scope sentence claims, and report which span each red fires at. Proving one line repeats the exact defect this chain has now hit four times: a check whose scope is narrower than its claim.",
+    "FALSIFIER, MUST BE RUN AND MUST GO RED, MUTATING THE SCANNED SOURCE AND NEVER AN ASSERTION: plant a fabricated UNBACKTICKED hylla_shadow_purge at crates/hylla-mcp/src/registry.rs:399 and every_wire_name_in_the_registry_and_error_prose_names_a_registry_entry must FAIL naming that token. REFUTING OBSERVATION FIRST: the SAME mutation is GREEN today - record that pre-state with the git diff -U0 of the mutation and the full run summary BEFORE repairing, then re-plant and record the RED. Restore byte-for-byte and verify with git status before reporting. Promote both captures to docs/evidence/ - clause 1 of MV-V-h2 asked for exactly this pre-state, its outcome retained no artifact, and its own falsification lens could not grade it.",
+    "THE FALSIFIER RANGES, IT DOES NOT SAMPLE. The defect is a SURFACE CLASS, not one line. Plant the unbackticked form in at least one span per scanned FILE and per comment marker form the scope sentence claims, and report which span each red fires at. Proving one line repeats the exact defect this chain has now hit four times: a check whose scope is narrower than its claim.",
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-mcp --all-targets --all-features -- -D warnings, and cargo fmt -p hylla-mcp -- --check. Capture EACH exit status on its OWN line with NOTHING after the command; PIPESTATUS is empty in this shell.",
     "cargo clean -p hylla-mcp before the deciding run. HYLLA.md section 11 records this standing gate dir serving a stale artifact Cargo reported FRESH, and the silent direction is a false GREEN.",
-    "SERIALIZER NAMED: this droplet is the sole mutator of hylla-mcp while it runs. It is blocked_by MV-D, MV-POSCTL-SPANS, MV-R3 and MV-V-h19, every open node whose paths carry crates/hylla-mcp/src/lib.rs, so no two of them run cargo nextest run -p hylla-mcp concurrently."
+    "SERIALIZER NAMED: this droplet is the sole mutator of hylla-mcp while it runs. It is blocked_by MV-D, MV-POSCTL-SPANS, MV-R3 and its twins, and MV-V-h19 - every open node whose paths carry crates/hylla-mcp/src/lib.rs - so no two of them run cargo nextest run -p hylla-mcp concurrently."
   ],
   "unknowns": [],
   "seams": [],
@@ -80,6 +90,11 @@
       "ts": "2026-09-03T00:00:00Z",
       "author": "planner",
       "body": "DESIGN FORK, ORCH RULING OWED, NOT PRE-EMPTED HERE (unknowns is not writable through node.py, so it lands as a comment). Two repairs close the gap and they are NOT equivalent. (a) WIDEN THE SCAN so unbackticked hylla_ tokens in the claimed comment surface are read. Closes the escape, and it is the direction acceptance clause 1 is written for. COST: raw comment text is a noisier population than backticked spans, so the false-positive surface grows and guard 2 becomes the hard half - and MV-V-h2 own sanctioned remedy for a false positive was to REMOVE backticks, which a widened scan revokes. (b) NARROW THE DECLARED SCOPE so the sentence says only backticked text is read. Cheap, honest, closes the false-guarantee docstring, and leaves the escape OPEN by design. IF ORCH RULES (b), ACCEPTANCE CLAUSE 1 MUST BE REPLACED BEFORE DISPATCH, NOT REINTERPRETED - it presupposes (a). SECOND UNKNOWN: the lens that found this TRACED the counterexample through the bytes and did NOT execute it, because that persona held no Edit. The GREEN pre-state is an UNEXECUTED claim and clause 1 exists to execute it; if it does not reproduce, the finding is refuted and the builder reports BLOCKED rather than repairing nothing."
+    },
+    {
+      "ts": "2026-09-03T00:10:00Z",
+      "author": "planner",
+      "body": "SCHEDULING, DECIDED AT PLAN TIME. Test scope is ONE command: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp, unfiltered. EVERY open node whose paths carry crates/hylla-mcp/src/lib.rs runs that SAME command, so none of them is parallel work with this one - they are serial work, and the order is recorded rather than left to scheduling. blocked_by: MV-SEAL (DL-236 barrier), MV-D, MV-POSCTL-SPANS, MV-R3 plus BOTH MV-R3 build-QA twins, and MV-V-h19. The twins are included because a twin re-runs a required RED, which mutates production, so a twin is a WRITER of lib.rs and not a reader - ordering behind the target alone is not enough. crates/hylla-mcp/src/registry.rs is in this droplet paths and no other OPEN node lists it, so it adds no further edge. RECORDS HYGIENE DONE IN THE SAME PASS, on nodes I do not own and touching ONLY the ordering field: twenty-two pre-existing file-overlap failures on crates/hylla-mcp/src/lib.rs were closed by node.py block. All participants are COMPLETE records - MV-D-a, MV-D-c, MV-D-c1, MV-V-e, MV-V-h2, MV-V-h23 and their twins - so a complete node cannot be reordered and the edges change no dispatch; they exist because the checker demands an ordering between two writers of one file and it cannot tell a historical pair from a live one. Direction chosen uniformly TOWARD MV-V-h23, which is complete with an outcome, because the alternative direction the messages suggest would have closed a cycle through MV-D-a and its own twins. Also serialized the MV-V-h23 twin pair, falsification behind proof, exactly as the checker prescribed."
     }
   ],
   "outcome": null

@@ -1,0 +1,41 @@
+{
+  "id": "ECR-12-build-qa-proof",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for ECR-12",
+  "objective": "DL-213 droplet QA. Grade ECR-12 at the bytes. It is a comment-only sweep removing HYLLA section 8 repair-history narrative from the seeder and its sibling spec, while KEEPING the measured justification for the capture constant. Verify both directions: that no banned construction survives anywhere in either file, and that the WHY for the constant is byte-intact. A guard-only unit has no runtime oracle and the record says so; grade the shape-search, not an invented test.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-12"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on ECR-12 is graded EXPLICITLY.",
+    "The no-history claim is checked as a RANGE over both whole files, by a quoted search covering every banned construction, not by inspecting the flagged line.",
+    "The behaviour-unchanged guard is verified from the diff itself -- every hunk inside a comment -- rather than inferred from a green suite."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: env -C app pnpm exec tsc --noEmit -p tsconfig.e2e.json and env -C app node_modules/.bin/biome lint ./tests, each exit status on its OWN line. If the kanban spec is run for the behaviour guard, take the exclusive Playwright lane -- one agent at a time, port 4952.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-12",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

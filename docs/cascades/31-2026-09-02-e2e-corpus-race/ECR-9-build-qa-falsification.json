@@ -1,0 +1,42 @@
+{
+  "id": "ECR-9-build-qa-falsification",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for ECR-9",
+  "objective": "DL-213 droplet QA. Attack ECR-9 at HEAD. It claims the global-setup seeder subprocess now surfaces its OWN error text on failure while staying silent on success. Try to construct a failure whose diagnostic is still lost: a signal rather than an exit code, a child killed at a buffer bound, output on a stream the capture does not read, or a throw path that discards the captured text. Then attack the quiet-success guard and the no-wider-interpolation guard by looking for any environment or process value reachable from the surfaced message.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-9",
+    "ECR-9-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on ECR-9 is graded EXPLICITLY.",
+    "A CONSTRUCTION attempt is made for a lost diagnostic, using a REAL subprocess failure rather than a stubbed throw. A stub does not exercise the capture path.",
+    "The no-secret-rendering guard is checked by tracing what can reach the message, not by grepping the happy path. Never print a credential in the verdict."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: env -C app pnpm exec playwright test -- global-setup runs unconditionally on every invocation, so the seam is exercised by any run. ONE PLAYWRIGHT AGENT AT A TIME -- port 4952 and one shared corpus. Exit status on its OWN line with NOTHING after the command.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-9",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-D-c"
+    "MV-D-c",
+    "MV-V-h23"
   ],
   "paths": [],
   "crates": [],

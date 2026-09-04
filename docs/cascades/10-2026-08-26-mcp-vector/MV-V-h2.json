@@ -11,7 +11,10 @@
   "risky": false,
   "blocked_by": [
     "MV-V-e",
-    "MV-V-h"
+    "MV-V-h",
+    "MV-V-h23",
+    "MV-V-h23-build-qa-proof",
+    "MV-V-h23-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-mcp/src/registry.rs",
@@ -50,6 +53,11 @@
       "ts": "2026-09-04T00:53:47Z",
       "author": "orchestrator",
       "body": "LATE LENS: falsification REFUTED (Opus fallback, same family as the builder, declared) after this node had already closed complete on the builder's evidence and the proof. The record is terminal, so the split is carried here: the oracle every_wire_name_in_the_registry_and_error_prose_names_a_registry_entry exists and runs (lib.rs:2799, 493/493 after cargo clean -p hylla-mcp), but its declared scope (lib.rs:2794-2797) omits backtick delimiting while registry.rs:399 carries a live unbackticked wire name in the surface class it claims. Routed to successor MV-V-h4 (to mint) since MV-V-h3 is itself failed."
+    },
+    {
+      "ts": "2026-09-03T00:05:00Z",
+      "author": "planner",
+      "body": "SUCCESSOR CORRECTION. The comment above routes this node LATE falsification to \"successor MV-V-h4 (to mint)\". THAT ROUTING IS WRONG AND NEVER LANDED. MV-V-h4 was minted, but against a DIFFERENT objective - literal anchors, the vacuous error.rs name oracle, two false-guarantee docstrings and the second-marker guard - and it says nothing about backtick delimiting. Nor do MV-V-h5 through MV-V-h23, which ran floors, marker spellings, anchor position and the universal-word vocabulary guard; MV-V-h23 closed the seam on that other thread. Byte-check: rg -li unbackticked over this cascade dir matches only MV-V-h2 and its two twins, MV-V-h4, MV-V-h5 and MV-V-h6, and in every one of the latter four it is the guard phrase \"the un-backticked anti-claim glob\", never the finding. THE FINDING WAS UNOWNED FOR TWENTY-ONE BUILD ROUNDS. THE ACTUAL SUCCESSOR IS MV-V-h24, minted this session with its two build-QA twins; MV-V-h5 could not be used because that id was already taken by a failed round. The finding is absorbed there verbatim, re-derived at HEAD 2026-09-03 and STILL LIVE: crates/hylla-mcp/src/lib.rs:2794-2797 still declares the scope by comment form with exactly two exclusions and never says only backticked text is read; crates/hylla-mcp/src/lib.rs:1899-1907 still splits on a backtick with skip 1 and step_by 2, so a two-slash line with zero backticks yields zero spans; and crates/hylla-mcp/src/registry.rs:399 still carries the unbackticked hylla_shadow_diff inside the surface class crates/hylla-mcp/src/lib.rs:2788-2789 claims. All four coordinates are HINTS TO RE-DERIVE, not facts - this file has moved lines every round."
     }
   ],
   "outcome": {

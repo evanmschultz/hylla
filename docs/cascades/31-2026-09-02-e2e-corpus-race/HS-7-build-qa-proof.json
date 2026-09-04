@@ -1,0 +1,42 @@
+{
+  "id": "HS-7-build-qa-proof",
+  "cascade": "HS",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for HS-7",
+  "objective": "DL-213 droplet QA. Grade HS-7 at the bytes. Its oracle RANGES over the settings.db write population: every second-process-contendable production write in its paths either routes through the ONE existing lock-retry executor or carries a reason recorded IN CODE AT THE SITE. The predecessor failed by inheriting a count; verify HS-7 re-derived the population with its OWN ranging command and reported that command. Migration writes are judged on their own terms and may legitimately stay bare with a stated reason.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "HS-7",
+    "HS-6-build-qa-falsification"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on HS-7 is graded EXPLICITLY.",
+    "THE RANGE IS RE-DERIVED INDEPENDENTLY BY THIS LENS with its own command, not by re-running the target quoted one. A verifier that reuses the finder query can never see what the finder skipped.",
+    "Every recorded at-site reason is read for scope: it must name what it covers and NOT more. Any comment asserting crate-wide completeness is refuting."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings with NO filter, counts BEFORE and AFTER. SHARED SUITE with the whole HS settings chain -- do NOT co-schedule with HS-6 or HS-8 lanes, and never with an agent mutating hylla-settings.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "HS-7",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

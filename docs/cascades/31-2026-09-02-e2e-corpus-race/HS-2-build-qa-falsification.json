@@ -1,0 +1,42 @@
+{
+  "id": "HS-2-build-qa-falsification",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for HS-2",
+  "objective": "DL-213 droplet QA on a RISKY unit, cross-family lens. Attack HS-2 at HEAD. Restore the null stderr in PRODUCTION and confirm the diagnostic disappears; that red must come from mutating production, never a test. Then try to construct the forbidden states: an unbounded read, truncation with no signal, a synthetic result event corrupting the exit-zero cross-check, a changed exit classification, or any environment value reaching the surfaced text. The spawn environment can now carry a resolved API key, so the leak path is real rather than theoretical.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "HS-2",
+    "HS-2-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on HS-2 is graded EXPLICITLY.",
+    "The falsifier MUTATES PRODUCTION CODE, not a test, and is restored byte-for-byte afterwards.",
+    "The no-secret guard is attacked by CONSTRUCTION -- attempt to reach an env value from the surfaced text -- and the verdict NEVER prints a credential, only the variable name."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness, plus cargo check --workspace --all-targets --all-features because the outcome type crosses the crate boundary. Each exit status on its OWN line with NOTHING after the command. Do NOT co-schedule with any agent mutating hylla-harness, and do not run concurrently with the proof twin -- both may mutate this crate.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "HS-2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

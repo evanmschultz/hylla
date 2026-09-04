@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-V-h23"
+    "MV-V-h23",
+    "MV-V-h23-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

@@ -1,0 +1,42 @@
+{
+  "id": "ECR-16-build-qa-falsification",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for ECR-16",
+  "objective": "DL-213 droplet QA. Attack ECR-16 at HEAD. Try to construct a version collision the fix does not prevent: two specs minting at the same instant under fullyParallel, a value that still wraps, or a mint site the droplet did not reach. Attack the guards from the other side too -- did the new artifact grow to at or above the fixture node count, capturing the largest-artifact default that another test depends on, and is the literal artifact id still literal rather than interpolated. Do not conflate this with the renderer flake; a collision surfaces at the ingest POST, not in the renderer.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-16",
+    "ECR-16-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on ECR-16 is graded EXPLICITLY.",
+    "A CONSTRUCTION attempt is made against uniqueness. If neither collision can be forced deterministically, say exactly what could and could not be shown rather than reporting a pass over an unrun check.",
+    "The smaller-than-fixture guard is verified by a measured node count at HEAD, not by reading the ingest payload."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: env -C app pnpm exec playwright test tests/e2e/graph-data.spec.ts tests/e2e/graph.spec.ts at all three viewports. ONE PLAYWRIGHT AGENT AT A TIME -- port 4952, one shared corpus. Reap by exact PID, never pkill -f.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-16",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

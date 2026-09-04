@@ -1,0 +1,42 @@
+{
+  "id": "ECR-11-build-qa-falsification",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for ECR-11",
+  "objective": "DL-213 droplet QA. Attack ECR-11 at HEAD. It claims the two seeder capture sites are ONE implementation with an EXPLICIT bound that ANNOUNCES its truncation. Try to construct a silent loss: output that exceeds the bound on a stream the notice does not cover, a child killed at overflow so the exit status itself is lost, a bound large enough to be unbounded in practice, or a notice emitted on output that was not truncated. Establish the real per-stream default BY EXECUTION for the Node in use; do not carry a number from any record.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-11",
+    "ECR-11-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on ECR-11 is graded EXPLICITLY.",
+    "The one-implementation claim is checked by a RANGING SEARCH across the whole app tree for the capture shape, and the command is quoted. Two surviving copies is the refuting observation.",
+    "The NO-SILENT-CAPS invariant is graded directly: a larger buffer that still truncates silently is the same defect with a bigger number."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: env -C app pnpm exec playwright test tests/e2e/kanban.spec.ts plus one full run to exercise global-setup. ONE PLAYWRIGHT AGENT AT A TIME -- port 4952, one shared corpus. Exit status on its OWN line; never pipe to tail, PIPESTATUS is empty in this shell.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-11",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

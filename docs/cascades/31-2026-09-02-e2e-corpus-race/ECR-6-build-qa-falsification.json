@@ -1,0 +1,42 @@
+{
+  "id": "ECR-6-build-qa-falsification",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for ECR-6",
+  "objective": "DL-213 droplet QA. Attack ECR-6 at HEAD. Try to slip a type error or a lint error PAST the newly wired commands: a file under the e2e tree the new tsconfig does not include, a directory biome still ignores, a rule class the config leaves at warn where a warn exits 0. Biome exits 0 on warnings, which is a measured property of this repo tier, so a green lint is not evidence for warn-level rules. Also hunt for suppressions or any-casts introduced to make the new check pass.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-6",
+    "ECR-6-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on ECR-6 is graded EXPLICITLY.",
+    "The coverage claim is attacked as a RANGE over the e2e tree, by comparing the tools own file list against the tree listing, never by checking one file.",
+    "The verdict states plainly which gate actually runs the new commands and which does NOT. Hosted CI runs no pnpm command, so a claim of gate coverage must name the local gate step."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: env -C app pnpm exec tsc --noEmit -p tsconfig.e2e.json and env -C app node_modules/.bin/biome lint ./tests, each exit status on its OWN line. If a suite run is needed, take the exclusive Playwright lane -- one agent at a time, port 4952.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-6",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

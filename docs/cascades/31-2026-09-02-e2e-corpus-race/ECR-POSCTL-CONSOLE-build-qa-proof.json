@@ -1,0 +1,41 @@
+{
+  "id": "ECR-POSCTL-CONSOLE-build-qa-proof",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for ECR-POSCTL-CONSOLE",
+  "objective": "DL-213 droplet QA. Grade ECR-POSCTL-CONSOLE at the bytes. The droplet lands ONE shared positive control for the console-error and page-error collectors, because every existing assertion on those arrays is in the ABSENT direction and a stub returning an empty array satisfies all of them. Verify the control provokes REAL errors FROM THE PAGE rather than synthesising an array in the test, and asserts each is CAPTURED WITH ITS TEXT. Verify the seven existing collectors are unchanged -- this droplet adds a control and rewrites no consumer.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-POSCTL-CONSOLE"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on ECR-POSCTL-CONSOLE is graded EXPLICITLY.",
+    "The FIRING direction is the oracle. Confirm the control asserts capture WITH TEXT, since a listener wired to the wrong event, a type filter matching nothing, or a page never attached would all pass an absence-only assertion.",
+    "The unchanged-consumers guard is checked as a RANGE over all seven collectors and their call sites, by a quoted search, not by sampling one."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts across all three viewport projects against the live backend, plus tsc --noEmit -p tsconfig.e2e.json. ONE PLAYWRIGHT AGENT AT A TIME -- port 4952 and one shared corpus; do not co-schedule with any other Playwright lane. NAME every skipped tier.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-POSCTL-CONSOLE",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

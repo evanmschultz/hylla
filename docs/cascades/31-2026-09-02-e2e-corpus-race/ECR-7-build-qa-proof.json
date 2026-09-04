@@ -1,0 +1,41 @@
+{
+  "id": "ECR-7-build-qa-proof",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for ECR-7",
+  "objective": "DL-213 droplet QA. Grade ECR-7 at the bytes. It claims a FAILING run now leaves a trace that SURVIVES the next run, achieved without enabling retries. Both halves matter: a trace written into a shared output directory dies to the next run clean, and enabling retries would mask the very flakes the trace exists to capture. Verify durability by executing a failure, then a second run, then comparing the artifact by hash -- not by reading the config.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-7"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on ECR-7 is graded EXPLICITLY.",
+    "Durability is proven by EXECUTION across two runs with an artifact identity check, never by reading the output-directory setting.",
+    "The retries setting is confirmed BYTE-UNCHANGED and the verdict states explicitly whether any intermittent failure could now be reported as a pass. The masking hazard is the guard that matters here."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: env -C app pnpm exec playwright test with a deliberately failed test, then a second run, checking the trace archive persists. ONE PLAYWRIGHT AGENT AT A TIME -- port 4952 and one shared corpus; do not co-schedule with any other Playwright lane. Restore the deliberate failure and reap by exact PID.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-7",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

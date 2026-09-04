@@ -11,7 +11,10 @@
   "risky": false,
   "blocked_by": [
     "MV-V-c",
-    "MV-D-c1"
+    "MV-D-c1",
+    "MV-V-h23",
+    "MV-V-h23-build-qa-proof",
+    "MV-V-h23-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-mcp/src/lib.rs"

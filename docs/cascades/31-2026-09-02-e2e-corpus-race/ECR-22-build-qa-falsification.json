@@ -1,0 +1,42 @@
+{
+  "id": "ECR-22-build-qa-falsification",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for ECR-22",
+  "objective": "DL-213 droplet QA. Attack ECR-22 at HEAD. Run the mutation the record names: make the renderer report not-ready while the counts are already correct, and confirm the new same-snapshot assertion goes RED while the earlier settled-summary match STAYS GREEN. Those two outcomes together are the demonstration that the earlier match does not cover the gate snapshot. Attack the guards: was a third read introduced, did the finding degrade into a skip, did the diagnostic stop naming readiness, and did any production line change.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-22",
+    "ECR-22-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on ECR-22 is graded EXPLICITLY.",
+    "The mutation MUTATES the code under test, never the assertion. A red obtained by loosening an assertion can never go red for the right reason.",
+    "If the file cannot be executed for want of the dogfood corpus, the mutation outcome is labelled ANALYTIC and is NOT presented as run."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: env -C app pnpm exec playwright test tests/e2e/graph-scale.spec.ts, plus tsc --noEmit -p tsconfig.e2e.json. ONE PLAYWRIGHT AGENT AT A TIME -- port 4952, one shared corpus.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-22",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

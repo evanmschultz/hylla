@@ -14,7 +14,10 @@
     "MV-D-b3",
     "MV-D-a1",
     "MV-D-b3a",
-    "MV-D-a-build-qa-falsification"
+    "MV-D-a-build-qa-falsification",
+    "MV-V-h23",
+    "MV-V-h23-build-qa-proof",
+    "MV-V-h23-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-mcp/src/lib.rs",

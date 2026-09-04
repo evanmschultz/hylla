@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T01:02:59Z",
+      "author": "orchestrator",
+      "body": "RATIFIED: build-QA proof SUPPORTED (check-types exit 0; lint exit 0 with the one pre-existing kanban.spec.ts warning; playwright settled-summary.spec.ts 51 passed 0 failed 0 skipped on the live devserver; attachment ABSENT), self-landed by the proof persona and checked against its report. BRIEF DEFECT, mine: the brief mandated lsof and node_modules/.bin/biome, both outside the QA persona allowlist; the twin declared its substitute in its comment. Falsification twin still in flight."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

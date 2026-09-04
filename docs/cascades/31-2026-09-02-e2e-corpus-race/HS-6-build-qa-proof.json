@@ -1,0 +1,41 @@
+{
+  "id": "HS-6-build-qa-proof",
+  "cascade": "HS",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for HS-6",
+  "objective": "DL-213 droplet QA. Grade HS-6 at the bytes. HS-6 exists to RULE a conflict its predecessor could not resolve: two bare contended settings.db writes inside a CAS loop, where wrapping them in the shared lock-retry executor produces a product of attempt budgets that the predecessor no-product guard forbids. Verify a ruling was MADE, that it is defended by a WALL-CLOCK worst case derived from the cooperative backoff rather than argued from a bare count, and that the false crate-wide universal in the site comment is gone -- the comment must name the LOOP, not the CRATE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "HS-6"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on HS-6 is graded EXPLICITLY.",
+    "The measurement is graded as a DURATION derived from the real backoff, never as a count. A decision argued from an execution count with no duration behind it is refuting.",
+    "If a residual stays bare, its label is checked for naming WHAT IT MISSES. A label a reader could take as a completeness claim is a false-guarantee comment and is refuting."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings with NO filter, counts BEFORE and AFTER. THIS COMMAND IS SHARED BY THE WHOLE HS SETTINGS CHAIN -- do NOT co-schedule with any other hylla-settings lane, and never with an agent mutating that crate.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "HS-6",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

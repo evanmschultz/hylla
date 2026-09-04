@@ -1,0 +1,42 @@
+{
+  "id": "ECR-7-build-qa-falsification",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for ECR-7",
+  "objective": "DL-213 droplet QA. Attack ECR-7 at HEAD. Try to produce a FAILING run that leaves NO usable trace: a failure before the browser exists, a failure in global setup, a worker that re-imports the config and writes to a different run directory, or a retention prune that removes the run you care about. Also attack the guard from the other side -- measure whether the capture costs wall clock or CPU at a higher worker count than the builder used, and say so rather than repeating a parity claim measured once.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-7",
+    "ECR-7-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on ECR-7 is graded EXPLICITLY.",
+    "A CONSTRUCTION attempt is made for a failing run that yields no durable trace. Report what was attempted and what defeated it; an unattempted construction is not a clean result.",
+    "Any absence claim about traces is established by enumerating the artifact tree, never by a suppressed search. Never write a stderr-suppressing search whose zero result you intend to rely on."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: env -C app pnpm exec playwright test with an injected failure, twice, comparing the retained artifacts. ONE PLAYWRIGHT AGENT AT A TIME -- port 4952, one shared corpus. Reap by exact PID.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-7",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

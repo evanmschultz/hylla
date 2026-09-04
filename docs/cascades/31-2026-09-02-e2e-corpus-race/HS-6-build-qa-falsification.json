@@ -1,0 +1,42 @@
+{
+  "id": "HS-6-build-qa-falsification",
+  "cascade": "HS",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for HS-6",
+  "objective": "DL-213 droplet QA. Attack HS-6 at HEAD. Run the mutation that reintroduces whatever hazard the chosen resolution prevents, mutating PRODUCTION not a test. If the sites were ratified bare, the falsifier is instead a test proving the CAS loop still surfaces a busy lock LOUDLY rather than swallowing it: mutate it to swallow and confirm red. A ruling with no red behind it is an opinion. Also attack the guards -- a second production bound anywhere, or any diff to the two byte-frozen files.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "HS-6",
+    "HS-6-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on HS-6 is graded EXPLICITLY.",
+    "The falsifier MUTATES PRODUCTION and is restored byte-for-byte. A red obtained by loosening an assertion can never go red for the right reason.",
+    "The no-second-bound guard is checked as a RANGE over the crate production surface with a quoted rg command, never by sampling the two files the droplet edited."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings with NO filter, plus cargo clippy -p hylla-settings --all-targets --all-features -- -D warnings. Each exit status on its OWN line. SHARED SUITE -- do not run concurrently with the HS-6 proof twin or any other hylla-settings lane.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "HS-6",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
