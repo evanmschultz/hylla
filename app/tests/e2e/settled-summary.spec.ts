@@ -61,8 +61,9 @@ import { expect, test } from "@playwright/test";
  * directions. An assertion smuggled past the tokenizer, such as
  * `toContain("renderer: ready")` or a `new RegExp` over pieces, leaves residue
  * no bound-checked literal covers and FAILS naming the file; so does a readiness
- * literal written to refuse the whole summary. Changing it back requires editing
- * `LEDGER`, which is a visible declaration, not a silent edit.
+ * literal that refuses the whole summary while still spelling both words inside
+ * the window. Changing it back requires editing `LEDGER`, which is a visible
+ * declaration, not a silent edit.
  *
  * BOTH INSTRUMENTS ARE KEPT BECAUSE NEITHER SUBSUMES THE OTHER. The residue
  * check cannot see a matcher DELETED outright — it leaves no text — and the

@@ -1,0 +1,37 @@
+{
+  "id": "ECR-35-build-qa-proof",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "ECR-35 build-QA proof",
+  "objective": "Grade ECR-35 (one docblock clause in settled-summary.spec.ts) against its record: the clause must state what docs/evidence/ECR33_M2_WIDE_WINDOW_GREEN.txt shows and nothing the capture contradicts; the whole header docblock must carry no other universal contradicted by the enumerated uncovered classes. Proof runs the spec (ONE Playwright agent at a time, port 4952); falsification grades by reading the capture, the ledger and the docblock, plus tsc and biome, and does NOT start Playwright while the proof holds the port.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-35"
+  ],
+  "paths": [
+    "app/tests/e2e/settled-summary.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm check-types; env -C app node_modules/.bin/biome lint ./tests; proof only: env -C app pnpm exec playwright test tests/e2e/settled-summary.spec.ts (three projects, full counts)"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-35",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

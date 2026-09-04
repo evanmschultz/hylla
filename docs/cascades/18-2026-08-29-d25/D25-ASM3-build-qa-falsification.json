@@ -1,0 +1,37 @@
+{
+  "id": "D25-ASM3-build-qa-falsification",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25-ASM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "D25-ASM3 build-QA falsification",
+  "objective": "Grade D25-ASM3 (route-table end-to-end test) against its record's acceptance. RISKY: the falsification lens declares the Opus fallback in line one if Sol is unavailable; the proof re-runs the named test and the full hylla-runtime suite with counts.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-ASM3"
+  ],
+  "paths": [
+    "crates/hylla-runtime/tests/route_table_end_to_end.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime --no-fail-fast (full count with skipped, exit code on its own line)"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-ASM3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
