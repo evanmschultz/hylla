@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R2u",
   "objective": "Grade the per-hunk append arm and the declared fixture exclusion; a refutation requires a laundering route through clause 2 AND clause 3 together.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R2u"
@@ -30,6 +30,23 @@
   "require_children_complete": false,
   "target_id": "MV-R2u",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T07:29:44Z",
+      "author": "orchestrator",
+      "body": "CONDUCT: self-recorded against the brief. ACCEPTED after content verification; the coalesced-hunk MINOR is telemetry (two adjacent acceptance lines render as one hunk)."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE leg 1 SUPPORTED by sentence walk of decoded MV-B4-e2.json acceptance[2] (raw line 37): 'AN APPENDED COMMIT IS ACCOUNTABLE ONLY IF ... EVERY hunk it contributes is either inside a span or listed here by new-side range, and the node id grading it is NAMED here; what refutes is a hunk outside every span that no appended commit lists by range' -- a two-hunk appended commit listing only hunk1 fails the EVERY conjunct (not accountable) AND hunk2 satisfies the refuter verbatim; the arm is per-hunk, not per-commit.",
+      "ORACLE leg 2 SUPPORTED: decoded acceptance[1] (raw line 36) 'DECLARED EXCLUSION: crates/hylla-ingest/tests/xfile_fixtures.rs ... mounted into two of the six paths by #[path] ... its bytes are owned by the xfile droplets, not this clause' -- owner named, non-effect stated (no row, no hunk, no id change). Mounts re-derived: crates/hylla-ingest/tests/xfile_ingest.rs:96 and crates/hylla-ingest/tests/xfile_references.rs:42-43 (#[path = xfile_fixtures.rs] mod xfile;). Its two own members list as hylla-ingest::xfile_fixtures tests::multi_hop_reexport_present_where_language_supports_it and tests::xfile_corpora_parse_and_goldens_are_consistent -- no xfile:: segment, outside the 74 as spelled.",
+      "GUARD phrase counts in the decoded fields, each exactly 1: 'listed here by new-side range' (line 37), 'the node id grading it is NAMED here' (line 37), 'DECLARED EXCLUSION: crates/hylla-ingest/tests/xfile_fixtures.rs' (line 36).",
+      "GUARD recut hunks: git show -U0 09c1bb9b -- docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json emits ONE coalesced hunk @@ -36,2 +36,2 @@ covering both acceptance lines 36 and 37, inside the acceptance array (34-40). MINOR telemetry: the brief anticipated two hunks; adjacency coalesced them, no line outside the array. Other files in 09c1bb9b are verdict/mint records (MV-R2t.json, MV-R2t-build-qa-falsification.json, MV-R2u.json, MV-R2u twins), not the recut.",
+      "GUARD commands, ALL exit 0 at HEAD efe7d255 (worktree dirty only in Cargo.lock, crates/hylla-settings/src/harness.rs, xtask/* -- outside all six declared paths, sibling builder, NOT blocking): cargo nextest list -p hylla-ingest under CARGO_TARGET_DIR=/private/tmp/hylla-gate -> 345 ids, first line 'hylla-ingest builder::chunk::tests::chunk_ids_are_page_scoped_and_sequential'; git diff --numstat 9f8aa2f2 over the six -> 51/10 src/pipeline.rs, 1/0 vector_apply_retry_tests.rs, 4/0 tests/embedding_pipeline.rs, and the 9f8aa2f2..HEAD form returns the same three rows; git diff -U0 9f8aa2f2 over the six -> 16 hunks, 11 in src/pipeline.rs at new-side starts 2125,2610,2655,2662,2666,2670,2680,2694,2744,2758,2810 (all headers 'mod tests {') and 5 elsewhere carrying the enclosing fn; rg -n '^    (pub )?(async )?fn ' src/pipeline.rs exit 0; git diff -U0 10c2262d..HEAD -- src/pipeline.rs -> 30 hunks, min new-side start 1961, max 2810; rg -n '^#\\[cfg\\(test\\)\\]' src/pipeline.rs -> :26, :1775, :1778, mod tests 1779..EOF 2815, so every hunk in both diffs lies inside a column-0 gated span.",
+      "NO LAUNDERING ROUTE PRESENT: zero production hunks in crates/hylla-ingest/src/pipeline.rs at HEAD; the listed-by-range escape requires the appended SHA, a by-form entry checked against hunk bytes by clause 2, and a NAMED grading node, so it discloses rather than launders. Auto-mode shell-I/O attachment: ABSENT."
+    ],
+    "ts": "2026-09-04T08:05:00Z"
+  }
 }

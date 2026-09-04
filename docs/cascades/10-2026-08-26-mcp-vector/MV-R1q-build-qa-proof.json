@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R1q",
   "objective": "Grade the parser-backed guard: the three Cargo-accepted escapes, every prior test intact, the policy rules re-implemented over the DOM, line reporting from spans, fail-loud on parse error, and docs/DEPENDENCIES.md's toml row against the crates.io and cargo facts it cites.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R1q"
