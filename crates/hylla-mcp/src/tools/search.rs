@@ -172,12 +172,16 @@ impl HyllaServer {
 /// id filter on the snapshot-honoring `nodes` stream AND NO snapshot arg on
 /// `get_node`, so the only way to read the row whose window contains a PINNED
 /// snapshot (incl. a historical row a later edit closed) is to drain `nodes`
-/// under the `At` predicate + bound scope and match the id. Working-band rows
-/// are additionally skipped (`version_start.is_working()`): a pin always
-/// resolves to a COMMITTED snapshot and a bound R spawn must never surface
-/// another session's in-flight keystrokes, even where an open working window
-/// would otherwise straddle the pin. `NodeNotFound` when nothing matches — a
-/// node that does not YET exist at the pin is correctly invisible
+/// under the `At` predicate + bound scope and match the id.
+///
+/// STORAGE owns the band rule; this helper carries no band test of its own and
+/// answers exactly what the node read yields for `at`. A committed `At`
+/// excludes the scaled in-flight overlay yet deliberately KEEPS legacy band-0
+/// raw committed content; a working `At` resolves that session's overlay; the
+/// inequality comparators are committed-only. A Rust-side `is_working` test
+/// cannot express that split — it is redundant where it agrees and drops the
+/// legacy raw rows storage keeps where it does not. `NodeNotFound` when nothing
+/// matches — a node that does not YET exist at the pin is correctly invisible
 /// (pin-N-cannot-see-N+1).
 pub(crate) async fn read_node_at(
     storage: &dyn hylla_storage::Storage,
@@ -192,7 +196,7 @@ pub(crate) async fn read_node_at(
     });
     while let Some(node) = stream.next().await {
         let node = node?;
-        if &node.core.id == id && !node.version.version_start.is_working() {
+        if &node.core.id == id {
             return Ok(node);
         }
     }
@@ -601,7 +605,7 @@ mod tests {
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, HashHex, Node, NodeCore,
         NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
     };
-    use hylla_storage::WorkingAdvance;
+    use hylla_storage::{WorkingAdvance, WorkingSetOp};
     use hylla_storage_libsql::LibsqlStorage;
     use hylla_test_support::fixtures::make_located_node;
     use pretty_assertions::assert_eq;
@@ -1636,6 +1640,114 @@ mod tests {
             out.items.is_empty(),
             "the working-band edit's name must never match a committed-pinned read"
         );
+    }
+
+    /// Drains the snapshot-honoring node read at `at` and returns the row for
+    /// `id` — the oracle [`read_node_at`] must agree with at every pin.
+    async fn storage_row_at(
+        storage: &LibsqlStorage,
+        scope: &Scope,
+        id: &hylla_model::NodeId,
+        at: hylla_model::SnapshotPredicate,
+    ) -> Option<Node> {
+        let mut rows = storage.nodes(hylla_model::NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(at),
+            ..Default::default()
+        });
+        while let Some(row) = rows.next().await {
+            let row = row.expect("node row");
+            if &row.core.id == id {
+                return Some(row);
+            }
+        }
+        None
+    }
+
+    /// Storage owns the band rule: `read_node_at` answers exactly what the node
+    /// read yields for its pin. Three fixture arms — a legacy band-0 raw row, a
+    /// committed row, and that row's scaled in-flight overlay opened through
+    /// `advance_working_set` — read at the working pin and at a committed pin,
+    /// where the storage rule differs (the overlay resolves at the working pin
+    /// and is excluded at the committed one; the legacy raw row is kept at both).
+    #[tokio::test]
+    async fn read_node_at_answers_exactly_what_the_storage_read_yields_at_each_pin() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+
+        // Legacy raw content below SCALE and off a boundary. Applied first:
+        // `apply` is forward-only per artifact+branch.
+        let legacy = node_at(
+            &artifact,
+            "legacy.rs",
+            "code.Function",
+            "legacyname",
+            Snapshot::new(7),
+        );
+        let legacy_id = legacy.core.id.clone();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![legacy],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply legacy");
+
+        // Committed, located row so a first-edit advance has a real open row.
+        let mut seed = make_located_node(
+            &artifact,
+            "wip.rs",
+            Snapshot::committed(1).unwrap().value(),
+            REGION_HEX,
+        );
+        seed.core.name = "committedname".into();
+        let seed_id = seed.core.id.clone();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![seed],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply committed");
+
+        let mut wip = make_located_node(&artifact, "wip.rs", 0, REGION_HEX);
+        wip.core.name = "workinginflightname".into();
+        let report = storage
+            .advance_working_set(vec![WorkingSetOp::Advance(WorkingAdvance {
+                node: wip,
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: HashHex::parse(REGION_HEX).unwrap(),
+            })])
+            .await
+            .expect("advance working set");
+        let working_pin = report[0].new_snapshot;
+
+        for (label, at) in [
+            (
+                "working pin",
+                hylla_model::SnapshotPredicate::at(working_pin),
+            ),
+            (
+                "committed pin",
+                hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap()),
+            ),
+        ] {
+            for id in [&seed_id, &legacy_id] {
+                let expected = storage_row_at(&storage, &scope, id, at).await;
+                let actual = read_node_at(&storage, &scope, id, at).await.ok();
+                assert_eq!(
+                    actual.map(|n| (n.core.id, n.core.name)),
+                    expected.map(|n| (n.core.id, n.core.name)),
+                    "at the {label}, read_node_at must answer exactly what the storage read yields for {id}"
+                );
+            }
+        }
     }
 
     /// AC5: a bound server refuses an out-of-scope artifact with the typed
