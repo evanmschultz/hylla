@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1q",
   "objective": "Grade the migrate upsert wrap and its driver, the trust.rs deletion, and the DDL-transaction declaration.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1q"

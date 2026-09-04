@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the migration's settings upsert carries the lock-retry budget and trust.rs stops claiming the unbudgeted set",
   "objective": "SUCCESSOR TO D25-R1o (builder observations 2 and 3). crates/hylla-settings/src/migrate.rs, crates/hylla-settings/src/retry.rs, crates/hylla-settings/src/trust.rs. SEAM: migrate.rs ~:570 is a production settings upsert running a bare execute; re-derive whether it is reachable from a SettingsDb open on a live file (it is, on every open) and wrap it as a single atomic statement through execute_with_lock_retry, adding a budgeted_writes row that drives it if a public entry reaches it, or a direct cap test if only migrate does. RED-FIRST; MUTANT (executed, restored): the wrap reverted -> that row or test RED by name. PROSE, deletion-only: trust.rs ~:407-410 comment asserting its two statements are the crate's only contended writes outside the shared retry is DELETED (a claim about the whole crate that no test in trust.rs locks); keep only what trust.rs's own code justifies. If the DDL transaction at migrate.rs ~:745 is a contention surface, DECLARE it in the retry.rs table docstring as outside the budget and why (a transaction is not a single re-runnable statement); do not wrap it. GUARDS: rg -n -F 'only contended writes' trust.rs exits 1 (re-derive the phrase); settings suite grows or holds, none removed; fe-api green; workspace check; clippy; fmt. Section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1p",
@@ -39,5 +39,12 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified. migrate.rs:578 the v10 env-harvest settings upsert in record_dropped_env_names runs through execute_with_lock_retry, params bound once and cloned per attempt; REACHABILITY re-derived by the builder and narrower than my objective said: reached only from the 9 => arm (:864) on a v9 file carrying env rows, not on every open, still a second-process contention surface at open. No budgeted_writes row because the only public entry is SettingsDb::open itself, which the ContendedWrite row shape cannot express; instead retry.rs:492 migration_env_harvest_exhausts_the_cap_under_a_held_lock: a cfg(test) fixture migrate.rs:954 seed_v9_file_with_env runs the ten shipped DDL blocks, seeds a legacy env row and stamps user_version 9; the holder is a RAW libsql connection (SettingsDb::open would migrate the file) holding BEGIN IMMEDIATE plus a real DELETE; the contender's SettingsDb::open asserts LockRetryExhausted at the cap with primary code 5 or 6. Builder RED at HEAD (Backend(SqliteFailure(5))), GREEN, MUTANT executed and restored (wrap reverted, params kept) RED by name. Orchestrator: settings 177/177 (176 -> 177, none removed), fe-api 67/67, cargo check --workspace --all-targets --all-features exit 0, clippy --all-targets exit 0, fmt exit 0; rg -F only contended writes trust.rs exit 1. numstat migrate.rs 58/9, retry.rs 61/0, trust.rs 4/4.",
+      "GUARDS MET: trust.rs:407 deletion-only, the crate-wide claim gone, the surviving sentence justified by trust.rs's bounded classify loop. DDL transaction collapse_profiles_to_argv (migrate.rs:742-766) IS a contention surface (BEGIN IMMEDIATE, reached from the 10 => arm on any v10 open) and is DECLARED outside the budget at retry.rs:350-356 with the structural reason: many statements under one transaction, and the executor re-runs its argument whole, so a budget there would replay part-applied DDL; the fail-loud posture is already recorded at migrate.rs:678-681. No count, no omission list. Attachment PRESENT, REFUSED."
+    ],
+    "ts": "2026-09-05T11:40:00Z"
+  }
 }
