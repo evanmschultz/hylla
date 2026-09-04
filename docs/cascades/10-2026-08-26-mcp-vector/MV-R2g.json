@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-R2f,MV-R2f-build-qa-proof"
+    "MV-R2f",
+    "MV-R2f-build-qa-proof"
   ],
   "paths": [
     "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json"

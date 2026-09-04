@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R1g",
   "objective": "Grade MV-R1g: the nested inline dependencies shape is flagged (or declared and locked by name), the sweep test cannot pass vacuously, the comment names its test.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1g"
@@ -31,5 +31,11 @@
   "target_id": "MV-R1g",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 0 MINOR 3 INFO. Attachment ABSENT. Executed nextest -p xtask 85 passed 0 skipped exit 0 (the four new tests named in the run); guard 29 exit 0; fn name set 21cbf399^ vs HEAD pure additions (+4, 0 removed). Oracle derived: feature_values :417-504 pushes the pending key at each =-then-{ (:469-476), pops at a depth-0 } (:490-492), nested = braces.skip(1) because dotted_key already carries the outermost key; line_path :200-204; production_section :262 kind_of :307 rev-scan finds dependencies -> [dependencies] line 1; multi-line form via open_key :205-207 -> line 2; the line_path -> line_key mutant reddens exactly the two nested tests, the dev negative is genuinely classified (dev-dependencies == ALLOWED_SECTION), the second-array guard stays green. GUARD: !tracked.is_empty() at :1286-1289 with the vacuity message, before both comparisons; rewritten region at :208-215 names its test in each sentence; touched docstrings :171-174/:197-199/:255-261/:412-416 anchored. Sizing telemetry prod +51/-16 vs 20, test +77/-1 vs 40. INFO-2: braces.skip(1) equals 'below the line's own key' only where the outermost brace's key is dotted_key's last component; divergent shapes are invalid TOML. INFO-3: module doc :12-14 under-states the walked grammar (inline-table keys) -- untouched."
+    ],
+    "ts": "2026-09-04T05:17:38Z"
+  }
 }
