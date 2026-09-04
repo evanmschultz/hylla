@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the aggregate-cap classifier keys on the typed code before any prose marker",
   "objective": "SUCCESSOR TO EB-B5 (falsification 3 MAJOR), work KEPT. crates/hylla-llm/src/guard.rs. Read EB-B5-build-qa-falsification.json's evidence for the counterexample bodies. (1) The generic prose marker 'tokens per request' is unlocked: no test feeds a body that carries it without the typed code, and a per-item or unrelated 400 whose prose happens to contain it would be lowered to batch-fatal Aggregate. Either drop it and key ONLY on the typed code max_tokens_per_request (the EB_P1 capture carries both type and code), or lock it with a captured body - there is no second capture, so drop it. (2) Order inversion: the classifier tests the prose before the typed code, contradicting the documented order at guard.rs ~:290-293 (typed code first, prose only as a documented fallback); restore typed-first. (3) Clause 3's negative (an output/max_tokens rejection is NOT input length) asserts only against Item; extend it to assert classify_length_fault is None, so an output rejection cannot silently classify Aggregate. WHY only in comments.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B5-build-qa-proof"

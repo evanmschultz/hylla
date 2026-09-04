@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a concept-submit clobber refusal tells the agent to resubmit after the session settles",
   "objective": "RE-CUT OF MD-27c (BLOCKED), second half. ORCHESTRATOR RULING: ClobberRemedy gains a fourth variant ConceptSubmit for apply.rs ~:2393 (CasIntent::InitializeContent live-open-row refusal; production caller hylla-concept/src/handlers/submit.rs ~:530 via MCP hylla_n). The operator is an agent that neither owns the GDD session nor requested enrichment context; the remedy it can act on is: resubmit this concept once the GDD session on the artifact has promoted or been abandoned. Route :2393 through reject_working_clobber with ConceptSubmit. Serial after MD-27d (same file). WHY only in comments.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-27d-build-qa-proof",

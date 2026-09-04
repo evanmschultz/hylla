@@ -90,6 +90,11 @@
       "ts": "2026-09-04T22:45:50Z",
       "author": "orchestrator",
       "body": "SUPERSEDING NOTE on the 2026-09-01T16:00 comment: the endpoint.rs helper defect it describes was closed by EV-3c and EV-3e (the Rust-side band predicate was deleted; storage owns the band rule, ruled on EV-3d), so it no longer constrains this node. The fix rests on the labels map as the acceptance states; do not call the endpoint helper at all."
+    },
+    {
+      "ts": "2026-09-04T22:58:17Z",
+      "author": "orchestrator",
+      "body": "CORRECTION to the outcome (write-once) from the proof lens: F3's RED landed on the surviving-counterpart PRESENCE assertion (the four assertions at ~:654-677 are presence/absence; the word degree appears only in a failure-message string), not on a degree assertion. The degree-preservation guard is therefore observed only indirectly; EV-5b adds the explicit degree assertion."
     }
   ],
   "outcome": {
