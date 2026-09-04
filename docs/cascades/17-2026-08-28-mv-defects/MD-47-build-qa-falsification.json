@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MD-47",
   "objective": "Grade the committed wedge test, the per-line lossy drain on both readers, the executed mutant, and the re-trued docstring.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-47"
