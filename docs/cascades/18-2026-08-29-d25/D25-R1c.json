@@ -7,7 +7,7 @@
   "lens": null,
   "title": "routes_set refuses a blank or whitespace-padded agent_type before any row is written",
   "objective": "SUCCESSOR TO D25-R1 (split; see D25-R1-build-qa-falsification's evidence M3 and M5). crates/hylla-settings/src/routes.rs and crates/hylla-settings/src/error.rs; crates/hylla-fe-api/src/bin/devserver.rs ONLY if its match over SettingsError (~:623, re-derive) is exhaustive without a wildcard and needs the new arm. (1) routes_set returns a TYPED SettingsError (new variant, e.g. InvalidRouteKey { reason: &'static str }) when agent_type is empty or differs from its trimmed form; the refusal happens before any statement executes; routes_get/routes_list untouched. Choose the strictest rule you can state in one sentence and state it in the variant's docstring (empty and surrounding whitespace at minimum; NFC/case-fold only if you cite the trust.rs precedent and lock it). (2) DELETE routes.rs ~:10-12 'this table has no column a VALUE could occupy' -- a false-guarantee sentence; replace with nothing or with the true statement that upstream_env_names is screened for NAME shape by D25-R2 (only if R2 has landed; otherwise nothing). (3) The existing raw-SQL guard agent_routes_refuses_an_absent_or_null_agent_type stays. ADDING A SettingsError VARIANT: run CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features before reporting (HYLLA.md 2.1 devserver hazard). Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1"
@@ -45,6 +45,11 @@
       "ts": "2026-09-04T05:35:23Z",
       "author": "orchestrator",
       "body": "HELD (serializer named): hylla-settings is a path dependency of workflow, harness, runtime, fe-api and cli, so this mutator cannot run while D25-A2k's twins run the workflow suite, ECR-42's proof runs Playwright (devserver compiles fe-api) or MV-R6 runs the cli suite. Dispatches when those land."
+    },
+    {
+      "ts": "2026-09-04T06:17:29Z",
+      "author": "orchestrator",
+      "body": "DISPATCHED: the A2n twins (runtime suite) and the ECR-45 proof (Playwright devserver) have landed, so no run compiles hylla-settings now; ECR-46 is held behind this droplet's twins for the same reason."
     }
   ],
   "outcome": null
