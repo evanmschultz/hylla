@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R4",
   "objective": "Grade the shipped bytes of MV-R4 against its own acceptance. This node exists because a cross-family lens REFUTED the original claim; the repair must be checked against bytes, not against the repair's own account of itself.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R4"
@@ -33,5 +33,11 @@
   "target_id": "MV-R4",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 0 MINOR. Attachment ABSENT. Block ingest.rs:261-273, match at :274; :269-270 text as recorded; WHY intact, no arm narration, no DL/date/round narrative. rg 'DL-' over the file: 25 lines, zero in :261-273 (RM24 set untouched). de8c4a4c single hunk @@ -266,8 +2/-2. WHY verified TRUE: hylla-ingest pipeline.rs:1125-1130 rejects only when content_embedding is none AND eligible_content_count > 0 (sole production raise of MissingEmbeddingDeclaration; fe-api api.rs:245 only maps it); serve.rs:141-143 refuses widthless outright via CorpusWidthUnresolved, so the contrast is accurate. Executed nextest -p hylla-cli -E test(ingest) 31 passed 112 skipped exit 0. Sizing telemetry: prod_loc 2 vs sizing_rederived 3."
+    ],
+    "ts": "2026-09-04T04:54:44Z"
+  }
 }
