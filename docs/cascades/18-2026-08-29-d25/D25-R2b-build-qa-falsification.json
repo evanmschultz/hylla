@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R2b",
   "objective": "Grade D25-R2b against bytes and executed mutants.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-R2b"
@@ -31,5 +31,22 @@
   "target_id": "D25-R2b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "MAJOR-1 (a) refutes the by-key half of the oracle. routes_delete_retires_the_route_and_unblocks_the_profile_delete (routes.rs:594-628) seeds EXACTLY ONE route (:596 sample enricher) and routes_delete has no other caller anywhere (rg routes_delete over crates app xtask = routes.rs only, :139 :586 :594 :607 :616 :625). TRACED MUTANT, NOT APPLIED: drop the WHERE clause at routes.rs:144, i.e. DELETE FROM agent_routes with the bound param unused, or WHERE 1=1. Every assertion still passes: :616 Ok(true), :619 count 0, :621 harness_delete Ok(true), :625 second call Ok(false). A whole-table delete is GREEN. The droplet title and objective say retires a route BY KEY and nothing witnesses selectivity. Falsifier the test lacks: routes_set a second route (judge), routes_delete(enricher), assert routes_get(judge) is_some and count 1. Enumerated acceptance clauses are each literally MET; what fails is the ranging claim over them.",
+      "MINOR-2 (b, declared-residual honesty) the key screen is on 2 of 3 doors. routes_get (routes.rs:106-121) applies no check_route_key, so routes_get with a padded key answers Ok(None) for a live trimmed row, which is the exact misread the routes_delete docstring at :130-134 exists to prevent, unmitigated on the read door. Not a contradiction of that docstring (it claims only that the DELETE door shares the write door screen, true at :72 and :140), but an undeclared asymmetry in a crate whose delete door now declares the hazard.",
+      "MINOR-3 (b) stale-by-narrowness comment now half-false, OUTSIDE D25-R2b paths so OWED to a follow-up droplet: devserver.rs:692-694 says the caller clears the 409 by re-pointing those routes at another profile, there is no route-delete door yet, so no bare retirement to perform. routes.rs:139 is now that door at the settings layer; only the HTTP layer still lacks one. D25-R1f MAJOR-3 is therefore HALF closed: the Rust remedy exists, the 409 recipient still cannot perform it.",
+      "MINOR-4 (b) citation drift in D25-R2b outcome evidence: Test :581-628 (the test block is 583-628; :581 is the previous test closing brace) and RED by name at :606 (the expect_err must refuse is :607; :606 is the for). Cosmetic, no code effect.",
+      "SURVIVED (a) screen is byte-identical in effect: routes_set:72 and routes_delete:140 both call check_route_key (routes.rs:179-189), the only two call sites; the rule is is_empty plus not-identical-to-trim, with no NFC, case-fold or normalisation on either side, so no key one door accepts is refused by the other.",
+      "SURVIVED (b) migrate.rs:403 agent_type TEXT PRIMARY KEY NOT NULL with no COLLATE clause, so BINARY collation and at most one row per exact key; affected>0 at routes.rs:151 therefore means exactly one row and Ok(true) cannot hide a second live row.",
+      "SURVIVED (c) ProfileInUse is computed at delete time from live rows, never cached: harness.rs:390-391 PROFILE_DELETE_SQL NOT EXISTS over agent_routes and harness.rs:403-407 classify SELECT, per attempt in delete_with_race_retry:465-484. migrate.rs:405 is the ONLY REFERENCES harness_profiles in the schema, so nothing else keeps a profile undeletable; the composition executes green.",
+      "SURVIVED (d) the test does distinguish refuse from normalise. TRACED: a trimming screen instead of a refusing one makes the FIRST loop key (empty) return Ok(false) and panic at :607 expect_err, and would make the padded key delete the live row, failing :613 count 1. The named screen-removal mutant is likewise RED on all five keys.",
+      "SURVIVED (e) the docstring claim is true of the bytes: routes_set refuses a padded key at :183, so enricher is live while delete of space-enricher without the screen returns Ok(false) reading as already retired.",
+      "SURVIVED (f) section 8: the 78 added lines carry no date, round, was-X-now-Y or DL narrative and are why-dense; the DL-188 references at :3 and :101 predate this diff.",
+      "SURVIVED (g) restoration clean: git show e2a4a1a5 --stat is one file, crates/hylla-settings/src/routes.rs, 78 insertions 0 deletions; no mutant residue.",
+      "EXECUTED CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast: Summary [1.577s] 178 tests run: 178 passed, 0 skipped. Auto-mode / shell-preference attachment: ABSENT."
+    ],
+    "ts": "2026-09-04T21:40:00Z"
+  }
 }

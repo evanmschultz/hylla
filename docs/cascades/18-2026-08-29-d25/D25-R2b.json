@@ -38,7 +38,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T13:40:00Z",
+      "author": "orchestrator",
+      "body": "VERDICT SPLIT: proof SUPPORTED, falsification REFUTED (1 MAJOR), OPUS FALLBACK, Sol pass owed. Work KEPT. MAJOR-1: the composition test seeds exactly one route, so a traced mutant dropping the WHERE clause (whole-table delete) passes every assertion; nothing witnesses BY KEY. Successor D25-R2l adds the selectivity witness. MINOR-3: devserver.rs:692-694 comment (no route-delete door yet) is now half-false at the settings layer; D25-R2c, which adds the HTTP door, re-trues it."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
