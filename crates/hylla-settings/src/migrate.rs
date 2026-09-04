@@ -462,6 +462,34 @@ async fn enable_secure_delete(conn: &Connection) -> Result<(), SettingsError> {
     Ok(())
 }
 
+/// Turns ON `PRAGMA foreign_keys` for THIS connection and PROVES it took.
+///
+/// The pragma is per-connection, and SQLite makes it a silent NO-OP inside an
+/// open transaction — so "issued" and "in force" are different facts and only
+/// the read-back distinguishes them. Unenforced, `routes.profile_name` can name
+/// a `harness_profiles` row that does not exist and every write still succeeds,
+/// leaving a declaration the assembly path cannot resolve at spawn time.
+/// Declaring it here rather than trusting the driver default also means a future
+/// libsql defaulting it OFF fails loudly instead of silently admitting dangling
+/// references.
+///
+/// # Errors
+/// Driver failures, a missing pragma row, or a read-back other than `1`
+/// ([`SettingsError::ForeignKeysUnavailable`]).
+async fn enable_foreign_keys(conn: &Connection) -> Result<(), SettingsError> {
+    conn.execute_batch("PRAGMA foreign_keys=ON").await?;
+    let mut rows = conn.query("PRAGMA foreign_keys", ()).await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| SettingsError::CorruptRow("PRAGMA foreign_keys returned no row".into()))?;
+    let observed: i64 = row.get(0)?;
+    if observed != 1 {
+        return Err(SettingsError::ForeignKeysUnavailable { observed });
+    }
+    Ok(())
+}
+
 /// Harvests env-var NAMES out of the legacy `harness_profiles.env` blobs into
 /// the durable `migration.v10.env_dropped` marker, ahead of the v10 column
 /// DROP that destroys them.
@@ -757,7 +785,8 @@ async fn user_version(conn: &Connection) -> Result<i64, SettingsError> {
 ///
 /// # Errors
 /// Driver failures, a `user_version` above [`SCHEMA_VERSION`], an unavailable
-/// `secure_delete` ([`SettingsError::SecureDeleteUnavailable`]), or a BUSY
+/// `secure_delete` ([`SettingsError::SecureDeleteUnavailable`]), unavailable
+/// `foreign_keys` ([`SettingsError::ForeignKeysUnavailable`]), or a BUSY
 /// checkpoint ([`checkpoint_truncate`]).
 pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
     // FIRST, ahead of the version read: `secure_delete` is per-connection, so
@@ -765,6 +794,9 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
     // much as an upgrading one, and it must be established before ANY page of
     // this connection's lifetime can be freed.
     enable_secure_delete(conn).await?;
+    // Same reasoning, same place: per-connection, so an already-current file
+    // needs it too, and it must hold before any route write can land.
+    enable_foreign_keys(conn).await?;
     let current = user_version(conn).await?;
     if current > SCHEMA_VERSION {
         return Err(SettingsError::UnsupportedSchemaVersion {
@@ -1588,6 +1620,39 @@ mod tests {
                 .expect("probe2"),
             "env gone after the sequence"
         );
+    }
+
+    /// The read-back in [`enable_foreign_keys`] is load-bearing, not ceremony:
+    /// SQLite makes `PRAGMA foreign_keys=ON` a silent no-op inside an open
+    /// transaction, so the FIRING leg here BEGINs one and the helper must report
+    /// the typed refusal naming `observed: 0` rather than returning Ok over an
+    /// unenforced connection. The control leg runs the same call outside a
+    /// transaction and gets Ok, so the refusal is attributable to the pragma
+    /// failing to take and not to the helper refusing unconditionally.
+    #[tokio::test]
+    async fn enable_foreign_keys_refuses_when_the_pragma_cannot_take() {
+        let db = libsql::Builder::new_local(":memory:")
+            .build()
+            .await
+            .expect("build");
+        let conn = db.connect().expect("connect");
+
+        conn.execute_batch("PRAGMA foreign_keys=OFF")
+            .await
+            .expect("off");
+        conn.execute_batch("BEGIN").await.expect("begin");
+        let err = enable_foreign_keys(&conn)
+            .await
+            .expect_err("in a transaction the ON is a no-op and must be refused");
+        assert!(
+            matches!(err, SettingsError::ForeignKeysUnavailable { observed: 0 }),
+            "expected ForeignKeysUnavailable{{observed:0}}, got {err:?}"
+        );
+        conn.execute_batch("ROLLBACK").await.expect("rollback");
+
+        enable_foreign_keys(&conn)
+            .await
+            .expect("outside a transaction the pragma takes");
     }
 
     /// The 11 `harness_profiles` columns in v11 order (the four split columns

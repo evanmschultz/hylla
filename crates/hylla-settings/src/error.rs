@@ -204,6 +204,23 @@ pub enum SettingsError {
         observed: i64,
     },
 
+    /// `PRAGMA foreign_keys=ON` was issued but read back as something other
+    /// than `1`. The pragma is per-connection and silently a NO-OP inside an
+    /// open transaction, so a connection can hold references nothing enforces
+    /// while every write still succeeds. `routes.profile_name` -> `harness_profiles`
+    /// is the live case: unenforced, a route names a profile that does not
+    /// exist and the assembly path resolves nothing at spawn time. Declaring it
+    /// at open rather than inheriting the driver default turns a future default
+    /// flip into a typed failure instead of silent dangling state (the read-back
+    /// is locked by `enable_foreign_keys_refuses_when_the_pragma_cannot_take`).
+    #[error(
+        "PRAGMA foreign_keys read back as {observed} (expected 1); referential enforcement unavailable"
+    )]
+    ForeignKeysUnavailable {
+        /// The value the connection actually reported for `foreign_keys`.
+        observed: i64,
+    },
+
     /// `routes_set` was handed an `agent_type` that is empty or is not identical
     /// to its [`str::trim`]ed form. The key IS the lookup identity, so a padded
     /// declaration mints a second row nobody can resolve by the name they wrote

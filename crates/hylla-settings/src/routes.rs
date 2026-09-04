@@ -281,6 +281,43 @@ mod tests {
         assert!(read.updated_at > declared.updated_at, "repo must stamp now");
     }
 
+    /// A route naming a `harness_profiles` row that does not exist is refused,
+    /// and a seeded referent then persists — so the refusal is the missing row
+    /// and not a blanket rejection.
+    ///
+    /// REGRESSION LOCK, NOT AN ORACLE. It rests on foreign-key enforcement,
+    /// which `SettingsDb::open` now DECLARES and previously merely inherited
+    /// from the driver default — so this test passed before that declaration
+    /// existed and cannot witness it. The declaration's read-back is proved by
+    /// `migrate::tests::enable_foreign_keys_refuses_when_the_pragma_cannot_take`.
+    #[tokio::test]
+    async fn routes_set_refuses_a_dangling_profile_name() {
+        let unseeded = SettingsDb::open_in_memory().await.expect("open");
+        let mut route = sample("enricher");
+        route.profile_name = "no-such-profile".to_owned();
+        unseeded
+            .routes_set(&route)
+            .await
+            .expect_err("dangling profile_name must not persist");
+        assert!(
+            unseeded
+                .routes_list(None)
+                .await
+                .expect("list")
+                .items
+                .is_empty(),
+            "refused route must leave no row"
+        );
+
+        let seeded = open_seeded().await;
+        seeded.routes_set(&sample("enricher")).await.expect("set");
+        assert_eq!(
+            seeded.routes_list(None).await.expect("list").items.len(),
+            1,
+            "a real referent persists"
+        );
+    }
+
     /// A miss is `None`, never a substituted default route (DL-188 fail-loud).
     #[tokio::test]
     async fn routes_get_miss_is_none() {

@@ -672,6 +672,9 @@ impl IntoResponse for SettingsHttpError {
                     // Storage could not guarantee secure deletion — a backend
                     // condition the caller's request cannot cause or correct.
                     | SettingsError::SecureDeleteUnavailable { .. }
+                    // Storage could not enforce referential integrity — same
+                    // class: a backend condition no request can cause or fix.
+                    | SettingsError::ForeignKeysUnavailable { .. }
                     // A migration refused a pre-existing on-disk row. No live
                     // request supplied it, so a 4xx would blame the wrong actor
                     // and the operator — not the client — must repair the row.
