@@ -734,6 +734,33 @@ fn reject_working_clobber(
     Ok(())
 }
 
+/// Rejects LOUD when a live containment edge on a grounding frontier sits in a
+/// GDD working band. Sibling of [`reject_working_clobber`], NOT a call of it:
+/// nothing here closes the edge, so the clobber sentence would name a fault
+/// that did not happen. What is wrong is the GROUNDING — a claim about a
+/// frontier another session is still editing is stale before it lands.
+///
+/// The remedy is the caller's ([`ClobberRemedy`]) and rendered through the same
+/// `To proceed:` tail, so remedy text stays in ONE Display impl and the
+/// receiving agent gets the same actionable ending from every refusal.
+fn reject_working_frontier(
+    id_raw: &str,
+    edge_start: i64,
+    remedy: ClobberRemedy,
+) -> Result<(), LibsqlError> {
+    if is_gdd_working_band(Snapshot::new(edge_start)) {
+        return Err(LibsqlError::CasDrift {
+            id: crate::reads::parse_node_id(id_raw)?,
+            detail: format!(
+                "the grounding frontier is mid-edit: a live contains edge sits in a GDD working \
+                 band (version_start {edge_start}), so no committed grounding claim can be made \
+                 about this frontier. To proceed: {remedy}."
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Rejects a [`ChangeSet`] (the GENERAL, non-GDD write unit) whose any
 /// node/edge `version_start` OR `version_end` lands in a GDD working band — the
 /// systemic guard that closes the raw-`+1` mint class (F1): such a row is
@@ -2482,15 +2509,12 @@ async fn cas_gate(
                 // happened to equal the anchor would pass, closing a LIVE working row
                 // into the committed band. Reject the working open row LOUD in-txn: a
                 // veracity write MUST target a committed root.
-                if is_gdd_working_band(Snapshot::new(row.version_start)) {
-                    return Err(LibsqlError::CasDrift {
-                        id: id.clone(),
-                        detail: format!(
-                            "open row version_start {} is a GDD working band (live edit session) — a veracity write must target a committed root",
-                            row.version_start
-                        ),
-                    });
-                }
+                reject_working_clobber(
+                    id.as_str(),
+                    row.version_start,
+                    "veracity write on an anchored root",
+                    ClobberRemedy::Ingest,
+                )?;
                 if row.version_start != anchor.expected_version_start.value() {
                     return Err(LibsqlError::CasDrift {
                         id: id.clone(),
@@ -2545,14 +2569,12 @@ async fn cas_gate(
                 else {
                     continue;
                 };
-                if is_gdd_working_band(Snapshot::new(open_start)) {
-                    return Err(LibsqlError::CasDrift {
-                        id: node.core.id.clone(),
-                        detail: format!(
-                            "unnamed batch sibling has a GDD working open row (version_start {open_start}) — a veracity write must not close a live working row into the committed band"
-                        ),
-                    });
-                }
+                reject_working_clobber(
+                    node.core.id.as_str(),
+                    open_start,
+                    "veracity write on an unnamed batch sibling",
+                    ClobberRemedy::Ingest,
+                )?;
             }
             Ok(())
         }
@@ -2671,14 +2693,11 @@ async fn cas_gate(
             while let Some(edge_row) = rows.next().await? {
                 let to_raw: String = edge_row.get(0)?;
                 let edge_start: i64 = edge_row.get(1)?;
-                if is_gdd_working_band(Snapshot::new(edge_start)) {
-                    return Err(LibsqlError::CasDrift {
-                        id: expect.node_id.clone(),
-                        detail: format!(
-                            "target has a live GDD working-band contains edge (version_start {edge_start}) — the grounding frontier is mid-edit"
-                        ),
-                    });
-                }
+                reject_working_frontier(
+                    expect.node_id.as_str(),
+                    edge_start,
+                    ClobberRemedy::EnrichmentSubmit,
+                )?;
                 let child_id = crate::reads::parse_node_id(&to_raw)?;
                 if !live_children.insert(child_id) {
                     // A set-equality check alone would silently collapse corrupt
@@ -8004,6 +8023,71 @@ mod tests {
         let mut node = parent.clone();
         node.enrichment = Some(enrichment);
         changeset_with(vec![node])
+    }
+
+    /// A frontier refusal stops a submit that closes NOTHING, so the clobber
+    /// sentence would mis-describe the fault — yet the agent needs the same
+    /// remedy, and it can only receive one if the frontier site renders it too.
+    /// Driven through the production submit surface over embedded libsql,
+    /// because a remedy present only in the guard is invisible from the caller.
+    #[tokio::test]
+    async fn enrichment_submit_on_a_working_frontier_edge_states_its_remedy() {
+        let storage = store().await;
+        let main = artifact();
+        let committed = Snapshot::committed(1).unwrap().value();
+        let (parent, child, edge) = enrichment_seed(committed);
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(main.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), child.clone()],
+                edges: vec![edge.clone()],
+            })
+            .await
+            .expect("seed parent+child+contains");
+
+        let mut working_edge = edge;
+        working_edge.version = SnapshotWindow::open(Snapshot::new(committed + 4));
+        storage
+            .seed_raw(ChangeSet {
+                scope: Scope::Artifact(main.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![working_edge],
+            })
+            .await
+            .expect("move the containment frontier edge into a live working band");
+
+        let rendered = storage
+            .apply_cas(
+                enrichment_submit_cs(&parent, submit_enrichment(1, "grounded summary")),
+                enrichment_expectation(&parent, &child, None),
+            )
+            .await
+            .expect_err("a submit grounded on a live working frontier edge must be rejected")
+            .to_string();
+
+        assert!(
+            rendered.contains("To proceed:"),
+            "a frontier refusal must name a remedy like every other working-band refusal, got \
+             {rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "re-request enrichment context once the GDD session has promoted, then resubmit \
+                 against the fresh anchors"
+            ),
+            "the remedy must be the submitting agent's, got {rendered}"
+        );
+        assert!(
+            !rendered.contains("would close a LIVE GDD working open row"),
+            "this submit closes no row — the clobber sentence would name a fault that did not \
+             happen, got {rendered}"
+        );
+        assert!(
+            rendered.contains("the grounding frontier is mid-edit"),
+            "the leading sentence must state the real fault, got {rendered}"
+        );
     }
 
     /// TWO REAL HANDLES on ONE file db submit from the SAME stale prior read:
