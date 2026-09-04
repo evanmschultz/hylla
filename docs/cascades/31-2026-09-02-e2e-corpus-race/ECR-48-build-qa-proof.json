@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for ECR-48",
   "objective": "Grade the fallback docstring against the four retained captures and the collector's frame handling.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-48"
@@ -31,5 +31,16 @@
   "target_id": "ECR-48",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. Opus qa-proof. Auto-mode attachment ABSENT (no Edit/Write held). EXECUTED Playwright vs LIVE backend (config webServer: embeddings fixture, hylla-fe-api devserver --seed-fixture on :4952, Vite :1420): env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts -> 17 passed 4 skipped, exit 0, 21 total = 7 tests x 3 projects. Child-frame control GREEN in ALL THREE: mobile-375x667 #5 (2.9s), tablet-768x1024 #12 (2.6s), desktop-1280x800 #19 (1.2s), all at spec:300.",
+      "ORACLE MET, byte-derived. rg -i -F 'the only way' app/tests/e2e/*.ts exits 1. Fallback docstring app/tests/e2e/console-errors.spec.ts:279-285 names the init script as the only MAIN-FRAME origin measured empty AND names the javascript: iframe path with docs/evidence/ECR47_ATTEMPT_3.txt as the capture (:284) and declares it CONTROLLED (:285). Control at :300-326 appends iframe src=javascript:console.error(marker) to the LIVE app document (:315-319, not about:blank) and asserts the WHOLE entry by array-element equality: expect.poll(() => sourced).toContain of the interpolated string <console>: CHILD_FRAME_MARKER (:323-325). ECR47_ATTEMPT_3.txt:7-11 CORROBORATES (iframe url empty -> fallback reached); no retained capture contradicts any docstring claim.",
+      "GUARD MET. Three-project decision stated in-file at spec:272-275 (the option is the axis, not the viewport), matching the withSource sibling at :241-243. Collectors parenthetical moved out of the default-option-set clause: console-collectors.ts:18-20 -- the first two cover the DEFAULT option set, the remaining three cover the withSource branch; only the first two fire the page-error channel, those three fire console alone -- true for all five controls at spec:172/:207 (both channels) vs :238/:270/:300 (console only). env -C app pnpm check-types exit 0 (tsc --noEmit + tsconfig.e2e.json). Count 18->21 named in ECR-48 outcome. No section-8 history: rg -i 'DL-[0-9]|round [0-9]|2026-|formerly|previously|corrected' over both .ts exits 1.",
+      "FALSIFICATION MAJOR (b) CONFIRMED FROM BYTES, carried by ECR-49, not re-litigated here. app/node_modules/.pnpm/playwright-core@1.61.1/node_modules/playwright-core/types/types.d.ts:18613-18670 export interface ConsoleMessage exposes EXACTLY args() :18618, location() :18620, page() :18650, text() :18655, timestamp() :18660, type() :18662, worker() :18669 -- NO frame accessor. console-collectors.ts:59-61 isConsoleError reads message.type() only, and attachConsole :63-73 holds no frame handle. So controls 4 (:270) and 5 (:300) are IDENTICAL at the filter's decision surface (type error + empty location().url), and the docstring falsifier 'as does one growing a frame component' (console-collectors.ts:51) / 'the fifth adds a child-frame message, so a narrowing that grew a frame component goes RED' (spec:24-25) is UNCONSTRUCTIBLE. The fifth control is a second ORIGIN for the same sampled shape, not a second shape.",
+      "MINOR-1 CONFIRMED (SUSPECTED, not executed against a built target): app/src-tauri/tauri.conf.json:28 ships script-src 'self' 'wasm-unsafe-eval' (no unsafe-inline) and frame-src 'self' http: https: asset: (no javascript:), so the javascript:-frame origin does not exist in a built Tauri target, while the javascript: claims at console-collectors.ts:41-43 and spec:283-285/:305-307 carry no dev-server bound though their sibling at console-collectors.ts:34-37 does. MINOR-2 CONFIRMED: spec:272-275 gives the same viewport-agnostic premise the default-set siblings at :175-177 and :210-213 use to SKIP, with the opposite conclusion; all three projects are Desktop Chrome differing only in viewport. MINOR-3 CONFIRMED: spec:22-24 'The first four sample only a main-frame console.error' is contradicted by :194-198 and :226-230, where controls 1 and 2 also sample a page exception. MINOR-4 NEW: docs/evidence/ECR47_ATTEMPT_3.txt:12-13 'Not adopted as the control ... incidental to the arm under test' is stale at HEAD -- the iframe path IS now the fifth control.",
+      "SCOPE + SIZING re-derived from the real diff. git show --numstat 6cf2ee62: app/tests/e2e/console-collectors.ts +12/-9, app/tests/e2e/console-errors.spec.ts +50/-13. Path discipline HELD: only the two declared paths touched. prod_symbols 0, prod_loc 0, prod_files 0 (test-only). test_loc: planner stated 10; ACTUAL +62/-22 (net +40) -- drift driven by the added fifth control (~27 lines) plus its docstrings, reported as telemetry per DL-241, not a finding. git status --short shows one dirty file, docs/cascades/10-2026-08-26-mcp-vector/MV-R1q.json, a sibling QA record outside this node's paths -- NOT a red source/build file, so no BLOCKED-by-sibling-WIP."
+    ],
+    "ts": "2026-09-04T08:05:00Z"
+  }
 }

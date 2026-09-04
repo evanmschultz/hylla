@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R2v",
   "objective": "Grade the seventh path and the complete-grader append arm; a refutation requires a laundering route through the whole contract.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R2v"
@@ -30,6 +30,18 @@
   "require_children_complete": false,
   "target_id": "MV-R2v",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T07:40:24Z",
+      "author": "orchestrator",
+      "body": "Landed by the orchestrator from the lens's report (the lens correctly withheld the write). MINOR-1/2 are wording telemetry on a contract whose operative arms the lens executed; they are held for the falsification twin and applied together if that twin surfaces nothing larger."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. 0 BLOCKING 0 MAJOR 0 MEDIUM 3 MINOR, all ROUTE=no. Attachment ABSENT. GUARD: decoded acceptance[1] 'SEVENTH PATH FOR THE BYTE LEGS' 1, 'DECLARED EXCLUSION' 0; decoded acceptance[2] 'COMPLETE with both lenses SUPPORTED' 1, 'the MIGRATION LOCK below does not account' 1; git show -U0 31ad374b on e2 = one hunk @@ -36,2 +36,2 @@ inside the array 34-40; three mounts re-derived (xfile_resolve.rs:16, xfile_references.rs:42, xfile_ingest.rs:96). ORACLE: numstat on xfile_fixtures.rs no row in both forms (last touched 14ca8f5b, an ancestor of 9f8aa2f2), so a future row or deleted line is UNACCOUNTED under clause 2 as worded -- the (b) closed by inclusion; clause 3's append arm as worded accounts nothing under a pending, failed or unnamed node; the refuter carries the lock cross-reference. EXECUTED over seven paths, all exit 0: numstat both forms the same three rows, no row for the seventh; 16 six-path hunks (zero in the seventh); index 45; clause 3 30 hunks inside 1779..2815 with column-0 attributes 26/1775/1778 and wc 2815; nextest list 345 with the fixture's own two ids spelled hylla-ingest::xfile_fixtures tests::NAME, outside the 74 by the whole-line rule. Sizing 0/0/0/1 matches. MINOR-1 acceptance[1]'s refuter list still says 'a FOURTH of the six paths' (the seventh's status lives in its own sentence). MINOR-2 'the MIGRATION LOCK below' points the wrong direction (the lock precedes the refuter). MINOR-3 '42 of the 74 assert through' is consistent (18+24) but not verified per member; telemetry."
+    ],
+    "ts": "2026-09-04T07:40:24Z"
+  }
 }
