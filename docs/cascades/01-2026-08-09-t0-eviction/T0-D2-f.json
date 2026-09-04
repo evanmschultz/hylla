@@ -136,6 +136,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T22:48:20Z",
+      "author": "orchestrator",
+      "body": "CARRIED from T0-D2-e3c's proof lens (evict_inventory.rs, re-derive): (1) the intra-doc link at ~:185 targets pub(crate) classify::is_surface_owned and emits a new rustdoc warning - link it as plain code or make the predicate pub(crate)-documented in a way rustdoc accepts; (2) the guard docstring at ~:655-659 claims a ranging refusal while the test enumerates four literals - either state the enumeration or add a property arm. Both are one-line fixes to take when this droplet wires vanished_paths into the pipeline; also inherit e3b/e3c declared residuals: no producer for the build-surface half of still_seen, both arms drain HEAD band-blind, and the caller chooses EvictionScope::WholeArtifact only for relative-root ingests."
+    }
+  ],
   "outcome": null
 }
