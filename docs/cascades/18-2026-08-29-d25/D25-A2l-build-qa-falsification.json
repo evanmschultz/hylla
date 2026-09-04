@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-A2l",
   "objective": "Grade D25-A2l by RANGING: enumerate every admit-behaviour comment line in the four paths and check each names its arm or is gone; coordinates resolve; comment-only; count unchanged.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-A2l"
@@ -31,5 +31,11 @@
   "target_id": "D25-A2l",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. OPUS FALLBACK LENS declared (risky:false). Attachment ABSENT. Graded at 4249af7b (matches the working-tree diff first read). Executed nextest -p hylla-workflow -p hylla-audit 251 passed 1 skipped exit 0. Oracles: phrase rg exit 1; non-comment filter empty; numstat only the four paths; mint_root_admission :56-83 correct at all three citing sites. Ranged wider (admit|admission|equality|membership|ancestry over hylla-audit/src, hylla-workflow/src, admission.rs): every in-path admit-behaviour sentence names its arm (model.rs:202-207, :225-227, :242-244; migrate.rs:333-336; lib.rs:857-860, :2515); lineage.rs:5, lib.rs:796, engine.rs:545-550, migrate.rs:192, lib.rs:2610 are not admit() claims; no deletion stranded a WHY. 0 BLOCKING 2 MAJOR 3 MINOR. MAJOR-1 (carry-over, outside paths) error.rs:157-161 'an admit-time comparison against it is vacuous' names no arm. MAJOR-2 (structural, explains nine rounds) the admit contract is restated FOUR times across two crates plus error.rs; qualifier-per-copy is O(n) forever -- converge on ONE canonical statement (admission.rs admit docstring :197-216) with pointers from the five sites. MINOR-1 model.rs:225-226 'refuses on Absent and Ambiguous and decides its Unique arm' -- Unique also refuses three ways (ScopeMismatch :243/:247/:250, AncestryNotDecodable :256, DefinitionNotInAncestry :266); not false, the contrast misleads. MINOR-2 added words 'refuses on its'/'and decides its' exceed the guard's letter; byte-true, the literal option was ungrammatical -- recorded, not held. MINOR-3 near-class survivors matched by neither regex: lib.rs:2525 'pins nothing a comparison can use'; lineage.rs:5 'a spawner-side guard admits it' (no such guard exists; admit has zero production callers)."
+    ],
+    "ts": "2026-09-04T05:57:10Z"
+  }
 }

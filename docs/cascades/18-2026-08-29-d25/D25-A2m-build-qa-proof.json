@@ -1,0 +1,35 @@
+{
+  "id": "D25-A2m-build-qa-proof",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for D25-A2m",
+  "objective": "Grade D25-A2m by RANGING over both crates: no admit-behaviour restatement survives outside admission.rs; every pointer resolves; the canonical docstring's anchors resolve; comment-only; counts unchanged; no column WHY lost.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-A2m"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "D25-A2m's acceptance is met. REFUTING OBSERVATION: a surviving restatement, a dangling pointer, or a lost load-bearing WHY."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A2m",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

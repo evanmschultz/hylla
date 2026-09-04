@@ -51,6 +51,11 @@
       "ts": "2026-09-04T05:48:21Z",
       "author": "orchestrator",
       "body": "DISPATCHED: MV-R6's twins landed, so no cli suite compiles workflow/audit now; ECR-43's devserver compiles fe-api, which does not depend on workflow or audit."
+    },
+    {
+      "ts": "2026-09-04T05:57:10Z",
+      "author": "orchestrator",
+      "body": "BOTH LENSES SUPPORTED -> CLOSED. Successor D25-A2m takes the STRUCTURAL fix (MAJOR-2): the admit contract is stated once, in admission.rs's admit docstring, and every other site becomes a pointer with no restatement; error.rs joins the paths (MAJOR-1); lineage.rs:5's nonexistent spawner-side guard goes (MINOR-3)."
     }
   ],
   "outcome": {
