@@ -41,6 +41,11 @@
       "ts": "2026-09-04T05:59:29Z",
       "author": "orchestrator",
       "body": "acceptance[1] pin repaired per MV-R2j-build-qa-proof MEDIUM-1 (the landing commit dce37873 also carried a comments hunk at :147; the guard now scopes to the acceptance array). Proof self-recorded its outcome despite the brief -- conduct note; content verified (three phrases present, every clause-2 command re-executed at 7041ca41, the counterexample refuted by the byte check alone)."
+    },
+    {
+      "ts": "2026-09-04T06:01:04Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED (1 BLOCKING on acceptance[1]'s numstat pin -- already re-cut after the proof's MEDIUM-1, the lens graded the earlier text, and my outcome evidence 'numstat 1/1' was written before the comments hunk existed; 2 MAJOR: an honestly-described gut still passes every leg, and 'c047e6dc' is neither the execution tree nor the introducing commit). Work KEPT. ELEVENTH round: orchestrator applied MV-R2k directly (recut_e2_k.py): the form MUST NAME WHAT THE BODY STILL ASSERTS -- a member asserting nothing is a GUT and refutes however described; the grading referent is 'the members the grading twin's evidence lists', re-derived each grading."
     }
   ],
   "outcome": {

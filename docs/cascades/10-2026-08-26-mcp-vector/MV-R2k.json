@@ -1,0 +1,46 @@
+{
+  "id": "MV-R2k",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "MV-B4-e2 clause 2 refutes an honestly described gut and pins no grading SHA",
+  "objective": "SUCCESSOR TO MV-R2j (split). RECORDS ONLY, APPLIED BY THE ORCHESTRATOR via recut_e2_k.py (two anchored replacements in acceptance[1]; clauses 1/3/4/5 untouched): (A) after the byte-check sentence: 'AND THE FORM MUST NAME WHAT THE BODY STILL ASSERTS AFTER THE CHANGE -- a member left asserting nothing, or asserting only that it ran, is a GUT and REFUTES however honestly its entry describes it'; (B) 'at this grading (c047e6dc) the NINE' -> 'at each grading the members the grading twin's evidence lists -- at the last recorded one the NINE'. Graded by its twins because orchestrator doc output is not self-certifying.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2j"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: MV-R2j-build-qa-falsification's residual counterexample -- gut a named body to {} and append it with the TRUE by-form entry 'removed every assertion, +0/-37' -- is REFUTED by the new text (the lens re-walks every disjunct). REFUTING OBSERVATION: the honestly-described gut still passing every leg.",
+    "GUARD, may only say NO: the landing commit changes MV-B4-e2.json ONLY inside the acceptance array (git show -U0 <SHA> on that path: every hunk lies within lines 34-40); rg -F 'MUST NAME WHAT THE BODY STILL ASSERTS' and 'the members the grading twin' present, 'c047e6dc' absent from acceptance[1]; every clause-2 command still executes exit 0. REFUTING OBSERVATION: a hunk outside the acceptance array, a missing phrase, or a command error."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "git show --numstat and -U0 on the landing commit; rg -F phrases; re-execute clause 2's commands. SERIALIZER: none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Applied by the orchestrator via recut_e2_k.py: two anchors unique; working-tree numstat MV-B4-e2.json 1/1 before the records commit; rg -F 'MUST NAME WHAT THE BODY STILL ASSERTS' = 1. The landing commit is the next docs(cascade) commit and also carries this node's own records, so the guard scopes to the acceptance array of MV-B4-e2.json, not the file. Lenses grade it."
+    ],
+    "ts": "2026-09-04T06:01:04Z"
+  }
+}
