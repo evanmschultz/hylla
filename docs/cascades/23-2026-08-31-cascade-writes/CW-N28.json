@@ -30,7 +30,7 @@
   },
   "validation_plan": [
     "python3 -B .claude/skills/cascade/node_test.py",
-    "BASELINE 119/119 passed, re-derived by the orchestrator, a proof lens and a falsification lens.",
+    "BASELINE 129/129 passed, re-derived by the orchestrator, a proof lens and a falsification lens.",
     "CONCURRENCY: you may edit node_test.py. Do NOT edit node.py - other agents RUN it to write cascade records and mutating it under a live writer is the torn-read hazard. A traceback disagreeing with the bytes on disk is a torn read to retry, never a defect.",
     "READ-ONLY on git. Do not write under docs/ - including via node.py. You do not record your own outcome and you do not set your own status."
   ],
@@ -39,7 +39,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:45:18Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED (BLOCKING: the case-sensitive reviewer rg misses check_nodes_test.py:897 'All three needles' over four cases, false today). Work kept at e5ec788f. Successor CW-N30. validation_plan baseline corrected 119 -> 129."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

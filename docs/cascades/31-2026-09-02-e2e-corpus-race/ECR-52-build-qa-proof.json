@@ -30,6 +30,12 @@
   "require_children_complete": false,
   "target_id": "ECR-52",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T16:10:00Z",
+      "author": "qa-proof",
+      "body": "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 2 MINOR). OWED NON-WRITABLE FIELD EDIT: node.py set --field status is denied to this persona by the permission classifier, so pending->complete could not be made and the outcome block is owed to the orchestrator, verdict supported, status complete. ORACLE re-derived: blocks are console-collectors.ts:51-55 (5 lines, bound 6) and console-errors.spec.ts:11-20 (10 lines, bound 10); ten-word rg -i -F over both files has zero hits inside either block, all survivors outside them (spec:164,165,199,200,230,231,263,264,296,297 project; :204,:256 toHaveLength; :85,:189,:285,:320 equality; :243 suffix). GUARD: rg -F finds describe console + pageerror collector control at spec:159 and test only console-collectors.ts registers browser error listeners at :368, pointed at from spec:15,:17 and collectors.ts:54; non-comment hunk filter over git show e5ec788f is EMPTY; every enumerated deletion is gone in the diff body; ECR47_ATTEMPT_3.txt pointer survives at spec:274. env -C app pnpm check-types exit 0. LIVE-BACKEND PLAYWRIGHT RE-RUN by this lens: env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts gave 10 skipped / 11 passed (14.3s), exit 0; webServer compiled hylla-settings and hylla-fe-api and ran target/debug/devserver --seed-fixture on port 4952, a real backend and not standalone Vite; all three projects ran. TELEMETRY from git show --numstat e5ec788f: 3/13 and 7/31, net test_loc -34 vs planner -30 (drift -4, reported per DL-241); prod_symbols, prod_loc and prod_files all 0 and all match. MINOR-1 out of oracle reach: the unedited module docstring at console-collectors.ts:12-20 still narrates the controls (first two DEFAULT option set, remaining three withSource), the same class ECR-51 attacked; it carries none of the ten words so the oracle passes. MINOR-2: pre-existing live-run noise, a Vite client TypeError reading metadata from getCurrentWebviewWindow at src/modules/explorer/lib/watch.ts:714 via useFileTree.ts:252 and :823, independent of this comment-only diff. Section 8 clean: both blocks WHY-only, no dates, no DL refs, no prior-version narrative. auto_mode, bypass-permissions and bare shell-IO attachment ABSENT this session; no shell reads or writes used."
+    }
+  ],
   "outcome": null
 }

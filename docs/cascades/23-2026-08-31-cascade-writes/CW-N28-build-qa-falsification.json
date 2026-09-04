@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for CW-N28",
   "objective": "Grade the word-spelled count repairs, the widened recogniser and the executed fourth-case oracle against bytes and a re-run of node_test.py.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "CW-N28"
@@ -31,5 +31,11 @@
   "target_id": "CW-N28",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS (Sol usage-limited; not RISKY). Attachment ABSENT. 1 BLOCKING 2 MAJOR 6 MINOR. Executed node_test.py 129/129 at e5ec788f. BLOCKING (a+b): the reviewer instrument at node_test.py:1612 is case-sensitive (59 hits; with -i 64) and drops the one comment in its own directory that is FALSE TODAY: check_nodes_test.py:897 'All three needles below' over FOUR duty-clause cases (:899, :903, :908, :911); the docstring at :1613 declares only false positives, so clause 2 fails on both halves. MAJOR (c): node_test.py:722-723 'not over three names someone listed' refers to the three-entry sample block at :2502/:2505/:2508 and goes stale under the exact clause-3 mutation; the builder re-read the bracketing comments only. MAJOR (b): :1600-1601 'A pair SPLIT ACROSS A WRAP is no longer among these' is unconditional while _comment_runs (:1549) joins only line-adjacent comments, so a blank line between halves (live at check_nodes_test.py:875/:877) is missed; _comment_runs' own docstring is honest. MINOR: :398 'FOUR ranged axes'; :1495 'The first two were TRIED'; check_nodes_test.py:781 'these three' and :953 'the last two' (caught by neither spelling); a BinOp string concatenation is an undeclared recogniser hole beside the declared JoinedStr one (:1596); check_nodes.py:82 'four later loops' same class, same commit; section 8: :1600 'no longer' and :1606-1609 four lines of decision history. SURVIVED: both planted controls exercise the new path only (traced token by token); the repaired block comments survive a fourth create-only field; the # separator joins and implicit concatenation folds; behaviour unchanged (129 before and after, node.py untouched, node_guard_test.py derives its denominator at the arm). OWED: CW-N28 validation_plan[1] baseline 119 -> 129."
+    ],
+    "ts": "2026-09-04T15:44:48Z"
+  }
 }

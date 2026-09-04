@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the filter docstring states the bound, not a universal over narrowings",
   "objective": "SUCCESSOR TO ECR-52 (falsification MAJOR-1, MINOR-1, MINOR-2). Comments only. (1) app/tests/e2e/console-collectors.ts ~:52-54: replace the sentence 'A narrowing that drops a console.error goes RED ...' with EXACTLY: 'A narrowing that drops one of the marker messages goes RED in console-errors.spec.ts's console + pageerror collector control; a narrowing that spares them is unranged there.' (backticks around the file name and describe title as the surrounding style uses). (2) app/tests/e2e/console-errors.spec.ts ~:17-19: delete the walker narration ('reads the *.ts files under this directory off disk'); keep only the WHY clause with the test title. (3) spec ~:12-13: 'Consumers assert emptiness' becomes 'Consumers assert emptiness or a filtered derivative' or is deleted; no cross-file universal. Bounds stay: collectors block <= 6 lines, spec header <= 10 lines. Section 8: no history. check-types only; NO Playwright.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-52"
