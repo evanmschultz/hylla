@@ -1,0 +1,41 @@
+{
+  "id": "CW-N43",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the four count sites the lens named read as the lens wrote them",
+  "objective": "SUCCESSOR TO CW-N42 (falsification MAJOR x4). Comments only, FOUR exact substitutions (re-derive lines by rg on the quoted text): (1) check_nodes_test.py ~:910 'Every clause fed in below is verbatim from a record that shipped in this tree and was later refuted.' -> 'Each duty-shaped clause below is verbatim from a record that shipped in this tree and was later refuted; the suppressor cases beside them are constructed.' (2) check_nodes_test.py ~:769 'three further shapes killed the run with NO verdict printed' -> 'further ranged shapes killed the run with NO verdict printed' (keep the sentence's other words). (3) check_nodes.py ~:69 'Three shapes kill the run outright' -> 'Some shapes kill the run outright'. (4) node_test.py ~:1617-1619, the miss list gains: 'a count carried with NO determiner at all (three further shapes), and punctuation rather than a word between the determiner and the number'. Nothing else changes. Both suites unchanged (129, 151). node.py untouched.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "CW-N42"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes_test.py",
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (guard-only): rg -n -F 'Every clause fed in below' exits 1; rg -n -F 'three further shapes killed' exits 1; rg -n -F 'Three shapes kill the run' exits 1; rg -n -F 'NO determiner at all' node_test.py hits once; git diff --numstat shows the three files with at most 4 changed hunks; comment-only; both suites unchanged. REFUTING OBSERVATION: any other line changed or any hit missing."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 4,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "the four rg; numstat; python3 -B node_test.py; python3 -B check_nodes_test.py. SERIALIZER: before SE-B31 (same files)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for CW-N42",
   "objective": "Read every hit of the case-blind count rg over .claude/skills/cascade and classify its referent.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "CW-N42"
@@ -31,5 +31,11 @@
   "target_id": "CW-N42",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS (not RISKY). Attachment ABSENT. 0 BLOCKING 4 MAJOR 3 MINOR. Executed at 897cbc89: node_test.py 129/129, check_nodes_test.py 151/151, 'no longer among these' zero, node.py untouched, checker diffs comment-only. MAJOR (b) check_nodes_test.py:910 'Every clause fed in below is verbatim from a record that shipped ... and was later refuted' scopes to :941 and covers the constructed suppressor cases at :931/:934/:937 -- a false universal replaced a bounded count. MAJOR (c) check_nodes_test.py:769 'three further shapes killed the run' is minted by the same comprehension (:799-805) whose sibling at :793 was repaired. MAJOR (c) check_nodes.py:69 'Three shapes kill the run outright', same referent, 12 lines above the repaired :81. MAJOR (a/b) node_test.py:1616-1620's miss list omits the dominant in-tree class -- a count with NO determiner ('three further shapes', 20 hits) -- and punctuation between determiner and number. MINOR check_nodes.py:769 runtime message 'all three refs are required' hardcodes the arity of the :767 tuple, restated at check_nodes_test.py:550. MINOR node.py:69 'the one place a block's shape is defined' is a uniqueness claim (CB_KEYS:126, CB_GRAMMAR:132 define shape elsewhere), out of write scope. MINOR node_test.py:1582-1583 still narrates history and is a bare-number count. SURVIVED: the reduced history line no longer narrates a decision; the static-enumeration traces (:164, :842, check_nodes_test.py:734/:839) hold; :1052 machine-checked; both/twice/digit hits are not counts. Replacement text for the four sites supplied verbatim."
+    ],
+    "ts": "2026-09-04T16:33:33Z"
+  }
 }

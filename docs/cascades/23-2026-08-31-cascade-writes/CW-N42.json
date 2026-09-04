@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T16:33:33Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED on four sites with replacement text supplied. Work kept at 897cbc89. Successor CW-N43 applies the four replacements verbatim and nothing else."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
