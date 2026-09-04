@@ -130,6 +130,10 @@ pub fn run() {
         }
     }
 
+    // `tauri_plugin_log` below is a `log` backend, not a `tracing` subscriber:
+    // without this the graph backend's events reach `NoSubscriber` and vanish.
+    hylla_fe_api::init_logging();
+
     let cli_dir = parse_launch_dir();
     workspace::init_launch_cwd(cli_dir.as_deref());
 

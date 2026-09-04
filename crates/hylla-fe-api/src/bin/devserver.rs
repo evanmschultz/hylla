@@ -488,7 +488,7 @@ async fn seed_fixture(api: &dyn FeApi) -> Result<(), BoxError> {
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    tracing_subscriber::fmt::init();
+    hylla_fe_api::init_logging();
 
     // ONE cascade for the whole process: the bind address AND the corpus vector
     // width resolve off the identical layer stack, so two independently-built
