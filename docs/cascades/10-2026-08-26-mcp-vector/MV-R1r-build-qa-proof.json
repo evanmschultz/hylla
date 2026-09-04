@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R1r",
   "objective": "Grade the equals-sign header label fix and the two declared or reported silences against bytes and executed mutants.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1r"
@@ -30,6 +30,25 @@
   "require_children_complete": false,
   "target_id": "MV-R1r",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T15:05:13Z",
+      "author": "orchestrator",
+      "body": "CONDUCT: self-recorded against the brief. ACCEPTED after content verification (the orchestrator re-ran 112, the guard and clippy at 3069eee8)."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE VERIFIED. test_doubles_guard.rs:1349-1370 labels_a_target_header_whose_cfg_carries_an_equals_sign plants the target cfg header with an equals sign inside the quoted predicate and asserts section equals the headers own spelling, line 2. EXECUTED nextest -p xtask filtered to the six named locks: 6 passed, exit 0.",
+      "RED-first re-derived from bytes, read-only lane, not executed by me: prior header_line at f21d01d0 rejected a key whose same-line prefix contains an equals sign; for that manifest the dependencies key prefix contains one and the cfg key does not, so header_span returns len 2, kind_at returns at 2, the at-less-than-len test at :381 is false and production_section emits the bare kind label. That is exactly the builder-reported RED left value. MUTANT-alone claim consistent with bytes: the other two target locks spell cfg unix with no equals sign, and value-path keys fail the new whole-line bracket test identically to the old prefix test.",
+      "GUARD EXECUTED. CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask --no-fail-fast: 112 tests run, 112 passed, 0 skipped, EXIT=0. CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask test-doubles-guard: no production dependency edge enables test-doubles, 29 manifests swept, EXIT=0.",
+      "SILENCES REPORTED, not merely declared. is_feature_list :345-350 and report_shape :360-365 push UNPARSED_SECTION for a scalar, a table, or a non-string element at a feature-list position; visit :296-317 routes all three shapes into it. Five locks present and green: reports_a_scalar_features_value, reports_a_non_string_features_element, reports_a_features_key_below_the_features_table, does_not_report_a_dependency_named_features, does_not_report_a_malformed_features_value_under_the_dev_table. Both bounds locked: the features-at-a-kind-position bound by is_feature_list :349 requiring two components below the kind, and the dev-table bound by the classify gate at :362. Module doc :53-62 states the reporting rule with its three report locks and both bound locks; :64-68 names the header-spelling lock including the new equals-sign one.",
+      "SIZING re-derived from the real diff, planner 0 symbols / 20 prod / 40 test / 1 file: prod_files 1 VERIFIED, numstat +159 -12 one file. prod_symbols 2 new fns, is_feature_list and report_shape, vs planner 0. prod_loc about 21 added non-doc code lines against 12 deleted, planner 20, no material drift. test_loc 104 added in the tests hunk vs planner 40. Six new tests, file test count 70 to 76, none removed. DRIFT REPORTED, no finding per DL-241; the extra test LOC is the two extra bound locks the falsifier asked for.",
+      "MINOR-1 telemetry, non-blocking: MV-R1r outcome evidence says nextest 107 to 112, plus 5. Measured: 112 now, 6 new tests in the file, so the baseline was 106 and the delta is plus 6. Count grows and none removed either way, so the GUARD clause holds.",
+      "OBSERVATION, no finding: header_line doc :411-413 names the prior prefix rule as the mistake the new whole-line rule fixes. One line, no date, no round, no DL number, load-bearing against re-introduction, so it sits inside the HYLLA section 8 carve-out. No other history words in the touched comments.",
+      "clippy and fmt NOT run here per METHODOLOGY 5.1, they are the orchestrators cargo xtask ci row. Auto-mode shell-I/O attachment ABSENT in this context; nothing to refuse."
+    ],
+    "ts": "2026-09-04T15:31:00Z"
+  }
 }

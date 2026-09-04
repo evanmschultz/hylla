@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:05:06Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED (executed 11/10), falsification REFUTED on two new universals the round introduced and five minors. Work kept at 1c236262. Successor ECR-50 (prose)."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

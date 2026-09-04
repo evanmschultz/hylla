@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R2x",
   "objective": "Grade the seventh path's gut leg and the widened command lists; a refutation requires a laundering route through the whole contract.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R2x"
@@ -30,6 +30,25 @@
   "require_children_complete": false,
   "target_id": "MV-R2x",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T15:06:18Z",
+      "author": "orchestrator",
+      "body": "CONDUCT: self-recorded against the brief. ACCEPTED after content verification."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE walked: acceptance[1] arm 'AND WITH THE SAME GUT LEG AS THE MEMBERS: a helper left returning an empty or constant value (load_golden returning an empty Golden...) is a GUT and REFUTES however honestly its entry describes it' -> the honest-empty-Golden route REFUTES; helper verified real at git show HEAD:crates/hylla-ingest/tests/xfile_fixtures.rs:207 pub fn load_golden, column-0, four callers xfile_ingest.rs:143,:237 xfile_references.rs:306,:404",
+      "EXECUTED both numstat forms over the seven paths incl. xfile_fixtures.rs: worktree and 9f8aa2f2..HEAD each return the same three rows 51/10 src/pipeline.rs, 1/0 vector_apply_retry_tests.rs, 4/0 tests/embedding_pipeline.rs; xfile_fixtures.rs no row (its own numstat empty, exit 0)",
+      "EXECUTED git diff -U0 9f8aa2f2 -- <seven paths as written>: 16 hunks, 11 in src/pipeline.rs at new-side 2125,2610,2655,2662,2666,2670,2680,2694,2744,2758,2810, 1 sibling at 134, 4 embedding_pipeline at 140,215,270,327; xfile_fixtures.rs in argv, no diff section, no hunk",
+      "GUARD counts in decoded acceptance[1] (line 36, MV-B4-e2.json): 'WITH THE SAME GUT LEG AS THE MEMBERS'=1; 'crates/hylla-ingest/tests/xfile_fixtures.rs'=7 (>=4; arm, own numstat, git diff -U0 <SHA> form, git show <SHA>: form, seventh-path decl, seven-paths definition, worktree-numstat list, by-name -U0 list); 'the six column-0 test files'=1; 'the five column-0'=0; 'the seven paths'=9, 'the six paths'=0",
+      "git show -U0 27348c51 -- docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json => single hunk @@ -36 +36 @@, i.e. inside the acceptance array at acceptance[1]",
+      "Clause-2/3 commands exit 0 as written: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest list -p hylla-ingest exit 0, 345 ids, xfile_fixtures binary present; rg -n '^    (pub )?(async )?fn ' src/pipeline.rs exit 0; git diff -U0 10c2262d..HEAD -- src/pipeline.rs => 30 hunks. No nextest run",
+      "Sizing re-derived from 27348c51: MV-B4-e2.json 1 file, +1/-1, zero Rust; planner stated prod_files 1, prod_loc 0, test_loc 0 -- no drift. Sibling builder mid-edit in crates/hylla-settings/src/{error,harness}.rs, outside all seven paths and outside this node's paths; not BLOCKED",
+      "Auto-mode shell-I/O attachment: ABSENT this session"
+    ],
+    "ts": "2026-09-04T15:40:00Z"
+  }
 }

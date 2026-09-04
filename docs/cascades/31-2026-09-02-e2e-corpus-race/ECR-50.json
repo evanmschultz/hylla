@@ -1,0 +1,41 @@
+{
+  "id": "ECR-50",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the collector docstrings quantify narrowings on type and drop the CSP mechanism",
+  "objective": "SUCCESSOR TO ECR-49 (split; falsification MAJOR-1/2 and five MINORs). app/tests/e2e/console-collectors.ts and app/tests/e2e/console-errors.spec.ts, docstrings only. (1) spec ~:28-29 and collectors ~:56-59: the universal 'a narrowing still admitting a console.error stays GREEN' becomes 'a narrowing ON message.type() that still admits error stays green; a narrowing on TEXT is caught only if it excludes one of the five controls' messages -- one excluding Failed to load resource texts is caught by nothing here'; (2) collectors ~:43-45, spec ~:291-292 and ~:320-321: delete the frame-src mechanism and the 'leaving this one' uniqueness; say only that a built target ships a CSP (tauri.conf.json) under which none of these origins was measured, so nothing here bounds them there; (3) collectors ~:53: 'ONE shape' is what the FILTER reads (message.type()); the controls present two url values to the prefix branch -- say both; (4) the skip reason on the five controls: 'one project' not 'runs once' (repeatEach is 3 in the canonical run), and the node-only tests at ~:347 and ~:383 either carry the same rule or state why not; (5) state what the ten skips forfeit (incidental root-mount smoke at mobile and tablet; no viewport-dependent path in the collector). Keep the ECR47_ATTEMPT_3 evidence pointer (live artifact). Section 8: WHY only. Report the auto_mode attachment PRESENT/ABSENT and refused.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-49"
+  ],
+  "paths": [
+    "app/tests/e2e/console-collectors.ts",
+    "app/tests/e2e/console-errors.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (prose): rg -i -F 'frame-src' app/tests/e2e/*.ts exits 1; rg -i -F 'leaving this one' exits 1; every 'narrowing' sentence names the axis (type or text) it quantifies over; rg -F 'runs once' app/tests/e2e/console-errors.spec.ts exits 1. REFUTING OBSERVATION: a surviving unqualified 'narrowing' universal or CSP mechanism claim.",
+    "GUARD, may only say NO: docstring-only diff (no assertion or skip predicate changed except the reason string); env -C app pnpm check-types 0; env -C app pnpm lint 0; playwright test tests/e2e/console-errors.spec.ts exit 0 at 11 passed 10 skipped. REFUTING OBSERVATION: a non-comment hunk beyond the reason string, a type error, or a count change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 8,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm check-types; env -C app pnpm lint; env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts. FALSIFIER: none (prose). SERIALIZER: Playwright slot; not with a settings builder in flight."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

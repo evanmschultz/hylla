@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R1g",
   "objective": "Grade D25-R1g against bytes and executed mutants.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1g"
