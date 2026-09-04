@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Plan-proof: SRC-7's settings chain persistence and lowering is grounded",
   "objective": "Grade the SRC-7 segment (persist the DECLARED chain for harness profiles: v12 replacing migration, PROFILE_COLUMNS, row decoder, HarnessProfile, defaults/seed, four adapters, runtime routes, fe-api, Tauri settings commands) as a PLAN, round ONE. Byte-verify every cited site incl. the column-list locks and the journal-mode assertion in tests/secret_on_disk.rs; confirm the replacing-migration recommendation names its cost inventory completely; confirm the guard narrowing (no VALUE via a secret-source declaration; the whole-record claim is false per DL-289) is stated exactly; re-derive sizing via node.py sizing.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": true,
   "blocked_by": [
     "SRC-7"
@@ -33,5 +33,13 @@
   "target_id": "SRC-7",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "B1 acceptance[1] unsatisfiable against the objective's replacing ruling: HarnessProfile has no Default (rg exit 1) and tests/secret_on_disk.rs:153-166/:231-244 and tests/argv_on_disk.rs:127-140 are exhaustive struct literals carrying api_key_env_var - any field change breaks their compile, which the guard calls refuting. Guard must forbid SEMANTIC weakening, not any edit",
+      "B2 cost inventory incomplete by six sites: PROFILE_UPSERT_SQL :310-320 and PROFILE_SEED_SQL :324-328 plus positional param vectors :180-192/:273-285; reject_non_name_key_var :438-450; reject_stored_key_var_names migrate.rs:566-585 (pre-DDL validator on the OLD column); SettingsError variants error.rs:160/~170-187/:229; app/src types.ts:365, HarnessSection.tsx:45,81,383-385, client.ts:204; devserver.rs:901-930",
+      "M1 paths/crates do not span the inventory; M2 validation_plan misses --all-features (devserver is required-features gated) and the tauri blind surface; M3 DL-289 forecloses escalated option 1; m1 three HarnessAdapter impls not four, substantive consumer adapters/mod.rs:329; m2 guard[2] wording says D25-ARGV fixes a boundary DL-289 ruled needs no fix. VERIFIED: journal-mode lock :289-293, SCHEMA_VERSION 11 at migrate.rs:34, DDL_V11 rebuild :345-367, PROFILE_COLUMNS :306-307 with count/name locks :711-742, row_to_profile :463-499, routes.rs:52-96, Tauri wire :52/:80/:147/:167"
+    ],
+    "ts": "2026-09-04T00:19:41Z"
+  }
 }

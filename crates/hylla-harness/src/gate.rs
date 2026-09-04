@@ -1690,6 +1690,122 @@ mod tests {
         ]
     }
 
+    /// A second spawn scope whose identity fields are DISJOINT from
+    /// [`scope_snap`]'s, so a value pinned under one is a value the other never
+    /// fixed. Synthetic identifiers; never a credential.
+    fn scope_other(n: i64) -> SpawnScope {
+        SpawnScope {
+            workflow_id: "wf-2".into(),
+            artifact_id: "github.com/me/bar".into(),
+            branch: "release".into(),
+            snapshot: SnapshotPin::Concrete(n),
+        }
+    }
+
+    /// An overlay carrying TWO tools with DISJOINT pinned values, each half
+    /// emitted by [`compile_authority_overlay`] rather than restated.
+    ///
+    /// One compile pins ONE scope, so every tool a single call emits carries the
+    /// same values and a harvest that ignored the tool key answers such a fixture
+    /// correctly. Two compiles under two scopes, unioned, make the key
+    /// load-bearing: each tool's value is one the other tool never pinned. The
+    /// union is the test's; both [`ToolPolicy`] values are the producer's.
+    fn multi_tool_overlay() -> Policy {
+        let full =
+            compile_authority_overlay(&scope_snap(5), &authority_base(), &authority_upstream())
+                .expect("the full-shaped upstream compiles")
+                .overlay;
+        let pair = compile_authority_overlay(&scope_other(9), &pair_base(), &pair_upstream())
+            .expect("the pair-shaped upstream compiles")
+            .overlay;
+        let mut tools = full.tools;
+        tools.extend(pair.tools);
+        Policy {
+            default_presence: full.default_presence,
+            tools,
+        }
+    }
+
+    /// ACCEPTANCE: over an overlay carrying MORE THAN ONE tool, each tool's pins
+    /// are harvested under ITS OWN key — admitted on the tool that declared them,
+    /// refused on the other.
+    ///
+    /// The producer fixtures each carry ONE tool, which leaves the harvest loop's
+    /// tool dimension unexercised: with a single entry, stopping the loop after
+    /// the first tool and filing every entry under the first tool's name both
+    /// reproduce the correct harvest exactly. The sibling cross-tool oracle varies
+    /// the tool on the PRESENTING side, downstream of this, so it cannot see
+    /// either. A pin lost or misfiled here is a scope value admitted for a tool
+    /// its overlay left unpinned, written to `mint.json` verbatim.
+    ///
+    /// CONTROLS in the same body, so a vacuous fixture cannot satisfy it: a second
+    /// tool exists, each tool declares a pin to range over, and the tools pin a
+    /// COMMON arg to DIFFERENT values — without that last one, cross-tool refusal
+    /// would rest on an ABSENT arg and a tool-blind harvest would still pass.
+    #[test]
+    fn each_tools_pins_are_harvested_under_its_own_tool() {
+        let overlay = multi_tool_overlay();
+        let names: Vec<&str> = overlay.tools.keys().map(String::as_str).collect();
+        assert!(
+            names.len() > 1,
+            "control: the harvest loop's tool axis needs a second tool, got {names:?}"
+        );
+
+        let shared: Vec<&'static str> = AUTHORITY_REQUIRED
+            .into_iter()
+            .filter(|arg| {
+                overlay
+                    .tools
+                    .values()
+                    .all(|tp| matches!(tp.args.get(*arg), Some(ArgPolicy::Pin(_))))
+            })
+            .collect();
+        assert!(
+            !shared.is_empty(),
+            "control: the tools must pin a COMMON arg, else the cross-tool axis rests on an absent arg"
+        );
+        for arg in shared {
+            let mut seen: Vec<&Value> = Vec::new();
+            for tp in overlay.tools.values() {
+                let Some(ArgPolicy::Pin(value)) = tp.args.get(arg) else {
+                    continue;
+                };
+                assert!(
+                    !seen.contains(&value),
+                    "control: `{arg}` carries one value on two tools, so its tool key is not load-bearing"
+                );
+                seen.push(value);
+            }
+        }
+
+        let admitted = AuthorityAdmission::from_overlay(Some(&overlay));
+        for (tool, tool_policy) in &overlay.tools {
+            let pins: Vec<(&'static str, &ArgPolicy)> = AUTHORITY_REQUIRED
+                .into_iter()
+                .filter_map(|arg| tool_policy.args.get(arg).map(|policy| (arg, policy)))
+                .collect();
+            assert!(
+                !pins.is_empty(),
+                "control: `{tool}` declares no authority pin to range over"
+            );
+            for (arg, policy) in pins {
+                assert!(
+                    admitted.admits(tool, arg, policy),
+                    "`{tool}` declared a pin on `{arg}` that the harvest dropped"
+                );
+                for &other in &names {
+                    if other == tool {
+                        continue;
+                    }
+                    assert!(
+                        !admitted.admits(other, arg, policy),
+                        "`{tool}` pin on `{arg}` admitted for `{other}`, which never pinned it"
+                    );
+                }
+            }
+        }
+    }
+
     /// ACCEPTANCE: a value pinned for one authority arg is REFUSED when presented
     /// on any OTHER arg — ranged over the ORDERED pairs and over every pin shape
     /// the producer emits, never sampled.

@@ -14,7 +14,8 @@
     "D25-REDACT2a-b-build-qa-falsification",
     "D25-R3d",
     "D25-REDACT4i-build-qa-proof",
-    "D25-REDACT4i-build-qa-falsification"
+    "D25-REDACT4j-build-qa-proof",
+    "D25-REDACT4j-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-harness/src/gate.rs"

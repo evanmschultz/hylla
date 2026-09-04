@@ -1,0 +1,37 @@
+{
+  "id": "D25-REDACT4j-build-qa-proof",
+  "cascade": "18-2026-08-29-d25",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof twin for D25-REDACT4j",
+  "objective": "Grade D25-REDACT4j per its record: the consequence sentence is DELETED not reworded (rg guard exits 1); the version_pin leg is asserted or stated; captures taken after the final edit with diff stats equal to the tree; suite 211 by name; zero production bytes. ",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-REDACT4j"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Verdict first line; findings by assertion message and DL-139 severity."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "READ-ONLY; only cargo command: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness --no-fail-fast. Report the shell-I/O attachment as refused or ABSENT."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-REDACT4j",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

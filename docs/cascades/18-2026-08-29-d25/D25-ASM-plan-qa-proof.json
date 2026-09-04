@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Plan-proof: D25-ASM's assembly drop is grounded in bytes and composes",
   "objective": "Grade the D25-ASM drop (crates/hylla-runtime/src/route_table.rs; children D25-ASM1, D25-ASM2) as a PLAN, round ONE under DL-237 (this planner never received plan-QA; DL-287 forbids rounds beyond two, not the cap). Byte-verify every path, symbol and line the record and its children cite (with_resolved_api_key call sites under cfg(test), routes.rs to_harness_profile, WorkflowAgentSpawner::new signature, AgentRoute's crate); confirm each child is ONE seam with ONE named oracle and its guards only say NO; confirm the children's acceptance composes into the drop's; confirm anchor_state fields resolve; re-derive sizing through node.py sizing.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "D25-ASM"
@@ -33,5 +33,14 @@
   "target_id": "D25-ASM",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "every cited coordinate verified with rg/Read and exit codes: with_resolved_api_key :70 with call sites :166/:203/:230 under cfg(test) :81; routes.rs:52 sole pub item, no production caller; AgentRoute workflow.rs:88; WorkflowAgentSpawner::new :235-236; hylla-cli manifest has runtime :34, mcp :29, no harness; route_table.rs absent (anchor_state new correct); adapters/mod.rs:186/:241/:331",
+      "children compose: ASM1 acc[0]+[1] -> drop acc[0]; ASM2 acc[0]/[1] -> drop acc[1]/[2]; inert change cannot satisfy either; production-side falsifiers named; blockers acyclic",
+      "MAJOR applied: D25-ASM blocked_by D25-N2e. MINOR x4 carried (coordinate drift :250->:266; ASM1 acc[0] two-builds phrasing; ASM2 falsifier unused import; stale owed block struck)",
+      "sizing not written by the lens (write-own-node-only): ASM1 3/75/130/2 plausible; ASM2 1 sym is a drift candidate (a one-line join adds 0 symbols) - telemetry only"
+    ],
+    "ts": "2026-09-04T00:16:37Z"
+  }
 }

@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Proof: D25-REDACT4i harvests per-tool pins from a two-tool producer overlay",
   "objective": "Grade D25-REDACT4i (crates/hylla-harness/src/gate.rs). Verify a two-tool overlay is built THROUGH the producer (compile_authority_overlay via producer_overlays), that each tool's pins are asserted under its own key at the HARVEST level, that the ignored-tier statement names --run-ignored=only and six attributed tests, that the builder's two falsifier captures (first-tool-only harvest; keyed by first tool name) are RED with full counts and tied to their mutation diffs, and re-run -p hylla-harness --no-fail-fast (baseline 210) by name.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "D25-REDACT4i"
@@ -33,5 +33,20 @@
   "target_id": "D25-REDACT4i",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "AC1 VERIFIED: multi_tool_overlay (gate.rs:1713-1729) builds BOTH halves through compile_authority_overlay \u2014 full=compile(scope_snap(5),authority_base(),authority_upstream()) -> hylla_search Full shape; pair=compile(scope_other(9),pair_base(),pair_upstream()) -> hylla_graph_edit Pair shape. Only the Policy{default_presence,tools} envelope is the test's; zero ToolPolicy hand-built (no serde_json::from_value / ToolPolicy literal in the hunk).",
+      "AC2 VERIFIED: each_tools_pins_are_harvested_under_its_own_tool (gate.rs:1746) ranges 'for (tool,tool_policy) in &overlay.tools' (:1782) x AUTHORITY_REQUIRED pins, asserting admits(tool,arg,policy) and !admits(other,...) for every other name (:1793,:1801). Three in-body controls present: names.len()>1 (:1748-1751); per-tool !pins.is_empty() (:1787-1790); COMMON-arg-DIFFERENT-values control over AUTHORITY_REQUIRED args pinned by ALL tools (:1755-1779). scope_other(9) is disjoint from scope_snap(5) on artifact_id/branch, so artifact_id+branch are the common args with differing values.",
+      "AC3 VERIFIED: cfg(test) at gate.rs:1175, mod tests :1176; single hunk 'git diff -U0' = @@ -1692,0 +1693,116 @@ mod tests. Zero production bytes. Sizing re-derived: prod_symbols 0, prod_loc 0, prod_files 0, test_loc 116 (planner stated test_loc 0 \u2014 DRIFT, reported not a finding per DL-241).",
+      "AC4 VERIFIED BY EXECUTION: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness --no-fail-fast -> 'Summary [3.512s] 211 tests run: 211 passed, 6 skipped'. LEAKY COUNT: ZERO \u2014 no LEAK marker, no leaked term in the summary (absence stated explicitly). Reconciled by name: nextest list = 211 entries, gate::tests = 49, matching gate.rs's 49 test attributes (36 #[test] + 13 tokio::test); each_tools_pins_are_harvested_under_its_own_tool present in the listing.",
+      "AC5 VERIFIED: both promoted captures mutate PRODUCTION AuthorityAdmission::from_overlay \u2014 take(1) at gate.rs:344 and keys().next() keying at :349-351, both re-read at HEAD bytes. Each RED at 211 run/210 passed/1 failed, cited by panic MESSAGE: 'hylla_search declared a pin on artifact_id that the harvest dropped' and 'hylla_graph_edit declared a pin on artifact_id that the harvest dropped'; that message literal exists at gate.rs:1794. BTreeMap order (hylla_graph_edit < hylla_search) makes both directions consistent. Residue: rg 'take\\(1\\)|keys\\(\\)\\.next\\(\\)' crates/hylla-harness/src/gate.rs exits 1 (zero hits) over the WHOLE file.",
+      "AC6 VERIFIED BY EXECUTION: cargo nextest list -p hylla-harness --run-ignored=only -> exactly SIX (isolation_live x5, workflow_spawner_live_binary x1). Attribution re-derived from source: #[ignore=...] at isolation_live.rs:177,295,417,543,628 and workflow_spawner_live_binary.rs:191, all env-gated on HYLLA_TEST_HARNESS=1. Accepted flag named (--run-ignored=only); the evidence file also records the REJECTED --ignored=only control (exit 2, stderr-only diagnostic).",
+      "AC7 VERIFIED, not inherited: eight admission sites, none sampling a universal tool claim. RANGED over the tool axis: gate.rs:1746 (overlay.tools), :1828 and :1855 (producer_overlays() = both producer shapes; :1855 also chains UNPINNED_TOOL). EXHAUSTIVE BY CONSTRUCTION (single-tool overlay consumed whole or its only tool named): :1491 authority_pinned_record_still_persists, :2020 authority_arg_name_alone_admits_nothing_to_disk, :1892 and :1938 via overlay_with (authority_base keeps only hylla_search), tests/authority_mint_boundary.rs:95 bound_mint_refires_and_pins_every_read. Section 8: new docstrings carry no date, round, DL reference or prior-version narrative.",
+      "MINOR-1 (evidence fidelity, DL-139 MINOR): docs/evidence/D25_REDACT4I_BASELINE.txt:22-25 pastes '115 insertions' and '@@ -1692,0 +1693,115 @@' while the graded tree measures 116 (git diff --numstat = 116 0). gate.rs mtime 17:07:24 precedes the evidence promotion 17:09:47, so the tree was NOT edited after promotion \u2014 the pasted stat predates a final one-line edit. Load-bearing bytes still tie: the mutated production lines and the cited panic message both exist verbatim at HEAD, and the graded suite was re-run by this lane on the final bytes.",
+      "MINOR-2 (bounded axis, DL-139 MINOR): the cross-tool refusal for version_pin rests on ABSENCE (hylla_graph_edit is Pair-shaped and pins no version_pin). The DIFFERENT-value axis is carried only by artifact_id and branch. Adequate \u2014 the in-body shared-arg control makes that explicit and the producer cannot emit a two-tool overlay with three shared pins under two scopes \u2014 but the version_pin leg alone would not detect a tool-blind harvest.",
+      "SHELL-I/O ATTACHMENT: ABSENT. No instruction preferring cat/sed/heredoc over Read was received this session. All file reads via Read; no writes outside this node record."
+    ],
+    "ts": "2026-09-03T18:20:00Z"
+  }
 }
