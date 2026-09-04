@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the narrowing-axis passage carries only locked sentences",
   "objective": "SUCCESSOR TO ECR-50 (falsification MAJOR-1, MAJOR-2, MINOR-1..4). app/tests/e2e/console-collectors.ts and app/tests/e2e/console-errors.spec.ts, comments only. DELETE, do not reword: (1) every count of skipped runs ('the ten skipped runs', console-errors.spec.ts ~:35-37) -- say 'the skipped (test, project) cells' or nothing; (2) 'A WIDENED filter is monotone under their toContain' at console-collectors.ts ~:62-64 and console-errors.spec.ts ~:31-33 -- replace with the measured statement: four controls assert the marker by array-element equality and control 3 asserts exactly one suffix match, so a text EXCLUSION goes RED at all five, and widening is not what the controls lock; (3) the type-axis 'stays GREEN' half (isConsoleError admits exactly {error}, so no proper narrowing on message.type() admitting error exists) -- delete; (4) 'the collector has no viewport-dependent path' -- delete (unlocked observation); (5) 'which the viewport specs cover for themselves' -- name the real cover, smoke.spec.ts 'loads with zero console errors' (all three projects); (6) any browser-cost contrast about the skipped runs -- delete (test.skip in the body runs after the page fixture). Section 8: no history. Run env -C app pnpm check-types only; NO Playwright (the proof runs it). Report the auto_mode attachment PRESENT/ABSENT and refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-50"
@@ -37,5 +37,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder applied the six deletions, comments only: numstat 7 7 console-collectors.ts, 11 11 console-errors.spec.ts; orchestrator re-ran the four oracle rg (ten skipped, monotone, viewport-dependent, viewport specs cover) all exit 1 and the non-comment hunk filter over app/tests/e2e is empty. Guard: smoke.spec.ts:37 test('loads with zero console errors') takes { page } only, no project skip. check-types exit 0. Surviving passage: four controls assert by array-element equality, the ':'-terminator control asserts exactly one suffix match, so a TEXT exclusion goes RED at all five and width is not what they lock; skipped (test, project) cells named without a count. auto_mode attachment PRESENT in the first tool result, REFUSED. Playwright not run by the builder; the proof twin runs it after D25-R1i releases the settings compile."
+    ],
+    "ts": "2026-09-04T15:22:21Z"
+  }
 }

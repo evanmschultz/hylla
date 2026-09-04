@@ -7,7 +7,7 @@
   "lens": null,
   "title": "one malformed record must not abandon the sweep verdictless",
   "objective": "Only json.loads is guarded, at check_nodes.py:25-27. Everything from :28 to the print at :879-883 is unguarded, so a single malformed record raises and the process exits with NO problems= line and NO RESULT: token -- after every diagnosis has already been computed. Four shapes reach it, three of which the file itself documents as occurring: a top-level JSON null or scalar (:28 n.get), a null entry inside context_blocks (:50 cb.get), blocked_by null (:332 uses n.get(\"blocked_by\", []), the only site not using 'or []', so null yields None and TypeError), and a bare-string acceptance (:868 str + list). On that last one :801-802 says outright that both fields 'arrive as bare strings', but the advisory that handles it is scoped to incomplete build droplets at :793-795 while :866 runs over EVERY node. Exit code is 1, so a caller reading $? fails closed -- but a human, and the suite's own run() helper, read the RESULT: token, and there is none.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "SE-B18",

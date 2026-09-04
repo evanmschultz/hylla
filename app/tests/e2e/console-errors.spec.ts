@@ -25,18 +25,18 @@ import {
  * `message.type()`, across all of them — `ConsoleMessage` carries no frame
  * accessor, so the fifth control is a second measured ORIGIN of the same shape,
  * evidence that the arm is reachable from a child frame and not a shape the
- * filter can distinguish. So a narrowing ON `message.type()` that still admits
- * `error` stays GREEN across the whole describe; a narrowing on TEXT goes RED
- * only where it excludes one of these five messages, and one excluding `Failed
- * to load resource` texts is caught by nothing here. A WIDENED filter is
- * monotone under their `toContain` and reaches the consumer specs only for
- * traffic those specs do not themselves filter out.
+ * filter can distinguish. Four of the five assert their marker by array-element
+ * equality and the `: `-terminator control asserts exactly one suffix match, so
+ * a TEXT exclusion hiding any of these five messages goes RED at all five;
+ * width is not what they lock. An exclusion of `Failed to load resource` texts
+ * hides none of the five, and the consumer derivatives that would meet it
+ * assert `toHaveLength(0)`, which an exclusion only makes easier.
  *
- * The five run in ONE project: the collector has no viewport-dependent path, so
- * the ten skipped runs forfeit only the incidental `#root`-mount smoke at mobile
- * and tablet, which the viewport specs cover for themselves. The two node-only
- * tests below carry no such skip — they read constants and disk bytes, never the
- * live app, so repeating them across projects costs no browser.
+ * The five skip outside `desktop-1280x800`. What the skipped (test, project)
+ * cells forfeit is the incidental `#root`-mount smoke at mobile and tablet, and
+ * `smoke.spec.ts`'s `loads with zero console errors` carries no project skip,
+ * so that mount runs in every project. The two node-only tests below take no
+ * `page` fixture and carry no such skip.
  *
  * A spec defining its own listeners is outside every control's reach, so
  * `only console-collectors.ts registers browser error listeners` reads the `*.ts`

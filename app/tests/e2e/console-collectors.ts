@@ -55,13 +55,13 @@ export interface ConsoleCollectorOptions {
  * `ConsoleMessage` carries no frame accessor, so the child-frame control is a
  * second measured ORIGIN of that same shape rather than a second shape this can
  * tell apart. The two `location().url` values the controls present are read by
- * the PREFIX branch above, never here. A narrowing ON `message.type()` that
- * still admits `error` stays GREEN in those controls. A narrowing on TEXT is
- * caught only where it excludes one of the five controls' own messages: one
- * excluding `Failed to load resource` texts is caught by nothing in this suite.
- * Widening is invisible to those controls, their `toContain` being monotone
- * under extra entries, and reaches the consumer specs' `toHaveLength(0)` only
- * for traffic those specs do not themselves filter out.
+ * the PREFIX branch above, never here. Four of those controls assert their
+ * marker by array-element equality and the `: `-terminator control asserts
+ * exactly one suffix match, so a TEXT exclusion hiding any of the five messages
+ * goes RED at all five; width is not what they lock. An exclusion of `Failed to
+ * load resource` texts hides none of the five, and the consumer derivatives
+ * that would meet it assert `toHaveLength(0)`, which an exclusion only makes
+ * easier.
  */
 function isConsoleError(message: ConsoleMessage): boolean {
   return message.type() === "error";
