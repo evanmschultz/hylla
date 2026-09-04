@@ -93,5 +93,28 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T18:00:00Z",
+      "by": "plan-qa-proof-r2",
+      "basis": "above the recorded 120/160. The model xtask/src/env_guard.rs is 634 lines; this guard must range over five planted forms, carry the brace-depth cfg-test carve-out, report file line and matched form, and land a dispatch arm at xtask/src/main.rs:53 plus a ci step at :75 plus the usage string at :64. The test half needs a synthetic tree the test writes itself AND a real-tree assertion with a scanned-file-count precondition",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 130,
+        "test_loc": 180,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 120,
+          "measured": 130
+        },
+        "test_loc": {
+          "recorded": 160,
+          "measured": 180
+        }
+      }
+    }
+  ]
 }

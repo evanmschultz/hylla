@@ -91,5 +91,24 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T18:00:00Z",
+      "by": "plan-qa-proof-r2",
+      "basis": "one production wire function; test_loc above the recorded 110 because the oracle declares a proper subset, drops and reopens twice, compares full ToolDefs, and guard 4 must additionally prove the superseded whole-producer-set assertion no longer stands in crates/hylla-cli/tests/route_wire.rs",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 30,
+        "test_loc": 120,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 110,
+          "measured": 120
+        }
+      }
+    }
+  ]
 }

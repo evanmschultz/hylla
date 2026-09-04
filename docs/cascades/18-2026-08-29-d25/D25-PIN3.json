@@ -84,5 +84,28 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T18:00:00Z",
+      "by": "plan-qa-proof-r2",
+      "basis": "typed SettingsError variant plus the write-boundary emptiness refusal plus the devserver exhaustive-match arm at crates/hylla-fe-api/src/bin/devserver.rs:636. test_loc above the recorded 55 because guard 2 requires a sentinel-bearing declaration, a rendering sweep over Display Debug and alternate-Debug, and a positive control in the same assertion",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 35,
+        "test_loc": 80,
+        "prod_files": 3
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 35
+        },
+        "test_loc": {
+          "recorded": 55,
+          "measured": 80
+        }
+      }
+    }
+  ]
 }

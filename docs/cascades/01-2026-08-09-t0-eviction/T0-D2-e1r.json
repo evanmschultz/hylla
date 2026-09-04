@@ -1,0 +1,136 @@
+{
+  "id": "T0-D2-e1r",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Kind-read arm of the vanished-file inventory - re-cut onto the pdfium-free roots",
+  "objective": "SUPERSEDES T0-D2-e1 (failed BLOCKED under DL-242, not a builder failure: its oracle named a doc.Doc node, and doc.Doc has exactly ONE production producer - doc_node at crates/hylla-ingest/src/builder/docload.rs:198-213 - reachable only through a hylla_doc::DocLoader; the sole non-erroring impl is PdfiumDocLoader (crates/hylla-doc/src/loader.rs:164), the native library is runtime-bound at crates/hylla-doc/src/loader.rs:155 and is NOT vendored, and no PDF fixture is tracked - so the named command could only false-green through an ignored test or red in hosted CI. The in-tree precedent says exactly this at crates/hylla-ingest/tests/builder_doc.rs:294-306.) THIS DROPLET IS UNCHANGED IN PRODUCTION SCOPE and re-cut ONLY in its oracle: a new crates/hylla-ingest/src/evict_inventory.rs drains a HEAD NodeQuery filtered to the RESOLVED declared file-root kinds and yields per declared kind the open rows NAME as a walked path. The two roots reachable with real bage and no native library are code.File (crates/hylla-ingest/src/builder/code.rs:656-658) and doc.File (crates/hylla-ingest/src/builder/doc.rs:315-317), and BOTH are minted locator None - so the locator-less claim the arm exists to carry is proven here without a single untracked byte. NodeCore.name IS the walked path verbatim for both: name is set to file_segment, which crates/hylla-ingest/src/parser.rs:189-195 documents as the path AS WALKED - the same string crates/hylla-ingest/src/pipeline.rs:1046 pushes into evict_file_paths. doc.Doc coverage moves to sibling T0-D2-e1b. No Storage trait change - crates/hylla-model/src/query.rs:79-95 already supports a scope-bound kind-filtered HEAD read. REVIEWABILITY ARGUMENT owed under DL-242 Amendment B because prod_loc exceeds 60: ONE new leaf module plus one lib.rs re-export, no callers yet by construction, importing only NodeQuery and Storage, whose whole body is a loop over declared kinds accumulating into one returned value the oracle compares WHOLE. One control-flow shape, one place for a defect to be.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "T0-D2-a"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/evict_inventory.rs",
+    "crates/hylla-ingest/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-model"
+  ],
+  "acceptance": [
+    "ORACLE - ONE named assertion: kind_read_yields_every_declared_root_and_carries_the_zero_match_kind. One real ingest through IngestPipeline into a real on-disk libsql corpus (LibsqlStorage::open_local, crates/hylla-storage-libsql/src/lib.rs:976 - never open_in_memory) of a fixture holding exactly one Rust file and one markdown file and NO doc-route file; the value the kind-read arm returns under the declaration resolved from crates/hylla-config/src/ingest.rs:18-21 is compared WHOLE against one literal expected value and must equal exactly the code.File path plus the doc.File path with per-declared-kind matched counts code.File 1, doc.File 1, doc.Doc 0. It goes RED if either locator-less root is missed, and it goes RED if the zero-match doc.Doc kind is silently dropped from the returned value instead of carried, which is the NO SILENT CAPS half measured rather than asserted.",
+    "GUARD: the kinds read are a PARAMETER of the arm taken from the resolved declaration. No node-kind string literal appears anywhere in crates/hylla-ingest/src/evict_inventory.rs - a compiled kind list is a HYLLA.md section 1 ENFORCE-THE-DECLARATION violation whatever its value.",
+    "GUARD: the read is scope-bound to Scope::Artifact and carries snapshot None meaning HEAD, per crates/hylla-model/src/query.rs:79-95. A scope-less read, or any Some(SnapshotPredicate), disqualifies.",
+    "GUARD: cursor-drained with no explicit limit argument on the read. A truncating inventory evicts a subset and leaves live windows open with no report, which NO SILENT CAPS forbids.",
+    "GUARD: the path is taken from NodeCore.name. Any parse of NodeId to recover a path disqualifies - id-to-path is ambiguous at both the path-child and prefix boundaries, which is why DL-228 rejected arm iii.",
+    "GUARD: no new method on the Storage trait and no change to any existing Storage signature.",
+    "GUARD: builds and passes clippy -D warnings alone, with no allow(dead_code) anywhere in the new module."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-config/src/ingest.rs:18-21",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "INGEST_DEFAULTS_TOML declares code.File doc.File doc.Doc - resolve_file_root_kinds at :34 is the fail-loud reader landed by T0-D2-a"
+    },
+    {
+      "ref": "crates/hylla-model/src/query.rs:79-95",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "NodeQuery scope plus kinds plus snapshot None means HEAD - empty kinds means UNFILTERED which is why the declaration must never resolve empty"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/code.rs:656-658",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "code.File kind at 656 name is file_segment verbatim at 657 locator None at 658 - a locator-less root a file_path read cannot see"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/doc.rs:315-317",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "doc.File minted by DocBuilder through real bage with no native library - kind at 315 name at 316 locator None at 317"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/runner.rs:209-220",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "markdown routes Route::Bage(Lang::Markdown) to DocBuilder - the doc.File producer reachable with no pdfium and no untracked bytes"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/parser.rs:189-195",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "ParsedFile.file_path is the path AS WALKED - the spelling agreement that makes NodeCore.name usable as an evict path"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1035-1051",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "the fold - evict_file_paths declared at 1035 pushed only under FileWork::Built at 1046 while Skipped at 1049 pushes nothing"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/lib.rs:976",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "LibsqlStorage::open_local - the real on-disk adapter this oracle runs against rather than open_in_memory at :961"
+    },
+    {
+      "ref": "crates/hylla-ingest/tests/builder_doc.rs:294-306",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "the in-tree ignored-test precedent that scopes doc.Doc OUT of this droplet - the native library is not vendored and no doc fixture is tracked"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/evict_inventory.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "primary",
+      "label": "this module"
+    },
+    {
+      "ref": "crates/hylla-doc/src/loader.rs:150-170",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "bind_at at 155 takes a lib_dir off disk and the only non-erroring DocLoader impl starts at 164 - why doc.Doc cannot be this droplet oracle"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/docload.rs:198-213",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "doc_node - the doc.Doc producer this droplet deliberately does NOT observe; it moves to T0-D2-e1b"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 70,
+    "test_loc": 120,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E test(kind_read_yields_every_declared_root_and_carries_the_zero_match_kind)",
+    "FALSIFIER - PRODUCTION mutation, must be RUN and go RED before the droplet is called done: in crates/hylla-ingest/src/evict_inventory.rs swap the kind-filtered NodeQuery for one carrying file_path Some(path) instead of kinds. Both roots are minted locator None (crates/hylla-ingest/src/builder/code.rs:658 and crates/hylla-ingest/src/builder/doc.rs:317) so the denormalized file_path column is null for both and they vanish from the returned value; kind_read_yields_every_declared_root_and_carries_the_zero_match_kind goes RED. Restore, re-run GREEN.",
+    "SECOND FALSIFIER - PRODUCTION mutation, RUN and RED: in the arm, skip a declared kind that matched zero rows instead of carrying it in the returned value. The expected value still names doc.Doc 0 and the same named assertion goes RED. Restore, re-run GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

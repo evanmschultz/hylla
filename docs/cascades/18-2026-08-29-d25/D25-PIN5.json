@@ -79,5 +79,24 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T18:00:00Z",
+      "by": "plan-qa-proof-r2",
+      "basis": "one RuntimeError variant at crates/hylla-runtime/src/lib.rs:243 plus the unsatisfiable-name arm on the resolver; one test carrying the refusal and its Ok control. Agrees with the recorded 2/25/55/2 within noise",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 25,
+        "test_loc": 65,
+        "prod_files": 2
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 55,
+          "measured": 65
+        }
+      }
+    }
+  ]
 }

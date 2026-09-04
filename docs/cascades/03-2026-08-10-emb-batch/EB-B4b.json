@@ -43,5 +43,24 @@
       "CLOSED BY ANOTHER LANDING, not built under this id. Premise sweep at HEAD 76422087 by two read-only Opus lenses (2026-09-04), orchestrator spot-checked the symbol and the closing commit. Closing commit 37d56ab8: guard.rs:886 later_sub_batch_fault_still_errs_after_earlier_detections_are_reported: Transport error on the third request after the over-cap detection and the partition report are entries[0] and entries[1]. That landing carried its own build-QA twins; this record closes so the checker stops reporting a live droplet for a fixed defect."
     ],
     "ts": "2026-09-04T15:32:49Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T21:50:00Z",
+      "by": "orchestrator",
+      "basis": "build-proof re-derivation: test_loc 41 for the landed ordering assertion",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 41,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 0,
+          "measured": 41
+        }
+      }
+    }
+  ]
 }

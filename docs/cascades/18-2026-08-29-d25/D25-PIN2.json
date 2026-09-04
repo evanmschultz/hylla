@@ -129,6 +129,35 @@
           "measured": 2
         }
       }
+    },
+    {
+      "ts": "2026-09-04T18:00:00Z",
+      "by": "plan-qa-proof-r2",
+      "basis": "HIGHER than the planner 3/55/100/2 because D25-R1 LANDED after plan time. The column now also forces ROUTE_COLUMNS at crates/hylla-settings/src/routes.rs:226, row_to_route at :242, the ROUTE_COLUMNS-order lock at :438-447, the DDL_V12 docstring clause at crates/hylla-settings/src/migrate.rs:382-386 declaring the nine-column set and the absence of pin_tools load-bearing, and the landed exhaustive test agent_routes_columns_are_exactly_the_ruled_nine at :2713 against V12_ROUTE_COLUMNS at :2491",
+      "derived": {
+        "prod_symbols": 4,
+        "prod_loc": 70,
+        "test_loc": 120,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 4
+        },
+        "prod_loc": {
+          "recorded": 40,
+          "measured": 70
+        },
+        "test_loc": {
+          "recorded": 60,
+          "measured": 120
+        },
+        "prod_files": {
+          "recorded": 1,
+          "measured": 2
+        }
+      }
     }
   ]
 }

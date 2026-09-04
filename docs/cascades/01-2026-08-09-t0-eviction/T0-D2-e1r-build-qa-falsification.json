@@ -1,0 +1,34 @@
+{
+  "id": "T0-D2-e1r-build-qa-falsification",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build falsification for T0-D2-e1r",
+  "objective": "Grade T0-D2-e1r at the build phase through the falsification lens.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "T0-D2-e1r",
+    "T0-D2-e1r-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0-D2-e1r",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -33,7 +33,11 @@
     "T0-D1-b-build-qa-proof-r2",
     "T0-D2-a-build-qa-proof-r2",
     "T0-D1-d-build-qa-proof-r3",
-    "T0-D1-d-build-qa-falsification-r3"
+    "T0-D1-d-build-qa-falsification-r3",
+    "T0-D2-e1r-build-qa-proof",
+    "T0-D2-e1r-build-qa-falsification",
+    "T0-D2-e1b-build-qa-proof",
+    "T0-D2-e1b-build-qa-falsification"
   ],
   "paths": [
     "docs/evidence/",

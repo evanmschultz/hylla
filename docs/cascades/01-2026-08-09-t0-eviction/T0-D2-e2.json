@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "T0-D2-e1"
+    "T0-D2-e1b"
   ],
   "paths": [
     "crates/hylla-ingest/src/evict_inventory.rs"
@@ -55,6 +55,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T00:00:00Z",
+      "author": "planner",
+      "body": "RE-POINTED. blocked_by moved from T0-D2-e1 (terminal failed - BLOCKED under DL-242) to T0-D2-e1b, which is itself blocked_by T0-D2-e1r. The chain is now e1r -> e1b -> e2 -> e3, and it is linear ON PURPOSE: e1r and e2 both write crates/hylla-ingest/src/evict_inventory.rs, and all four validation commands run under cargo nextest -p hylla-ingest, so no two of them are concurrently schedulable under the METHODOLOGY 2.3 disjoint-command rule. Nothing in this record other than blocked_by changed: the located-rows arm and its oracle are unaffected by the e1 re-cut, since that re-cut moved only WHICH kinds the kind-read oracle observes."
+    }
+  ],
   "outcome": null
 }

@@ -116,6 +116,35 @@
           "measured": 0
         }
       }
+    },
+    {
+      "ts": "2026-09-04T18:00:00Z",
+      "by": "plan-qa-proof-r2",
+      "basis": "test-only regression lock; one integration test opening a real on-disk settings.db, driving the seed entry points, dropping and reopening, two named-column counts plus the harness_profiles non-vacuity control. Agrees with the planner re-derivation 0/0/70/0; the stale sizing field 2/25/55/1 is the create-time figure",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 70,
+        "prod_files": 0
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 0
+        },
+        "prod_loc": {
+          "recorded": 25,
+          "measured": 0
+        },
+        "test_loc": {
+          "recorded": 55,
+          "measured": 70
+        },
+        "prod_files": {
+          "recorded": 1,
+          "measured": 0
+        }
+      }
     }
   ]
 }

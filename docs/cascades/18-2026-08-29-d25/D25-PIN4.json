@@ -112,6 +112,23 @@
           "measured": 130
         }
       }
+    },
+    {
+      "ts": "2026-09-04T18:00:00Z",
+      "by": "plan-qa-proof-r2",
+      "basis": "one resolver function; production unchanged from round 1. test_loc tracks the planner re-derivation of 130: four resolutions across two declarations and two supplied inventories, full-ToolDef equality including input_schema, three non-vacuity preconditions, and the test-constructed wire name that no compiled table can contain",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 35,
+        "test_loc": 140,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 75,
+          "measured": 140
+        }
+      }
     }
   ]
 }

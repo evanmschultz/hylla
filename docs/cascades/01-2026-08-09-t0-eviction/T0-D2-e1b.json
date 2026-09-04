@@ -1,0 +1,147 @@
+{
+  "id": "T0-D2-e1b",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The locator-less doc.Doc paper root reaches the kind read from a real pipeline ingest",
+  "objective": "CARRIES THE HALF T0-D2-e1 COULD NOT PROVE. DL-208 and DL-228 rest on the paper corpus: doc.Doc is minted locator None at crates/hylla-ingest/src/builder/docload.rs:205, so any file_path-derived read is structurally blind to it and the kind read is the only arm that can see it. T0-D2-e1r proves the arm over the two roots reachable with real bage; this droplet proves the SAME arm over doc.Doc without the native pdfium library and without one untracked byte. HOW: crates/hylla-ingest/src/pipeline.rs:472-485 makes IngestPipeline generic over L DocLoader and holds doc_loader as an Option, and crates/hylla-ingest/src/router.rs:22-51 routes by EXTENSION ALONE with no byte sniffing - so a fixture file named paper.pdf carrying synthesized bytes takes Route::Doc, crates/hylla-ingest/src/runner.rs:157-175 hands it to the production DocLoadBuilder::build_file, and a test-local faithful DocLoader stores those bytes through the REAL FsBlobStore and returns a LoadedDoc. WHY THE DOUBLE IS ADMISSIBLE under HYLLA.md section 3 and section 8: the subject of this oracle is the INVENTORY READ over committed rows, not PDF extraction. Storage stays the real adapter - real on-disk libsql via LibsqlStorage::open_local - the walker, router, runner, DocLoadBuilder, blob store and apply path are all production, and the ONLY doubled element is pdfium page rendering, which no clause here asserts anything about. The double is a faithful port mirror of crates/hylla-doc/src/loader.rs:111-122: one method, returning real BlobRefs from the real store. It is NOT sole evidence for real-adapter semantics because no real-adapter semantics are claimed of it. The rejected alternatives are both refuted in-tree: an ignored test SELECTS AND RUNS NOTHING at exit 0 (crates/hylla-ingest/tests/builder_doc.rs:304-306), and un-ignoring it binds the oracle to a runtime-bound library (crates/hylla-doc/src/loader.rs:155) and to fixtures git ls-files does not carry. ZERO production symbols: this droplet adds no production code and MUST NOT change crates/hylla-ingest/src/evict_inventory.rs - if the arm needs a change to see doc.Doc, that is a DEFECT in T0-D2-e1r and the builder reports BLOCKED rather than editing it here.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "T0-D2-e1r"
+  ],
+  "paths": [
+    "crates/hylla-ingest/tests/evict_inventory_doc_route.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ORACLE - ONE named assertion: locator_less_doc_doc_root_reaches_the_kind_read_from_a_real_pipeline_ingest. One real IngestPipeline run into a real on-disk libsql corpus (LibsqlStorage::open_local, crates/hylla-storage-libsql/src/lib.rs:976 - never open_in_memory) over a fixture holding exactly one Rust file and one file named paper.pdf whose bytes are synthesized, with the pipeline constructed carrying Some(loader). After that ingest the value the T0-D2-e1r kind-read arm returns under the declaration resolved from crates/hylla-config/src/ingest.rs:18-21 is compared WHOLE against one literal expected value and must equal exactly the code.File path plus the doc.Doc path with per-declared-kind matched counts code.File 1, doc.File 0, doc.Doc 1. It goes RED if the locator-less doc.Doc root the paper corpus depends on is missed.",
+    "GUARD: the doc.Doc row the assertion names was COMMITTED BY THE PIPELINE, never inserted by the test. The test performs no apply and constructs no Node - it runs the walker, router, runner and DocLoadBuilder path and then reads. A test that seeds rows directly disqualifies, because it would prove the read and nothing about the producer.",
+    "GUARD: the doubled surface is EXACTLY the DocLoader port at crates/hylla-doc/src/loader.rs:111-122 and nothing else. Storage is the real libsql adapter, the blob store is the real FsBlobStore, and every BlobRef in the returned LoadedDoc came from storing bytes through it. A double that fabricates a BlobRef, or any second doubled seam, disqualifies.",
+    "GUARD: no ignore attribute and no environment-variable gate anywhere in the new test file, and no file the test needs is absent from git. The test runs to a real verdict in hosted CI on a machine with no native pdfium library.",
+    "GUARD: zero production bytes change. crates/hylla-ingest/src/evict_inventory.rs and every other src file are untouched by this droplet.",
+    "GUARD: builds and passes clippy -D warnings alone, with no allow(dead_code)."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:472-485",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "IngestPipeline is generic over L DocLoader and holds doc_loader as an Option - a faithful double drives the REAL production ingest with no signature change"
+    },
+    {
+      "ref": "crates/hylla-doc/src/loader.rs:111-122",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "the DocLoader port - one method load returning LoadedDoc - the ONLY seam this droplet doubles"
+    },
+    {
+      "ref": "crates/hylla-doc/src/loader.rs:87-100",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "LoadedDoc raw plus pages plus gate_warnings - the double stores bytes through the real FsBlobStore so every BlobRef is real"
+    },
+    {
+      "ref": "crates/hylla-doc/src/loader.rs:155",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "PdfiumDocLoader::bind_at takes a lib_dir off disk - the library is runtime-bound and not vendored which is why the real loader cannot be this oracle"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/builder/docload.rs:198-213",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "doc_node - the ONE production doc.Doc producer - kind at 203 name is file_segment at 204 locator None at 205"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/router.rs:22-51",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "DOC_ONLY_EXTENSIONS routes by EXTENSION ALONE with no byte sniffing - so a synthesized paper.pdf takes Route::Doc"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/runner.rs:157-175",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "run_file serial Route::Doc arm hands the file to production DocLoadBuilder::build_file when a loader is configured"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/runner.rs:281-296",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "UnusedDocLoader - the in-tree precedent for a test-local DocLoader impl; it errors by construction so it cannot serve here"
+    },
+    {
+      "ref": "crates/hylla-ingest/tests/builder_doc.rs:294-306",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "the ignored-test precedent this droplet exists to avoid - an ignored oracle SELECTS AND RUNS NOTHING at exit 0"
+    },
+    {
+      "ref": "HYLLA.md",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "importance": "primary",
+      "label": "section 3 correctness taxonomy and section 8 tests rule - a faithful port double may support a narrower assertion but never carry real-adapter semantics; here the adapter stays real and no extraction semantics are claimed"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/evict_inventory.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "primary",
+      "label": "the arm T0-D2-e1r mints - READ by this droplet and unchanged by it"
+    },
+    {
+      "ref": "crates/hylla-ingest/tests/evict_inventory_doc_route.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "primary",
+      "label": "this test"
+    },
+    {
+      "ref": "crates/hylla-config/src/ingest.rs:18-21",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "INGEST_DEFAULTS_TOML - the declaration the kind read resolves; its doc.Doc entry at :20 is what the first falsifier removes"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/lib.rs:961-980",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "open_in_memory at 961 and open_local at 976 - this oracle takes open_local so the corpus is a real on-disk file"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 170,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E test(locator_less_doc_doc_root_reaches_the_kind_read_from_a_real_pipeline_ingest)",
+    "FALSIFIER - PRODUCTION mutation, must be RUN and go RED before the droplet is called done: drop the doc.Doc entry from INGEST_DEFAULTS_TOML at crates/hylla-config/src/ingest.rs:20. The paper root then falls out of the resolved declaration, the kind read never asks for it, and locator_less_doc_doc_root_reaches_the_kind_read_from_a_real_pipeline_ingest goes RED. Restore, re-run GREEN. This is the discriminating direction: it proves the doc.Doc entry is DERIVED from the declaration rather than reached by some other route.",
+    "SECOND FALSIFIER - PRODUCTION mutation, RUN and RED: in doc_node at crates/hylla-ingest/src/builder/docload.rs:204 mint name from something other than file_segment - the page-style label form used at :229 will do. The doc.Doc entry then no longer equals the walked path, the WHOLE comparison fails and the same named assertion goes RED. Restore, re-run GREEN. This one exercises the spelling agreement the whole inventory rests on."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
