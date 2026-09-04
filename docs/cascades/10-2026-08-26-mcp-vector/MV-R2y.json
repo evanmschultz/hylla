@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:11:54Z",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR DEFECT, corrected before any lens ran: the first recut_e2_y.py run exited 1 on a non-unique anchor ('MEASURED:' occurs twice) and applied NOTHING, while this node's outcome was recorded in the same chained call -- the outcome's 'two unique anchors' claim was false at the time it was written. The script was re-anchored on 'ITS OWN ACCOUNTING ARM' and re-run; the eighth arm, the parenthetical and both validation_plan instruments are now on disk (this comment's commit). Lesson recorded: an apply script's exit code gates the outcome write."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
