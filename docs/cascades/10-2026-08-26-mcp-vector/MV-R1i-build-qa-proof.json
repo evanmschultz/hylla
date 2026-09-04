@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R1i",
   "objective": "Grade MV-R1i: the resolve-by-first mutant reddens the named test alone; every declared limit names an existing test; no production hunk.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R1i"

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The guard's ordering axis and per-line limit are each locked by a test that names them",
   "objective": "SUCCESSOR TO MV-R1h (both lenses SUPPORTED; their MAJOR/MINOR). xtask/src/test_doubles_guard.rs ONLY. TESTS + DOC ONLY, no production logic change unless a test exposes a defect (then report BLOCKED). (1) Add flags_the_trailing_production_array_after_a_dev_array_on_one_line: target.'cfg(unix)' = { dev-dependencies = { a = { features = [\"serde\"] } }, dependencies = { b = { features = [\"test-doubles\"] } } } -> exactly one violation labelled [dependencies]. (2) Add a test for the header-dev + dependencies-keyed dep shape ([dev-dependencies] then x = { dependencies = { b = { features = [\"test-doubles\"] } } }) locking the FLAGGED verdict and add the mirror sentence to the module-doc limits list (~:16-23, re-derive): the textual rule cuts both ways -- a dep NAMED for a kind reads as that kind in either direction; state that the shape is not a writable Cargo dep spec. (3) Add the per-line limit to the module-doc list: at most one violation per line (scan_manifest ~:243-245), with a test naming it: one line enabling under dependencies AND build-dependencies reports one row labelled [dependencies] and the manifest still fails. (4) Narrow FeatureArray::nested's docstring (~:440-443) to the shape it is true of (a trailing field after the ]) naming flags_a_headerless_dotted_dependency_closing_with_a_trailing_field, or delete the reason. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1h"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat xtask/src/test_doubles_guard.rs 75/2 only; -U0 hunks @@ -23 +23,14 (module doc), @@ -441 +454,3 (FeatureArray doc), @@ -1154,0 +1170,39 and @@ -1189,0 +1244,19 (mod tests) -- no production hunk; orchestrator re-ran nextest -p xtask 92 passed exit 0 (89 -> 92) and fmt --all --check 0. Tests added: flags_the_trailing_production_array_after_a_dev_array_on_one_line (:1175), reports_one_row_for_a_line_enabling_two_production_kinds (:1194, also check(...).is_err()), flags_a_dependency_named_for_the_production_table (:1249). Module limits list: mirror sentence (rule cuts both ways; neither shape is a writable Cargo dep spec) and the per-LINE limit bullet (second coordinate lost, never the verdict), each naming its test; FeatureArray::nested reason scoped to the trailing-field continuation naming flags_a_headerless_dotted_dependency_closing_with_a_trailing_field. Builder-executed ORACLE: resolve-by-first mutant (paths mapped to paths[0]) -> 92 run 91 passed, RED by name flags_the_trailing_production_array_after_a_dev_array_on_one_line, total unchanged, restored byte-identical. Guard 29 exit 0; clippy 0. Attachment PRESENT (headed, MCP-instructions block) and REFUSED; one incidental sed -n in an rg pipeline denied by the permission layer and redone (conduct note)."
+    ],
+    "ts": "2026-09-04T05:41:19Z"
+  }
 }
