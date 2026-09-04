@@ -24,6 +24,7 @@ expression: json
   "skipped_idempotent": [],
   "forward_blocked": [],
   "working_band_blocked": [],
+  "working_band_refused": [],
   "notice_collisions": [],
   "retry_exhausted": [],
   "cas_retries": 0,

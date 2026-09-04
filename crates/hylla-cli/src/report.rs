@@ -247,7 +247,8 @@ impl Report {
                     "retractions: parsed {} event(s) from {:?}; matched {}, {} veracity write(s), \
                      {} structural + {} veracity window(s) closed, {} fact(s); {} unmatched, \
                      {} out-of-scope, {} idempotent, {} forward-blocked, \
-                     {} working-band-blocked, {} notice-collision(s), {} retry-exhausted, \
+                     {} working-band-blocked, {} working-band-refused, \
+                     {} notice-collision(s), {} retry-exhausted, \
                      {} cas-retr(y/ies), {} conflict(s)",
                     r.events_parsed,
                     r.sources,
@@ -261,6 +262,7 @@ impl Report {
                     r.skipped_idempotent.len(),
                     r.forward_blocked.len(),
                     r.working_band_blocked.len(),
+                    r.working_band_refused.len(),
                     r.notice_collisions.len(),
                     r.retry_exhausted.len(),
                     r.cas_retries,
@@ -296,6 +298,17 @@ impl Report {
                     line.push_str(&format!(
                         "\n  working-band-blocked {}: {} HEAD@{} (uncommitted GDD row)",
                         w.doi, w.node_id, w.head_snapshot
+                    ));
+                }
+                // The adapter's detail is echoed WHOLE: its `To proceed:` tail is
+                // the only step the operator can take, and a re-run cannot clear
+                // the refusal, so a count here would strand the DOI (NO SILENT
+                // CAPS). Safe to echo — the detail is built from compiled literals,
+                // a node id and an i64 (see `RetractionWorkingBandRefusalReport`).
+                for w in &r.working_band_refused {
+                    line.push_str(&format!(
+                        "\n  working-band-refused {}: {} — {}",
+                        w.doi, w.node_id, w.detail
                     ));
                 }
                 for c in &r.notice_collisions {
@@ -490,6 +503,7 @@ mod tests {
                 node_id: "n:editing".to_string(),
                 head_snapshot: 2_000_001,
             }],
+            working_band_refused: Vec::new(),
             notice_collisions: vec![RetractionNoticeCollisionReport {
                 doi: "10.8888/collide".to_string(),
                 node_id: "n:squatter".to_string(),
@@ -553,6 +567,65 @@ mod tests {
             line.contains("2 cas-retr(y/ies)")
                 && line.contains("0 structural + 1 veracity window(s) closed"),
             "cas_retries + split windows on the line: {line}"
+        );
+    }
+
+    /// A working-band refusal reaches the OPERATOR on both surfaces. The adapter's
+    /// `To proceed:` remedy is the only actionable output the pipeline produces for
+    /// a live-GDD-session refusal, and it survives only if it is carried VERBATIM
+    /// across the `from_apply` seam and printed under its own heading — a count, a
+    /// truncation, or a dropped mapping leaves the operator with a DOI that appears
+    /// in no report entry at all (NO SILENT CAPS).
+    #[test]
+    fn working_band_refusal_reaches_json_and_the_human_line_with_its_remedy() {
+        use hylla_ingest::retraction::apply::{
+            RetractionApplyReport, RetractionWorkingBandRefusal,
+        };
+
+        // The producer's REAL shape: hylla-storage-libsql `reject_working_clobber`
+        // interpolates a compiled `kind` literal, the stored node id, the i64
+        // `version_start`, and `ClobberRemedy::Ingest`'s Display literal.
+        let detail = "veracity write on an anchored root would close a LIVE GDD working open row \
+                      (version_start 2000001) into the committed band — a committed apply must \
+                      not clobber an in-flight edit (advance_working/promote_working own the \
+                      working band). To proceed: commit the GDD session, or abandon it, then \
+                      re-ingest."
+            .to_string();
+        let apply = RetractionApplyReport {
+            events_matched: 1,
+            working_band_refused: vec![RetractionWorkingBandRefusal {
+                doi: "10.2222/held.by.session".to_string(),
+                node_id: "n:held".to_string(),
+                detail: detail.clone(),
+            }],
+            ..Default::default()
+        };
+
+        let report = Report::Retraction(crate::cmd::retraction::RetractionReport::from_apply(
+            apply,
+            1,
+            vec!["retraction-watch-csv:/dumps/rw.csv".to_string()],
+        ));
+
+        let json = serde_json::to_string_pretty(&report).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let entry = &v["working_band_refused"][0];
+        assert_eq!(entry["doi"], "10.2222/held.by.session", "json: {json}");
+        assert_eq!(entry["node_id"], "n:held", "json: {json}");
+        assert_eq!(
+            entry["detail"].as_str(),
+            Some(detail.as_str()),
+            "the remedy tail survives the seam untruncated: {json}"
+        );
+
+        let line = report.human();
+        assert!(
+            line.contains("working-band-refused 10.2222/held.by.session"),
+            "the refusal has its own heading naming the DOI: {line}"
+        );
+        assert!(
+            line.contains("To proceed: commit the GDD session, or abandon it, then re-ingest"),
+            "the operator's remedy sentence is on the line: {line}"
         );
     }
 

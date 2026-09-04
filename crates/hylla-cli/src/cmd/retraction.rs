@@ -122,6 +122,29 @@ pub struct RetractionWorkingBandConflictReport {
     pub head_snapshot: i64,
 }
 
+/// One paper root the storage adapter REFUSED because its open row sits in a live
+/// GDD working band — the CLI's serializable mirror of
+/// `RetractionWorkingBandRefusal`. Distinct from
+/// [`RetractionWorkingBandConflictReport`]: that one is the pipeline's own
+/// pre-write hold, this one is the adapter's in-transaction refusal, which no
+/// re-read can clear and which carries the only remedy the operator can act on.
+///
+/// # Secrets
+/// `detail` is safe to echo because no caller text reaches it. `reject_working_clobber`
+/// (hylla-storage-libsql `apply.rs`) builds it from a COMPILED `kind` literal, the
+/// stored node-id column, the `version_start` `i64`, and a `ClobberRemedy` Display
+/// literal; the ingest side copies that string unchanged. A secret would have to be
+/// a node id or a snapshot integer to ride here.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RetractionWorkingBandRefusalReport {
+    /// The normalized DOI whose paper root the adapter refused.
+    pub doi: String,
+    /// The refused paper root node.
+    pub node_id: String,
+    /// The adapter's verbatim refusal detail, `To proceed:` remedy tail included.
+    pub detail: String,
+}
+
 /// One DOI whose notice id collided with a pre-existing FOREIGN-kind node (M4) —
 /// the CLI's serializable mirror of `RetractionNoticeCollision`.
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -183,6 +206,10 @@ pub struct RetractionReport {
     /// Matched paper roots held because HEAD sits at a NON-committed working band
     /// (M3) — reported, never clobbered into a live GDD session.
     pub working_band_blocked: Vec<RetractionWorkingBandConflictReport>,
+    /// Paper roots the adapter REFUSED mid-transaction because a live GDD session
+    /// took the row — carried with the refusal detail, since the remedy is the only
+    /// output the operator can act on and a retry can never clear it.
+    pub working_band_refused: Vec<RetractionWorkingBandRefusalReport>,
     /// DOIs whose notice id collided with a pre-existing FOREIGN-kind node (M4) —
     /// reported + skipped, the foreign node never overwritten.
     pub notice_collisions: Vec<RetractionNoticeCollisionReport>,
@@ -200,7 +227,11 @@ impl RetractionReport {
     /// Folds the ingest-crate [`RetractionApplyReport`] into the CLI seam,
     /// carrying `events_parsed` + `sources` provenance the apply report (which
     /// only sees MATCHED events) cannot know.
-    fn from_apply(apply: RetractionApplyReport, events_parsed: u64, sources: Vec<String>) -> Self {
+    pub(crate) fn from_apply(
+        apply: RetractionApplyReport,
+        events_parsed: u64,
+        sources: Vec<String>,
+    ) -> Self {
         RetractionReport {
             events_parsed,
             sources,
@@ -232,6 +263,17 @@ impl RetractionReport {
                     doi: w.doi,
                     node_id: w.node_id,
                     head_snapshot: w.head_snapshot,
+                })
+                .collect(),
+            working_band_refused: apply
+                .working_band_refused
+                .into_iter()
+                .map(|w| RetractionWorkingBandRefusalReport {
+                    doi: w.doi,
+                    node_id: w.node_id,
+                    // Verbatim: truncating or summarizing here destroys the remedy
+                    // tail, which is the whole reason the entry is not count-only.
+                    detail: w.detail,
                 })
                 .collect(),
             notice_collisions: apply
@@ -622,6 +664,7 @@ mod tests {
             skipped_idempotent: Vec::new(),
             forward_blocked: Vec::new(),
             working_band_blocked: Vec::new(),
+            working_band_refused: Vec::new(),
             notice_collisions: Vec::new(),
             retry_exhausted: Vec::new(),
             cas_retries: 0,
