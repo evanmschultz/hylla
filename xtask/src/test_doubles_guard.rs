@@ -9,24 +9,19 @@
 //! another feature (`default = ["test-doubles"]` ships the double in every
 //! build without touching a dependency table at all).
 //!
-//! Textual, like [`crate::env_guard`]: no toml parser dependency. It reads
-//! quoted strings, table headers, dotted keys, and inline-table keys inside a
-//! value — that fourth shape is what [`feature_values`]' brace stack walks, and
-//! it is what names the table in `flags_a_nested_inline_dependencies_table`.
-//! That stack CROSSES lines, because the keys naming the table and the array
-//! they name it for need not share one —
-//! `flags_a_nested_inline_dependencies_table_split_across_lines`. What Cargo
-//! BUILDS is what this must read: executed `cargo metadata` on cargo 1.98
-//! ACCEPTS an inline table split over lines, and accepts a triple-quoted string
-//! spanning them inside one, where a TOML-1.0-strict reader would refuse the
-//! split table — so a scan bounded by the stricter grammar leaves a buildable
-//! edge silent, per
-//! `flags_a_multi_line_basic_string_inside_an_inline_dependency_table`.
+//! The GRAMMAR is Cargo's, never this file's: every manifest is read with
+//! [`DeTable::parse`] from `toml` 1.1.2 — the version cargo 1.98 resolves and
+//! parses manifests with — so a spelling Cargo BUILDS is a spelling this reads,
+//! by construction rather than by chasing one escape at a time. A manifest that
+//! fails to parse is REPORTED, never skipped: a gate silent over bytes it could
+//! not read has proved nothing about them
+//! (`reports_a_parse_failure_rather_than_skipping_the_manifest`).
 //!
-//! Declared limits, each locked by a test naming it:
+//! What is DECLARED is therefore the POLICY over the parsed document and the
+//! bounds of the manifest set — not a reading of TOML. Each is locked by a test
+//! naming it:
 //!
-//! - The OUTERMOST kind-named component decides — the header's kind where the
-//!   header names one, else the first kind-named component of the value path.
+//! - The OUTERMOST kind-named component of a value's key path decides.
 //!   A `[patch]` or `[replace]` ROOT is production by POSITION, decided ahead of
 //!   that rule (`flags_a_patch_table_entry`, `flags_a_replace_table_entry`) and
 //!   only at the root, so a dev dependency NAMED `patch` stays silent —
@@ -55,17 +50,21 @@
 //!   false NO: ACCEPTED, locked as a verdict by
 //!   `flags_a_workspace_dependency_inherited_only_under_dev`.
 //!
-//! - A violation is labelled by the component that DECIDED: the header's OWN
-//!   spelling where the header's kind decided —
+//! - A violation is labelled by the component that DECIDED: the source header's
+//!   OWN spelling where a header supplied that component —
 //!   `labels_a_target_header_violation_with_the_headers_own_spelling`,
-//!   `flags_a_quoted_dependencies_header` — else the bare `[kind]`
+//!   `flags_a_quoted_dependencies_header` — else the bare `[kind]`, which is
+//!   also what a path written wholly inside a value gets
 //!   (`flags_a_nested_inline_dependencies_table`). The label names the deciding
-//!   kind: `file:line` is what locates the violation.
+//!   kind: `file:line` is what locates the violation, and that line is the
+//!   ELEMENT's, not the array's — an array split over lines points at the
+//!   element that names the feature
+//!   (`flags_a_features_key_forwarding_across_a_multiline_array`).
 //!
 //! - At most ONE violation per LINE: the report quotes the line, so a second
-//!   enabling array on it would only repeat the same text. A line enabling
+//!   enabling element on it would only repeat the same text. A line enabling
 //!   under `dependencies` AND `build-dependencies` reports one row, labelled by
-//!   the first arm that decided —
+//!   the first arm in the SOURCE —
 //!   `reports_one_row_for_a_line_enabling_two_production_kinds`. What is lost is
 //!   the second COORDINATE, never the verdict: the manifest still fails.
 //!
@@ -85,12 +84,17 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use toml::de::{DeTable, DeValue};
 
 /// The feature name no production dependency edge may enable.
 const FEATURE: &str = "test-doubles";
 
 /// The one dependency table where enabling it is legitimate.
 const ALLOWED_SECTION: &str = "dev-dependencies";
+
+/// The label a manifest [`DeTable::parse`] refused carries, so an unreadable
+/// manifest reads as a gate failure rather than as a table name.
+const UNPARSED_SECTION: &str = "unparsed manifest";
 
 /// One manifest line enabling [`FEATURE`] outside [`ALLOWED_SECTION`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,22 +211,20 @@ fn is_manifest(path: &Path) -> bool {
     path.file_name() == Some(std::ffi::OsStr::new("Cargo.toml"))
 }
 
-/// A table header split for classification: `raw` is what the report shows,
-/// `parts` are unquoted so `["dependencies"]` classifies like `[dependencies]`.
-struct Header {
-    raw: String,
-    parts: Vec<String>,
+/// One component of a value's key path, with the byte span of the key that
+/// named it. The span is what recovers the SOURCE spelling of a table header:
+/// the parsed document keeps none, because `[a.b]` and `a.b = { … }` are the
+/// same table to Cargo and the report must still name the one written.
+struct Key {
+    name: String,
+    span: std::ops::Range<usize>,
 }
 
-impl Header {
-    fn is_features(&self) -> bool {
-        self.parts.len() == 1 && self.parts[0] == "features"
-    }
-}
-
-/// Scans one manifest, carrying the current table header — and, inside
-/// `[features]`, the current feature key — across lines, so an array split
-/// over several lines is still attributed to the table and key that own it.
+/// Scans one manifest: parses it with Cargo's reader, then walks the document.
+/// Violations come back sorted by SOURCE offset — the parsed map is key-ordered,
+/// so a report in map order would name whichever arm sorts first rather than the
+/// one a reader meets first, and the per-line limit below would keep the wrong
+/// coordinate.
 fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
     let content =
         std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
@@ -231,173 +233,164 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
         .unwrap_or(path)
         .to_path_buf();
 
-    let mut out = Vec::new();
-    let mut header: Option<Header> = None;
-    // Carried across lines so a multi-line array is still attributed to the
-    // feature key that opened it. `None` = this line is outside `[features]`.
-    let mut feature_key: Option<String> = None;
-    // What the previous line left unterminated.
-    let mut open_value = OpenValue::default();
-    // The key PATH down to the array the previous line left open, so a
-    // headerless `dependencies.foo = { features = [` still names its table on
-    // the line that holds the element — see
-    // `flags_a_headerless_dotted_dependency_across_a_multiline_array`.
-    let mut open_key: Option<Vec<String>> = None;
-    for (idx, raw) in content.lines().enumerate() {
-        let line = strip_comment(raw);
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            header = parse_header(trimmed);
-            feature_key = None;
-            open_value = OpenValue::default();
-            open_key = None;
+    let doc = match DeTable::parse(&content) {
+        Ok(doc) => doc,
+        // Fail loud: a manifest this cannot read is one whose edges are
+        // unknown, and an unknown edge is not a clean one.
+        Err(err) => {
+            return Ok(vec![Violation {
+                file,
+                line: line_at(&content, err.span().map_or(0, |s| s.start)),
+                section: UNPARSED_SECTION.to_string(),
+                text: err.message().to_string(),
+            }]);
+        }
+    };
+
+    let mut hits: Vec<(usize, String)> = Vec::new();
+    visit(doc.get_ref(), &content, &mut Vec::new(), &mut hits);
+    hits.sort_by_key(|(at, _)| *at);
+
+    let mut out: Vec<Violation> = Vec::new();
+    for (at, section) in hits {
+        let line = line_at(&content, at);
+        // At most one violation per LINE: the report quotes the line, so a
+        // second enabling element on it would repeat the same text.
+        if out.last().is_some_and(|v| v.line == line) {
             continue;
         }
-
-        let line_key = dotted_key(line);
-        if let Some(key) = &line_key {
-            feature_key = features_key(header.as_ref(), key);
-        }
-
-        // Scanned on EVERY line, used on some: the carried state is only right
-        // if every line advances it.
-        let was_open = open_value.depth > 0;
-        let was_nested = !open_value.braces.is_empty();
-        let arrays = feature_values(line, &mut open_value);
-        // A line inside an open array may still carry a key of its own —
-        // closing the array and starting a further field puts a top-level `=`
-        // on it, and `dotted_key` then reads the element plus the `]` as the
-        // key — so the carried key must win, not merely fill in, per
-        // `flags_a_headerless_dotted_dependency_closing_with_a_trailing_field`.
-        // A line that closes one array and opens a SECOND keeps the first
-        // opener's key, which sits under the same top-level table there, per
-        // `flags_a_second_array_opened_on_the_line_that_closed_the_first`.
-        // An inline table an earlier line left open carries the path down to a
-        // NON-DOTTED continuation key, so the line's OWN key must not be
-        // prepended to it: doing so would put a dependency NAMED for a kind
-        // ahead of the table it actually sits under, and `kind_at` takes the
-        // outermost — see
-        // `does_not_flag_a_dependency_named_for_the_production_table_split_across_lines`.
-        // Bounded there: a DOTTED continuation key (`dependencies.foo = {…}`)
-        // names components the brace stack never saw, and dropping the line's
-        // own key drops them with it.
-        let base = if was_open {
-            open_key.clone()
-        } else if was_nested {
-            None
-        } else {
-            line_key.clone()
-        };
-        // Per ARRAY, not per line: two `features` arrays on one line may sit
-        // under different dependency kinds, and pooling them attributes both to
-        // whichever the walk saw last — see
-        // `flags_only_the_production_array_of_two_kinds_on_one_line`.
-        let paths: Vec<Option<Vec<String>>> = arrays
-            .iter()
-            .map(|a| match &a.nested {
-                None => open_key.clone(),
-                Some(nested) => match &base {
-                    Some(b) => Some(b.iter().chain(nested).cloned().collect()),
-                    None if !nested.is_empty() => Some(nested.clone()),
-                    None => None,
-                },
-            })
-            .collect();
-        if open_value.depth > 0 {
-            open_key = paths.last().cloned().flatten();
-        }
-
-        let section = match feature_key.as_deref() {
-            // The same-name passthrough IS the declaration of the feature;
-            // only some OTHER key turning it on is an unwanted enable.
-            Some(key) => (key != FEATURE
-                && feature_key_values(line).into_iter().any(names_feature))
-            .then(|| features_section(header.as_ref())),
-            // At most one violation per LINE: the report quotes the line, so a
-            // second enabling array on it would repeat the same text.
-            None => arrays
-                .iter()
-                .zip(&paths)
-                .filter(|(a, _)| a.values.iter().copied().any(names_feature))
-                .find_map(|(_, path)| production_section(header.as_ref(), path.as_deref())),
-        };
-
-        if let Some(section) = section {
-            out.push(Violation {
-                file: file.clone(),
-                line: idx + 1,
-                section,
-                text: raw.trim().to_string(),
-            });
-        }
+        out.push(Violation {
+            file: file.clone(),
+            line,
+            section,
+            text: line_text(&content, at),
+        });
     }
     Ok(out)
 }
 
-/// Splits a table header, or `None` for an array-of-tables (`[[bin]]`), which
-/// owns no dependency edges but must still clear the previous header.
-fn parse_header(trimmed: &str) -> Option<Header> {
-    let inner = trimmed.strip_prefix('[')?.strip_suffix(']')?;
-    if inner.starts_with('[') {
-        return None;
+/// Walks EVERY table in the document, carrying the key path down to each value.
+/// Not a listed set of tables: the outermost-kind rule is what decides, and a
+/// `dependencies` table written inside a VALUE is as real to Cargo as one a
+/// header named — `flags_a_nested_inline_dependencies_table`.
+fn visit(table: &DeTable<'_>, src: &str, stack: &mut Vec<Key>, out: &mut Vec<(usize, String)>) {
+    for (key, value) in table.iter() {
+        stack.push(Key {
+            name: key.get_ref().to_string(),
+            span: key.span(),
+        });
+        match value.get_ref() {
+            DeValue::Table(nested) => visit(nested, src, stack, out),
+            DeValue::Array(array) => {
+                for element in array.iter() {
+                    match element.get_ref() {
+                        DeValue::String(s) if names_feature(s) => {
+                            if let Some(section) = classify(src, stack) {
+                                out.push((element.span().start, section));
+                            }
+                        }
+                        DeValue::Table(nested) => visit(nested, src, stack, out),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        stack.pop();
     }
-    Some(Header {
-        raw: trimmed.to_string(),
-        parts: split_dotted(inner).into_iter().map(unquote).collect(),
-    })
 }
 
-/// The production dependency table a line belongs to, if any. A DOTTED key
-/// carries its own table path (`dependencies.x = …` before any header names
-/// the table a `[dependencies]` header would), so it is appended before the
-/// classification. `key` is the path down to ONE `features` array — its own
-/// dotted key plus the inline-table keys that array sits under — or, for an
-/// array an earlier line left open, the path of the line that opened it.
-///
-/// The label names the component that DECIDED, so the section never contradicts
-/// the verdict: `at < header_len` exactly where the header's own kind won, and
-/// the bare kind is printed where a value path decided — the header spelling in
-/// `labels_a_target_header_violation_with_the_headers_own_spelling`, whose header
-/// raw and bare kind DIFFER so the two arms are distinguishable, the walked one
-/// in `flags_a_nested_inline_dependencies_table`.
-fn production_section(header: Option<&Header>, key: Option<&[String]>) -> Option<String> {
-    let mut parts: Vec<String> = header.map(|h| h.parts.clone()).unwrap_or_default();
-    let header_len = parts.len();
-    if let Some(key) = key
-        && (key.len() > 1 || header.is_none())
-    {
-        parts.extend(key.iter().cloned());
+/// The section to report for an element naming [`FEATURE`], or `None` where it
+/// enables nothing this gate forbids. Only two lists turn a feature on: a
+/// `[features]` key, and a dependency's `features`. Anywhere else the name is
+/// identity, not an enable — `path`, `git`, `package` and `registry` may all
+/// spell it.
+fn classify(src: &str, stack: &[Key]) -> Option<String> {
+    if stack.len() == 2 && stack[0].name == "features" {
+        // The same-name passthrough IS the declaration of the feature; only
+        // some OTHER key turning it on is an unwanted enable.
+        return (stack[1].name != FEATURE).then(|| features_section(src, stack));
     }
-    let (at, kind) = kind_at(&parts)?;
+    if stack.last()?.name != "features" {
+        return None;
+    }
+    production_section(src, stack)
+}
+
+/// The production dependency table a `features` element sits under, if any,
+/// labelled by the component that DECIDED. `at < header` is exactly where a
+/// source header supplied that component, so the section never names a table
+/// the manifest does not spell — see
+/// `labels_a_target_header_violation_with_the_headers_own_spelling`, whose
+/// header raw and bare kind DIFFER so the two arms are distinguishable, against
+/// the walked one in `flags_a_nested_inline_dependencies_table`.
+fn production_section(src: &str, stack: &[Key]) -> Option<String> {
+    let names: Vec<&str> = stack.iter().map(|k| k.name.as_str()).collect();
+    let (at, kind) = kind_at(&names)?;
     if kind == ALLOWED_SECTION {
         return None;
     }
-    Some(match header {
-        Some(h) if at < header_len => h.raw.clone(),
+    Some(match header_span(src, stack) {
+        Some((len, raw)) if at < len => raw,
         _ => format!("[{kind}]"),
     })
 }
 
-/// The `[features]` key a line declares, or `None` when the line's key belongs
-/// to some other table. A DOTTED key carries its own table path, so
-/// `features.default = […]` before any header names the table a `[features]`
-/// header would; a bare key at file scope names no table at all.
-fn features_key(header: Option<&Header>, key: &[String]) -> Option<String> {
-    let (name, prefix) = key.split_last()?;
-    let mut table: Vec<&str> = header
-        .map(|h| h.parts.iter().map(String::as_str).collect())
-        .unwrap_or_default();
-    table.extend(prefix.iter().map(String::as_str));
-    (table == ["features"]).then(|| name.clone())
-}
-
-/// How a `[features]` violation is reported: the header's own spelling where
-/// one owns the line, else the table the dotted key named.
-fn features_section(header: Option<&Header>) -> String {
-    match header {
-        Some(h) if h.is_features() => h.raw.clone(),
+/// How a `[features]` violation is reported: the header's own spelling where one
+/// owns the key, else the bare table a dotted key named.
+fn features_section(src: &str, stack: &[Key]) -> String {
+    match header_span(src, stack) {
+        Some((1, raw)) => raw,
         _ => "[features]".to_string(),
     }
+}
+
+/// How many LEADING path components a source table header supplied, and that
+/// header's own text — `None` where none did. Taken from the DEEPEST
+/// header-borne component, because a table may be reached through headers
+/// written at different depths (`[workspace]` then `[workspace.dependencies]`)
+/// and it is the innermost that names the table the report should quote.
+fn header_span(src: &str, stack: &[Key]) -> Option<(usize, String)> {
+    stack
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, k)| header_line(src, &k.span).map(|raw| (i + 1, raw)))
+}
+
+/// The header line a key span sits on, or `None` where the key was written as a
+/// dotted key or inside a value. A header is ONE line, so the line IS the
+/// spelling. Two bounds: an `=` left of the key on that line means the key sits
+/// in a value, not a header; an array-of-tables (`[[bin]]`) names no dependency
+/// table and is refused rather than labelled.
+fn header_line(src: &str, span: &std::ops::Range<usize>) -> Option<String> {
+    let start = src[..span.start].rfind('\n').map_or(0, |i| i + 1);
+    let end = src[span.end..]
+        .find('\n')
+        .map_or(src.len(), |i| span.end + i);
+    if src[start..span.start].contains('=') {
+        return None;
+    }
+    let line = strip_comment(&src[start..end]).trim();
+    let inner = line.strip_prefix('[')?.strip_suffix(']')?;
+    (!inner.starts_with('[')).then(|| line.to_string())
+}
+
+/// The 1-based line a byte offset falls on.
+fn line_at(src: &str, at: usize) -> usize {
+    src[..at.min(src.len())]
+        .bytes()
+        .filter(|&b| b == b'\n')
+        .count()
+        + 1
+}
+
+/// The trimmed source line a byte offset falls on — what the report quotes.
+fn line_text(src: &str, at: usize) -> String {
+    let at = at.min(src.len());
+    let start = src[..at].rfind('\n').map_or(0, |i| i + 1);
+    let end = src[at..].find('\n').map_or(src.len(), |i| at + i);
+    src[start..end].trim().to_string()
 }
 
 /// Which dependency table a dotted path names, and WHERE that component sits so
@@ -408,86 +401,14 @@ fn features_section(header: Option<&Header>) -> String {
 /// position is a dependency NAME. `target.'cfg(unix)'.dev-dependencies.foo`
 /// reads as dev, and so does `…dev-dependencies.dependencies`, a dev edge on a
 /// crate that renamed itself with `package`.
-fn kind_at(parts: &[String]) -> Option<(usize, &str)> {
-    if let Some(root @ ("patch" | "replace")) = parts.first().map(String::as_str) {
+fn kind_at<'a>(parts: &[&'a str]) -> Option<(usize, &'a str)> {
+    if let Some(root @ ("patch" | "replace")) = parts.first().copied() {
         return Some((0, root));
     }
-    parts
-        .iter()
-        .enumerate()
-        .find_map(|(i, p)| match p.as_str() {
-            kind @ ("dependencies" | "dev-dependencies" | "build-dependencies") => Some((i, kind)),
-            _ => None,
-        })
-}
-
-/// The dotted key path left of a line's first top-level `=`, unquoted, or
-/// `None` where the line holds no such `=`. It is only a KEY where the line
-/// starts one: inside an array a closing `]` drives [`top_level_eq`]'s depth
-/// negative, so a further field after it yields the element and the bracket —
-/// which is why the caller prefers the carried key while an array is open.
-fn dotted_key(line: &str) -> Option<Vec<String>> {
-    let eq = top_level_eq(line)?;
-    let key = line[..eq].trim();
-    if key.is_empty() {
-        return None;
-    }
-    let parts: Vec<String> = split_dotted(key).into_iter().map(unquote).collect();
-    parts.iter().all(|p| !p.is_empty()).then_some(parts)
-}
-
-/// Byte index of the first `=` outside quotes and outside any `[`/`{`, i.e.
-/// the one separating a key from its value rather than one inside an inline
-/// table or array.
-fn top_level_eq(line: &str) -> Option<usize> {
-    let mut quote: Option<char> = None;
-    let mut depth = 0i32;
-    for (i, c) in line.char_indices() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None if c == '"' || c == '\'' => quote = Some(c),
-            None if c == '[' || c == '{' => depth += 1,
-            None if c == ']' || c == '}' => depth -= 1,
-            None if c == '=' && depth <= 0 => return Some(i),
-            None => {}
-        }
-    }
-    None
-}
-
-/// Splits a dotted TOML key on separators OUTSIDE quotes — `cfg(...)` targets
-/// carry dots inside a quoted component.
-fn split_dotted(inner: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut quote: Option<char> = None;
-    for (i, c) in inner.char_indices() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None if c == '"' || c == '\'' => quote = Some(c),
-            None if c == '.' => {
-                parts.push(&inner[start..i]);
-                start = i + c.len_utf8();
-            }
-            None => {}
-        }
-    }
-    parts.push(&inner[start..]);
-    parts
-}
-
-/// Drops one layer of matching quotes so a quoted key or header component
-/// compares against the bare names.
-fn unquote(part: &str) -> String {
-    let trimmed = part.trim();
-    for q in ['"', '\''] {
-        if let Some(inner) = trimmed.strip_prefix(q).and_then(|s| s.strip_suffix(q)) {
-            return inner.to_string();
-        }
-    }
-    trimmed.to_string()
+    parts.iter().enumerate().find_map(|(i, p)| match *p {
+        kind @ ("dependencies" | "dev-dependencies" | "build-dependencies") => Some((i, kind)),
+        _ => None,
+    })
 }
 
 /// Is this feature-list ELEMENT [`FEATURE`]? The bare name, or a
@@ -500,231 +421,9 @@ fn names_feature(s: &str) -> bool {
             .is_some_and(|prefix| prefix.ends_with('/'))
 }
 
-/// The elements a `[features]` key declares: every quoted string RIGHT of the
-/// key, so a key spelling the feature is not read as its own enable. A line
-/// holding no top-level `=` is all value.
-fn feature_key_values(line: &str) -> Vec<&str> {
-    match top_level_eq(line) {
-        Some(eq) => quoted_strings(&line[eq + 1..]),
-        None => quoted_strings(line),
-    }
-}
-
-/// One `features = [...]` value found on a line, kept apart from its siblings
-/// so each resolves against the table IT sits under.
-struct FeatureArray<'a> {
-    /// The inline-table keys the array sits under, outermost first, or `None`
-    /// for an array a PREVIOUS line opened — the caller's carried key names
-    /// that one. Where such a line closes the array and starts a FURTHER field,
-    /// its own key reads the element plus the `]`, per
-    /// `flags_a_headerless_dotted_dependency_closing_with_a_trailing_field`.
-    nested: Option<Vec<String>>,
-    /// The quoted elements of THIS array.
-    values: Vec<&'a str>,
-}
-
-/// What a line leaves unterminated for the next one. ALL THREE halves must
-/// cross the break: an inline dependency TABLE may be opened on one line and
-/// its `features` array written on the next, and a continuation line rebuilt
-/// from its own text alone names no table at all — see
-/// `flags_a_nested_inline_dependencies_table_split_across_lines`. A
-/// triple-quoted string crosses it too: executed `cargo metadata` on cargo 1.98
-/// ACCEPTS `path = """` closed on the next line inside such a table, so a scan
-/// that ends the string at the line end reads the `features` array after the
-/// closer as string content and the edge goes silent —
-/// `flags_a_multi_line_basic_string_inside_an_inline_dependency_table`.
-#[derive(Default)]
-struct OpenValue {
-    /// Bracket depth of a `features = [` value left open.
-    depth: i32,
-    /// One entry per inline table still open, outermost first, holding the key
-    /// it was assigned to — `None` where it opened under no key. Pushed at
-    /// `= {`; popped by any `}` seen at depth 0, so a `{` that opened inside a
-    /// non-`features` ARRAY (never pushed, since the scan is inside that
-    /// array's depth) can pop an ancestor it never matched. That underflow
-    /// drops real ancestors and is DECLARED, not resolved: it needs the brace
-    /// stack to distinguish array-borne braces from table-borne ones.
-    braces: Vec<Option<String>>,
-    /// The delimiter of a triple-quoted string left open, `"` or `'`. Such a
-    /// string is ONE token that may span lines, so everything up to the
-    /// matching closer is content — not a key, not a fresh opener.
-    multiline: Option<char>,
-}
-
-/// The feature names a DEPENDENCY line enables: the elements of every
-/// `features = [...]` value on it and nothing else. Only that list can turn a
-/// feature on, while a `path`, `git`, `package` or `registry` value may spell
-/// one and enable nothing (`path = "../test-doubles"`). `open` is read as the
-/// state this line INHERITS and left holding the state it passes on.
-///
-/// Each array carries the INLINE-TABLE keys it sits under: a dependency table
-/// spelled inside the VALUE (`x = { dependencies = { b = { features = [`) is
-/// named by nothing left of the first `=`, so without them that shape
-/// classifies as no table at all — see `flags_a_nested_inline_dependencies_table`.
-fn feature_values<'a>(line: &'a str, open: &mut OpenValue) -> Vec<FeatureArray<'a>> {
-    let cs: Vec<(usize, char)> = line.char_indices().collect();
-    let mut out: Vec<FeatureArray<'a>> = Vec::new();
-    let mut depth = open.depth;
-    // The array elements land in: `Some` exactly while `depth > 0`.
-    let mut current: Option<FeatureArray<'a>> = (depth > 0).then(|| FeatureArray {
-        nested: None,
-        values: Vec::new(),
-    });
-    // What an `=` would assign to; only `features` opens a value list.
-    let mut key: Option<&str> = None;
-    let mut braces: Vec<Option<String>> = std::mem::take(&mut open.braces);
-    let mut multiline = open.multiline.take();
-    // Where the open multi-line string's content starts on THIS line: a string
-    // an earlier line opened runs from the line's first byte.
-    let mut ml_start = 0;
-    let mut i = 0;
-    while i < cs.len() {
-        let (at, c) = cs[i];
-        if let Some(q) = multiline {
-            // A basic string takes escapes, so `\"` inside one is content and
-            // cannot start the closer; a literal string takes none.
-            if q == '"' && c == '\\' {
-                i += 2;
-                continue;
-            }
-            if triple_at(&cs, i, q) {
-                let s = &line[ml_start..at];
-                if let Some(array) = current.as_mut() {
-                    array.values.push(s);
-                }
-                key = Some(s);
-                multiline = None;
-                i += 3;
-                continue;
-            }
-            i += 1;
-            continue;
-        }
-        if c == '"' || c == '\'' {
-            if triple_at(&cs, i, c) {
-                multiline = Some(c);
-                ml_start = cs.get(i + 3).map_or(line.len(), |&(b, _)| b);
-                i += 3;
-                continue;
-            }
-            let start = at + c.len_utf8();
-            let mut j = i + 1;
-            while j < cs.len() && cs[j].1 != c {
-                j += 1;
-            }
-            let s = &line[start..cs.get(j).map_or(line.len(), |&(b, _)| b)];
-            if let Some(array) = current.as_mut() {
-                array.values.push(s);
-            }
-            key = Some(s);
-            i = j + 1;
-            continue;
-        }
-        if depth > 0 {
-            match c {
-                '[' | '{' => depth += 1,
-                ']' | '}' => depth -= 1,
-                _ => {}
-            }
-            if depth == 0
-                && let Some(array) = current.take()
-            {
-                out.push(array);
-            }
-            i += 1;
-            continue;
-        }
-        if c == '=' {
-            let value_at = cs[i + 1..]
-                .iter()
-                .position(|&(_, ch)| !ch.is_whitespace())
-                .map(|p| i + 1 + p);
-            if key == Some("features")
-                && let Some(v) = value_at
-                && cs[v].1 == '['
-            {
-                depth = 1;
-                current = Some(FeatureArray {
-                    nested: Some(braces.iter().flatten().cloned().collect()),
-                    values: Vec::new(),
-                });
-                key = None;
-                i = v + 1;
-                continue;
-            }
-            if let Some(v) = value_at
-                && cs[v].1 == '{'
-            {
-                braces.push(key.map(str::to_string));
-                key = None;
-                i = v + 1;
-                continue;
-            }
-            key = None;
-            i += 1;
-            continue;
-        }
-        if is_key_char(c) {
-            let mut j = i;
-            while j < cs.len() && is_key_char(cs[j].1) {
-                j += 1;
-            }
-            key = Some(&line[at..cs.get(j).map_or(line.len(), |&(b, _)| b)]);
-            i = j;
-            continue;
-        }
-        if c == '}' {
-            braces.pop();
-        }
-        // A dot joins a dotted key (`dependencies.foo.features`); whitespace
-        // separates a key from its `=`. Anything else ends the key, so
-        // `default-features` and a `,`-separated neighbour cannot be mistaken
-        // for one.
-        if !c.is_whitespace() && c != '.' {
-            key = None;
-        }
-        i += 1;
-    }
-    open.depth = depth;
-    open.braces = braces;
-    open.multiline = multiline;
-    // An array left open runs on to the next line; its elements from THIS line
-    // are still elements of it.
-    out.extend(current);
-    out
-}
-
-/// Do three copies of `q` start at `i`? The delimiter of a multi-line string,
-/// which opens and closes on the same shape.
-fn triple_at(cs: &[(usize, char)], i: usize, q: char) -> bool {
-    cs.len() >= i + 3 && cs[i..i + 3].iter().all(|&(_, c)| c == q)
-}
-
-/// Bare-key characters, so `default-features` reads as one token rather than
-/// ending in a `features` key.
-fn is_key_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '-' || c == '_'
-}
-
-/// Every quoted string on the line, basic and literal.
-fn quoted_strings(line: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut quote: Option<(char, usize)> = None;
-    for (i, c) in line.char_indices() {
-        match quote {
-            Some((q, start)) if c == q => {
-                out.push(&line[start..i]);
-                quote = None;
-            }
-            Some(_) => {}
-            None if c == '"' || c == '\'' => quote = Some((c, i + c.len_utf8())),
-            None => {}
-        }
-    }
-    out
-}
-
-/// Drops a `#` comment tail that starts outside a string.
+/// Drops a `#` comment tail that starts outside a string. Used only to recover
+/// a table header's own spelling for the report — never to decide a verdict,
+/// which is [`DeTable::parse`]'s alone.
 fn strip_comment(line: &str) -> &str {
     let mut quote: Option<char> = None;
     for (i, c) in line.char_indices() {
@@ -1150,10 +849,9 @@ mod tests {
         assert_eq!(violations[0].section, "[dependencies.hylla-ingest]");
     }
 
-    /// A dependency ENTRY may open its array and end the line, so the flag
-    /// rests on the depth `feature_values` carries out through `open_features`:
-    /// zero that carry and the element line reads as depth 0, collecting
-    /// nothing.
+    /// A dependency ENTRY may open its array and end the line, so the reported
+    /// coordinate is the ELEMENT's line, not the key's — a reader sent to line 2
+    /// finds no feature name there.
     #[test]
     fn flags_a_dependency_entry_whose_features_array_spans_lines() {
         let dir = tempfile::tempdir().unwrap();
@@ -1170,8 +868,8 @@ mod tests {
     }
 
     /// A HEADERLESS dotted entry names its own table, and the enable lands on a
-    /// continuation line whose `dotted_key` is `None` — so the section can only
-    /// come from the key carried across the open array.
+    /// line holding no key at all — so the section can only come from the key
+    /// PATH, and the coordinate only from the element's own span.
     #[test]
     fn flags_a_headerless_dotted_dependency_across_a_multiline_array() {
         let dir = tempfile::tempdir().unwrap();
@@ -1187,8 +885,8 @@ mod tests {
         assert_eq!(violations[0].section, "[dependencies]");
     }
 
-    /// …and the carried key classifies as precisely as an inline one, so the
-    /// carry is no blanket flag: the dev spelling of that shape stays exempt.
+    /// …and the split shape is no blanket flag: its dev spelling stays exempt,
+    /// so the coordinate rule buys no lenience on the kind rule.
     #[test]
     fn does_not_flag_a_headerless_dotted_dev_dependency_across_a_multiline_array() {
         let dir = tempfile::tempdir().unwrap();
@@ -1201,12 +899,9 @@ mod tests {
         assert!(sweep(dir.path()).is_empty());
     }
 
-    /// The element and the CLOSING bracket may share a line with a further
-    /// field, and then the continuation line does carry a `top_level_eq`: the
-    /// `]` drives [`top_level_eq`]'s depth negative, so `package =` reads as a
-    /// top-level separator and [`dotted_key`] returns the element plus the
-    /// bracket as a key. That garbage must lose to the key carried across the
-    /// open array, or a headerless entry names no table and stays silent.
+    /// The element, its CLOSING bracket and a further field may share a line, so
+    /// the line carries a `=` belonging to a sibling of the array. The table is
+    /// the element's own key PATH, never anything that line spells.
     #[test]
     fn flags_a_headerless_dotted_dependency_closing_with_a_trailing_field() {
         let dir = tempfile::tempdir().unwrap();
@@ -1260,9 +955,9 @@ mod tests {
         assert_eq!(violations[0].section, "[dependencies]");
     }
 
-    /// The same shape with the array split over lines: the walked path must be
-    /// what the opener CARRIES, or the element line falls back to a key naming
-    /// no table.
+    /// The same shape with the array split over lines: the table comes from the
+    /// key PATH and the coordinate from the element, and the element's line
+    /// spells neither.
     #[test]
     fn flags_a_nested_inline_dependencies_table_across_lines() {
         let dir = tempfile::tempdir().unwrap();
@@ -1278,11 +973,10 @@ mod tests {
         assert_eq!(violations[0].section, "[dependencies]");
     }
 
-    /// The nested TABLE itself split over lines, not just its array: the keys
-    /// naming `dependencies` are all on the opening line, so a walk that
-    /// rebuilds them per line sees only `b` and names no table. Asserted under a
-    /// header and at file scope, because the header supplies a path prefix and
-    /// could hide a value path that resolves to nothing.
+    /// The nested TABLE itself split over lines, not just its array — a shape
+    /// TOML 1.0 refuses and Cargo accepts, so the reader must be Cargo's.
+    /// Asserted under a header and at file scope, because the header supplies a
+    /// path prefix and could hide a value path that resolves to nothing.
     #[test]
     fn flags_a_nested_inline_dependencies_table_split_across_lines() {
         for prefix in ["[target.'cfg(unix)']\n", ""] {
@@ -1320,12 +1014,11 @@ mod tests {
         assert_eq!(sweep(dir.path()), vec![]);
     }
 
-    /// A triple-quoted string is ONE token that may span lines: `cargo 1.98`
-    /// accepts a `path` written that way inside an inline dependency table, so
-    /// the `features` array after its closer is a live production edge. Pairing
-    /// the opening `"""` as an empty string plus a fresh opener swallows that
-    /// array and the edge goes silent. Both spellings, because a literal `'''`
-    /// takes no escapes and a basic `"""` does.
+    /// A triple-quoted string is ONE value that may span lines, so the
+    /// `features` array after its closer is a live production edge — a reader
+    /// that ends the string at the line break sees the array as string content.
+    /// Both spellings, because a literal `'''` takes no escapes and a basic
+    /// `"""` does.
     #[test]
     fn flags_a_multi_line_basic_string_inside_an_inline_dependency_table() {
         for q in ["\"\"\"", "'''"] {
@@ -1340,6 +1033,76 @@ mod tests {
             assert_eq!(violations[0].line, 3, "quote {q}");
             assert_eq!(violations[0].section, "[dependencies]", "quote {q}");
         }
+    }
+
+    /// A line-ending backslash inside a multi-line basic string trims the break
+    /// and the whitespace after it, so `"""test-\` + `doubles"""` IS the feature
+    /// name Cargo enables. A reader that rebuilds the string from the closing
+    /// line alone sees `doubles` and the production edge goes silent.
+    #[test]
+    fn flags_a_line_ending_backslash_splitting_the_feature_name() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dependencies]\na = { path = \"../a\", features = [\"\"\"test-\\\ndoubles\"\"\"] }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert_eq!(violations[0].line, 2);
+        assert_eq!(violations[0].section, "[dependencies]");
+    }
+
+    /// A `#` inside string CONTENT is content, not a comment. A reader that
+    /// strips comments per line ahead of the value deletes the string's closer
+    /// with the tail, and every later edge in the manifest goes silent.
+    #[test]
+    fn flags_a_hash_inside_multi_line_string_content() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dependencies]\na = { path = \"\"\"\n../a #1\"\"\", features = [\"test-doubles\"] }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert_eq!(violations[0].line, 3);
+        assert_eq!(violations[0].section, "[dependencies]");
+    }
+
+    /// Up to two quotes may sit against a multi-line delimiter, so `"""x""""`
+    /// closes at the LAST three and its content is `x"`. Closing at the FIRST
+    /// three leaves a stray quote that swallows `, features = [` as a string.
+    #[test]
+    fn flags_a_four_quote_closer_before_the_features_array() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dependencies]\na = { path = \"\"\"x\"\"\"\", features = [\"test-doubles\"] }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert_eq!(violations[0].line, 2);
+        assert_eq!(violations[0].section, "[dependencies]");
+    }
+
+    /// A manifest the parser refuses is REPORTED, not skipped: its edges are
+    /// unknown, and a gate that reads an unknown as clean can be silenced by
+    /// writing something it cannot parse. The message is the parser's own.
+    #[test]
+    fn reports_a_parse_failure_rather_than_skipping_the_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(dir.path(), "hylla-fake", "[dependencies\nfoo = \"1\"\n");
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert_eq!(violations[0].section, UNPARSED_SECTION);
+        assert!(!violations[0].text.is_empty());
+        assert!(check(dir.path()).is_err());
     }
 
     /// Locks the EXEMPTION the walk reaches: the dev spelling of that nested
@@ -1550,9 +1313,9 @@ mod tests {
         assert!(sweep(dir.path()).is_empty());
     }
 
-    /// A continuation line may close one entry's array and open a sibling's on
-    /// the same line: the carried key still names `a` while the element belongs
-    /// to `b`, and both sit under the one top-level table the section reports.
+    /// One line may close entry `a`'s array and open sibling `b`'s: the element
+    /// on it belongs to `b`, and the per-line limit must not attribute it to the
+    /// entry whose array the line began inside.
     #[test]
     fn flags_a_second_array_opened_on_the_line_that_closed_the_first() {
         let dir = tempfile::tempdir().unwrap();
@@ -1568,9 +1331,8 @@ mod tests {
         assert_eq!(violations[0].section, "[dependencies]");
     }
 
-    /// `features` must be the WHOLE key: `-` is a bare-key character in
-    /// [`is_key_char`], so `x-features` is ONE token and opens no list. Drop the
-    /// `-` there and this line flags.
+    /// `features` must be the WHOLE key: `x-features` is a DIFFERENT key and
+    /// enables nothing. Drop the `-` there and this line flags.
     #[test]
     fn does_not_read_a_key_ending_in_features_as_the_features_key() {
         let dir = tempfile::tempdir().unwrap();
