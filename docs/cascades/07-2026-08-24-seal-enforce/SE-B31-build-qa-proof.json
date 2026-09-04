@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for SE-B31",
   "objective": "Grade the ranging guard: construct a malformed shape the generated case does not cover and see whether the sweep still prints RESULT:.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "SE-B31"

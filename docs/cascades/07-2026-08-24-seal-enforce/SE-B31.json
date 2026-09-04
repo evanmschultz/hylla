@@ -7,7 +7,7 @@
   "lens": null,
   "title": "no malformed record of any shape abandons the sweep verdictless",
   "objective": "SUCCESSOR TO SE-B19 (falsification MAJOR a). .claude/skills/cascade/check_nodes.py and check_nodes_test.py. The four-shape guards were samples; SE-B19's falsification traced six more shapes that still raise before the RESULT: line (re-derive: ~:1295, ~:1103/:221, ~:594-596 -> ~:651/:652, ~:568, ~:124, ~:116) and a dead advisory at ~:1216-1220. RANGE, do not enumerate: every per-record rule evaluation runs under ONE guard that on ANY exception reports '<nid>: <rule> raised <ExceptionType>: <msg>' as a problem and CONTINUES, so problems= and RESULT: always print; the six traced shapes become regression cases and one generated case walks a record whose every field is replaced in turn by null, a scalar, a list and a dict, asserting a RESULT: line every time. A well-formed tree stays byte-identical (HEAD vs patched back-to-back over all directories as SE-B19 did). Delete or fix the dead advisory. Section 8: WHY only. Serial: after CW-N42 on the same files; node.py untouched.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B19"
@@ -37,5 +37,12 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified (builder self-report VOID as evidence: one denied rm -rf attempt on its own pycache, no effect). check_nodes.py:34 guarded() is the ONE per-record guard: any exception appends nid: rule raised ExceptionType: msg and continues; :52 sweep() drives it; 33 per-record loops became named rule_* fns (names load-bearing in the message); intake rule guarded at :62; three intake quarantines for shapes that die in aggregate passes (non-string id skipped, non-string parent/target_id nulled, non-string blocked_by entries dropped); blockers seeded empty so a skipped record is not a CYCLE; dead advisory DELETED (unreachable: planner_scoped fields already quarantined to lists at intake); :116-118 comment restated present-tense WHY. check_nodes_test.py:368 generated_field_shapes walks every PC-B1 field x {null, scalar, list, dict} = 92 variants asserting problems= and RESULT: each; seven regression cases :1031-1060 for the traced shapes, three pinning the guard message by rule name. Builder RED-FIRST against HEAD's checker: 17 of 92 variants across NINE fields abandoned the sweep verdictless (the six traced were a sample); MUTANT executed and restored (guard body reduced to bare rule call): 10 variants verdictless, RED by name; restored 159/159. Orchestrator: check_nodes_test.py 159/159 (151 -> 159, none removed); patched checker over all 32 directories: missing_RESULT=0 crashed=0.",
+      "GUARDS MET: builder's back-to-back HEAD-vs-patched sweep over 32 directories differing=0 missing_RESULT=0 (red=30 green=0 empty=2), HEAD executed through a runner supplying the in-tree __file__ (a scratchpad copy resolves REPO wrongly and reports NO SUCH FILE everywhere; the first differing=30 was that harness, not the patch); two transient single-directory differences were live-write races by sibling agents, cleared on set-difference re-check. node.py untouched. numstat check_nodes.py 219/98, check_nodes_test.py 78/0. Attachment PRESENT, REFUSED. RESIDUALS for the lenses: check_split_verdicts lost its nodes parameter and keys sorted(by_target) on a stringified pair; the generated oracle walks ONE fixture record's fields, so a shape that only kills an aggregate pass with two malformed records is outside it; __pycache__ left untracked, gitignored by the orchestrator."
+    ],
+    "ts": "2026-09-05T07:30:00Z"
+  }
 }

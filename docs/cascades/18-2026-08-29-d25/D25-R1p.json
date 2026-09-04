@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a row-returning settings write carries the same lock-retry budget",
   "objective": "SUCCESSOR TO D25-R1o (builder observation 1). crates/hylla-settings/src/retry.rs and crates/hylla-settings/src/session.rs. SEAM: execute_with_lock_retry returns u64, so session.rs gdd_session_bind_or_check's UPDATE ... RETURNING generation (~:161, issued through query()) runs with no budget and answers Backend under contention. ORACLE, RED-FIRST: retry.rs gains a query-shaped sibling (name yours) with the SAME cap, backoff, is_retryable_lock classification and LockRetryExhausted exhaustion, whose cap and passthrough behaviour are locked by unit tests in retry.rs MIRRORING the existing execute_with_lock_retry cap tests (re-derive them; exact attempt count, non-lock passthrough as Backend); the session RETURNING statement runs through it. RED-FIRST: the new sibling's cap test written first against a stub that calls through once. MUTANT (executed, restored): the sibling's exhaustion arm returns Backend instead of the typed variant -> its cap test RED by name. Do NOT add a budgeted_writes row for this statement: under a whole-budget held lock the preceding INSERT exhausts first, so a table row could not reach it; say so in the sibling's docstring. GUARDS: no duplicated loop body (share the retry loop between the two shapes or state why not); settings suite grows by the new tests, none removed; fe-api green; workspace check; clippy; fmt. Section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1o"
