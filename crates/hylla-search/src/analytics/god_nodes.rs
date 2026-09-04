@@ -137,10 +137,9 @@ pub fn is_behavior_carrier(kind: &str) -> bool {
 pub struct NodeRank {
     /// The ranked node.
     pub id: NodeId,
-    /// Human-readable display name, or the id's own string form when the
-    /// node itself was not found in `scope` (e.g. a dangling edge endpoint).
+    /// Human-readable display name, read from the node's own open row.
     pub name: String,
-    /// Structural kind, or empty when the node was not found (see `name`).
+    /// Structural kind, read from the node's own open row.
     pub kind: String,
     /// Count of edges terminating at this node.
     pub in_degree: u64,
@@ -166,9 +165,11 @@ pub struct GodNodesResult {
     pub kind_filter: KindFilter,
 }
 
-/// Ranks every node touched by an edge in `scope` (or the whole store when
-/// `scope` is `None`) by total degree, descending, returning at most `limit`
-/// entries.
+/// Ranks every node that is OPEN at `at` and touched by an edge in `scope`
+/// (or the whole store when `scope` is `None`) by total degree, descending,
+/// returning at most `limit` entries. An edge endpoint with no open node row
+/// at `at` is never ranked — a pinned query answers with what exists at the
+/// pin, so an edge outliving its endpoint cannot resurrect it.
 ///
 /// `at` bounds BOTH inner streams (degree-counting edges AND label nodes) to
 /// ONE snapshot (temporal correctness, RISKY): the caller resolves a pin to a
@@ -236,22 +237,27 @@ pub async fn god_nodes(
     ids.sort();
     ids.dedup();
 
+    // `labels` IS the set of nodes open at `at` — same scope, same snapshot,
+    // already drained — so membership in it IS the endpoint-validity test, and
+    // an edge that outlived its endpoint cannot resurrect that endpoint into a
+    // ranking. No second node drain and no per-id existence read: NodeQuery
+    // carries no id filter, so a point check would be a full scope scan per id.
+    // Degree above is still tallied over EVERY edge in scope, so dropping a
+    // vanished endpoint from the candidates leaves every surviving degree
+    // untouched.
     let ranked: Vec<NodeRank> = ids
         .into_iter()
-        .map(|id| {
-            let (name, kind) = labels
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| (id.to_string(), String::new()));
+        .filter_map(|id| {
+            let (name, kind) = labels.get(&id).cloned()?;
             let node_in = in_degree.get(&id).copied().unwrap_or(0);
             let node_out = out_degree.get(&id).copied().unwrap_or(0);
-            NodeRank {
+            Some(NodeRank {
                 id,
                 name,
                 kind,
                 in_degree: node_in,
                 out_degree: node_out,
-            }
+            })
         })
         .collect();
 
@@ -595,6 +601,79 @@ mod tests {
         assert!(
             at2.page.items.iter().any(|r| r.id == c.core.id),
             "band-2 pin sees c once its edge is in-window"
+        );
+    }
+
+    /// Endpoint validity: an edge outliving its endpoint must not resurrect
+    /// that endpoint into a ranking. Both OPT-IN entrances are exercised from
+    /// ONE fixture, because they are two doors into the same candidate list —
+    /// `include_all`, and an `include_kinds` list carrying the EMPTY STRING,
+    /// which an equality compare matches against a kind-less placeholder.
+    #[tokio::test]
+    async fn god_nodes_never_ranks_an_endpoint_whose_node_closed_before_the_pin() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let alive = node(&artifact, "alive.rs", "alive");
+        let gone = node(&artifact, "gone.rs", "gone");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![alive.clone(), gone.clone()],
+                edges: vec![edge(scope.clone(), &alive, &gone)],
+            })
+            .await
+            .expect("apply band 1");
+
+        // Close `gone`'s node window at band 2 while leaving the edge open: a
+        // same-`version_start` restatement carrying a `version_end` transitions
+        // the row open→closed, which eviction cannot model here because it
+        // closes the incident edges too.
+        let mut retired = gone.clone();
+        retired.version = SnapshotWindow::open(Snapshot::committed(1).unwrap())
+            .close(Snapshot::committed(2).unwrap())
+            .expect("forward close");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![retired],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("close gone at band 2");
+
+        let at2 = SnapshotPredicate::at(Snapshot::committed(2).unwrap());
+        let limit = NonZeroU32::new(10).unwrap();
+
+        let all = god_nodes(&storage, Some(scope.clone()), at2, limit, &[], true)
+            .await
+            .expect("god_nodes include_all");
+        assert!(
+            all.page.items.iter().all(|r| r.id != gone.core.id),
+            "include_all must not rank an id with no open node row at the pin"
+        );
+        assert!(
+            all.page.items.iter().any(|r| r.id == alive.core.id),
+            "the surviving endpoint still ranks, degree intact"
+        );
+
+        // The empty string is the kind the absent-node placeholder carried, so
+        // a caller listing it reaches the same candidate list `include_all`
+        // does; the real kind alongside it keeps the assertion non-vacuous.
+        let kinds = vec![String::new(), "code.Function".to_string()];
+        let by_kind = god_nodes(&storage, Some(scope), at2, limit, &kinds, false)
+            .await
+            .expect("god_nodes include_kinds");
+        assert!(
+            by_kind.page.items.iter().all(|r| r.id != gone.core.id),
+            "an include_kinds list carrying the empty string must not rank it either"
+        );
+        assert!(
+            by_kind.page.items.iter().any(|r| r.id == alive.core.id),
+            "the surviving endpoint still ranks under the same filter"
         );
     }
 }
