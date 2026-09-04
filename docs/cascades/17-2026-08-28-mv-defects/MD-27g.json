@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the retraction sync does not retry a working-band refusal into a silent Ok",
   "objective": "SUCCESSOR TO MD-27d (falsification MAJOR-2). crates/hylla-ingest/src/retraction/apply.rs (~:961-982, re-derive): every StorageError::CasDrift from apply_cas is treated as 'a concurrent writer advanced the paper' and re-issued up to MAX_CAS_ATTEMPTS, then pushed to report.retry_exhausted as a count-only RetractionExhaustion and the run returns Ok(()). A working-band clobber refusal (MD-27d's Ingest remedy sites) is NOT a drift: it will never clear by retrying, the retries burn 8 attempts, and the operator's remedy text is discarded - a silent cap (HYLLA.md section 1). THE SEAM: a CasDrift whose detail is a working-band refusal is classified apart from a version drift (a typed predicate on the error, not a substring of the rendered text if a typed field exists - read hylla-storage error.rs; if only the detail string distinguishes them, say so and gate on the funnel's stable leading clause) and is pushed ONCE, without retry, to a typed report entry that CARRIES the detail; hylla-cli report rendering is MD-27h. WHY only in comments.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-27d-build-qa-proof"
