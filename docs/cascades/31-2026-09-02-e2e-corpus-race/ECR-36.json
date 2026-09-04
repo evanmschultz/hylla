@@ -16,7 +16,8 @@
     "HS-10-build-qa-proof",
     "HS-10-build-qa-falsification",
     "HS-8",
-    "HS-9-build-qa-proof"
+    "HS-9-build-qa-proof",
+    "ECR-SEAL"
   ],
   "paths": [
     "crates/hylla-settings/src/util.rs",

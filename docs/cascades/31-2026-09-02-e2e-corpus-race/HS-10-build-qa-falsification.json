@@ -10,7 +10,8 @@
   "status": "in_progress",
   "risky": false,
   "blocked_by": [
-    "HS-10"
+    "HS-10",
+    "HS-10-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

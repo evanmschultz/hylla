@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "HS-6"
+    "HS-6",
+    "HS-6-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-settings/src/retry.rs"
