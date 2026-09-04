@@ -264,18 +264,19 @@ pub async fn run(
     // the two surfaces cannot disagree about a declaration that is there.
     //
     // ABSENCE STAYS THE PIPELINE GUARD'S CALL, unlike `serve`, which refuses a
-    // widthless corpus outright: a long-lived server must hold a runtime for
-    // every FUTURE ingest, while this one-shot ingest already knows its own
-    // corpus, and only the guard knows whether THIS walk carries eligible
-    // content. Refusing here would reject a contentless ingest the guard
-    // legitimately permits; deferring keeps the eligible-node-count reject
-    // (`IngestError::MissingEmbeddingDeclaration`) as the single enforcement
-    // point. What the resolve itself checks — route, declared width, width
-    // match against the corpus, key env var set, embedder build, guard deps
-    // (content_runtime.rs:305-353) — fails loud here, before any graph row is
-    // written, though the corpus file and its schema already exist by then
-    // (common.rs:285-321, run at :246). An unreachable `base_url` or a wire
-    // model the provider rejects surfaces only at request time, mid-ingest.
+    // widthless corpus outright because a vector-less corpus has nowhere for an
+    // embedding to land (serve.rs:137-140), while this one-shot ingest already
+    // knows its own corpus, and only the guard knows whether THIS walk carries
+    // eligible content (pipeline.rs:1125-1130). Refusing here would reject a
+    // contentless ingest the guard legitimately permits; deferring keeps the
+    // eligible-node-count reject (`IngestError::MissingEmbeddingDeclaration`)
+    // as the single enforcement point (pipeline.rs:1128, the one construction
+    // site). What the resolve checks (content_runtime.rs:305-353) fails loud
+    // here, before a graph row is written, though on the on-disk path the
+    // corpus file and its schema already exist by then (common.rs:285-321, run
+    // at :246). An unreachable `base_url` or a wire model the provider rejects
+    // surfaces only at request time, mid-ingest (openai_compat.rs:88-106 builds
+    // a client and stores strings).
     let pipeline = match embedding_dim.as_ref() {
         Some(corpus_dim) => {
             let runtime = hylla_ingest::resolve_content_embedding_runtime(&cascade, corpus_dim)
