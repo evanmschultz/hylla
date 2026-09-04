@@ -10,6 +10,8 @@
 //! Keyed by `name` (PK), so [`SettingsDb::skills_set`] is an upsert. Mirrors the [`crate::lsp`]
 //! repo idiom (`set`/`get`/`list`) — a byte-exact round-trip is the contract (acceptance e).
 
+use std::future::Future;
+
 use libsql::{Row, Value};
 
 use crate::retry::execute_with_lock_retry;
@@ -34,6 +36,20 @@ impl SettingsDb {
     /// # Errors
     /// Timestamp-format or driver failures.
     pub async fn skills_set(&self, name: &str, content: &str) -> Result<(), SettingsError> {
+        self.skills_set_with_retry_observer(name, content, |_| std::future::ready(()))
+            .await
+    }
+
+    async fn skills_set_with_retry_observer<OnRetry, RetryFuture>(
+        &self,
+        name: &str,
+        content: &str,
+        on_retry: OnRetry,
+    ) -> Result<(), SettingsError>
+    where
+        OnRetry: FnMut(u32) -> RetryFuture,
+        RetryFuture: Future<Output = ()>,
+    {
         let now = util::now_rfc3339()?;
         // Bound once and cloned per attempt: the retry re-executes the same
         // statement, so the values must outlive a single call.
@@ -53,7 +69,7 @@ impl SettingsDb {
                     params.clone(),
                 )
             },
-            |_| std::future::ready(()),
+            on_retry,
         )
         .await?;
         Ok(())
@@ -108,6 +124,47 @@ fn row_to_skill(row: &Row) -> Result<UsageSkill, SettingsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::retry::contention::{
+        hold_write_lock_forever, open_contending_pair, release_write_lock,
+    };
+
+    /// A contended `skills_set` lands its row only BECAUSE it retried.
+    ///
+    /// The holder is released from INSIDE `on_retry`, so the observed count is
+    /// the oracle: a landed row alone is satisfied by an uncontended first try,
+    /// which is what an unbudgeted path would also produce whenever the race is
+    /// lost. Ordering the release by the budget removes the race entirely.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn skills_set_retries_a_real_second_connection_lock() {
+        let (_dir, holder, contender) = open_contending_pair().await;
+        hold_write_lock_forever(&holder).await;
+
+        let retries = std::cell::Cell::new(0_u32);
+        contender
+            .skills_set_with_retry_observer("onboarding", "# body", |attempt| {
+                retries.set(retries.get() + 1);
+                let holder = &holder;
+                // Only the FIRST: a second COMMIT on a connection whose
+                // transaction already closed is not a lock error, so it would
+                // panic in the helper and hide the count this test asserts.
+                async move {
+                    if attempt == 1 {
+                        release_write_lock(holder).await;
+                    }
+                }
+            })
+            .await
+            .expect("a lock clearing inside the budget must land the row");
+
+        assert_eq!(retries.get(), 1, "the write must really have met the lock");
+        assert!(
+            holder
+                .skills_get("onboarding")
+                .await
+                .expect("read back")
+                .is_some()
+        );
+    }
 
     /// Acceptance (e): set then get returns the exact content, byte-for-byte (incl. markdown
     /// newlines / non-ASCII), proving the store is a faithful verbatim round-trip.

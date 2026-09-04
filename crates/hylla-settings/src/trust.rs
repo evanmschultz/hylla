@@ -65,6 +65,8 @@
 //!   to plain ASCII `i`, so `İ`↔`i` is NOT folded — again different dir names on
 //!   APFS/NTFS, no hole. If a future filesystem folds these, re-open DL-14.
 
+use std::future::Future;
+
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use focaccia::CaseFold;
 use libsql::{Row, Value};
@@ -240,6 +242,21 @@ impl SettingsDb {
         kind: TrustKind,
         decision: TrustDecision,
     ) -> Result<(), SettingsError> {
+        self.trust_set_with_retry_observer(path, kind, decision, |_| std::future::ready(()))
+            .await
+    }
+
+    async fn trust_set_with_retry_observer<OnRetry, RetryFuture>(
+        &self,
+        path: impl AsRef<Utf8Path>,
+        kind: TrustKind,
+        decision: TrustDecision,
+        on_retry: OnRetry,
+    ) -> Result<(), SettingsError>
+    where
+        OnRetry: FnMut(u32) -> RetryFuture,
+        RetryFuture: Future<Output = ()>,
+    {
         let canon = normalize_abs_gated(path.as_ref())?;
         let decision_str =
             decision
@@ -267,7 +284,7 @@ impl SettingsDb {
                     params.clone(),
                 )
             },
-            |_| std::future::ready(()),
+            on_retry,
         )
         .await?;
         Ok(())
@@ -403,6 +420,25 @@ impl SettingsDb {
         path: impl AsRef<Utf8Path>,
         artifact_id: &str,
     ) -> Result<Acquired, SettingsError> {
+        self.trust_acquire_first_write_with_retry_observer(path, artifact_id, |_| {
+            std::future::ready(())
+        })
+        .await
+    }
+
+    /// `on_retry` is threaded into ALL THREE executors and across every
+    /// iteration: the budget is shared, so an observer wired to only one
+    /// statement would report nothing for a contention the other two met.
+    async fn trust_acquire_first_write_with_retry_observer<OnRetry, RetryFuture>(
+        &self,
+        path: impl AsRef<Utf8Path>,
+        artifact_id: &str,
+        mut on_retry: OnRetry,
+    ) -> Result<Acquired, SettingsError>
+    where
+        OnRetry: FnMut(u32) -> RetryFuture,
+        RetryFuture: Future<Output = ()>,
+    {
         let canon = normalize_abs_gated(path.as_ref())?;
         // The three statements below run through the shared lock retry: a rival
         // writer on the FILE is contention, and must reach the caller as the
@@ -429,7 +465,7 @@ impl SettingsDb {
                         claim_params.clone(),
                     )
                 },
-                |_| std::future::ready(()),
+                &mut on_retry,
             )
             .await?;
             if bound == 1 {
@@ -444,7 +480,7 @@ impl SettingsDb {
                         claim_params.clone(),
                     )
                 },
-                |_| std::future::ready(()),
+                &mut on_retry,
             )
             .await?;
             if bumped == 1 {
@@ -460,7 +496,7 @@ impl SettingsDb {
                         classify_params.clone(),
                     )
                 },
-                |_| std::future::ready(()),
+                &mut on_retry,
             )
             .await?;
             match classified {
@@ -876,6 +912,107 @@ fn row_to_trusted(row: &Row) -> Result<TrustedPath, SettingsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::retry::contention::{
+        hold_write_lock_forever, open_contending_pair, release_write_lock,
+    };
+
+    /// A contended `trust_set` lands its row only BECAUSE it retried.
+    ///
+    /// The holder is released from INSIDE `on_retry`, so the observed count is
+    /// the oracle: a landed row alone is satisfied by an uncontended first try,
+    /// which is what an unbudgeted path would also produce whenever the race is
+    /// lost. Ordering the release by the budget removes the race entirely.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn trust_set_retries_a_real_second_connection_lock() {
+        let (_dir, holder, contender) = open_contending_pair().await;
+        hold_write_lock_forever(&holder).await;
+
+        let retries = std::cell::Cell::new(0_u32);
+        contender
+            .trust_set_with_retry_observer(
+                "/tmp/contended-trust",
+                TrustKind::Dir,
+                TrustDecision::Trusted,
+                |attempt| {
+                    retries.set(retries.get() + 1);
+                    let holder = &holder;
+                    // Only the FIRST: a second COMMIT on a connection whose
+                    // transaction already closed is not a lock error, so it
+                    // would panic in the helper and hide the asserted count.
+                    async move {
+                        if attempt == 1 {
+                            release_write_lock(holder).await;
+                        }
+                    }
+                },
+            )
+            .await
+            .expect("a lock clearing inside the budget must land the decision");
+
+        assert_eq!(retries.get(), 1, "the write must really have met the lock");
+        assert_eq!(
+            holder
+                .trust_check("/tmp/contended-trust")
+                .await
+                .expect("read back"),
+            TrustDecision::Trusted
+        );
+    }
+
+    /// A contended `trust_acquire_first_write` takes the TOFU bind only BECAUSE
+    /// it retried — the arm a classifier that never recovered would still fail.
+    ///
+    /// The FIRST budgeted statement is the CAS, so that is where the holder is
+    /// released and where the single observed retry is spent; the bump and the
+    /// classify never run on this path.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn trust_acquire_first_write_retries_a_real_second_connection_lock() {
+        let (_dir, holder, contender) = open_contending_pair().await;
+        holder
+            .trust_set(
+                "/tmp/clearing-acquire",
+                TrustKind::Dir,
+                TrustDecision::Trusted,
+            )
+            .await
+            .expect("seed the trusted root");
+        hold_write_lock_forever(&holder).await;
+
+        let retries = std::cell::Cell::new(0_u32);
+        let acquired = contender
+            .trust_acquire_first_write_with_retry_observer(
+                "/tmp/clearing-acquire",
+                "art",
+                |attempt| {
+                    retries.set(retries.get() + 1);
+                    let holder = &holder;
+                    // Only the FIRST: a second COMMIT on a connection whose
+                    // transaction already closed is not a lock error, so it
+                    // would panic in the helper and hide the asserted count.
+                    async move {
+                        if attempt == 1 {
+                            release_write_lock(holder).await;
+                        }
+                    }
+                },
+            )
+            .await
+            .expect("a lock clearing inside the budget must bind the root");
+
+        assert_eq!(retries.get(), 1, "the CAS must really have met the lock");
+        assert!(acquired.first, "the winner takes the TOFU bind");
+        assert_eq!(
+            holder
+                .trust_binding("/tmp/clearing-acquire")
+                .await
+                .expect("read back"),
+            TrustBinding::Trusted {
+                root: "/tmp/clearing-acquire".into(),
+                bound_artifact: Some("art".into()),
+            }
+        );
+    }
 
     /// Descendant of a trusted `dir` resolves `Trusted`; a bare sibling is
     /// `Unknown` (never coerced).

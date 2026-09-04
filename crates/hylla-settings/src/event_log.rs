@@ -17,6 +17,8 @@
 //!
 //! [`hylla_workflow` envelope]: the `Event` type in the `hylla-workflow` crate.
 
+use std::future::Future;
+
 use libsql::{Row, Value};
 use serde_json::Value as Json;
 
@@ -57,6 +59,19 @@ impl SettingsDb {
     /// duplicate `id` (surfaced loud as [`SettingsError::Backend`]; a re-minted
     /// id is a bug, never a silent no-op) or the `CHECK(json_valid)` guard.
     pub async fn event_append(&self, row: &EventRow) -> Result<(), SettingsError> {
+        self.event_append_with_retry_observer(row, |_| std::future::ready(()))
+            .await
+    }
+
+    async fn event_append_with_retry_observer<OnRetry, RetryFuture>(
+        &self,
+        row: &EventRow,
+        on_retry: OnRetry,
+    ) -> Result<(), SettingsError>
+    where
+        OnRetry: FnMut(u32) -> RetryFuture,
+        RetryFuture: Future<Output = ()>,
+    {
         let payload_text = serde_json::to_string(&row.payload)?;
         // Bound once and cloned per attempt: the retry re-executes the same
         // statement, so the values must outlive a single call.
@@ -79,7 +94,7 @@ impl SettingsDb {
                     params.clone(),
                 )
             },
-            |_| std::future::ready(()),
+            on_retry,
         )
         .await?;
         Ok(())
@@ -189,6 +204,47 @@ fn row_to_event(row: &Row) -> Result<EventRow, SettingsError> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    use crate::retry::contention::{
+        hold_write_lock_forever, open_contending_pair, release_write_lock,
+    };
+
+    /// A contended `event_append` lands its row only BECAUSE it retried; the log
+    /// is append-only, so a dropped lock error is a lost event.
+    ///
+    /// The holder is released from INSIDE `on_retry`, so the observed count is
+    /// the oracle: a landed row alone is satisfied by an uncontended first try,
+    /// which is what an unbudgeted path would also produce whenever the race is
+    /// lost. Ordering the release by the budget removes the race entirely.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn event_append_retries_a_real_second_connection_lock() {
+        let (_dir, holder, contender) = open_contending_pair().await;
+        hold_write_lock_forever(&holder).await;
+
+        let retries = std::cell::Cell::new(0_u32);
+        contender
+            .event_append_with_retry_observer(&row("e1", "r", "run_started"), |attempt| {
+                retries.set(retries.get() + 1);
+                let holder = &holder;
+                // Only the FIRST: a second COMMIT on a connection whose
+                // transaction already closed is not a lock error, so it would
+                // panic in the helper and hide the count this test asserts.
+                async move {
+                    if attempt == 1 {
+                        release_write_lock(holder).await;
+                    }
+                }
+            })
+            .await
+            .expect("a lock clearing inside the budget must land the event");
+
+        assert_eq!(retries.get(), 1, "the append must really have met the lock");
+        let log = holder
+            .events_after(None, None, None)
+            .await
+            .expect("read back");
+        assert_eq!(log.items.len(), 1);
+    }
 
     fn row(id: &str, run: &str, name: &str) -> EventRow {
         EventRow {

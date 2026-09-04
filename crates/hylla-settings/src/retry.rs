@@ -47,12 +47,21 @@ pub(crate) fn is_retryable_lock(error: &libsql::Error) -> bool {
     )
 }
 
+/// Capped exponential delay after `retry_number`.
+///
+/// Separated from the sleep so a test can derive the budget's total wall time
+/// from the SAME expression the executor waits on: a test re-deriving it by
+/// hand is a second copy of the policy, and the two drift the moment either
+/// moves.
+fn backoff_delay_ms(retry_number: u32) -> u64 {
+    1_u64 << retry_number.saturating_sub(1).min(4)
+}
+
 /// Yields first so a same-runtime lock holder can make progress, then sleeps a
 /// capped exponential delay — a pure spin would starve the very writer we wait on.
 async fn cooperative_lock_backoff(retry_number: u32) {
     tokio::task::yield_now().await;
-    let delay_ms = 1_u64 << retry_number.saturating_sub(1).min(4);
-    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+    tokio::time::sleep(Duration::from_millis(backoff_delay_ms(retry_number))).await;
 }
 
 /// Runs `execute` until it succeeds, fails unretryably, or exhausts
@@ -143,14 +152,16 @@ where
 /// Re-running is safe in a way a multi-statement caller is not: a refused BEGIN
 /// opens nothing, so a retry replays no partial work. Statements inside the
 /// returned transaction stay the caller's — this executor cannot replay a
-/// transaction whole. Under `IMMEDIATE` the write lock is held from here on, so
-/// no rival WRITER can make those statements busy — but that closes one axis
-/// only: a READER holding `SHARED` still refuses the `RESERVED`-to-`EXCLUSIVE`
-/// upgrade `COMMIT` needs under `journal_mode=delete`, so a budget a statement
-/// inside the transaction carries is NOT inert. `commit_migration_tx` spends
-/// exactly that one, driven to exhaustion by
-/// `a_step_commit_exhausts_the_shared_budget_under_a_held_reader` (both
-/// `migrate.rs`). A `DEFERRED` begin leaves the first write contending and
+/// transaction whole. `RESERVED` closes the WRITE axis only: any OTHER
+/// connection holding `SHARED` — a reader, or a writer on its way to `RESERVED`,
+/// which takes `SHARED` first — refuses the `RESERVED`-to-`EXCLUSIVE` upgrade
+/// `COMMIT` needs under `journal_mode=delete`, and a page-cache spill can need
+/// that upgrade SOONER than the commit. So a budget a statement inside the
+/// transaction carries is NOT inert. TWO statements spend it in `migrate.rs`:
+/// `commit_migration_tx`, driven to exhaustion by
+/// `a_step_commit_exhausts_the_shared_budget_under_a_held_reader`, and
+/// `record_dropped_env_names`' marker upsert, whose spill path no test drives.
+/// A `DEFERRED` begin leaves the first write contending and
 /// owing its own — a caller duty no type or test enforces, and no caller passes
 /// `DEFERRED` today.
 pub(crate) async fn begin_with_lock_retry<OnRetry, RetryFuture>(
@@ -218,6 +229,83 @@ where
     unreachable!("the bounded lock-retry loop always returns")
 }
 
+/// The shared second-connection contention rig.
+///
+/// Lives beside the executor rather than in each write module because every
+/// repo contends the SAME file under the SAME budget: a per-module copy would
+/// be a per-module timing policy, and the release bound below has to track this
+/// module's constants to stay correct at all.
+#[cfg(test)]
+pub(crate) mod contention {
+    use std::time::Duration;
+
+    use camino::Utf8PathBuf;
+
+    use super::{LOCK_RETRY_MAX_ATTEMPTS, backoff_delay_ms, is_retryable_lock};
+    use crate::SettingsDb;
+
+    /// Two INDEPENDENT file-backed handles on one `settings.db` — the
+    /// second-process shape, since a shared `Connection` would serialize instead
+    /// of contending. The `TempDir` is returned because dropping it unlinks the
+    /// file both handles are open on.
+    pub(crate) async fn open_contending_pair() -> (tempfile::TempDir, SettingsDb, SettingsDb) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let holder = SettingsDb::open(&path).await.expect("open holder");
+        let contender = SettingsDb::open(&path).await.expect("open contender");
+        (dir, holder, contender)
+    }
+
+    /// Takes SQLite's RESERVED write lock and never releases it, so every
+    /// attempt in the budget meets a real rival writer.
+    pub(crate) async fn hold_write_lock_forever(holder: &SettingsDb) {
+        holder
+            .conn()
+            .execute_batch("BEGIN IMMEDIATE")
+            .await
+            .expect("begin");
+        holder
+            .conn()
+            .execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
+            .await
+            .expect("take the reserved write lock");
+    }
+
+    /// Total wall time a contender spends sleeping across a full budget.
+    ///
+    /// DERIVED from [`LOCK_RETRY_MAX_ATTEMPTS`] and [`backoff_delay_ms`], never
+    /// written down: [`release_write_lock`] must finish INSIDE this window, and
+    /// a hand-picked figure silently inverts that ordering the moment either
+    /// constant moves — no compile error, just four intermittent tests.
+    fn contender_backoff_budget_ms() -> u64 {
+        (1..LOCK_RETRY_MAX_ATTEMPTS).map(backoff_delay_ms).sum()
+    }
+
+    /// Commits the holder's transaction, tolerating the reader the CONTENDER
+    /// itself becomes between its retries: in rollback-journal mode a commit
+    /// upgrades to EXCLUSIVE and is refused while any shared lock is held, so a
+    /// single `COMMIT` here would fail on the retrying path it exists to
+    /// exercise.
+    ///
+    /// One attempt per millisecond over HALF the contender's budget, so the
+    /// holder is always the first of the two to give up — see
+    /// [`contender_backoff_budget_ms`] for why that is computed rather than
+    /// chosen.
+    pub(crate) async fn release_write_lock(holder: &SettingsDb) {
+        let attempts = (contender_backoff_budget_ms() / 2).max(1);
+        for _ in 0..attempts {
+            match holder.conn().execute_batch("COMMIT").await {
+                Ok(_) => return,
+                Err(error) if is_retryable_lock(&error) => {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                Err(error) => panic!("release the write lock: {error}"),
+            }
+        }
+        panic!("the holder never got a window to commit");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::future::Future;
@@ -229,38 +317,9 @@ mod tests {
     use serde_json::json;
     use tokio::sync::Barrier;
 
-    use super::{LOCK_RETRY_MAX_ATTEMPTS, is_retryable_lock};
+    use super::LOCK_RETRY_MAX_ATTEMPTS;
+    use super::contention::{hold_write_lock_forever, open_contending_pair, release_write_lock};
     use crate::{SettingsDb, SettingsError};
-
-    /// Two INDEPENDENT file-backed handles on one `settings.db` — the
-    /// second-process shape, since a shared `Connection` would serialize instead
-    /// of contending. The `TempDir` is returned because dropping it unlinks the
-    /// file both handles are open on.
-    async fn open_contending_pair() -> (tempfile::TempDir, SettingsDb, SettingsDb) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
-        let holder = SettingsDb::open(&path).await.expect("open holder");
-        let contender = SettingsDb::open(&path).await.expect("open contender");
-        (dir, holder, contender)
-    }
-
-    /// Commits the holder's transaction, tolerating the reader the CONTENDER
-    /// itself becomes between its retries: in rollback-journal mode a commit
-    /// upgrades to EXCLUSIVE and is refused while any shared lock is held, so a
-    /// single `COMMIT` here would fail on the retrying path it exists to
-    /// exercise. Bounded and far shorter than the contender's own budget.
-    async fn release_write_lock(holder: &SettingsDb) {
-        for _ in 0..30 {
-            match holder.conn().execute_batch("COMMIT").await {
-                Ok(_) => return,
-                Err(error) if is_retryable_lock(&error) => {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-                Err(error) => panic!("release the write lock: {error}"),
-            }
-        }
-        panic!("the holder never got a window to commit");
-    }
 
     /// Runs `contend` against a write lock the `holder` really holds, released
     /// INSIDE the retry budget.
@@ -305,78 +364,6 @@ mod tests {
             .await
             .expect("the contended write must not hang")
             .expect("join contender")
-    }
-
-    /// A contended `trust_set` lands a durable row instead of surfacing the
-    /// locked-database error as a caller-visible failure.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn trust_set_survives_a_real_second_connection_lock() {
-        let (_dir, holder, contender) = open_contending_pair().await;
-        race_a_real_second_connection_lock(&holder, contender, |db| async move {
-            db.trust_set(
-                "/tmp/contended-trust",
-                crate::TrustKind::Dir,
-                crate::TrustDecision::Trusted,
-            )
-            .await
-        })
-        .await
-        .expect("the contended trust_set must succeed once the holder commits");
-
-        assert_eq!(
-            holder
-                .trust_check("/tmp/contended-trust")
-                .await
-                .expect("read back"),
-            crate::TrustDecision::Trusted
-        );
-    }
-
-    /// A contended `event_append` lands a durable row; the workflow event log is
-    /// append-only, so a dropped lock error is a lost event.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn event_append_survives_a_real_second_connection_lock() {
-        let (_dir, holder, contender) = open_contending_pair().await;
-        race_a_real_second_connection_lock(&holder, contender, |db| async move {
-            db.event_append(&crate::EventRow {
-                id: "e1".into(),
-                ts_ms: 1,
-                scope: "run".into(),
-                run_id: Some("r".into()),
-                workflow: Some("wf".into()),
-                step_key: None,
-                name: "run_started".into(),
-                payload: serde_json::Value::Null,
-            })
-            .await
-        })
-        .await
-        .expect("the contended event_append must succeed once the holder commits");
-
-        let log = holder
-            .events_after(None, None, None)
-            .await
-            .expect("read back");
-        assert_eq!(log.items.len(), 1);
-    }
-
-    /// A contended `skills_set` lands a durable row.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn skills_set_survives_a_real_second_connection_lock() {
-        let (_dir, holder, contender) = open_contending_pair().await;
-        race_a_real_second_connection_lock(&holder, contender, |db| async move {
-            db.skills_set("onboarding", "# body").await
-        })
-        .await
-        .expect("the contended skills_set must succeed once the holder commits");
-
-        assert!(
-            holder
-                .skills_get("onboarding")
-                .await
-                .expect("read back")
-                .is_some()
-        );
     }
 
     /// `harness_delete` reaches the executor through a helper shared with the
@@ -450,40 +437,6 @@ mod tests {
                 panic!("expected LockRetryExhausted, got {acquired:?} out of a locked database")
             }
         }
-    }
-
-    /// A REAL lock that clears inside the budget yields the TOFU bind — the arm a
-    /// retry that classified correctly but never recovered would still fail.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn trust_acquire_first_write_binds_once_a_real_lock_clears() {
-        let (_dir, holder, contender) = open_contending_pair().await;
-        holder
-            .trust_set(
-                "/tmp/clearing-acquire",
-                crate::TrustKind::Dir,
-                crate::TrustDecision::Trusted,
-            )
-            .await
-            .expect("seed the trusted root");
-
-        let acquired = race_a_real_second_connection_lock(&holder, contender, |db| async move {
-            db.trust_acquire_first_write("/tmp/clearing-acquire", "art")
-                .await
-        })
-        .await
-        .expect("the contended acquire must succeed once the holder commits");
-
-        assert!(acquired.first, "the winner takes the TOFU bind");
-        assert_eq!(
-            holder
-                .trust_binding("/tmp/clearing-acquire")
-                .await
-                .expect("read back"),
-            crate::TrustBinding::Trusted {
-                root: "/tmp/clearing-acquire".into(),
-                bound_artifact: Some("art".into()),
-            }
-        );
     }
 
     /// One contended write, erased so rows of different repos share a table.
@@ -594,21 +547,6 @@ mod tests {
                 })
             }),
         ]
-    }
-
-    /// Takes SQLite's RESERVED write lock and never releases it, so every
-    /// attempt in the budget meets a real rival writer.
-    async fn hold_write_lock_forever(holder: &SettingsDb) {
-        holder
-            .conn()
-            .execute_batch("BEGIN IMMEDIATE")
-            .await
-            .expect("begin");
-        holder
-            .conn()
-            .execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
-            .await
-            .expect("take the reserved write lock");
     }
 
     /// Contention the caller did not cause must reach every write path as the
