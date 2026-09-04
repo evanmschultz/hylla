@@ -35,6 +35,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T23:58:18Z",
+      "author": "orchestrator",
+      "body": "BINDING ADDITION from the same falsification (MAJOR ii): in the RAW (unparseable-envelope) arm the aggregate-code scan (~:411) precedes any typed per-item read, so a non-enveloped body carrying BOTH codes as raw bytes classifies Aggregate. The four-tier order applies to raw bytes too: scan the raw body for a LENGTH_CODES token first (Item), then the aggregate code (Aggregate), then prose (Item), then None - one ordering for both arms, expressed once. Add an oracle arm: raw body carrying both context_length_exceeded and max_tokens_per_request classifies Item."
+    }
+  ],
   "outcome": null
 }
