@@ -160,6 +160,49 @@ impl ServeIo {
         }
     }
 
+    /// Waits until the stderr sink holds `needle`, bounded by the CHILD'S OWN
+    /// LIVENESS.
+    ///
+    /// WHY: a test that reads the sink at some wall-clock moment asserts on the
+    /// SCHEDULER, not on the drain — a busy machine that has not yet run the
+    /// child's write fails it exactly like a regression. A child that EXITED
+    /// without ever writing the needle can never write it, so that is the only
+    /// verdict a clock is not needed for. [`response_ceiling`] is an outermost
+    /// backstop against a live child that never speaks, never the oracle.
+    // Each test binary compiles this module on its own, so a helper only one of
+    // them needs is genuinely dead in the others.
+    #[allow(dead_code)]
+    pub fn wait_for_stderr(&self, child: &mut Child, needle: &str) {
+        let started = Instant::now();
+        let ceiling = response_ceiling();
+        loop {
+            if self.stderr_so_far().contains(needle) {
+                return;
+            }
+            if let Some(status) = child.try_wait().expect("poll child") {
+                // Exit closes the pipe but does not JOIN the reader: the last
+                // lines may still be in flight, so give the drain one slice
+                // before calling the needle absent.
+                std::thread::sleep(LIVENESS_SLICE);
+                assert!(
+                    self.stderr_so_far().contains(needle),
+                    "child exited ({status:?}) without ever writing {needle:?} to stderr\n\
+                     --- child stderr ---\n{}",
+                    self.stderr_so_far()
+                );
+                return;
+            }
+            assert!(
+                started.elapsed() < ceiling,
+                "child stayed alive but never wrote {needle:?} to stderr within {ceiling:?} \
+                 (raise {CEILING_ENV} if this machine is genuinely slower)\n\
+                 --- child stderr ---\n{}",
+                self.stderr_so_far()
+            );
+            std::thread::sleep(LIVENESS_SLICE);
+        }
+    }
+
     /// Waits for one JSON-RPC response line, bounded by the CHILD'S OWN
     /// LIVENESS: every slice that yields nothing re-asks whether `hylla serve`
     /// is still running, so a binary that dies (or never binds, closing

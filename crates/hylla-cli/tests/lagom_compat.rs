@@ -194,6 +194,12 @@ fn a_bad_utf8_stderr_line_does_not_silence_the_lines_after_it() {
 
     let io = ServeIo::attach(&mut child);
 
+    // The drain, not the clock, decides when the sink is ready to be read: the
+    // ceiling below is the CONTROL that the child is alive and silent, so it
+    // must not double as the wait for bytes the child may not have written yet.
+
+    io.wait_for_stderr(&mut child, "SECOND-PLAIN-LINE");
+
     // The ceiling panic is the EXPECTED outcome here, so its default report
     // would be noise indistinguishable from a real failure.
     let previous_hook = std::panic::take_hook();
