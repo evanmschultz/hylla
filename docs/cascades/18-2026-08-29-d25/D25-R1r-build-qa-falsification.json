@@ -1,0 +1,36 @@
+{
+  "id": "D25-R1r-build-qa-falsification",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for D25-R1r",
+  "objective": "Grade whether the first step of a row-returning write is inside the retried unit, against the pinned libsql local source, and whether the held-lock test is real.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1r"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/retry.rs",
+    "crates/hylla-settings/src/session.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R1r",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,41 @@
+{
+  "id": "D25-R1r",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a row-returning write's busy is classified at its first step",
+  "objective": "SUCCESSOR TO D25-R1p (falsification BLOCKING a, MAJOR f). crates/hylla-settings/src/retry.rs and crates/hylla-settings/src/session.rs. SEAM: on libsql 0.9.30 local, Statement::query stashes the step result and returns Ok(Rows); the busy is replayed by Rows::next. query_with_lock_retry therefore never sees SQLITE_BUSY and session.rs's UPDATE ... RETURNING generation still answers Backend under contention. ORACLE, RED-FIRST and REAL: a test in retry.rs opens a file-backed SettingsDb, holds the write lock from a second independent connection (BEGIN IMMEDIATE plus a real write, as hold_write_lock_forever does), and drives the query-shaped sibling with a closure that runs a REAL UPDATE ... RETURNING against the locked file; it asserts LockRetryExhausted with attempts == LOCK_RETRY_MAX_ATTEMPTS, never Backend. RED at HEAD (Ok returned, then Backend on next). GREEN once the sibling's retried unit INCLUDES the first step: the closure (or the sibling itself) calls rows.next() once inside the retry so a step-time busy is classified and retried; return the first row as Option<Row> (name yours; a RETURNING statement yields at most one row here) or the stepped Rows plus first row, and re-true the docstring so it states that the first step is inside the budget and later steps are not. session.rs:165-179 uses the new shape. MUTANT (executed, restored): move the first step back outside the retried unit -> the real held-lock test RED by name. The three synthetic tests from R1p stay or are re-pointed at the new shape; none removed unless replaced by a stronger one and said so. GUARDS: shared core stays one loop; fe-api green; workspace check; clippy; fmt; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1p"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/retry.rs",
+    "crates/hylla-settings/src/session.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: a real held-lock test drives the query-shaped sibling with a genuine UPDATE ... RETURNING on a locked file and observes LockRetryExhausted at the exact cap; MUTANT (executed, restored): first step moved back outside the retried unit -> that test RED by name. REFUTING OBSERVATION: the test synthetic rather than lock-held, Backend observed, the mutant green, or a removed test.",
+    "GUARDS, may only say NO: the sibling's docstring states that the first step is inside the budget and later steps are outside it; one shared loop; settings suite grows or holds, none removed unless replaced and declared; fe-api green; workspace check, clippy and fmt clean. REFUTING OBSERVATION: a docstring claiming the whole result is budgeted, or a red run."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 50,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast; -p hylla-fe-api --all-features; cargo check --workspace --all-targets --all-features; clippy; fmt. SERIALIZER: settings lib mutator; after D25-R1p's lenses; precedes D25-R1q."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

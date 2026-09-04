@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "D25-R1p"
+    "D25-R1p",
+    "D25-R1r"
   ],
   "paths": [
     "crates/hylla-settings/src/migrate.rs",

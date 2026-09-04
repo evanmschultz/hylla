@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R1p",
   "objective": "Grade the query-shaped retry sibling's cap test, the session RETURNING wrap, the executed mutant, and whether the two shapes genuinely share one budget.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1p"
@@ -32,5 +32,18 @@
   "target_id": "D25-R1p",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE SUPPORTED, bytes re-derived at HEAD. crates/hylla-settings/src/retry.rs:101 run_with_lock_retry is the ONE loop, generic over Answer; :56 execute_with_lock_retry keeps Result<u64,SettingsError> and delegates at :66; :83 query_with_lock_retry returns Result<libsql::Rows,SettingsError> and delegates at :93. Shared cap :23 LOCK_RETRY_MAX_ATTEMPTS = 8, shared classifier :30 is_retryable_lock (primary code masked, negative rejected), shared exhaustion :122 LockRetryExhausted{attempts,primary_code}, non-lock passthrough :127 Backend.",
+      "SESSION WRAP SUPPORTED. crates/hylla-settings/src/session.rs:165 the UPDATE ... RETURNING generation runs through query_with_lock_retry; claim_params bound once at :156 and cloned per attempt at :173; now (:120) and generation (:121) minted once outside the closure, now moved into claim_params at :162; the INSERT at :134 still uses execute_with_lock_retry. Row stepped at :179 AFTER the budgeted call, matching the docstring's UNSTEPPED bound.",
+      "TESTS SUPPORTED, all three present and executed. retry.rs:473 query_lock_retry_exhausts_the_shared_cap_with_the_typed_variant asserts attempts == LOCK_RETRY_MAX_ATTEMPTS, primary_code == 5 and calls == 8; :501 query_lock_retry_passes_a_non_lock_error_through_as_backend_at_once asserts Backend(SqliteFailure(19,_)) and calls == 1; :526 query_lock_retry_returns_rows_once_the_lock_clears_inside_the_cap steps a real in-memory libsql SELECT 1 after two injected locks (calls == 3, rows.next() is_some).",
+      "MUTANT SCOPING: MINOR, UNVERIFIED SPECIFICITY. The exhaustion arm is in the SHARED core at retry.rs:118-126, NOT per-shape, so a mutation there would also RED the pre-existing execute-shape cap tests (settings.rs:418 setting_create_persistent_lock_exhausts_the_exact_bound and retry.rs:439 every_budgeted_write_exhausts_the_shared_cap_under_a_held_lock). How the builder scoped the mutant to the sibling alone is not derivable from bytes at HEAD and is recorded as an unverified builder claim; the acceptance clause (its cap test RED by name) holds under either scoping, so this is not blocking. Sibling-only scoping would require a map_err inside query_with_lock_retry, which is NOT present at :93.",
+      "GUARDS MET. No duplicated loop body: exactly one for-loop in the file, retry.rs:111. The sibling docstring retry.rs:79-82 states why no budgeted_writes row (the only caller reaches it after an INSERT that already ran the full budget) and :75-77 states the UNSTEPPED bound. Section 8 register on every added line: telegraphic why-not-how, zero dates, zero DL references, zero change narrative. Suite grew 172 -> 175 with none removed (three new tests, no deletions in the test hunk).",
+      "GATES EXECUTED, CARGO_TARGET_DIR=/private/tmp/hylla-gate. hylla-settings: Summary [1.746s] 175 tests run: 175 passed, 0 skipped. hylla-fe-api --all-features: Summary [0.214s] 67 tests run: 67 passed, 0 skipped. cargo check --workspace --all-targets --all-features exit 0. cargo clippy -p hylla-settings --all-targets -- -D warnings exit 0. cargo fmt --all -- --check exit 0. git show 3b3cec58 --numstat: 142/4 retry.rs, 22/16 session.rs, two files only. Working tree carries only cascade JSON edits.",
+      "SIZING re-derived from the real diff (telemetry, not a finding, DL-241). Planner stated 1 symbol / 40 prod / 40 test / 2 files. Actual: 2 new prod symbols (query_with_lock_retry, run_with_lock_retry), prod added ~71 lines (retry.rs hunk 1 = 49 added of which the majority is rustdoc; session.rs +22), test added 93 lines (retry.rs hunk at +454,97), 2 prod files. Prod and test both over the stated figure; the excess is docstring and the third success-path test.",
+      "RESIDUALS, honestly bounded: (1) a lock met while STEPPING the returned rows is outside this budget, stated in the docstring at retry.rs:75-77 and true of session.rs:179; (2) query_with_lock_retry has exactly ONE production caller (session.rs:165) so the sibling is a mechanism with a single call path; (3) mutant sibling-specificity unverified, above. ATTACHMENT: no auto-mode / bypass-permissions block and no bare shell-IO-preference paragraph appeared in any tool-result envelope this session: ABSENT."
+    ],
+    "ts": "2026-09-04T00:00:00Z"
+  }
 }

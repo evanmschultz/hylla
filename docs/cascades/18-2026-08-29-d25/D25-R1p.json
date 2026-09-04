@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T08:40:00Z",
+      "author": "orchestrator",
+      "body": "VERDICT SPLIT: proof SUPPORTED, falsification REFUTED with a BLOCKING (a) verified against libsql 0.9.30 local source: Statement::query steps at local/statement.rs:68 but STASHES the result and returns Ok(Rows) unconditionally; the SQLITE_BUSY is replayed by Rows::next (local/rows.rs:35-55). So the closure at session.rs:165-178 resolves Ok under a held lock, the budget returns on attempt 1, and the busy surfaces at :179 updated.next() as Backend: the change is INERT for contention and the docstring at retry.rs:75-77 states the hazard backwards. The three synthetic cap tests passed because they simulate the busy inside the closure, which the real driver never does. Work KEPT (the shared core and the passthrough tests are sound); successor D25-R1r moves the first step INSIDE the retried closure and locks it with a REAL held-lock test, not a synthetic one. OPUS FALLBACK, Sol pass owed."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
