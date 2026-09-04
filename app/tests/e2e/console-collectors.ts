@@ -39,17 +39,21 @@ export interface ConsoleCollectorOptions {
    * The `<console>` fallback is covered TWICE, because two origins were
    * measured to leave `location().url` empty: an init script evaluated before
    * any document script, the only such MAIN-FRAME origin of the four tried, and
-   * a `javascript:` child frame, which reaches the same sink because the filter
-   * below has no frame component.
+   * — under the dev server — a `javascript:` child frame, which reaches the same
+   * sink because the filter below has no frame component. A built target's CSP
+   * (`src-tauri/tauri.conf.json`, `frame-src` without `javascript:`) removes that
+   * second origin, so nothing here is claimed about it.
    */
   readonly withSource?: boolean;
 }
 
 /**
- * Type filter for the collectors below. A narrowing that drops a plain
- * page-evaluated `console.error` goes RED in `console-errors.spec.ts`'s positive
- * controls, as does one growing a frame component. Those two shapes are the
- * whole of what they sample, so a narrowing still admitting them — one
+ * Type filter for the collectors below. A narrowing that drops a
+ * `console.error` goes RED in `console-errors.spec.ts`'s positive controls.
+ * ONE shape is the whole of what they sample: `message.type()` is all this
+ * reads, and `ConsoleMessage` carries no frame accessor, so the child-frame
+ * control is a second measured ORIGIN of that same shape rather than a second
+ * shape this can tell apart. A narrowing still admitting it — one
  * excluding `Failed to load resource` texts, say —
  * stays GREEN there and is caught by nothing in this suite. Widening is
  * invisible to those controls, their `toContain` being monotone under extra
