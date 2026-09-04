@@ -1,0 +1,41 @@
+{
+  "id": "SE-B31",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "no malformed record of any shape abandons the sweep verdictless",
+  "objective": "SUCCESSOR TO SE-B19 (falsification MAJOR a). .claude/skills/cascade/check_nodes.py and check_nodes_test.py. The four-shape guards were samples; SE-B19's falsification traced six more shapes that still raise before the RESULT: line (re-derive: ~:1295, ~:1103/:221, ~:594-596 -> ~:651/:652, ~:568, ~:124, ~:116) and a dead advisory at ~:1216-1220. RANGE, do not enumerate: every per-record rule evaluation runs under ONE guard that on ANY exception reports '<nid>: <rule> raised <ExceptionType>: <msg>' as a problem and CONTINUES, so problems= and RESULT: always print; the six traced shapes become regression cases and one generated case walks a record whose every field is replaced in turn by null, a scalar, a list and a dict, asserting a RESULT: line every time. A well-formed tree stays byte-identical (HEAD vs patched back-to-back over all directories as SE-B19 did). Delete or fix the dead advisory. Section 8: WHY only. Serial: after CW-N42 on the same files; node.py untouched.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B19"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: the generated field-replacement case (every field x {null, scalar, list, dict}) prints problems= and RESULT: for every variant; the six traced shapes each reported and the sweep continues; MUTANT (executed, restored): remove the per-record guard -> the generated case RED. REFUTING OBSERVATION: any variant with no RESULT: line, or the mutant green.",
+    "GUARDS: byte-identical output on every well-formed directory (HEAD vs patched, back-to-back, all directories, differing=0); suite total grows, none removed; the dead advisory gone or reachable. REFUTING OBSERVATION: a changed problems= or RESULT: line on a clean directory."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 25,
+    "test_loc": 60,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py; the generated case; check_nodes.py over every directory; the mutant. SERIALIZER: after CW-N42 (same files); check_nodes.py is executed by QA landings -- quiesce lenses that run it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,35 @@
+{
+  "id": "SE-B31-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for SE-B31",
+  "objective": "Grade the ranging guard: construct a malformed shape the generated case does not cover and see whether the sweep still prints RESULT:.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B31"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "SE-B31's acceptance is met. REFUTING OBSERVATION: a constructible malformed record that aborts verdictless, or a changed line on a clean directory."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B31",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

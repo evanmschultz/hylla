@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof for SE-B19",
   "objective": "Grade SE-B19 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A MALFORMED RECORD IS REPORTED AS A PROBLEM AND THE SWEEP CONTINUES, still printing problems= and RESULT: RED. REFUTING OBSERVATION: any of the four shapes producing a traceback with no RESULT: line -- all four do so today.\n  2. GUARD, may only say NO: a well-formed tree produces byte-identical output to today. REFUTING OBSERVATION: any change to the problems= or RESULT: line on a clean directory.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B19"
@@ -51,5 +51,14 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLAUSE 1 SATISFIED AT HEAD. Non-dict top-level guard check_nodes.py:42-46 (report then continue, message names type(n).__name__); per-entry non-dict context_blocks guard :85-93 reports one problem per bad entry then filters the list before the anchor loops at :99-102. Both blocks are byte-for-byte the ones added by e5ec788f (git diff e5ec788f..HEAD over check_nodes.py touches neither; SE-B15 added 87 lines elsewhere). Five tests present and PASSING at HEAD, each pinning diagnosis string AND RESULT: RED; the case helper requires ALL needles, check_nodes_test.py:130 needles list + :150 all(x in out for x in needles), so the RED token is genuinely conjunctive with the message and a traceback (also non-zero exit) cannot pass. Executed: python3 -B .claude/skills/cascade/check_nodes_test.py = 151/151 passed, all five SE-B19 cases ok.",
+      "RED-FIRST TRACED FROM git show e5ec788f^ (no scratch copy: this persona holds no Write and may not write outside docs/cascades). Pre-commit file has LIST_FIELDS_ALWAYS at :17 and the not-a-list quarantine at :65-68 and NO isinstance(n, dict) guard and NO context_blocks-entry guard anywhere. So on the pre-commit bytes a top-level null reaches n.get(id) and raises, and a None entry reaches cb.get; the only RESULT prints are at :110 (empty-dir branch) and :1307 (end of run), both after the loop, so the abort is verdictless. CONFIRMS the outcome record: two of the four shapes (blocked_by null, acceptance bare string) were ALREADY quarantined by LIST_FIELDS_ALWAYS before e5ec788f, so their two tests are regression locks, not new fixes -- the node states this and the target objective claiming all four crash is stale prose, disclosed in the outcome, not a live defect.",
+      "CLAUSE 2 (GUARD) SATISFIED BY STATIC TRACE. Both added blocks are wholly inside their guards: :42 fires only when the record is not a dict; :86 fires only when context_blocks is a list containing a non-dict. Neither appends to problems nor mutates n on well-formed input, and the n[context_blocks] rewrite at :93 is inside the if. So a clean tree cannot change problems= or RESULT:. CORROBORATED BY EXECUTION over the real corpus at HEAD: all 32 directories under docs/cascades/ ran individually and every one printed a RESULT: token -- 30 RED, 2 EMPTY (02-2026-08-09-demo-flag, 04-2026-08-24-doc-consol), zero missing, zero tracebacks. Matches the builder back-to-back measurement (differing=0, missing_RESULT=0, 30 RED / 2 EMPTY) exactly.",
+      "SIZING re-derived from the real diff: check_nodes.py +22/-0, check_nodes_test.py +20/-0, 2 files, 0 crate symbols. Node declares prod_symbols/prod_loc/test_loc/prod_files all 0 -- drift is 22 checker LOC + 20 test LOC recorded as zero, reported as telemetry only (DL-241: a count alone is never a finding), and defensible since the target is a skill script, not production Rust. OBSERVABLE THAT FAILS ON REVERT: delete either guard and the corresponding SE-B19 cases in check_nodes_test.py go red on the diagnosis needle; an inert change cannot satisfy them because RESULT: RED is pinned alongside. AUTO-MODE SHELL-IO ATTACHMENT: ABSENT this session -- no such block arrived in any tool-result envelope; all reads via Read, all searches via rg, no file written outside the node record."
+    ],
+    "ts": "2026-09-04T16:12:00Z"
+  }
 }
