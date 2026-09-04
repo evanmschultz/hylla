@@ -63,5 +63,36 @@
       "ORACLES MET, orchestrator re-verified (settings 187/187 before and after; clippy --all-features 0; fmt 0; numstat event_log.rs 57/1, retry.rs 81/143, skills.rs 58/1, trust.rs 141/4; settings.rs and harness.rs ABSENT from the diff; section 8 filter empty). DEFECT OBSERVED FIRST: a 200 ms sleep in the contender prelude of race_a_real_second_connection_lock made every write uncontended and all five contention tests still PASSED - the lost race was invisible; restored. OBSERVER WIRING reuses the settings.rs/harness.rs pattern verbatim (private observer fn + no-op-defaulted public wrapper, no new pub item, no changed pub signature): trust_set_with_retry_observer (~:249), trust_acquire_first_write_with_retry_observer (~:432, observer threaded into all three executors), event_append_with_retry_observer (~:66), skills_set_with_retry_observer (~:43); each test holds the lock forever, releases it from inside on_retry on attempt 1, and asserts retries == 1 - an assertion that cannot pass without an observed SQLITE_BUSY, ordered by the budget so no race remains. The contention rig became cfg(test) pub(crate) mod contention (retry.rs ~:239) shared by all four modules. FALSIFIERS: four independent production mutations (bare conn.execute in place of execute_with_lock_retry) each reddened exactly its test with Backend(SqliteFailure(5, database is locked)); restored byte-for-byte. COUPLING FIXED: backoff_delay_ms (~:56) extracted from cooperative_lock_backoff; contender_backoff_budget_ms (~:280) sums it over 1..LOCK_RETRY_MAX_ATTEMPTS; release_write_lock runs (budget/2).max(1) attempts, so lowering the attempt count shrinks both bounds together. Docstring reword per the binding comment landed (RESERVED closes the write axis only; any SHARED holder refuses the upgrade; two statements spend the budget). Attachment PRESENT, REFUSED; no denied calls. RESIDUAL, not built: retry::tests::harness_delete_survives_a_real_second_connection_lock carries the same row-landed-only assertion and its write path is harness.rs, frozen by this droplet's guard - successor scoped to harness.rs."
     ],
     "ts": "2026-09-06T16:20:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T00:00:00Z",
+      "by": "build-qa-proof",
+      "basis": "Re-derived from git show 52321da8 --numstat (57/1 event_log.rs, 81/143 retry.rs, 58/1 skills.rs, 141/4 trust.rs) by splitting each hunk at its cfg(test) boundary. prod_symbols 5 = backoff_delay_ms (retry.rs:56) + four private observer fns (trust.rs:249, trust.rs:432, event_log.rs:66, skills.rs:43). prod_loc 84 added lines above the test modules, ~20 of them docstring. test_loc 253 added, 141 test lines deleted from retry.rs where the four old row-landed-only tests moved to their own modules. Planner stated 0/0/0/0; drift is expected for a test-oracle droplet whose repair needed a private production wrapper per path. Telemetry only, not a finding (DL-241).",
+      "derived": {
+        "prod_symbols": 5,
+        "prod_loc": 84,
+        "test_loc": 253,
+        "prod_files": 4
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 5
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 84
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 253
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 4
+        }
+      }
+    }
+  ]
 }
