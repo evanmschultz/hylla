@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the begin_with_lock_retry docstring stops calling an inner budget inert",
   "objective": "SUCCESSOR TO D25-R1u, minted from its falsification (kept work). crates/hylla-settings/src/retry.rs ~:146-149 says that under IMMEDIATE the write lock is held so a budget a statement inside carries is inert. FALSE at HEAD: RESERVED closes the WRITER axis only; a READER holding SHARED refuses the RESERVED-to-EXCLUSIVE upgrade that COMMIT needs under journal_mode=delete, and migrate.rs commit_migration_tx budgets exactly that (test a_step_commit_exhausts_the_shared_budget_under_a_held_reader). The sentence contradicts its only caller's docstring (migrate.rs ~:683-691). DOCSTRING ONLY, one paragraph, one file. Also declare the DEFERRED-begin caller duty (retry.rs ~:148-149) as a residual in-sentence: zero callers pass Deferred and no type or test enforces the duty. Re-derive every line number.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [
