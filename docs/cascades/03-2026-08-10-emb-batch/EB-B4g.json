@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4g",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "hylla-config exposes the raw RUST_LOG value so empty and unset stay distinguishable",
+  "objective": "ENABLER for EB-B4h (the log-seam re-cut), from EB-B4f's BLOCKED probe. xtask env-guard bans std::env::var outside crates/hylla-config, and the only existing reader (resolve_secret_from_env, providers.rs ~:417-423) is a secret resolver that collapses unset and whitespace-only into one refusal - exactly the distinction the log seam needs. THE SEAM: one pub fn in hylla-config (e.g. resolve_log_directive() -> Option<String>) returning the RAW RUST_LOG value: None when unset, Some(empty) when set-but-empty, Some(value) otherwise; provenance-tracked like the crate's other readers if the cascade pattern applies (read lib.rs and data_dir.rs for the shape); RUST_LOG is a log-filter DECLARATION, not a secret, and is never persisted. Re-derive every line number. WHY only in comments.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-config/src/lib.rs",
+    "crates/hylla-config/src/log_directive.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "ORACLE, one named test in hylla-config (cfg(test) may read and set env): with RUST_LOG unset the accessor returns None; set to the empty string returns Some(empty); set to a value returns Some(value) verbatim - serialised against other env tests with the crate's existing env-test lock if one exists. REFUTING OBSERVATION: empty and unset collapsing to one answer.",
+    "GUARDS: cargo xtask env-guard passes (the read lives inside hylla-config); no other crate reads RUST_LOG (rg); config suite +1; clippy, fmt, cargo check --workspace --all-targets --all-features clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 20,
+    "test_loc": 25,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask env-guard; cargo clippy -p hylla-config --all-targets -- -D warnings; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. FALSIFIER, RUN AND OBSERVE RED: map the empty string to None; the oracle's empty arm fails. Restore. SERIALIZER: hylla-config is a base dependency of every crate - NO other agent may run any suite while this builds."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

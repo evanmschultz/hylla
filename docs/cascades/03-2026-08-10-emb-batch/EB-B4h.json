@@ -1,0 +1,45 @@
+{
+  "id": "EB-B4h",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the host log seam never claims the log crate's global logger on Tauri and never silently accepts an empty RUST_LOG (re-run)",
+  "objective": "RE-RUN OF EB-B4f (BLOCKED on scope) with its enablers landed: hylla-fe-api now has log as a dev-dependency and hylla-config exposes resolve_log_directive() (EB-B4g). Everything in EB-B4f.json's objective, the ORCHESTRATOR RULING and its BINDING comment (F3/F4/F5) applies verbatim; read EB-B4f.json and EB-B4e-build-qa-falsification.json first. The env read in fe-api is replaced by the hylla-config accessor so env-guard passes. Re-derive every line number.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EB-B4g"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "app/src-tauri/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE (F1), executed: a test installs a boxed no-op log logger FIRST then calls the Tauri-side seam and asserts Ok plus tracing::event_enabled! WARN for target hylla_llm::guard; the devserver-side seam under the same precondition either bridges or returns a typed error - state which and assert it. REFUTING OBSERVATION: the Tauri-side seam panicking or erroring when log already has a logger.",
+    "ORACLE (F2), executed on the explicit-input core default_log_filter_from(Option<&str>): Some(empty) admits WARN and records the variable was empty (a WARN emitted after install); Some(garbage) is Err carrying the parse error text; None admits WARN and rejects DEBUG. REFUTING OBSERVATION: empty yielding a filter that rejects WARN, or garbage silently falling back.",
+    "GUARDS: EB-B4e's oracle rewritten onto the explicit input (no ambient RUST_LOG read in tests); devserver.rs and app/src-tauri/src/lib.rs each call exactly one seam; no bare fmt::init survives; cargo xtask env-guard passes; tauri cargo check clean; fe-api --all-features suite +2; clippy, fmt (workspace and app) clean; section 8; the Tauri stdout visibility residual (F5) is declared in the fn docstring."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 30,
+    "test_loc": 40,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast (69 -> 71); cargo clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt --all -- --check; cargo fmt --manifest-path app/src-tauri/Cargo.toml -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask env-guard; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features; CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets. FALSIFIERS: (a) Tauri-side seam calls LogTracer::init again -> F1 RED; (b) treat Some(empty) as a valid zero-directive filter -> F2 RED. Restore. SERIALIZER: fe-api and app/src-tauri mutated; no fe-api, cli or Playwright tier meanwhile; GATE_BLIND_SURFACES owed at the wave gate."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

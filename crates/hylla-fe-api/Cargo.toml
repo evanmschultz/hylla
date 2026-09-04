@@ -59,6 +59,9 @@ hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 hylla-storage-libsql = { path = "../hylla-storage-libsql" }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
+# The host log seam must never claim the `log` crate's global logger on the
+# Tauri host, where tauri-plugin-log owns it; the proof installs a logger first.
+log = "0.4"
 
 [lints]
 workspace = true
