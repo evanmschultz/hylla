@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the harness_delete contention test asserts an observed retry",
   "objective": "SUCCESSOR TO HS-8 (kept work), its declared residual. retry::tests::harness_delete_survives_a_real_second_connection_lock (crates/hylla-settings/src/retry.rs, on race_a_real_second_connection_lock) still asserts only that the row landed, so it passes at zero contention and against unwrapped code. Its write path is harness_delete in crates/hylla-settings/src/harness.rs, which HS-8's guard froze. Adopt the existing harness.rs _with_retry_observer pattern (harness_upsert_with_retry_observer ~:157) for harness_delete: private observer fn + no-op-defaulted public wrapper, move the test beside the others using the shared cfg(test) contention rig, release from inside on_retry on attempt 1, assert retries == 1. Re-derive every coordinate.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -43,5 +43,11 @@
       "body": "BINDING GUARD from HS-8's falsification MAJOR-1 (may only say NO): retry.rs ~:369-371 on harness_delete_survives_a_real_second_connection_lock claims 'this makes it an observable' while its only assertions are removed == true and harness_get is_none (row-landed-only) behind a five-millisecond timing gamble. This droplet lands the observer variant for harness_delete and DELETES or replaces that test, so the phrase and the row-landed-only assertions must both be gone. REFUTING OBSERVATION: the phrase still present, or a harness_delete contention test whose assertion passes at zero contention. Also carried from that record: retry.rs's shared contention rig now serves five modules - keep ONE rig."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified (builder self-report VOID after one denied sed pipe; every gate re-run here): settings 187/187 (187 before, net 0: one row-landed-only test deleted from retry::tests, one observer test added to harness::tests), clippy --all-features 0, fmt 0, numstat harness.rs 73/3, retry.rs 0/74, section 8 filter empty; the phrases 'this makes it an observable', race_a_real_second_connection_lock and harness_delete_survives are gone from crates/ (rg exit 1). harness.rs: pub harness_delete (~:255) keeps its signature as a no-op-defaulted wrapper over private harness_delete_with_retry_observer (~:263-276, OnRetry: FnMut + Clone because delete_with_race_retry re-runs the whole attempt, so each attempt takes a clone and the observed state lives behind it); harness_delete_attempt threads on_retry into the budgeted execute_with_lock_retry; delete_with_race_retry unmodified; four hunks only, none touching the HS-4 contract locks or the DL-164 secret-name tests. Test harness_delete_retries_a_real_second_connection_lock (~:1193-1233) uses the ONE shared cfg(test) contention rig (retry::contention), holder takes the lock forever, contender releases from inside on_retry on attempt 1, asserts retries == 1 plus removed and a harness_get is_none read-back; RED (E0599) then GREEN. FALSIFIER: bare conn.execute in place of execute_with_lock_retry in the delete path -> RED with Backend(SqliteFailure(5, database is locked)); restored. retry.rs: the false-guarantee test and docstring deleted, race_a_real_second_connection_lock deleted as its only user, two consequently-unused imports removed. Attachment PRESENT, REFUSED."
+    ],
+    "ts": "2026-09-04T22:46:39Z"
+  }
 }

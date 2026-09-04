@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: HS-11",
   "objective": "Grade HS-11: harness_delete's contention test asserts an observed retry via the existing observer pattern; falsifier RED; harness.rs contract locks untouched.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "HS-11"
