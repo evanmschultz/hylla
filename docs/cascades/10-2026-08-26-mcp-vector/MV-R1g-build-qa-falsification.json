@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R1g",
   "objective": "Grade MV-R1g: the nested inline dependencies shape is flagged (or declared and locked by name), the sweep test cannot pass vacuously, the comment names its test.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R1g"
