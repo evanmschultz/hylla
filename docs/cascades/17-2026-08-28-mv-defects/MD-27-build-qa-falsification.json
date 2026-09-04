@@ -1,0 +1,35 @@
+{
+  "id": "MD-27-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MD-27",
+  "objective": "Grade whether the stranded-working-rows refusal renders both remedies (commit or abandon the GDD session, then re-ingest) with no auto-clean implied, locked on the rendered error.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/apply.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
