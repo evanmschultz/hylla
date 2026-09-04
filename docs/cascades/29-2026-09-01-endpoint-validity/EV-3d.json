@@ -1,0 +1,42 @@
+{
+  "id": "EV-3d",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the skill tool's node_exists_at skips the working band by the pin's band",
+  "objective": "SIBLING OF EV-3c (found by its build proof). crates/hylla-mcp/src/tools/skill.rs node_exists_at (~:113-131, re-derive) computes skip_working = at.is_some(), the same presence-for-band conflation EV-3c removed from the search helper: at a WORKING At pin - the pin a GDD session supplies over the wire - a node open in the working band reads as absent, while the storage read resolves the overlay. EV-3c's docstring (endpoint.rs ~:33-34) cites this function as applying the band rule; after this node the citation is true. THE FIX: skip the working band only for a COMMITTED At pin (matches!(at, Some(SnapshotPredicate::At(v)) if v.is_committed())), with a WHY comment; if the same predicate is now spelled twice in two crates, say so in the report and leave the shared helper to a later node (hylla-mcp depends on hylla-search, so a pub predicate in hylla-search is the natural home - but that widens paths; report BLOCKED only if the duplication is judged unacceptable, otherwise duplicate and declare it). WHY only in comments.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3c-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE, one named assertion with two arms on one fixture (a node opened in the working band through production advance_working_set over embedded libsql): node_exists_at reports the node PRESENT at At(working pin) and ABSENT at At(committed pin). REFUTING OBSERVATION: absent at the working pin, or both arms agreeing.",
+    "GUARDS: every existing skill test unmodified and green; mcp suite grows by one, none removed; clippy, fmt, cargo check --workspace --all-targets --all-features clean. REFUTING OBSERVATION: a removed test."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast (report the delta); cargo clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. FALSIFIER, RUN AND OBSERVE RED: restore at.is_some(); the working arm fails, the committed arm stays green. Restore. SERIALIZER: hylla-mcp mutated; the mcp suite compiles settings, search, ingest, storage-libsql, so no builder may mutate those while this runs, and no agent may run the mcp or cli suites meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
