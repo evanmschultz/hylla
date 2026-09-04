@@ -7,7 +7,7 @@
   "lens": null,
   "title": "console-errors.spec.ts has a LEDGER disposition, so the ledger test is green at HEAD",
   "objective": "GATE RED AT HEAD (introduced by 9fd2da74, found by ECR-37's run): app/tests/e2e/settled-summary.spec.ts near :532 'settled-summary ledger covers the spec directory' fails on all three projects with Array [console-errors.spec.ts] -- a spec on disk with no LEDGER entry. Read the LEDGER (near :159-187) and its disposition vocabulary (the header :33-38 explains totality; existing rows show the shapes, e.g. claimant(...) for specs spelling readiness words, and the not-readiness disposition for specs that do not). Read app/tests/e2e/console-errors.spec.ts and decide its disposition from its bytes: it spells no readiness literal (verify with the spec's own tokenizer rules), so it takes the same disposition as other non-readiness specs. Add exactly ONE LEDGER row. No other change. Report the attachment PRESENT/ABSENT.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-37"
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder result audited against bytes: settled-summary.spec.ts +1/-0, the LEDGER row '\"console-errors.spec.ts\": \"not-readiness\"' in sorted position; disposition derived from the spec's own rules (claimant refused for zero matchers :546-548; fixture pinned :552-556; the not-readiness raw-byte tripwire :558-561 cannot trip -- rg -i 'renderer|ready' over console-errors.spec.ts exit 1). check-types exit 0; lint exit 0 (pre-existing kanban warning); playwright settled-summary.spec.ts 51 passed 0 failed 0 skipped, the ledger test GREEN by name on all three projects (was RED at HEAD on all three). Attachment PRESENT (bare, context7 MCP-instructions block) and REFUSED."
+    ],
+    "ts": "2026-09-04T01:27:36Z"
+  }
 }

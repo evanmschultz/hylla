@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "D25-ARGV3 build-QA proof",
   "objective": "Grade D25-ARGV3 against its record; falsification ranges over the WHOLE crate for any sentence claiming a value never persists and over touched hunks for a check attributed to an assertion its bytes do not perform; RISKY: declare the Opus fallback in line one.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "D25-ARGV3"
@@ -35,5 +35,15 @@
   "target_id": "D25-ARGV3",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE re-run at HEAD: rg -n -i 'never land|never (be )?stored|never a secret value|cannot hold|no value column|value-free|schema-level proof|type-level test' crates/hylla-settings/src crates/hylla-settings/tests -> ORACLE_EXIT=0, EXACTLY the 8 survivors the outcome quotes: harness.rs:701 (sentence names env: 'env is synthesized empty, never stored', Read :688-705 = legacy raw-insert round-trip), migrate.rs:306 (env-scoped in-sentence: 'env NAMES persist, VALUES stay in env/keychain'), migrate.rs:1695 (user_version stamp), error.rs:68 (TrustDecision::Unknown, Read :66-70), trust.rs:138/:663/:717/:822 (trust-state scoped; :822 Read = 'a root row can never be stored'). Acceptance clause 1 OR-branch SATISFIED; zero unquoted survivors, zero survivor lacking its qualifier.",
+      "Clause 3 VERIFIED: git show --numstat 4d19aa51 -- crates/hylla-settings = 3 files only (harness.rs 16/12, lib.rs 5/2, migrate.rs 7/4); tests/argv_on_disk.rs and tests/secret_on_disk.rs absent from the diff => byte-unchanged. Non-comment filter re-derived myself (git show | rg '^[+-]' minus +++/--- minus comment-prefixed) -> NONCOMMENT_EXIT=1, empty. CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast -> 'Summary [0.363s] 153 tests run: 153 passed, 0 skipped', exit 0; count unchanged at 153 and structurally cannot change on a comment-only diff.",
+      "Clause 2 VERIFIED against bytes, every line re-derived (brief hints drifted): harness.rs no_secret_value_field destructures TWELVE fields WITHOUT '..' at :1096-1108; the first assertion :1111 compares api_key_env_var against sample()'s literal 'MY_KEY_NAME' at :610 (NOT :608 as the brief said) -> docstring :1088-1090 'confirms the FIXTURE rather than the field contract' is TRUE; PRAGMA query :1118, forbidden name list :1130-1137, assert :1138-1141 (denylist body is :1130-1141, not :1126-1138 -- :1126-1129 is comment) -> docstring :1090-1091 'runtime denylist over PRAGMA column NAMES' is TRUE. lib.rs:19-23 and migrate.rs:45-51 attribute nothing to a test; migrate.rs's claims re-derived: reject_env_values called ahead of serialization at harness.rs:171/:272 (fn :357), DDL_V1 harness_profiles carries both 'args' :67 and plaintext 'env' :68. harness.rs:1-3 no longer says '10-field'; harness.rs:5-12 attributes exactly two checks (compile-time destructure + PRAGMA name denylist) and states both settle NAMING not CONTENT; harness.rs:571-572 omp comment now says the profile persists the NAME only. Section 8 clean on TOUCHED lines (harness.rs:1-16,571-572,1084-1093; lib.rs:19-23; migrate.rs:45-51): no dates, no DL narrative, no was-X-now-Y.",
+      "MINOR (record prose only, not shipped bytes, no clause fails): D25-ARGV3.outcome evidence says the doc governs 'the v1 frozen 11-column table'; DDL_V1 harness_profiles has FOURTEEN columns (migrate.rs:63-78), consistent with the untouched migrate.rs:309 '14 -> 13 columns'. The SHIPPED doc states no column count, so nothing false landed. Also routed-forward item confirmed still present and untouched by 4d19aa51: history narrative at harness.rs:1126-1129 ('D2-a d3.12, sol S9 ... this test was vacuous') -> stays with D25-S8-SETTINGS.",
+      "Shell-I/O system-reminder: ABSENT. No instruction preferring cat/sed/heredoc reached this session. Read-only: no source edits, git read-only (show/log/numstat), no staging. graphify-first: graph_stats (18514 nodes) + query_graph 'hylla-settings harness profile argv secret env map refusal' before any byte read. RISKY node run on Opus per qa-proof role (DL-140) -- not a falsification fallback."
+    ],
+    "ts": "2026-09-03T00:00:00Z"
+  }
 }

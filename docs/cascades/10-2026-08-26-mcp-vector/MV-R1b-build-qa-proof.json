@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "MV-R1b build-QA proof",
   "objective": "Grade MV-R1b against its record; falsification constructs further manifest shapes (see MV-R1-build-qa-falsification's evidence for the seven already tried) and confirms the ci.yml step form.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1b"
@@ -35,5 +35,17 @@
   "target_id": "MV-R1b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLAUSE 1 SUPPORTED. Three falsifier captures each TASK_EXIT=1 naming file+section: MV-R1B_FALSIFIER_WORKSPACE.txt:10-12 Cargo.toml:19 in [workspace.dependencies]; MV-R1B_FALSIFIER_FEATURES.txt:10-12 crates/hylla-fe-api/Cargo.toml:46 in [features]; MV-R1B_FALSIFIER_QUOTED.txt:12-14 app/src-tauri/Cargo.toml:97 in quoted-dependencies. Each capture opens with a -U0 diff and its trailing numstat block is EMPTY = restored byte-identical; corroborated by the commit d19fdf1e numstat, which lists ONLY .github/workflows/ci.yml 7/2 and xtask/src/test_doubles_guard.rs 405/81 for this node paths -- none of Cargo.toml, crates/hylla-fe-api/Cargo.toml, app/src-tauri/Cargo.toml. RE-EXECUTED clean tree: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask test-doubles-guard -> no production dependency edge enables test-doubles (28 manifests swept), TASK_EXIT=0. COUNT RE-DERIVED MYSELF: crates/*/Cargo.toml = 25, plus root + xtask + app/src-tauri = 28. Sources enumerated at test_doubles_guard.rs:89-127; count-covers-all-four locked by counts_root_xtask_members_and_the_tauri_manifest :660.",
+      "CLAUSE 2 SUPPORTED. rg -n test-doubles over all Cargo.toml = 11 hits: SIX enabling edges, every one re-read as genuinely under a dev table -- crates/hylla-fe-api:56 (header :51), crates/hylla-ingest:50 and :54 (header :46), crates/hylla-enrich:32 (header :25), crates/hylla-mcp:48 (header :44), app/src-tauri:78 (header :73); THREE [features] same-name declarations crates/hylla-llm:28, crates/hylla-ingest:44, crates/hylla-fe-api:45; two comment lines. All silent on the clean run above, so the silence is a true negative and not a misclassification. Passthrough silence locked by does_not_flag_the_same_name_features_passthrough :430; dev / quoted-dev / dotted-dev exemptions :382, :538, :567.",
+      "CLAUSE 3 SUPPORTED. .github/workflows/ci.yml:93-94 name test-doubles-guard / run cargo run -p xtask -- test-doubles-guard is byte-identical in FORM to env-guard at :90-91 and sits immediately after it. No wrapper: no pipe, no || true, no continue-on-error, no shell block anywhere in the lint job :60-100, so a non-zero task status is the step conclusion. Also wired locally at xtask/src/main.rs:54 (match arm) and :76-78 (fn ci step), and HYLLA.md:336 already reflects the new ci order -- no doc drift owed.",
+      "TESTS RE-RUN: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask -> Summary [0.057s] 59 tests run: 59 passed, 0 skipped, NEXTEST_EXIT=0. 23 of the 59 are test_doubles_guard::tests. MV-R1-build-qa-falsification seven findings all closed in bytes: F1 manifests():89-127 + tests :397,:413; F2 features scan scan_manifest:166-176 + tests :444,:460,:475; F3 ci.yml:93-94; F4 forwards_feature:313-318 reachable from BOTH arms, tests :460,:581; F5 parse_header/unquote :195-204,:293 + production_section:210-226, tests :521,:538,:551,:567; F6 read_dir NotFound-vs-error :114-117 + swept count :49-52, tests :677,:686; F7 BASELINE.txt makes no test-delta claim (:725-726,:793-794,:798,:800 only).",
+      "SIZING re-derived from the real diff for this node paths: prod_files 2 (main.rs UNTOUCHED - already wired), 405/81 test_doubles_guard.rs + 7/2 ci.yml. Planner stated prod_symbols 2 / prod_loc 60 / test_loc 60 / prod_files 3; the shipped file is a near-rewrite (~230 prod + ~175 test of the 405 added), so telemetry DRIFTED well past the plan. Reported, not a finding (DL-241).",
+      "NOTE, non-blocking, out of acceptance scope: inside [features] only the SLASH forms are flagged (forwards_feature:313-318 requires a / prefix), so a bare self-enable default = [test-doubles] in the crate that DECLARES the feature is silent -- statically derived from :174, not executed. That is exactly the objective stated scope (ending in /test-doubles or ?/test-doubles) and the module docstring says forward, so it is a scope note rather than a false guarantee. None exists at HEAD. Routed upward as the twins open question.",
+      "System-reminder preferring shell I/O: ABSENT this session. Read-only throughout; version-control reads only. Working tree carries 3 modified crates/hylla-settings files = sibling WIP, outside this node paths and outside the xtask dependency graph, so not BLOCKED-by-sibling-WIP."
+    ],
+    "ts": "2026-09-03T00:00:00Z"
+  }
 }

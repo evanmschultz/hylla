@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "ECR-39 build-QA proof",
   "objective": "Grade ECR-39's single LEDGER row: correct disposition for console-errors.spec.ts per the spec's own rules; ledger test green by name. Proof runs the spec (one Playwright agent at a time); falsification reads.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-39"

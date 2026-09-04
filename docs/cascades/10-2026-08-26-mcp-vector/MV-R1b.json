@@ -43,6 +43,11 @@
       "ts": "2026-09-04T01:22:24Z",
       "author": "orchestrator",
       "body": "RATIFIED the builder's self-landed outcome after checking it against bytes: test_doubles_guard.rs 405/81, ci.yml 7/2 (step :93-94 byte-matches env-guard's form; lint job renamed 'guards'), main.rs untouched (already wired). Clean tree: '28 manifests swept' TASK_EXIT=0; three falsifiers RED naming file+section (root [workspace.dependencies] :19, fe-api [features] default :46, tauri quoted [\"dependencies\"] :97), all restored byte-identical; 59 passed 0 skipped; clippy/fmt exit 0. Captures promoted to docs/evidence/MV-R1B_*.txt. Scope note accepted: a bare self-enable default = [test-doubles] with no slash is NOT flagged (none at HEAD) -- routed to the twins as a question. Self-recording contradicted the brief; content accurate, kept (brief defect class, not a dispatch failure). Attachment PRESENT and REFUSED."
+    },
+    {
+      "ts": "2026-09-04T01:26:10Z",
+      "author": "orchestrator",
+      "body": "RATIFIED: build-QA proof SUPPORTED (3/3; 28 manifests swept TASK_EXIT=0; 59 passed exit 0; attachment ABSENT), self-landed and checked against its report. Falsification in flight."
     }
   ],
   "outcome": {
