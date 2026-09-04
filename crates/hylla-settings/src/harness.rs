@@ -253,7 +253,23 @@ impl SettingsDb {
     /// [`SettingsError::DeleteRaceExhausted`] when every attempt raced; driver
     /// failures.
     pub async fn harness_delete(&self, name: &str) -> Result<bool, SettingsError> {
-        delete_with_race_retry(name, || self.harness_delete_attempt(name)).await
+        self.harness_delete_with_retry_observer(name, |_| std::future::ready(()))
+            .await
+    }
+
+    /// `Clone` because [`delete_with_race_retry`] re-runs the whole attempt: the
+    /// observer outlives any one of them, so each attempt gets its own handle
+    /// while the state the caller watches stays behind it.
+    async fn harness_delete_with_retry_observer<OnRetry, RetryFuture>(
+        &self,
+        name: &str,
+        on_retry: OnRetry,
+    ) -> Result<bool, SettingsError>
+    where
+        OnRetry: FnMut(u32) -> RetryFuture + Clone,
+        RetryFuture: Future<Output = ()>,
+    {
+        delete_with_race_retry(name, || self.harness_delete_attempt(name, on_retry.clone())).await
     }
 
     /// ONE delete, plus a classifying read only when nothing was deleted.
@@ -268,13 +284,21 @@ impl SettingsDb {
     /// What [`delete_with_race_retry`] absorbs is wider than that statement's
     /// gap: the DELETE-to-`SELECT` window, open to writers on ANY connection,
     /// plus the same-connection write landing mid-`SELECT`.
-    async fn harness_delete_attempt(&self, name: &str) -> Result<DeleteOutcome, SettingsError> {
+    async fn harness_delete_attempt<OnRetry, RetryFuture>(
+        &self,
+        name: &str,
+        on_retry: OnRetry,
+    ) -> Result<DeleteOutcome, SettingsError>
+    where
+        OnRetry: FnMut(u32) -> RetryFuture,
+        RetryFuture: Future<Output = ()>,
+    {
         let affected = execute_with_lock_retry(
             || {
                 self.conn()
                     .execute(PROFILE_DELETE_SQL, [Value::Text(name.to_string())])
             },
-            |_| std::future::ready(()),
+            on_retry,
         )
         .await?;
         // A removed row needs no classification: PROFILE_DELETE_SQL's NOT
@@ -756,6 +780,9 @@ fn default_profiles() -> Vec<HarnessProfile> {
 mod tests {
     use super::*;
     use crate::AgentRouteRow;
+    use crate::retry::contention::{
+        hold_write_lock_forever, open_contending_pair, release_write_lock,
+    };
     use serde_json::json;
 
     fn sample(name: &str, timeout_ms: u64) -> HarnessProfile {
@@ -1161,6 +1188,49 @@ mod tests {
             .expect("read back")
             .expect("durable row");
         assert_eq!(stored.timeout_ms, 90_000);
+    }
+
+    /// A contended `harness_delete` removes its row only BECAUSE it retried.
+    ///
+    /// The holder is released from INSIDE `on_retry`, so the observed count is
+    /// the oracle: a removed row alone is satisfied by an uncontended first try,
+    /// which is what an unbudgeted path would also produce whenever the race is
+    /// lost. Ordering the release by the budget removes the race entirely.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn harness_delete_retries_a_real_second_connection_lock() {
+        let (_dir, holder, contender) = open_contending_pair().await;
+        holder
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed rows to delete");
+        hold_write_lock_forever(&holder).await;
+
+        let retries = std::cell::Cell::new(0_u32);
+        let removed = contender
+            .harness_delete_with_retry_observer("claude", |attempt| {
+                retries.set(retries.get() + 1);
+                let holder = &holder;
+                // Only the FIRST: a second COMMIT on a connection whose
+                // transaction already closed is not a lock error, so it would
+                // panic in the helper and hide the count this test asserts.
+                async move {
+                    if attempt == 1 {
+                        release_write_lock(holder).await;
+                    }
+                }
+            })
+            .await
+            .expect("a lock clearing inside the budget must remove the row");
+
+        assert!(removed);
+        assert_eq!(retries.get(), 1, "the delete must really have met the lock");
+        assert!(
+            holder
+                .harness_get("claude")
+                .await
+                .expect("read back")
+                .is_none()
+        );
     }
 
     /// Zero timeout is rejected before any write (typed, fail-loud).

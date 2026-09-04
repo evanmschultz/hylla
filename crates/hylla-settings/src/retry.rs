@@ -310,88 +310,14 @@ pub(crate) mod contention {
 mod tests {
     use std::future::Future;
     use std::pin::Pin;
-    use std::sync::Arc;
     use std::time::Duration;
 
     use camino::Utf8PathBuf;
     use serde_json::json;
-    use tokio::sync::Barrier;
 
     use super::LOCK_RETRY_MAX_ATTEMPTS;
     use super::contention::{hold_write_lock_forever, open_contending_pair, release_write_lock};
     use crate::{SettingsDb, SettingsError};
-
-    /// Runs `contend` against a write lock the `holder` really holds, released
-    /// INSIDE the retry budget.
-    ///
-    /// The contending task signals immediately before its statement, so it meets
-    /// a lock that is still held rather than hoping two writes overlap; the hold
-    /// is then shorter than [`LOCK_RETRY_MAX_ATTEMPTS`]' cumulative backoff, so
-    /// only a retrying path survives it. Every wait is bounded, so a bare path
-    /// FAILS instead of hanging — a hang is an unfinished run, not a refutation.
-    async fn race_a_real_second_connection_lock<Contend, ContendFuture, Outcome>(
-        holder: &SettingsDb,
-        contender: SettingsDb,
-        contend: Contend,
-    ) -> Outcome
-    where
-        Contend: FnOnce(SettingsDb) -> ContendFuture + Send + 'static,
-        ContendFuture: Future<Output = Outcome> + Send,
-        Outcome: Send + 'static,
-    {
-        holder
-            .conn()
-            .execute_batch("BEGIN IMMEDIATE")
-            .await
-            .expect("begin");
-        holder
-            .conn()
-            .execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
-            .await
-            .expect("take the reserved write lock");
-
-        let at_write = Arc::new(Barrier::new(2));
-        let task_at_write = Arc::clone(&at_write);
-        let task = tokio::spawn(async move {
-            task_at_write.wait().await;
-            contend(contender).await
-        });
-        at_write.wait().await;
-        tokio::time::sleep(Duration::from_millis(5)).await;
-        release_write_lock(holder).await;
-
-        tokio::time::timeout(Duration::from_secs(5), task)
-            .await
-            .expect("the contended write must not hang")
-            .expect("join contender")
-    }
-
-    /// `harness_delete` reaches the executor through a helper shared with the
-    /// upsert path, so call-site inspection was its only guarantee; this makes it
-    /// an observable.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn harness_delete_survives_a_real_second_connection_lock() {
-        let (_dir, holder, contender) = open_contending_pair().await;
-        holder
-            .seed_default_harness_profiles()
-            .await
-            .expect("seed rows to delete");
-
-        let removed = race_a_real_second_connection_lock(&holder, contender, |db| async move {
-            db.harness_delete("claude").await
-        })
-        .await
-        .expect("the contended harness_delete must succeed once the holder commits");
-
-        assert!(removed);
-        assert!(
-            holder
-                .harness_get("claude")
-                .await
-                .expect("read back")
-                .is_none()
-        );
-    }
 
     /// `trust_acquire_first_write` runs its statements inside its OWN classify
     /// loop, so a rival writer meets the FIRST of them; contention the caller did
