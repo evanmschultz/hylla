@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a whitespace-only anchor_text certifies nothing and must be rejected",
   "objective": "check_nodes.py:595 rejects an empty anchor_text with 'if not at:', which is falsy-only. Its own why-comment gives the reason as 'it matches every range, so it enforces nothing' -- and a single space satisfies that reasoning identically while passing. Concrete wrong verdict: a block with anchor_text ' ' measures GREEN and its author believes the line is pinned. The rule is narrower than the rationale it ships with.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B20",
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified (178/178 check_nodes_test.py). check_nodes.py ~:1056 rejects anchor_text empty after stripping, message interpolates the offending value; ~:1113-1117 compares the stripped needle so the emptiness rule and the comparison rule see the same bytes (stripping the needle can only accept more). Four test cases at check_nodes_test.py ~:786-808: RED before (single space measured GREEN; tab+newline was RED only via the comparison rule), GREEN after. FALSIFIER: reverting only at.strip() reddened exactly the two oracle cases (176/178) with both guards green; restored. Sweep over all 33 docs/cascades dirs: zero verdict changes, zero EMPTY anchor_text hits (31 RED pre-existing, 2 empty dirs). Attachment PRESENT, REFUSED; no denied calls; node.py untouched."
+    ],
+    "ts": "2026-09-06T14:10:00Z"
+  }
 }
