@@ -325,15 +325,18 @@ enum LengthFault {
 /// captured bodies — never guess.
 const LENGTH_CODES: [&str; 1] = ["context_length_exceeded"];
 
-/// True iff `text` blames the WHOLE request against a per-request token cap.
-/// Markers are quoted from the EB-P1 capture of the real OpenRouter-relayed
-/// rejection (`docs/evidence/EB_P1_CAPTURE.txt:237`) — never guessed. That body
-/// nests the upstream JSON as a STRING and carries an integer outer `code`, so
-/// the typed envelope cannot parse it and the raw text is the only signal.
+/// True iff `text` carries the provider's TYPED per-request code, quoted from
+/// the EB-P1 capture of the real OpenRouter-relayed rejection
+/// (`docs/evidence/EB_P1_CAPTURE.txt:237`) — never guessed. Scanned as text
+/// because that body nests the upstream JSON as a STRING behind an integer
+/// outer `code`, so no field lookup reaches the code that decides this.
+///
+/// Deliberately NOT a prose marker: "tokens per request" is ordinary wording a
+/// per-ITEM refusal may carry, and the aggregate arm is batch-fatal, so a
+/// prose match would cost a whole ingest the bisect could have salvaged.
 fn marks_aggregate_request(text: &str) -> bool {
-    let t = text.to_ascii_lowercase();
-    const MARKERS: [&str; 2] = ["max_tokens_per_request", "tokens per request"];
-    MARKERS.iter().any(|m| t.contains(m))
+    const AGGREGATE_CODE: &str = "max_tokens_per_request";
+    text.to_ascii_lowercase().contains(AGGREGATE_CODE)
 }
 
 /// True iff `text` carries an INPUT-length marker. Deliberately input-specific:
@@ -360,10 +363,11 @@ fn marks_input_length(text: &str) -> bool {
 /// `invalid_request_error` bodies (see `tests/fixtures`); the env-gated live
 /// test asserts the real provider path end-to-end.
 ///
-/// The aggregate test runs FIRST and on the RAW body: the captured relayed
-/// rejection nests the upstream JSON as a string, so no field lookup reaches it,
-/// and deciding aggregate before item is what stops an aggregate fault ever
-/// reaching the per-item arm.
+/// A per-request refusal is `Aggregate`, decided only by the provider's typed
+/// per-request code.
+///
+/// Every arm keys off the STRUCTURED code before any message text, so a typed
+/// per-item code is never outranked by prose that merely mentions the request.
 fn classify_length_fault(err: &LlmError) -> Option<LengthFault> {
     let LlmError::Status { status, body } = err else {
         return None;
@@ -371,21 +375,26 @@ fn classify_length_fault(err: &LlmError) -> Option<LengthFault> {
     if *status != 400 && *status != 413 {
         return None;
     }
-    if marks_aggregate_request(body) {
-        return Some(LengthFault::Aggregate);
-    }
     // Structured envelope: trust the typed code; else classify on its message.
     if let Ok(pe) = serde_json::from_str::<ProviderError>(body) {
-        if let Some(code) = pe.error.code.as_deref()
-            && LENGTH_CODES.contains(&code)
-        {
-            return Some(LengthFault::Item);
+        if let Some(code) = pe.error.code.as_deref() {
+            if LENGTH_CODES.contains(&code) {
+                return Some(LengthFault::Item);
+            }
+            if marks_aggregate_request(code) {
+                return Some(LengthFault::Aggregate);
+            }
         }
         if let Some(msg) = pe.error.message.as_deref() {
             return marks_input_length(msg).then_some(LengthFault::Item);
         }
     }
-    // Non-JSON / non-enveloped body (some gateways): last-resort marker scan.
+    // Non-JSON / non-enveloped body, or an envelope whose code is not a string
+    // (some gateways relay the upstream JSON as text): last-resort scan, where
+    // the typed per-request code survives only as raw bytes.
+    if marks_aggregate_request(body) {
+        return Some(LengthFault::Aggregate);
+    }
     marks_input_length(body).then_some(LengthFault::Item)
 }
 
@@ -644,6 +653,14 @@ mod tests {
             !is_length_error(&output_400),
             "output/max_tokens 400 must not classify as input-length"
         );
+        // `is_length_error` is Item-only, so it cannot see an output rejection
+        // lowered into the batch-fatal Aggregate arm — assert the full
+        // classification, not just the per-item half of it.
+        assert_eq!(
+            classify_length_fault(&output_400),
+            None,
+            "output/max_tokens 400 is no length fault at all"
+        );
 
         // A structured length CODE classifies even if the message is terse.
         let coded = LlmError::Status {
@@ -700,6 +717,63 @@ mod tests {
             "real per-input over-length body must still classify as per-item"
         );
         assert!(is_length_error(&per_item));
+    }
+
+    /// The aggregate arm is the batch-fatal one, so anything that reaches it
+    /// costs the WHOLE request. Only the provider's typed per-request code may
+    /// open it: the phrase "tokens per request" is ordinary provider prose that
+    /// a per-item refusal can carry verbatim, and lowering such a body to
+    /// Aggregate would abort an ingest the bisect could have salvaged.
+    #[test]
+    fn per_request_prose_without_the_typed_code_never_classifies_aggregate() {
+        let prose_only = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"maximum request size is 300000 tokens per request","type":"invalid_request_error"}}"#
+                .to_string(),
+        };
+        assert_eq!(
+            classify_length_fault(&prose_only),
+            None,
+            "per-request prose with no typed code must not classify"
+        );
+
+        // Same prose reaching the last-resort raw scan, where a gateway relays
+        // text rather than an envelope — the arm the captured body lands in, so
+        // the arm where a loose prose marker would do its damage.
+        let raw_prose = LlmError::Status {
+            status: 400,
+            body: "maximum request size is 300000 tokens per request".to_string(),
+        };
+        assert_eq!(
+            classify_length_fault(&raw_prose),
+            None,
+            "unenveloped per-request prose with no typed code must not classify"
+        );
+
+        let prose_with_item_code = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"maximum context length is 8192 tokens per request","code":"context_length_exceeded"}}"#
+                .to_string(),
+        };
+        assert_eq!(
+            classify_length_fault(&prose_with_item_code),
+            Some(LengthFault::Item),
+            "the typed per-item code outranks per-request prose"
+        );
+        assert!(is_length_error(&prose_with_item_code));
+
+        // The captured body still reaches Aggregate — through its typed code,
+        // relayed as raw text because the integer outer `code` defeats the
+        // envelope parse.
+        let captured = LlmError::Status {
+            status: 400,
+            body: EB_P1_AGGREGATE_400_BODY.to_string(),
+        };
+        assert_eq!(
+            classify_length_fault(&captured),
+            Some(LengthFault::Aggregate),
+            "the captured per-request refusal must still classify as aggregate"
+        );
     }
 
     #[tokio::test]
