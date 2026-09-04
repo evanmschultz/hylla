@@ -18,6 +18,7 @@
 
 use libsql::{Row, Value};
 
+use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing};
 use crate::{SettingsDb, SettingsError};
 
@@ -72,23 +73,30 @@ impl SettingsDb {
             None => Value::Null,
         };
         let now = util::now_rfc3339()?;
-        self.conn()
-            .execute(
-                "INSERT INTO lsp_servers (language, command, args, root_markers, updated_at)
+        // Bound once and cloned per attempt: the retry re-executes the same
+        // statement, so the values must outlive a single call.
+        let params = vec![
+            Value::Text(language),
+            Value::Text(server.command.clone()),
+            Value::Text(args_json),
+            root_markers_json,
+            Value::Text(now),
+        ];
+        execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "INSERT INTO lsp_servers (language, command, args, root_markers, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(language) DO UPDATE SET
                     command = excluded.command, args = excluded.args,
                     root_markers = excluded.root_markers,
                     updated_at = excluded.updated_at",
-                [
-                    Value::Text(language),
-                    Value::Text(server.command.clone()),
-                    Value::Text(args_json),
-                    root_markers_json,
-                    Value::Text(now),
-                ],
-            )
-            .await?;
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         Ok(())
     }
 
@@ -99,13 +107,17 @@ impl SettingsDb {
     /// Driver failures.
     pub async fn lsp_remove(&self, language: &str) -> Result<bool, SettingsError> {
         // Canonical lowercase lookup — mirrors `lsp_set`'s PK canonicalization.
-        let affected = self
-            .conn()
-            .execute(
-                "DELETE FROM lsp_servers WHERE language = ?1",
-                [Value::Text(language.to_ascii_lowercase())],
-            )
-            .await?;
+        let params = vec![Value::Text(language.to_ascii_lowercase())];
+        let affected = execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "DELETE FROM lsp_servers WHERE language = ?1",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         Ok(affected > 0)
     }
 

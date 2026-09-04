@@ -15,6 +15,7 @@ use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
+use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing};
 use crate::{SettingsDb, SettingsError};
 
@@ -56,22 +57,29 @@ impl SettingsDb {
     ) -> Result<(), SettingsError> {
         let def_text = serde_json::to_string(definition)?;
         let now = util::now_rfc3339()?;
-        self.conn()
-            .execute(
-                "INSERT INTO workflow_defs (id, name, schema_version, definition, created_at, updated_at)
+        // Bound once and cloned per attempt: the retry re-executes the same
+        // statement, so the values must outlive a single call.
+        let params = vec![
+            Value::Text(id.to_string()),
+            Value::Text(name.to_string()),
+            Value::Integer(schema_version),
+            Value::Text(def_text),
+            Value::Text(now),
+        ];
+        execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "INSERT INTO workflow_defs (id, name, schema_version, definition, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?5)
                  ON CONFLICT(id) DO UPDATE SET
                     name = excluded.name, schema_version = excluded.schema_version,
                     definition = excluded.definition, updated_at = excluded.updated_at",
-                libsql::params![
-                    id.to_string(),
-                    name.to_string(),
-                    schema_version,
-                    def_text,
-                    now,
-                ],
-            )
-            .await?;
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         Ok(())
     }
 
@@ -99,13 +107,15 @@ impl SettingsDb {
     /// # Errors
     /// Driver failures.
     pub async fn workflow_delete(&self, id: &str) -> Result<bool, SettingsError> {
-        let affected = self
-            .conn()
-            .execute(
-                "DELETE FROM workflow_defs WHERE id = ?1",
-                [Value::Text(id.to_string())],
-            )
-            .await?;
+        let params = vec![Value::Text(id.to_string())];
+        let affected = execute_with_lock_retry(
+            || {
+                self.conn()
+                    .execute("DELETE FROM workflow_defs WHERE id = ?1", params.clone())
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         Ok(affected > 0)
     }
 

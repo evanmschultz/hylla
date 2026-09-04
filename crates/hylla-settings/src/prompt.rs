@@ -8,6 +8,7 @@
 use libsql::{Row, Value};
 use time::OffsetDateTime;
 
+use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing};
 use crate::{SettingsDb, SettingsError};
 
@@ -37,20 +38,27 @@ impl SettingsDb {
         template: &str,
     ) -> Result<(), SettingsError> {
         let now = util::now_rfc3339()?;
-        self.conn()
-            .execute(
-                "INSERT INTO prompt_templates (node_type, action, template, updated_at)
+        // Bound once and cloned per attempt: the retry re-executes the same
+        // statement, so the values must outlive a single call.
+        let params = vec![
+            Value::Text(node_type.to_string()),
+            Value::Text(action.to_string()),
+            Value::Text(template.to_string()),
+            Value::Text(now),
+        ];
+        execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "INSERT INTO prompt_templates (node_type, action, template, updated_at)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(node_type, action) DO UPDATE SET
                     template = excluded.template, updated_at = excluded.updated_at",
-                [
-                    Value::Text(node_type.to_string()),
-                    Value::Text(action.to_string()),
-                    Value::Text(template.to_string()),
-                    Value::Text(now),
-                ],
-            )
-            .await?;
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         Ok(())
     }
 
@@ -95,16 +103,20 @@ impl SettingsDb {
         node_type: &str,
         action: &str,
     ) -> Result<bool, SettingsError> {
-        let affected = self
-            .conn()
-            .execute(
-                "DELETE FROM prompt_templates WHERE node_type = ?1 AND action = ?2",
-                [
-                    Value::Text(node_type.to_string()),
-                    Value::Text(action.to_string()),
-                ],
-            )
-            .await?;
+        let params = vec![
+            Value::Text(node_type.to_string()),
+            Value::Text(action.to_string()),
+        ];
+        let affected = execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "DELETE FROM prompt_templates WHERE node_type = ?1 AND action = ?2",
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         Ok(affected > 0)
     }
 

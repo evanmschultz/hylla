@@ -1,11 +1,16 @@
 //! The `settings.db` write boundary's ONE busy/locked retry contract.
 //!
-//! Lives here, not beside any single repo, because every write path in this
-//! crate races the same file: SQLite admits one writer, so an independent
-//! handle — another process, another `SettingsDb` — can hold the write lock
-//! while our autocommit statement runs. Two rival retry policies over one
-//! database would be worse than none, so the bound, the classifier, the
-//! backoff and the executor are defined exactly once and imported.
+//! Lives here, not beside any single repo, because writes in this crate race
+//! the same file: SQLite admits one writer, so an independent handle — another
+//! process, another `SettingsDb` — can hold the write lock while our autocommit
+//! statement runs. Two rival retry policies over one database would be worse
+//! than none, so the bound, the classifier, the backoff and the executor are
+//! defined exactly once and imported by the write modules that use them.
+//!
+//! Nothing here can make a module import it. The covered set is the DECLARED
+//! table in `budgeted_writes` below, driven against a lock held for the whole
+//! budget; a write fn missing from that table is unbudgeted and invisible to
+//! it.
 
 use std::{future::Future, time::Duration};
 
@@ -82,14 +87,17 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+    use std::pin::Pin;
     use std::sync::Arc;
     use std::time::Duration;
 
     use camino::Utf8PathBuf;
+    use serde_json::json;
     use tokio::sync::Barrier;
 
-    use super::is_retryable_lock;
-    use crate::SettingsDb;
+    use super::{LOCK_RETRY_MAX_ATTEMPTS, is_retryable_lock};
+    use crate::{SettingsDb, SettingsError};
 
     /// Two INDEPENDENT file-backed handles on one `settings.db` — the
     /// second-process shape, since a shared `Connection` would serialize instead
@@ -263,5 +271,127 @@ mod tests {
                 .expect("read back")
                 .is_none()
         );
+    }
+
+    /// One contended write, erased so rows of different repos share a table.
+    type ContendedWrite =
+        fn(SettingsDb) -> Pin<Box<dyn Future<Output = Result<(), SettingsError>> + Send>>;
+
+    /// The write fns [`super::execute_with_lock_retry`] covers, DECLARED here.
+    ///
+    /// This list is written down, NOT derived from the source: the table cannot
+    /// discover a write fn that skipped the budget, so a bare-`execute` path is
+    /// a MISSING ROW a reviewer must spot, never a failing one. Two budgeted
+    /// paths are deliberately absent because each needs a fixture parent rather
+    /// than a lock — `harness_upsert` a valid profile, `route_upsert` an
+    /// existing profile row; both reach the executor at `harness.rs`'s and
+    /// `routes.rs`'s single call site.
+    fn budgeted_writes() -> Vec<(&'static str, ContendedWrite)> {
+        vec![
+            ("setting_set", |db| {
+                Box::pin(async move { db.setting_set("k", &json!(1)).await })
+            }),
+            ("setting_delete", |db| {
+                Box::pin(async move { db.setting_delete("k").await.map(|_| ()) })
+            }),
+            ("prompt_upsert", |db| {
+                Box::pin(async move { db.prompt_upsert("fn", "summarize", "body").await })
+            }),
+            ("prompt_delete", |db| {
+                Box::pin(async move { db.prompt_delete("fn", "summarize").await.map(|_| ()) })
+            }),
+            ("workflow_upsert", |db| {
+                Box::pin(async move { db.workflow_upsert("w", "W", 1, &json!({})).await })
+            }),
+            ("workflow_delete", |db| {
+                Box::pin(async move { db.workflow_delete("w").await.map(|_| ()) })
+            }),
+            ("lsp_set", |db| {
+                Box::pin(async move {
+                    db.lsp_set(&crate::LspServer {
+                        language: "rust".into(),
+                        command: "rust-analyzer".into(),
+                        args: vec![],
+                        root_markers: None,
+                    })
+                    .await
+                })
+            }),
+            ("lsp_remove", |db| {
+                Box::pin(async move { db.lsp_remove("rust").await.map(|_| ()) })
+            }),
+            ("trust_set", |db| {
+                Box::pin(async move {
+                    db.trust_set(
+                        "/tmp/contended",
+                        crate::TrustKind::Dir,
+                        crate::TrustDecision::Trusted,
+                    )
+                    .await
+                })
+            }),
+            ("skills_set", |db| {
+                Box::pin(async move { db.skills_set("onboarding", "# body").await })
+            }),
+            ("event_append", |db| {
+                Box::pin(async move {
+                    db.event_append(&crate::EventRow {
+                        id: "e1".into(),
+                        ts_ms: 1,
+                        scope: "run".into(),
+                        run_id: None,
+                        workflow: None,
+                        step_key: None,
+                        name: "run_started".into(),
+                        payload: serde_json::Value::Null,
+                    })
+                    .await
+                })
+            }),
+            ("harness_delete", |db| {
+                Box::pin(async move { db.harness_delete("claude").await.map(|_| ()) })
+            }),
+        ]
+    }
+
+    /// Takes SQLite's RESERVED write lock and never releases it, so every
+    /// attempt in the budget meets a real rival writer.
+    async fn hold_write_lock_forever(holder: &SettingsDb) {
+        holder
+            .conn()
+            .execute_batch("BEGIN IMMEDIATE")
+            .await
+            .expect("begin");
+        holder
+            .conn()
+            .execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
+            .await
+            .expect("take the reserved write lock");
+    }
+
+    /// Contention the caller did not cause must reach every write path as the
+    /// typed exhausted budget, never [`SettingsError::Backend`]: a transport
+    /// above cannot answer 503 for a variant reserved for server faults.
+    ///
+    /// Each row gets its own file and its own lock holder; the wait is bounded,
+    /// so a path with no budget FAILS on the variant instead of hanging.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn every_budgeted_write_exhausts_the_shared_cap_under_a_held_lock() {
+        for (name, write) in budgeted_writes() {
+            let (_dir, holder, contender) = open_contending_pair().await;
+            hold_write_lock_forever(&holder).await;
+
+            let outcome = tokio::time::timeout(Duration::from_secs(5), write(contender))
+                .await
+                .unwrap_or_else(|_| panic!("{name}: the contended write must not hang"));
+
+            match outcome {
+                Err(SettingsError::LockRetryExhausted { attempts, .. }) => assert_eq!(
+                    attempts, LOCK_RETRY_MAX_ATTEMPTS,
+                    "{name}: exhaustion must report the shared cap"
+                ),
+                other => panic!("{name}: expected LockRetryExhausted, got {other:?}"),
+            }
+        }
     }
 }

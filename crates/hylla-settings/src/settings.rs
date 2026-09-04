@@ -10,9 +10,7 @@ use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
 
-// Aliased to this path's own vocabulary; the definition is the crate's single
-// write-boundary contract, shared with every other repo module.
-use crate::retry::execute_with_lock_retry as execute_setting_create_with_retry;
+use crate::retry::execute_with_lock_retry;
 #[cfg(test)]
 use crate::retry::{
     LOCK_RETRY_MAX_ATTEMPTS as SETTING_CREATE_LOCK_MAX_ATTEMPTS,
@@ -61,7 +59,7 @@ impl SettingsDb {
     {
         let value_text = serde_json::to_string(value)?;
         let now = util::now_rfc3339()?;
-        let affected = execute_setting_create_with_retry(
+        let affected = execute_with_lock_retry(
             || {
                 self.conn().execute(
                     SETTING_CREATE_SQL,
@@ -85,17 +83,24 @@ impl SettingsDb {
     pub async fn setting_set(&self, key: &str, value: &Json) -> Result<(), SettingsError> {
         let value_text = serde_json::to_string(value)?;
         let now = util::now_rfc3339()?;
-        self.conn()
-            .execute(
-                "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+        // Bound once and cloned per attempt: the retry re-executes the same
+        // statement, so the values must outlive a single call.
+        let params = vec![
+            Value::Text(key.to_string()),
+            Value::Text(value_text),
+            Value::Text(now),
+        ];
+        execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                [
-                    Value::Text(key.to_string()),
-                    Value::Text(value_text),
-                    Value::Text(now),
-                ],
-            )
-            .await?;
+                    params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         Ok(())
     }
 
@@ -123,13 +128,15 @@ impl SettingsDb {
     /// # Errors
     /// Driver failures.
     pub async fn setting_delete(&self, key: &str) -> Result<bool, SettingsError> {
-        let affected = self
-            .conn()
-            .execute(
-                "DELETE FROM settings WHERE key = ?1",
-                [Value::Text(key.to_string())],
-            )
-            .await?;
+        let params = vec![Value::Text(key.to_string())];
+        let affected = execute_with_lock_retry(
+            || {
+                self.conn()
+                    .execute("DELETE FROM settings WHERE key = ?1", params.clone())
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         Ok(affected > 0)
     }
 
@@ -347,7 +354,7 @@ mod tests {
         for code in [5, 6, 261, 262] {
             let mut execute_count = 0;
             let mut retry_count = 0;
-            let affected = execute_setting_create_with_retry(
+            let affected = execute_with_lock_retry(
                 || {
                     execute_count += 1;
                     std::future::ready(if execute_count == 1 {
@@ -377,7 +384,7 @@ mod tests {
     async fn setting_create_does_not_retry_a_non_lock_failure() {
         let mut execute_count = 0;
         let mut retry_count = 0;
-        let error = execute_setting_create_with_retry(
+        let error = execute_with_lock_retry(
             || {
                 execute_count += 1;
                 std::future::ready(Err(libsql::Error::SqliteFailure(
@@ -408,7 +415,7 @@ mod tests {
     async fn setting_create_persistent_lock_exhausts_the_exact_bound() {
         let mut execute_count = 0;
         let mut retry_count = 0;
-        let error = execute_setting_create_with_retry(
+        let error = execute_with_lock_retry(
             || {
                 execute_count += 1;
                 std::future::ready(Err(libsql::Error::SqliteFailure(
