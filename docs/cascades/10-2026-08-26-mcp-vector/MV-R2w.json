@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:03:37Z",
+      "author": "orchestrator",
+      "body": "CLOSED: both lenses SUPPORTED, zero routes. Successor MV-R2x carries the falsification's b-2 (gut leg for the seventh path), a-2 (the numstat and -U0 command lists widened to seven, the lock prose too) and a-3 (six column-0 test files)."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

@@ -1,0 +1,35 @@
+{
+  "id": "MV-R2x-build-qa-falsification",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MV-R2x",
+  "objective": "Grade the seventh path's gut leg and the widened command lists; a refutation requires a laundering route through the whole contract.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2x"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R2x's acceptance is met. REFUTING OBSERVATION: a vacating helper rewrite the contract as worded accounts."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2x",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
