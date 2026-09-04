@@ -27,12 +27,16 @@ use crate::SearchError;
 /// write route that does not exist yet is excluded with no change here; no
 /// caller may substitute an id, kind or route enumeration.
 ///
-/// The band decides, never the mere presence of a pin. A COMMITTED `At` pin
-/// drops working-band rows: another GDD session's in-flight window straddles
-/// the pin and must never count as present there. A WORKING `At` pin is that
-/// session reading its OWN overlay, so those rows COUNT — the rule `get_node`
-/// and `hylla-skill`'s `node_exists_at` already apply. HEAD (`None`) counts
-/// them too.
+/// STORAGE OWNS THE BAND RULE — this helper holds no predicate of its own, so
+/// there is one definition of "working" rather than a Rust copy that can drift
+/// from it. A COMMITTED `At` pin routes through `push_exclude_working_band`
+/// (`hylla-storage-libsql/src/reads.rs`), which excludes the scaled in-flight
+/// overlay (`version_start >= SCALE` off a boundary) while deliberately KEEPING
+/// legacy band-0 raw committed content (`version_start` below `SCALE`) — a
+/// Rust-side band test cannot express that, because `Snapshot`'s modulo reports
+/// such a raw row as in-flight. A WORKING `At` pin resolves that session's own
+/// overlay as a plain half-open window. Every inequality comparator excludes the
+/// working band via `push_committed_only`. HEAD (`None`) is open windows only.
 ///
 /// `scope: None` spans every scope; the stream is drained to completion (SPEC
 /// §1.1.22 NO SILENT CAPS).
@@ -44,13 +48,6 @@ pub(crate) async fn open_node_ids(
     scope: Option<Scope>,
     at: Option<SnapshotPredicate>,
 ) -> Result<HashSet<NodeId>, SearchError> {
-    // Only `At` discriminates. Every inequality comparator already excludes the
-    // working band in SQL (`push_committed_only`,
-    // `hylla-storage-libsql/src/reads.rs`), and a WORKING `At` pin deliberately
-    // resolves the in-flight overlay there as a plain half-open window — so
-    // inferring the skip from `at.is_some()` would answer differently from
-    // `get_node` on exactly the pin a GDD session supplies.
-    let skip_working = matches!(at, Some(SnapshotPredicate::At(v)) if v.is_committed());
     let mut nodes = storage.nodes(NodeQuery {
         scope,
         snapshot: at,
@@ -59,35 +56,50 @@ pub(crate) async fn open_node_ids(
 
     let mut present = HashSet::new();
     while let Some(node) = nodes.next().await {
-        let node = node?;
-        if skip_working && node.version.version_start.is_working() {
-            continue;
-        }
-        present.insert(node.core.id);
+        present.insert(node?.core.id);
     }
     Ok(present)
 }
 
 #[cfg(test)]
 mod tests {
-    use hylla_model::{ArtifactRef, Node, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow};
+    use hylla_model::{
+        ArtifactRef, ChangeSet, Node, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow,
+    };
     use hylla_storage::{WorkingOpen, WorkingSetOp};
     use hylla_storage_libsql::LibsqlStorage;
 
     use super::*;
 
-    /// The band rule, on the only pin that discriminates: a WORKING `At` pin is
-    /// a GDD session reading its own overlay — storage resolves the row there,
-    /// so an endpoint filter that dropped it would call a node `get_node`
-    /// returns at that very pin an absent endpoint. A COMMITTED pin is another
-    /// caller's question and never sees the in-flight row.
+    /// The helper answers exactly what the node read answers, on all three
+    /// bands that differ. A WORKING `At` pin resolves the in-flight overlay, so
+    /// dropping it would call an endpoint `get_node` returns at that pin
+    /// absent. A COMMITTED pin is another caller's question and never sees that
+    /// overlay. A legacy band-0 RAW row (`version_start` below `SCALE`) reads
+    /// as in-flight by the modulo yet is committed content storage deliberately
+    /// KEEPS at a committed pin — the arm a Rust-side band predicate gets wrong.
     #[tokio::test]
-    async fn a_working_row_is_present_at_a_working_pin_and_absent_at_a_committed_pin() {
+    async fn a_working_row_is_present_at_a_working_pin_absent_at_a_committed_pin_and_a_legacy_raw_row_is_kept()
+     {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
 
         let artifact = ArtifactRef::new("github.com/hylla-io/endpoint-fixture", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
+        let legacy = Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(&artifact).segment("legacy.rs").build(),
+                scope: scope.clone(),
+                kind: "code.Function".into(),
+                name: "legacy.rs".into(),
+                locator: None,
+                content: None,
+                veracity: None,
+                embedding_rejected: false,
+            },
+            version: SnapshotWindow::open(Snapshot::new(7)),
+            enrichment: None,
+        };
         let wip = Node {
             core: NodeCore {
                 id: NodeIdBuilder::new(&artifact).segment("wip.rs").build(),
@@ -103,6 +115,15 @@ mod tests {
             enrichment: None,
         };
 
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![legacy.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("legacy apply");
         storage
             .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node: wip.clone() })])
             .await
@@ -120,16 +141,31 @@ mod tests {
             "a working pin resolves its own in-flight overlay, as get_node does"
         );
 
-        let at_committed = open_node_ids(
-            &storage,
-            Some(scope),
-            Some(SnapshotPredicate::at(Snapshot::committed(2).unwrap())),
-        )
-        .await
-        .expect("committed pin");
+        let committed_pin = SnapshotPredicate::at(Snapshot::committed(2).unwrap());
+        let at_committed = open_node_ids(&storage, Some(scope.clone()), Some(committed_pin))
+            .await
+            .expect("committed pin");
         assert!(
             !at_committed.contains(&wip.core.id),
             "a committed pin never counts another session's working row"
+        );
+
+        let mut stream = storage.nodes(NodeQuery {
+            scope: Some(scope),
+            snapshot: Some(committed_pin),
+            ..Default::default()
+        });
+        let mut from_storage = HashSet::new();
+        while let Some(node) = stream.next().await {
+            from_storage.insert(node.expect("node row").core.id);
+        }
+        assert!(
+            from_storage.contains(&legacy.core.id),
+            "storage keeps legacy band-0 raw committed content at a committed pin"
+        );
+        assert_eq!(
+            at_committed, from_storage,
+            "the helper is the storage node read; the band rule lives in SQL alone"
         );
     }
 }
