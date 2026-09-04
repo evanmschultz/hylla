@@ -1,0 +1,35 @@
+{
+  "id": "MV-R1i-build-qa-proof",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MV-R1i",
+  "objective": "Grade MV-R1i: the resolve-by-first mutant reddens the named test alone; every declared limit names an existing test; no production hunk.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1i"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R1i's acceptance is met by the shipped bytes. REFUTING OBSERVATION: a limit with no test, or the mutant green."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R1i",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

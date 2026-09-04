@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:35:23Z",
+      "author": "orchestrator",
+      "body": "BOTH LENSES SUPPORTED -> CLOSED. Falsification's MAJOR-1 (ordering axis unlocked: resolve-by-first mutant green) and proof's MINOR-1 (the [dev-dependencies]-header + dependencies-keyed-dep shape now flagged, unlocked) go to successor MV-R1i: two locking tests plus the per-line-limit declaration and the :440-443 docstring narrowing."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

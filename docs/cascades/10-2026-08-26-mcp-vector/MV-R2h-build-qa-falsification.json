@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R2h",
   "objective": "Grade MV-R2h's three wording edits against MV-B4-e2's bytes; execute every command string; clauses 1/4/5 unchanged.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R2h"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2h",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS declared (risky:false, records-only). Attachment ABSENT. Every command string in clauses 2/3 and the validation plan executed at 3f456aae, all exit 0, every pinned number re-derived unchanged (345 list; three numstat rows both forms; 16 hunks, 11 pipeline.rs headers 'mod tests {' starting 2125 2610 2655 2662 2666 2670 2680 2694 2744 2758 2810; rg fn index 45 lines, node_rows 2590, all_committed_rows 2614; 30 hunks 10c2262d..HEAD; check_nodes 37 lines). Clauses 1/3/4/5 byte-verbatim vs 92973497 (numstat 1/1, single hunk @@ -36). 0 BLOCKING 1 MAJOR 2 MEDIUM 3 MINOR. MAJOR: the migration-lock append route has no legitimacy predicate and no per-commit body re-derivation -- gut vectorless_eligible_content_is_rejected_with_zero_nodes_published (:2638) to {}, commit as G, append 'G, rows 51/48': leg 1 blind (id listed), leg 2 historical, leg 3's deleted lines are inside an appended commit so neither pinned disjunct fires; the 65-body disjunct has no append escape but also no executable instrument. Fix: an appended SHA is accountable only if every hunk it contributes is attributed via the rg index and each touched member's body diff is enumerated by form here. MEDIUM-1 the totality sentence ('every one of the 74 ... EXCEPT the NINE ... ONLY by the enumerated hunks of those two commits') is hardcoded to nine bodies and two commits, false the instant the append route is used; a legitimate appended commit touching one of the 65 fires the 65-body disjunct. MEDIUM-2 'PRESENCE ACROSS THE MIGRATION, MEASURED: the per-file test-fn counts 18,1,8,18,24,5 hold ... so the migration added and dropped no member' draws a membership conclusion from a quantity the clause later demotes to telemetry; not covered by the re-derivation sentence. MINOR-1 the inserted-fn caveat's general conclusion is true (population fixed at 74 by name) but stated on a specific premise (all_committed_rows is a helper). MINOR-2 attribution rule at a fn line correct for both signature replacement and body-only deletion; at a blank line between fns misnames a whole-fn deletion (leg 1 catches it) -- say the rule names surviving-body hunks. MINOR-3 MV-R2h acceptance[0] says 'the numeric-comparison wording verbatim' but the literal '(numeric comparison, not file position)' is absent (0 hits); the landed text is stronger; the clause is self-referentially satisfied by whatever is present."
+    ],
+    "ts": "2026-09-04T05:35:23Z"
+  }
 }

@@ -79,6 +79,11 @@
       "ts": "2026-09-04T05:15:40Z",
       "author": "orchestrator",
       "body": "BUILDER REPORTED BLOCKED (DL-242), correctly: the all-or-nothing half of clause 1 was inert -- a route row is ONE INSERT of nine scalar columns per D25-R0, so FALSIFIER 1 (drop the wrapper) left no reachable state. PLANNER DEFECT, MINE. RULING (B): clause 1 re-cut to the survivor read plus a single-row read-back on reopen; FALSIFIER 1 retired; atomicity under a rival writer stays with D25-R1b. Option (A) -- a whole-set declaration write (routes_replace_all) that would make an abort injectable -- is a DESIGN question about the declaration surface (DL-188 says type-checked on load, fail-loud on a missing field, and does not fix the write shape); recorded here for the developer, not taken by the orchestrator. lib.rs ~:153 assert_eq!(v, 11) added to the plan as an in-scope twin of the constant. Re-dispatched."
+    },
+    {
+      "ts": "2026-09-04T05:35:23Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED (executed 161; oracle order, frozen DDL, nine-column contract verified), falsification REFUTED (5 MAJOR, four byte-verified by the orchestrator: no foreign_keys declaration anywhere, harness_delete raw FK failure, routes_set writes an empty key, false-guarantee docstring routes.rs:10-12; M4 is a defect in D25-R2's record, repaired by the orchestrator). Work KEPT (46ed0fdd). Successors, serial because each runs the hylla-settings suite while the next would mutate it: D25-R1c (key validation + docstring delete) -> D25-R1d (FK declared ON and asserted) -> D25-R1e (harness_delete typed refusal) -> D25-R2 (name-shape screen) -> D25-R1b. RISKY: the Sol pass over R1 is owed after 2026-09-06."
     }
   ],
   "outcome": {

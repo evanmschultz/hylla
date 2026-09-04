@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1",
   "objective": "Grade D25-R1 (RISKY) against its re-cut acceptance: the reopen oracle over survivors and the route row, the frozen-DDL diff instrument, agent_type NOT NULL no default, exact nine-column set with every FORK field absent; FALSIFIER 2 derived. Sol owns the falsification when available; the Opus fallback run is declared.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-R1"
@@ -31,5 +31,11 @@
   "target_id": "D25-R1",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS ON A RISKY NODE (Sol usage-limited; the independent-family lens is OWED and queued for the post-2026-09-06 Sol pass). Attachment ABSENT. Executed nextest -p hylla-settings 161 passed exit 0. 0 BLOCKING 5 MAJOR 3 MINOR; M1/M3/M5/M2 byte-verified by the orchestrator. M1 rg foreign_keys crates/ exits 1: FK enforcement on profile_name rests on an undeclared libsql default (SQLite's own default is OFF); no test asserts a dangling profile_name is refused (open_seeded routes.rs:214-220 seeds referents to avoid it). M2 harness_delete (harness.rs:226-238) is a bare DELETE: a referenced profile now fails FOREIGN KEY -> SettingsError::Backend reaching the FE raw (settings_cmds.rs:245-247, devserver.rs:980); docstring says only 'Driver failures'; SUSPECTED not executed (sqlite3 refused by the persona gate). M3 agent_routes_refuses_an_absent_or_null_agent_type exercises raw SQL only; routes_set has no validation (rg is_empty|trim|validate routes.rs exits 1) so agent_type '' writes and routes_get('') resolves it; no trim/NFC so ' enricher' and 'enricher' are two rows. M4 D25-R2's oracle names 'an env entry with a VALUE' but AgentRouteRow has no value channel (upstream_env_names: Vec<String>, routes.rs:51); the refusal R2 can build is a NAME-SHAPE screen (hylla_config::EnvVarName::parse per element, mirroring reject_non_name_key_var harness.rs:440); R2's anchors :356-358/:398/:334 stale (now :449-451/:491/:440). M5 routes.rs:10-12 'this table has no column a VALUE could occupy' is a false-guarantee docstring: nine TEXT columns, none content-screened. m6 CHECK json_valid admits a JSON scalar (json_type = 'array' is exact); unreachable via routes_set; the CorruptRow misnaming suspicion REFUTED. m7 no routes_list(Some(n)) truncation test (util::list_drained correct). m8 updated_at pub field silently discarded, documented. SURVIVED: additive CREATE needs no column_exists guard (DDL_V9 precedent); frozen-DDL hunks verified; both survivors asserted on both handles before the route write; upsert sets all eight non-key columns; sweep clean of history. DL-188 cost clause: this node delivers the survivor probe only; D25-R1b must carry TransactionBehavior::Immediate."
+    ],
+    "ts": "2026-09-04T05:35:23Z"
+  }
 }

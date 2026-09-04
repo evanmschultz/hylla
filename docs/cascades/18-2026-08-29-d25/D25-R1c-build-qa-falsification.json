@@ -1,0 +1,35 @@
+{
+  "id": "D25-R1c-build-qa-falsification",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for D25-R1c",
+  "objective": "Grade D25-R1c: blank and padded agent_type refused by a typed variant before any statement; positive control round-trips; false docstring gone; workspace check clean.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1c"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "D25-R1c's acceptance is met by the shipped bytes. REFUTING OBSERVATION: a blank key that persists, a Backend error where the typed variant is required, or the surviving sentence."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R1c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

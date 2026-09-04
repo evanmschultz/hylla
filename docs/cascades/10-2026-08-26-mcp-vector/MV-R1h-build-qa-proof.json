@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R1h",
   "objective": "Grade MV-R1h: per-array section resolution flags dependencies-then-dev and is silent on dev-then-dependencies, the last-array mutant is red by name (derive), labels are consistent, no unanchored universal.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1h"
@@ -31,5 +31,11 @@
   "target_id": "MV-R1h",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 1 MINOR 4 INFO. Attachment ABSENT; one comm call refused by the persona gate, redone with rg+sort. Executed nextest -p xtask 89 passed exit 0; guard 29 exit 0; all four new names pass. CLAUSE 1: feature_values traced on the two-kind line (braces push at :506-514, take at :493-497; scan_manifest :222-232 per-array base ++ nested, :245-249 find_map production_section) -> one violation [dependencies]; swapped -> silent; derived pooled-elements mutant reddens exactly flags_only_the_production_array_of_two_kinds_on_one_line and does_not_flag_a_dev_array_beside_a_production_array_on_one_line (flags_a_second_array_opened_on_the_line_that_closed_the_first was already green under pooled semantics), matching the builder's 87/89. CLAUSE 2: fn names 54->58, 49 prior tests present, +4; production_section :288-302 labels by at < header_len from kind_at :333-345 so verdict and label agree; skip(1) gone; every touched docstring names its site; dev-negative docstring :1103-1107 names flags_a_nested_inline_dependencies_table as what dies (verified). MINOR-1 (traced, not executed): [dev-dependencies] header + dependencies = { features = [test-doubles] } is now FLAGGED [dependencies] (path [dev-dependencies, dependencies, dependencies], innermost wins) where ecc8fa79^ was silent -- covered in principle by the module bullet's rule but the bullet spells only the SILENT consequence and no test locks this direction. INFO-1 mirror shape [dependencies] + dev-dependencies = {...} flagged before, silent now, declared and locked but presented as inherent rather than changed. INFO-2 braces[0] duplicates the dotted key's last component in every value-nested path; harmless. INFO-3 sizing ~+99/-51 prod, +80 test, prod_symbols ~2 vs 0/30/50. INFO-4 out-of-scope clean."
+    ],
+    "ts": "2026-09-04T05:35:23Z"
+  }
 }

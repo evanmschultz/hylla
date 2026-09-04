@@ -1,0 +1,35 @@
+{
+  "id": "D25-R1e-build-qa-proof",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for D25-R1e",
+  "objective": "Grade D25-R1e: a referenced profile's delete is refused by a typed variant listing only the referencing keys; the check-and-delete cannot be raced; positive control deletes after the route is gone.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1e"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "D25-R1e's acceptance is met by the shipped bytes. REFUTING OBSERVATION: a Backend error surfacing, a leak of a non-key column, or a race window between check and delete."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R1e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

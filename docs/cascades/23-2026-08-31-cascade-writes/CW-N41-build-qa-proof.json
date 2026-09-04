@@ -1,0 +1,35 @@
+{
+  "id": "CW-N41-build-qa-proof",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for CW-N41",
+  "objective": "Grade CW-N41: the nested-rebinding case is refused and reddens alone under the .body mutant; the two false quantifiers are gone; misses declared.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N41"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "CW-N41's acceptance is met. REFUTING OBSERVATION: a binding spelling the walk still misses that the docstring claims, or a surviving quantifier."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N41",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

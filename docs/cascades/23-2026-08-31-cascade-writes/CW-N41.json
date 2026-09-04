@@ -1,0 +1,41 @@
+{
+  "id": "CW-N41",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The twice-bound guard ranges over every binding and the tooling prose carries no measured-false quantifier",
+  "objective": "SUCCESSOR TO CW-N40 (both lenses SUPPORTED; falsification's 2 MAJOR). .claude/skills/cascade/node_test.py and .claude/skills/cascade/regen_twins.py ONLY. (1) _regen_binds (~:1602-1625, re-derive) iterates ast.parse(...).body so a binding one 'if' deep (if sys.argv: PROOF += ' extra') is unseen while the docstrings say 'ANY assignment spelling' / 'a second binding in any spelling is refused': walk the whole tree (ast.walk) counting Assign/AugAssign/AnnAssign targets AND for/with/walrus/import-as/def/class/global bindings of the name, or narrow BOTH docstrings to exactly what the walk sees and declare the rest as misses -- choose walk; add a case planting a nested rebinding that must be refused. (2) regen_twins.py ~:74 'lens is null on most live proof twins' measured false (212 of 1003): delete the quantifier; node_test.py ~:1653 '216 live qa-proof records' is a bare total no guard sees: delete the number. (3) Declare in the blind-spot list (~:1567-1573) the multi-word miss ('125 tests out of 126') and the digit false-positive class ('step 2 of the 6' matches \\w+). (4) MINOR-4: regen_twins.py ~:81 r.get('objective', '') -> (r.get('objective') or '') to refuse null loudly with the sibling idiom at :72. No CLI contract change. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "CW-N40"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node_test.py",
+    ".claude/skills/cascade/regen_twins.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: a new case appends 'if True:\\n    PROOF += \" extra\"' to a regen_twins.py copy and _regen_const refuses it naming the count; MUTANT (builder-executed, restored): revert the walk to .body -> that case RED alone, 128 prior green. REFUTING OBSERVATION: the nested rebinding accepted, or the mutant leaving the suite green.",
+    "GUARD, may only say NO: rg -n 'on most live|216 live' .claude/skills/cascade exits 1; node_test.py full count = 128 + new cases, no label removed (a declared reword is not a removal); regen_twins.py :25-27 and the success line unchanged. REFUTING OBSERVATION: a surviving quantifier, a removed label, or a CLI line changed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 15,
+    "test_loc": 30,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py (full count); the rg guard. SERIALIZER: none -- no cargo, node.py not edited."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

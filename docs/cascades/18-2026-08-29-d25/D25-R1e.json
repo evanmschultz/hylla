@@ -1,0 +1,45 @@
+{
+  "id": "D25-R1e",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "harness_delete refuses a profile that agent_routes still references, naming the routes",
+  "objective": "SUCCESSOR TO D25-R1 (split; M2). crates/hylla-settings/src/harness.rs, crates/hylla-settings/src/error.rs; crates/hylla-fe-api/src/bin/devserver.rs only if its exhaustive SettingsError match needs the arm. harness_delete (~:226-238, re-derive) on a profile referenced by agent_routes.profile_name currently surfaces the driver's FOREIGN KEY failure as SettingsError::Backend. Return a TYPED variant (e.g. ProfileInUse { name, agent_types: Vec<String> }) listing the referencing agent_type keys (keys only -- never argv, env names or any other column); the check and the delete run so a rival writer cannot slip a route between them (one statement with a NOT EXISTS guard, or BEGIN IMMEDIATE -- state which and why). Docstring's '# Errors' names the variant. ADDING A VARIANT: cargo check --workspace --all-targets --all-features before reporting. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1d"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-settings/src/error.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [
+    "hylla-settings",
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE: a test seeds a profile and a route on it, calls harness_delete -> Err(ProfileInUse) whose agent_types equals exactly the seeded key(s) and whose Display carries no argv or env text; the profile still exists; deleting the route then deleting the profile returns Ok(true) (positive control). REFUTING OBSERVATION: a Backend error, a deleted referenced profile, or a Display leaking any non-key column.",
+    "GUARD, may only say NO: cargo check --workspace --all-targets --all-features exit 0; nextest -p hylla-settings full count grows, none removed; the harness_delete docstring names the variant in its # Errors. REFUTING OBSERVATION: a workspace check error or a removed test."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 40,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast (full count); CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features; cargo clippy -p hylla-settings -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt --all -- --check. SERIALIZER: hylla-settings mutator -- same exclusions as D25-R1c."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

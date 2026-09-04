@@ -1,0 +1,44 @@
+{
+  "id": "D25-R1d",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "foreign key enforcement on settings.db is declared ON at open and a dangling profile_name is refused",
+  "objective": "SUCCESSOR TO D25-R1 (split; M1). crates/hylla-settings/src/lib.rs (the open path), crates/hylla-settings/src/migrate.rs (pragma helper, mirroring the secure_delete pattern ~:437 which turns a pragma ON and PROVES it took), crates/hylla-settings/src/routes.rs (test). (1) Every SettingsDb connection runs PRAGMA foreign_keys = ON and reads it back, failing loud (typed) if the read is not 1 -- enforcement must not rest on the driver default (rg foreign_keys crates/ exits 1 at HEAD). (2) Test: routes_set with profile_name naming no harness_profiles row returns Err and routes_list is empty afterwards; positive control with a seeded profile persists. The test asserts the pragma value on a fresh connection too. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1c"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/lib.rs",
+    "crates/hylla-settings/src/migrate.rs",
+    "crates/hylla-settings/src/routes.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE: a test opens a SettingsDb, reads PRAGMA foreign_keys == 1, writes a route whose profile_name has no harness_profiles row -> Err, routes_list empty; then seeds the profile and the same route persists. MUTANT (builder-executed, restored): delete the pragma line -> the pragma read-back assertion goes RED by name and, if the driver default is ON, the dangling write still fails -- so the test must assert BOTH the pragma value and the refusal, and the evidence names which assertion reddened. REFUTING OBSERVATION: the dangling row persists, or the pragma read is not 1, or the mutant leaves the suite green.",
+    "GUARD, may only say NO: rg -n 'foreign_keys' crates/hylla-settings/src exits 0 in production code (not only tests); nextest -p hylla-settings full count grows by the new tests, none removed; every pre-existing test still passes (a pre-existing fixture inserting a dangling reference would now fail -- report it, do not weaken it). REFUTING OBSERVATION: a removed or weakened test, or the pragma set only in tests."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 20,
+    "test_loc": 35,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast (full count); cargo clippy -p hylla-settings --all-targets --all-features -- -D warnings; cargo fmt --all -- --check. SERIALIZER: hylla-settings mutator -- same exclusions as D25-R1c."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

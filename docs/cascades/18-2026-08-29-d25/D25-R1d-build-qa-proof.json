@@ -1,0 +1,35 @@
+{
+  "id": "D25-R1d-build-qa-proof",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for D25-R1d",
+  "objective": "Grade D25-R1d: foreign_keys declared ON and proven on every connection; a dangling profile_name is refused; the pragma-deletion mutant reddens by name.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1d"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "D25-R1d's acceptance is met by the shipped bytes. REFUTING OBSERVATION: enforcement still resting on the driver default, or a dangling row that persists."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R1d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
