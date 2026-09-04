@@ -7,7 +7,7 @@
   "lens": null,
   "title": "session writes carry the shared lock-retry budget and sit in the declared table",
   "objective": "SUCCESSOR TO D25-R1n (builder finding, out of R1n paths). crates/hylla-settings/src/session.rs and crates/hylla-settings/src/retry.rs. SEAM: session.rs holds three production write statements (~:124, ~:218, ~:251; mod tests from ~:268) that run a bare execute with no budget, so a rival-connection busy reaches Backend (500) while every other settings write answers LockRetryExhausted (503). ORACLE, RED-FIRST: the three session write fns (re-derive their names) go through execute_with_lock_retry as single atomic statements (if any runs more than one statement, report BLOCKED by name rather than wrapping), and each gains a ROW in retry.rs budgeted_writes(); RED at HEAD because those rows return Backend; GREEN after. MUTANT (executed, restored): one session fn reverted to its bare execute -> exactly its row RED by name. GUARDS: rg -ln 'use crate::retry' crates/hylla-settings/src now lists session.rs; the retry.rs table docstring's omission list re-trued; settings suite count unchanged (rows, not new tests) or grown, none removed; fe-api --all-features green; workspace check; clippy; fmt. Section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1n"

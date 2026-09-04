@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T06:20:00Z",
+      "author": "orchestrator",
+      "body": "VERDICT SPLIT: proof SUPPORTED, falsification REFUTED (1 MAJOR prose), OPUS FALLBACK, Sol pass owed. Work KEPT. DECLARED RESIDUAL per this outcome, no further droplet: routes_env_on_disk.rs:30-31 says the expect_err forecloses a silent pass at the refused offset; TRACED (not applied) a write-then-error screen still errs, so expect_err passes while the element is committed; what actually forecloses that class is the refused-scan guard at :249-252, since CONTROL_NAME (element 0) lands inside the local portion and is straddle-free. Both halves of the sentence are backwards; the R2j lens dictated it. Corrected text for the next droplet touching this file: What forecloses a write-then-error pass is the refused-scan control guard below, whose leaf-cell needle cannot straddle; the expect_err forecloses only a screen that stopped refusing. Carried in the handoff until then."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
