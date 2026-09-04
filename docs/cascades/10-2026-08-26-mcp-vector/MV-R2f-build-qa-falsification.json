@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R2f",
   "objective": "Grade MV-R2f's record edits against its own acceptance: execute the list verb, construct the gut and the relocate attacks on paper against clause 2's final text, and check the pre-commit SHA and old paths resolve with git show.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R2f"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2f",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS declared (records node). Attachment ABSENT. REFUTED 0 BLOCKING 1 MAJOR 2 MEDIUM 3 MINOR -- confined to MV-R2f's OWN acceptance sentence and the working-tree window; MV-B4-e2 clause 2 as shipped SURVIVES gut, relocate and ignore in the committed case. MAJOR-1 (orchestrator's planner defect): MV-R2f acceptance[0] says the gut is caught BY NAME by the pre-migration body-equality leg, which compares two historical blobs (9f8aa2f2 vs 10c2262d) and cannot see a HEAD gut -- the catch is clause 2's third, HEAD-anchored numstat leg (executed at 7fbd9630: exactly 51 10 / 1 0 / 4 0; a gut adds a row or deletions past the pinned ten). MEDIUM-1: BY NAME has no named instrument -- git diff -U0 hunk headers carry the fn name but the only -U0 command named covers src/pipeline.rs alone. MEDIUM-2: 9f8aa2f2..HEAD is blind to an UNCOMMITTED gut while nextest list still lists the name; 'lands as deleted lines' holds only post-commit. MINOR: 'under FOUR different binaries' is THREE for the ids as spelled (xfile_fixtures lists them as tests::...); stale HEAD labels 70eeab9a/9d20f88a; clause 3's third disjunct still build-shaped with no command. SURVIVED: nextest list verbatim 345 exit 0 (the run --list MAJOR purged); the 74 machine-derived and matched as whole lines, 0 missing; nextest list excludes ignored tests so #[ignore] removes the id; relocate cannot restore the id (binary is part of it) and adds numstat rows; gut-of-the-nine caught because the clause pins the row NUMBERS and the ten deletions' range; exception A zero unmatched; clause 3 30 hunks 1961..2810; a4bef44d changed exactly acceptance[1] and validation_plan[0]; r3/r4 comments-only; 37 check_nodes lines unchanged."
+    ],
+    "ts": "2026-09-04T05:02:47Z"
+  }
 }

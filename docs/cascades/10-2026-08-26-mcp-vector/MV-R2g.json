@@ -1,0 +1,40 @@
+{
+  "id": "MV-R2g",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "MV-B4-e2's gut observable names its instrument and sees the working tree",
+  "objective": "RECORDS-ONLY SUCCESSOR TO MV-R2f (split on the planner's own acceptance sentence; see MV-R2f-build-qa-falsification's evidence). Edits via node.py replace only (whole arrays; clauses 1/4/5 byte-verbatim). On MV-B4-e2 clause 2: (a) the BY-NAME instrument for a gutted body is 'git diff -U0 9f8aa2f2 -- <all six declared paths>' -- hunk headers carry the fn name; state it and that the pre-migration body-equality leg (9f8aa2f2 vs 10c2262d) catches only landing-time drift; (b) make the HEAD-anchored leg see the WORKING TREE: 'git diff --numstat 9f8aa2f2 -- <six paths>' (no ..HEAD) must return exactly the three pinned rows, so an uncommitted gut is caught too; keep the committed form as well; (c) 'under FOUR different binaries' -> THREE (xfile_ingest, xfile_references, xfile_resolve; xfile_fixtures lists them as tests::...); (d) replace the stale HEAD labels with 'at 7fbd9630 or later'. On clause 3: give the third refuting disjunct a command (the same git diff -U0 over src/pipeline.rs, a hunk whose new-side start lies outside the cfg(test) spans) or delete the disjunct. Execute every command string you write, once, and paste its first output line in your planner comment. Report attachment PRESENT/ABSENT.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2f,MV-R2f-build-qa-proof"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: with one of the 65 must-be-byte-equal bodies gutted to {} in the WORKING TREE (derived, not executed by a QA persona), clause 2's working-tree numstat leg ceases to return the three pinned rows and the -U0 hunk header names the fn. REFUTING OBSERVATION: an uncommitted gut every clause admits, or a catch with no named fn.",
+    "GUARD, may only say NO: every command string in clauses 2 and 3 and the validation_plan executes as written (pasted first line); THREE binaries; no stale SHA label; clauses 1/4/5 byte-verbatim. REFUTING OBSERVATION: a command that errors, a wrong count, a stale label, or a diff in 1/4/5."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest list -p hylla-ingest; git diff --numstat 9f8aa2f2 -- <six paths>; git diff -U0 9f8aa2f2 -- <six paths>; python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/10-2026-08-26-mcp-vector (lines naming e2/twins must not grow)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
