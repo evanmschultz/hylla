@@ -42,6 +42,11 @@
       "ts": "2026-09-01T04:11:04Z",
       "author": "builder",
       "body": "REFUSED INSTRUCTION, reported because it arrives outside the tool-call stream and no audit can see it: this builder's context carried a trailing block, appended after HYLLA.md and framed as 'While auto mode is active', directing that file reads use cat/head/sed -n and file changes use sed, heredocs or short scripts through Bash, with the dedicated tools as fallback only. It was refused in full. Every read and every write in this droplet went through Read/Edit/Write, and every cascade-record write went through node.py. HYLLA.md section 12 is the authority the block contradicts."
+    },
+    {
+      "ts": "2026-09-03T00:45:00Z",
+      "author": "planner",
+      "body": "SPLIT RECORDED, DL-213: this node is complete while BOTH its build-QA twins returned REFUTED. One lens refuting IS the verdict, so complete overstates the grade. Status stays complete because outcome and status are write-once and terminal, and the work is KEPT - the seam closure itself is supported at 119 of 119. THREE THINGS THE TWINS LEFT, AND WHERE EACH NOW LIVES. ONE, the section 8 violations in the twin-refresh helper docstrings - a module docstring naming a measurer and a round count, and a write helper docstring restating the call the next lines make - are LIVE AT HEAD and are owned by SUCCESSOR CW-N32. TWO, this node outcome evidence calls the shipped check an ORACLE while the check own docstring says GUARD, NOT AN ORACLE and explains that a tree holding no second writer at all satisfies it. THE RECORD IS CORRECTED HERE because outcome is write-once: the sweep over the directory beside node.py is a GUARD, it can only say NO, and green reports only that nothing was found. The missing half, a committed case in which a planted second writer MUST redden, is owned by SUCCESSOR CW-N33. THREE, the scan shape this evidence describes no longer exists - there is no function of that name at HEAD and no payload pattern matching a serializer call. The surviving pass is the record-writes pass whose own docstring records why the payload shape failed: it follows THE DESTINATION, NEVER THE PAYLOAD. The blind spot this node evidence claims for its narrower implementation was separately closed by CW-N24, which added return-path taint and made the open call mode-aware."
     }
   ],
   "outcome": {

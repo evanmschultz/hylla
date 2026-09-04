@@ -41,7 +41,18 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T01:08:46Z",
+      "author": "orchestrator",
+      "body": "RATIFIED: build-QA proof SUPPORTED (0 BLOCKING/MAJOR, 2 MINOR both routed), self-landed by the proof persona and checked against its report; attachment ABSENT. Falsification (Opus fallback, RISKY, independent lens NOT obtained) still in flight."
+    },
+    {
+      "ts": "2026-09-04T01:10:18Z",
+      "author": "orchestrator",
+      "body": "SPLIT VERDICT: proof SUPPORTED, falsification REFUTED (lib.rs:19-20 and migrate.rs:45-48 universals outside the droplet's paths but inside its acceptance range -- a scope defect of the plan, mine; harness.rs:1085-1086 overclaim in a CHANGED line; :5-7 type-level overclaim). Node terminal complete; work KEPT. Successor D25-ARGV3 owns the four sites with paths widened to the crate."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

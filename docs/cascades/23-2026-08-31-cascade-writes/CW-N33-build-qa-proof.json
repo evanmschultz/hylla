@@ -1,0 +1,39 @@
+{
+  "id": "CW-N33-build-qa-proof",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "qa-proof lens on CW-N33",
+  "objective": "PROOF LENS on CW-N33. THE ONE THING THAT MATTERS: does the new case actually FIRE the guard, or does it pass for a reason unrelated to detection? Read it and answer what it asserts when the pass reports nothing. If you can construct a stub of the detection pass under which the case still passes, the positive control is not one and the node is refuted. Second, confirm the isolation held - no file left beside node.py, and the real-directory verdict unchanged. Third, confirm the stated bound was not quietly widened back into a totality claim. Run the suite and REPORT THE COUNT YOU OBSERVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N33"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "GRADE THE THREE CLAUSES CW-N33 CARRIES, against bytes and against an executed run rather than the builder report."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py - the narrowest command covering CW-N33. Report the count YOU observe.",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes - confirm the problem count did not move.",
+    "READ-ONLY. This persona holds no write tool, so a claim needing a mutation must be marked NOT INDEPENDENTLY REPRODUCED rather than laundered. Never create a file under .claude/skills/cascade/ - the guard globs that directory on the real tree."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N33",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

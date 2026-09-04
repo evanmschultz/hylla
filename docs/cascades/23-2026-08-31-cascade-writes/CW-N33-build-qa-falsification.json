@@ -1,0 +1,39 @@
+{
+  "id": "CW-N33-build-qa-falsification",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "qa-falsification lens on CW-N33",
+  "objective": "FALSIFICATION LENS on CW-N33. ATTACK TO REFUTE, and the highest-value attack is on the positive control itself. HUNT A PASSES-ANYWAY CASE: stub the detection pass so it finds nothing, and if the new case still passes, the control is theatre. HUNT COLLATERAL DAMAGE IN THE OTHER DIRECTION: a case that reddens because the SETUP died rather than because the assertion caught anything is not detection, it is collateral - check what the failure message says under your stub. HUNT AN ISOLATION LEAK: run the suite and then look for any file left beside node.py, and confirm the real-directory sweep still returns the same verdict with the new case present - a planted writer that leaks into the real directory makes the tree accuse itself. HUNT A WIDENED CLAIM: if the docstring now says more than the analysis delivers, that is the exact defect this chain has closed three times and it is a refutation. Mutate only copies under a uniquely-named subdirectory of /private/tmp/hylla-gate and never mutate the repository.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N33"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "REFUTE IF YOU CAN. A single BLOCKING or MAJOR finding surviving byte verification IS the verdict for this node, whatever the other lens returns."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py - the narrowest command covering CW-N33. Report the count YOU observe.",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes - confirm the problem count did not move.",
+    "MUTATE ONLY COPIES under a uniquely-named subdirectory of /private/tmp/hylla-gate. NEVER mutate the repository, and never create a file under .claude/skills/cascade/ - the guard globs that directory on the real tree and a stray file makes the suite report a false second writer."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N33",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

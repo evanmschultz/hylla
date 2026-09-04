@@ -1,0 +1,39 @@
+{
+  "id": "D25-ARGV3-build-qa-falsification",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "D25-ARGV3 build-QA falsification",
+  "objective": "Grade D25-ARGV3 against its record; falsification ranges over the WHOLE crate for any sentence claiming a value never persists and over touched hunks for a check attributed to an assertion its bytes do not perform; RISKY: declare the Opus fallback in line one.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-ARGV3"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/lib.rs",
+    "crates/hylla-settings/src/migrate.rs",
+    "crates/hylla-settings/src/harness.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "the record's oracle rg; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-ARGV3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

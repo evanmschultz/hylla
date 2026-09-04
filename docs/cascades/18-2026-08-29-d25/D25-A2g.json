@@ -40,7 +40,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T01:09:22Z",
+      "author": "orchestrator",
+      "body": "RATIFIED: build-QA proof SUPPORTED (ORACLE_A_EXIT=1, ORACLE_B_EXIT=1; nextest 251 passed 1 skipped exit 0; 5 MINOR routed to untouched bytes / successor scope; attachment ABSENT), self-landed by the proof persona and checked against its report. Falsification in flight."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

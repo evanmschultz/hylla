@@ -31,7 +31,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T00:50:00Z",
+      "author": "planner",
+      "body": "SPLIT RECORDED, DL-213: this node is complete while its build-QA falsification twin returned REFUTED on six findings - a detector with live false negatives through class attributes and returned paths, a cycle family bounded by the fixture rather than the domain, refusal atomicity asserted only on the tail parent, a legitimate read accused as a writer, section 8 violations in the new helpers, and stale citations. Status stays complete because outcome and status are write-once and terminal, and the work is KEPT. THE SUCCESSOR ALREADY EXISTS AND NAMES ALL SIX: CW-N24, which transcribed them as its seven numbered defects and closed with three observed REDs - a hop cap reddening generated deeper cycle cases, a write-before-refusal reddening a byte-identity assertion, and a read-mode open unflagged while a write-mode open on the same path is flagged. A second falsification round on this node, CW-N23-build-qa-falsification-r2, is pending and blocked on both CW-N23 and CW-N24. NO FURTHER SUCCESSOR IS OWED FROM THIS RECORD."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

@@ -1,0 +1,41 @@
+{
+  "id": "MV-R2b",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "MV-B4-e2's rerun proof twin and two of its own clauses still grade the wrong contract",
+  "objective": "RECORDS-ONLY SUCCESSOR TO MV-R2 (split verdict; see MV-R2's last orchestrator comment and MV-R2-build-qa-falsification's evidence for the byte-verified findings). THREE EDITS via node.py only: (1) MV-B4-e2-build-qa-proof-r2.json carries MV-B4-e1's acceptance array verbatim (:17-20) and an objective block 'TARGET ACCEPTANCE AS IT STANDS NOW' reproducing it -- replace its acceptance with MV-B4-e2's current five clauses and rewrite that objective block to quote them, so a rerun grader grades e2 against e2. (2) MV-B4-e2 acceptance clause 4: state the derivation as rg 'IngestPipeline(::<[^>]*>)?::new' over crates/hylla-ingest plus the runtime-less fn pipeline helper (src/pipeline.rs:1954-1959, RE-DERIVE), and add the two missing runtime-less sites: src/pipeline.rs:2249 (pre-cancelled token; cancel checked at :723 before the guard at :1128) and tests/embedding_pipeline.rs:104 (clause 1's own oracle site, runtime-less BY DESIGN). Re-verify every site by reading. (3) MV-B4-e2 acceptance clause 2: delete the count sentence ('ends at 340 passed ... 283 passed / 57 failed baseline') and the refuter fragment about 'any of the 57 formerly-failing tests' (never enumerated, unfalsifiable); keep the shared-constructor guard and the three named pre-existing ignores. replace rewrites the WHOLE array: read, emit all five with only those changes. MV-B4-e1.json stays byte-unchanged. Report attachment PRESENT/ABSENT.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json",
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2-build-qa-proof-r2.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: rg -l 'ARM A ONLY. NO production declared-vectorless builder' docs/cascades/10-2026-08-26-mcp-vector lists MV-B4-e1.json and MV-B4-e1-build-qa-proof-r2.json (and MV-R1.json's quotation) but NOT MV-B4-e2-build-qa-proof-r2.json. REFUTING OBSERVATION: that file still listed.",
+    "GUARD, may only say NO: MV-B4-e1.json byte-unchanged (git diff --numstat shows no row); e2 clauses 1, 3, 5 byte-unchanged. REFUTING OBSERVATION: a diff in any of them."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/10-2026-08-26-mcp-vector before and after: zero new problems naming MV-B4-e2, its twins, MV-R2 or MV-R2b"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

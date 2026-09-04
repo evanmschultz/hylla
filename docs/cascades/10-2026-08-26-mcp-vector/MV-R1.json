@@ -126,6 +126,11 @@
       "ts": "2026-09-03T12:30:00Z",
       "author": "orchestrator",
       "body": "ORCHESTRATOR RULING ON THE FORK THE PLANNER ESCALATED RATHER THAN PICKED. THE ESCALATION WAS CORRECT: the node as written asked for a test double to be UNREACHABLE FROM PRODUCTION, and that is unachievable as stated, because cargo features are PUBLIC on stable - the private-feature form is unstable - so the only ways to reach the literal goal are deleting the feature or minting a separate crate. Neither is in this node scope and neither should be decided by a builder. RULING: TAKE THE XTASK MANIFEST GUARD. The reasoning is HYLLA first rule rather than convenience. Hylla ENFORCES DECLARATIONS AND FAILS LOUD; it does not hardcode prevention. We cannot make the feature unreachable by construction, but we CAN enforce the declaration that no production dependency edge enables it, and fail loud when one appears. That is precisely the shape xtask env-guard already ships for a different rule, so this is an existing pattern rather than a new mechanism - which is also why it is cheap. THE MEASURED STATE MAKES THIS THE RIGHT SIZE OF RESPONSE: all four consumer edges are dev-dependencies TODAY, so there is NO LIVE LEAK. What is missing is that NOTHING FAILS if a future edit moves one under the dependencies table. That is a regression lock, not an incident, and a lock is exactly what an xtask guard is. A guard that can only say NO is the honest instrument here, and it must be labelled as one rather than as proof of unreachability - the claim it supports is no production edge enables this feature, never the feature cannot be reached. DO NOT let the droplet prose drift back to the stronger claim; this cascade has produced a false universal in four consecutive rounds on another seam and the same failure is available here."
+    },
+    {
+      "ts": "2026-09-04T01:10:18Z",
+      "author": "orchestrator",
+      "body": "RATIFIED: build-QA proof SUPPORTED (3/3 clauses; nextest -p xtask 47 passed exit 0; cargo xtask test-doubles-guard TASK_EXIT=0; attachment ABSENT), self-landed and checked against its report. Falsification in flight."
     }
   ],
   "outcome": {

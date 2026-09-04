@@ -11,7 +11,7 @@
   "risky": false,
   "blocked_by": [
     "D25-ARGV2-build-qa-proof",
-    "D25-ARGV2-build-qa-falsification"
+    "D25-ARGV3"
   ],
   "paths": [
     "crates/hylla-settings/src/harness.rs"
@@ -41,6 +41,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T01:08:46Z",
+      "author": "orchestrator",
+      "body": "ROUTED FROM D25-ARGV2 AND ITS PROOF TWIN: three section-8 sites in hylla-settings outside ARGV2's scope -- harness.rs:1121-1124 edit narrative (D2-alpha d3.12, sol S9, 'this test was vacuous'); harness.rs:1 module doc '10-field harness tuple' vs TWELVE fields destructured at :1092-1105; migrate.rs:45-47 (second instance named by the proof twin). Re-derive every line; add to this droplet's sweep."
+    }
+  ],
   "outcome": null
 }

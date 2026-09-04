@@ -1,0 +1,44 @@
+{
+  "id": "D25-ARGV3",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "no rustdoc in hylla-settings claims a secret value never lands in settings.db",
+  "objective": "SUCCESSOR TO D25-ARGV2 (split; see its last orchestrator comment and D25-ARGV2-build-qa-falsification's evidence). PROSE ONLY, four sites, re-derive every line. Under DL-289/DL-290 argv (and a command source) is stored AS DECLARED, so any sentence saying a secret VALUE never lands / is never stored / cannot be persisted in this crate is false; the true statement is that the env MAP is refused by NAME and argv is stored verbatim. (1) crates/hylla-settings/src/lib.rs:19-20 crate-root rustdoc 'Secrets never land here ... never a secret value'. (2) crates/hylla-settings/src/migrate.rs:45-48 harness_profiles column contract 'a secret VALUE is never stored' (also fix '10-field' -- HarnessProfile destructures twelve fields at harness.rs:1092-1105, count them). (3) crates/hylla-settings/src/harness.rs:1085-1086 'the assertions then confirm the sole api_* credential field is a NAME' -- the assertion at :1107 compares against the fixture literal set at :608 and confirms the fixture, not the contract; say what it asserts. (4) harness.rs:5-7 'no dedicated secret-value field at all -- see the no_secret_value_field type-level test' -- half that test is a runtime PRAGMA name denylist (:1126-1138); say so. Then RANGE over the whole crate (src and tests) for synonyms: never land, never stored, never a secret value, cannot hold, no value column, value-free, schema-level proof, type-level; every survivor is either fixed or shown env-scoped in the report (migrate.rs:303, :425 are env-scoped). Section 8: no history/dates/DL narrative in touched lines. Report the shell-I/O attachment PRESENT or ABSENT. Never print a credential or the sentinel.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-settings/src/lib.rs",
+    "crates/hylla-settings/src/migrate.rs",
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-settings/tests/argv_on_disk.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE: rg -n -i 'never land|never (be )?stored|never a secret value|cannot hold|no value column|value-free|schema-level proof|type-level test' crates/hylla-settings/src crates/hylla-settings/tests exits 1, OR every surviving hit is quoted in the report with the env-scoped qualifier visible in the same sentence. REFUTING OBSERVATION: an unquoted survivor, or a quoted survivor whose sentence does not name the env map.",
+    "GUARD, may only say NO: every sentence in a touched hunk that attributes a check to a named test or assertion is true of that assertion's bytes (a fixture round-trip is described as a fixture round-trip). REFUTING OBSERVATION: one such sentence.",
+    "GUARD, may only say NO: comment-only diff (non-comment hunk filter empty on every path); tests/secret_on_disk.rs byte-unchanged; suite count unchanged at 153. REFUTING OBSERVATION: any code line, or a count change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 8,
+    "test_loc": 2,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast (full count); cargo clippy -p hylla-settings --all-targets --all-features -- -D warnings; cargo fmt -p hylla-settings -- --check; exit codes on their own lines. SERIALIZER: hylla-settings mutator -- no agent runs harness/mcp/runtime/fe-api/cli/workflow suites or the devserver while in flight; serial with D25-S8-SETTINGS on harness.rs."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

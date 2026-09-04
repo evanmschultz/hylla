@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "D25-A2g build-QA proof",
   "objective": "Grade D25-A2g against its record. Falsification ranges over the WHOLE of the four files for any sentence attributing a bound, ledger, refusal or declaration channel HEAD lacks; proof re-runs the oracle rg and both suites with full counts.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-A2g"
@@ -36,5 +36,17 @@
   "target_id": "D25-A2g",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE re-run at HEAD cca84add: rg -n --no-ignore 'max_total_spawns|spawn ledger|spawn_budget|SpawnBudget' crates app/src-tauri xtask -> ORACLE_A_EXIT=1 (zero output); rg -n --no-ignore 'max_depth' over the four droplet paths -> ORACLE_B_EXIT=1. acceptance[0] SUPPORTED as re-scoped.",
+      "Diff aa376b8b PROSE-ONLY, byte-read: lib.rs 4/5, migrate.rs 5/4, engine.rs 6/8, lineage.rs 5/5; every +/- line is a /// or //! doc line, zero executable or DDL bytes. git diff aa376b8b..HEAD -- crates/hylla-audit crates/hylla-workflow = EMPTY, so HEAD bytes equal the graded commit; worktree carries only docs/cascades JSON.",
+      "Five sentences each true of its item's bytes. (1) lineage.rs:27-28 root_workflow_run_id 'shared key every admission row of one chain carries, equal to this run's own id at the root' \u2014 migrate.rs:158 column NOT NULL on every row, hylla-runtime/src/admission.rs:70 mint_root_admission sets root = workflow_run_id; no ledger or accounting claimed. (2) lineage.rs:71-73 matches the test at :75-87 exactly: depth u32::MAX (:76,:80) and 1024-long ancestry (:77,:83). (3) engine.rs:543-548 describes the VARIANT's meaning and its why; asserts no absence, names no production raise site, expresses no bound (fields run_id/definition_id, :556-561); zero DL/date/history text in any touched line \u2014 DL-171 rationale lives in the record only. (4) migrate.rs:139-144 scoped to RECURSION and names the other axes truly: Node::Loop.max_iterations validated at validate.rs:273-285 (LoopMissingMaxIterations / LoopMaxIterationsZero) and engine-enforced at engine.rs:983-993 (for n in 0..max); WorkflowDefinition has FOUR fields (def.rs:42-51), no ceiling field. (5) lib.rs:786 universal DELETED, so admission_cells (pub, lib.rs:923-947) is no longer a counterexample. acceptance[1] and acceptance[2] SUPPORTED over touched hunks.",
+      "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-workflow -p hylla-audit --no-fail-fast: 'Summary [3.845s] 251 tests run: 251 passed, 1 skipped' NEXTEST_EXIT=0. Skipped = the opt-in naive_fusion_real_ollama_judge tier. Clippy/fmt NOT run here (orchestrator xtask ci row, METHODOLOGY 5.1).",
+      "SIZING re-derived vs planner (prod 12 / test 4 / 4 files): actual 20 added / 22 removed doc lines, ~17 prod + 3 test (lineage.rs:71-73 inside cfg(test)), 4 files. Reported, not a finding (DL-241).",
+      "ROUTED, untouched bytes, successor scope (agrees with the builder's own routing): lib.rs:855-856 admission_by_capability_hash docstring says 'what admission needs to check a DECLARED budget' while no budget is declarable; migrate.rs:125 same phrasing; dangling SPEC citations at lineage.rs:11 (SPEC.md:3030-3037), :18 (:3039-3049), migrate.rs:123,138. MINOR each, outside the five sites.",
+      "Shell-I/O system-reminder: ABSENT this session (persona holds no Edit/Write, consistent with the toolset gate). Read used for every file read; git read-only; no credential printed."
+    ],
+    "ts": "2026-09-04T01:20:00Z"
+  }
 }
