@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R1c",
   "objective": "Grade D25-R1c: blank and padded agent_type refused by a typed variant before any statement; positive control round-trips; false docstring gone; workspace check clean.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1c"
@@ -31,5 +31,11 @@
   "target_id": "D25-R1c",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 0 MINOR 2 INFO. Attachment ABSENT. Build 4bd65193 three files +73/-6. ORACLE: check_route_key(&route.agent_type)? is the first statement of routes_set (:62) ahead of serialization :63-64, now_rfc3339 :65, params :68-78, execute_with_lock_retry :80; helper :137-147 (empty; leading or trailing whitespace); variant error.rs:219. Test :348-366 six forms each expect_err + matches!(InvalidRouteKey), routes_list empty, control round-trips one row. RED derived: with the ? demoted, DDL_V12 (migrate.rs:402-412) has no blank CHECK so '' persists and :351 panics. GUARD executed: sentence rg exit 1 (case-insensitive too; the fixture twin now reads 'Synthetic NAMES'); nextest -p hylla-settings 162 passed exit 0 (new test 97/162, migrate guard 34/162); cargo check --workspace --all-targets --all-features exit 0; no test removed (+2 fns: one prod, one test); devserver match :636-684 exhaustive, arm :657 with why-comment :653-656; Display 'agent_type is not a usable route key: {reason}' with only two literal construction sites (:139, :142) so e.to_string() cannot echo client input. Universals name the test in-sentence. Sizing prod_symbols 2 / prod ~47 / test 25 vs 1/25/40 (telemetry). INFO-1 routes.rs:10-11 'Values are read from the environment at spawn time' is a design statement (the only resolver reads harness_profiles.api_key_env_var, not upstream_env_names, and has no production caller). INFO-2 'never the offending string' is an observed-implementation property, not a type guarantee (pub fields; Box::leak)."
+    ],
+    "ts": "2026-09-04T06:23:44Z"
+  }
 }
