@@ -1567,10 +1567,17 @@ def suite_total_literals_stay_out_of_this_files_own_prose() -> bool:
     BLIND SPOTS — named AS blind spots, never as coverage. Each is a spelling that reaches prose
     unseen: a total spelled in WORDS; a BARE total with no pair form; a pair SPLIT ACROSS A
     WRAPPED comment line, which is the live risk because the passages at issue are wrapped; a
-    U+2044 FRACTION SLASH in place of the ASCII one; and a bare f-string statement, which is a
-    JoinedStr rather than a Constant and so is not a string statement to `ast`. Strings that are
-    assigned or passed as arguments are outside the population by design, not by oversight. No
-    regex can be total: a number asserting a suite total is a SEMANTIC property.
+    U+2044 FRACTION SLASH in place of the ASCII one; a bare f-string statement, which is a
+    JoinedStr rather than a Constant and so is not a string statement to `ast`; and a separator
+    carrying MORE THAN ONE word on a side — the pattern admits exactly one, so `N tests out of
+    M` reads as covered and is not, which is the same wrapped-prose spelling an author reaches
+    for first. Strings that are assigned or passed as arguments are outside the population by
+    design, not by oversight.
+
+    FALSE POSITIVES are a declared class too, because a guard that fires on innocent prose gets
+    disabled: `\\w+` admits DIGITS, so an ordinal beside a count — `step N of the M` — matches
+    with no total claimed anywhere in it. The refusal names the line, so the cost is a reword.
+    No regex can be total: a number asserting a suite total is a SEMANTIC property.
     """
     label = "no pair-form suite total in this directory's own comment or docstring prose"
     n = "119"  # built, so the control's shape never lands in this file as matchable prose
@@ -1599,17 +1606,39 @@ DRIFTED_TWIN = "PC-B1-build-qa-proof"
 
 
 def _regen_binds(stmt, name: str) -> bool:
-    """Does <stmt> bind <name> at module level, in ANY assignment spelling?
+    """Does <stmt> bind <name> — assignment, loop, with, walrus, import-as, def/class, global?
 
     A spelling this misses is a rebinding the reader cannot see, and the reader would then
     return a literal the emitter no longer uses while every prefix assertion above stays green.
     Walking the targets is what reaches a tuple unpack and a chained assignment's second name.
+
+    SCOPE IS NOT MODELLED, and the error is deliberately toward refusal: a binding inside a
+    function body is a LOCAL and rebinds nothing at module level, but it is counted anyway. The
+    caller may only say NO, so an over-count costs a false refusal the author reads and fixes,
+    while modelling scope would cost a silent miss nothing reports. `global` is counted for the
+    same reason — it declares rather than binds, and the assignment it licenses is counted
+    beside it, so the licensed shape refuses on either half alone.
+
+    NOT SEEN, named as misses: a `match` capture pattern; a parameter name; `del`; a name
+    rebound through `globals()`, `setattr` or an exec'd string.
     """
-    if isinstance(stmt, (ast.AugAssign, ast.AnnAssign)):
+    if isinstance(stmt, ast.Assign):
+        return any(isinstance(n, ast.Name) and n.id == name
+                   for t in stmt.targets for n in ast.walk(t))
+    if isinstance(stmt, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr)):
         return getattr(stmt.target, "id", None) == name
-    return isinstance(stmt, ast.Assign) and any(
-        isinstance(n, ast.Name) and n.id == name
-        for t in stmt.targets for n in ast.walk(t))
+    if isinstance(stmt, (ast.For, ast.AsyncFor, ast.comprehension)):
+        return any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(stmt.target))
+    if isinstance(stmt, ast.withitem):
+        return stmt.optional_vars is not None and any(
+            isinstance(n, ast.Name) and n.id == name for n in ast.walk(stmt.optional_vars))
+    if isinstance(stmt, ast.alias):
+        return (stmt.asname or stmt.name.split(".")[0]) == name
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return stmt.name == name
+    if isinstance(stmt, ast.ExceptHandler):
+        return stmt.name == name
+    return isinstance(stmt, (ast.Global, ast.Nonlocal)) and name in stmt.names
 
 
 def _regen_const(name: str, src: str = None) -> str:
@@ -1617,24 +1646,28 @@ def _regen_const(name: str, src: str = None) -> str:
 
     A hand-copied prefix drifts from the emitter it imitates, and a fixture imitating a shape
     nothing emits grades nothing. A name bound TWICE drifts the same way and quietly — the
-    reader takes the first binding, the emitter runs the last — so a second binding in any
-    spelling is refused. A SOLE binding that is not a plain single-name assignment of a
+    reader takes the first binding, the emitter runs the last — so a second binding is refused
+    wherever in the module it sits, at any nesting depth, in every spelling `_regen_binds`
+    reaches and no others. A SOLE binding that is not a plain single-name assignment of a
     constant is refused too: `literal_eval` on anything else either raises a bare ValueError
     or, worse, succeeds on a value the emitter computes differently.
     """
-    body = ast.parse(REGEN.read_text() if src is None else src).body
-    hits = [n for n in body if _regen_binds(n, name)]
+    tree = ast.parse(REGEN.read_text() if src is None else src)
+    hits = [n for n in ast.walk(tree) if _regen_binds(n, name)]
     if len(hits) != 1:
         raise AssertionError(
-            f"regen_twins.py binds {name} {len(hits)} times at module level; expected exactly 1")
+            f"regen_twins.py binds {name} {len(hits)} times; expected exactly 1")
     stmt = hits[0]
     plain = (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
              and isinstance(stmt.targets[0], ast.Name)
              and isinstance(stmt.value, ast.Constant))
     if not plain:
+        # A withitem and a comprehension carry no lineno, and an AttributeError here would
+        # replace the drift report with a suite crash.
         raise AssertionError(
-            f"regen_twins.py binds {name} by {type(stmt).__name__} at line {stmt.lineno}; "
-            f"expected a plain single-name assignment of a constant")
+            f"regen_twins.py binds {name} by {type(stmt).__name__} at line "
+            f"{getattr(stmt, 'lineno', '?')}; expected a plain single-name assignment of a "
+            f"constant")
     return ast.literal_eval(stmt.value)
 
 
@@ -1650,9 +1683,9 @@ def _regen_fixture(root):
     one the twin did NOT go in carrying — the assertion cannot be satisfied by the fixture's
     own priming.
 
-    The stale PROOF twin carries lens NULL, which is what 216 live qa-proof records carry: a
-    picker keyed on lens hands it the falsification preamble, and only a fixture that mints the
-    null can see that.
+    The stale PROOF twin carries lens NULL, a shape live qa-proof records do carry: a picker
+    keyed on lens hands it the falsification preamble, and only a fixture that mints the null
+    can see that.
 
     The DRIFTED twin's acceptance already MATCHES its target while its objective carries the
     other kind's preamble, so an acceptance-only staleness test skips it forever.
@@ -1889,6 +1922,53 @@ def regen_const_refuses_a_twice_bound_literal() -> bool:
         print(f"        REBINDING UNSEEN: {m}")
     if not ok:
         print(f"        read={reads[:40]!r}")
+    return ok
+
+
+NESTED_REBINDINGS = {
+    "under an if": '\nif True:\n    PROOF += " extra"\n',
+    "a loop target": '\nfor PROOF in (" extra",):\n    pass\n',
+    "a with target": '\nimport contextlib\n'
+                     'with contextlib.nullcontext(" extra") as PROOF:\n    pass\n',
+    "a walrus in a test": '\nif (PROOF := " extra"):\n    pass\n',
+    "an import-as": '\nimport json as PROOF\n',
+    "a def": '\ndef PROOF():\n    pass\n',
+    "a class": '\nclass PROOF:\n    pass\n',
+    "a global plus its assignment": '\ndef f():\n    global PROOF\n    PROOF = " extra"\n',
+    "a comprehension target": '\n_ = [PROOF for PROOF in (" extra",)]\n',
+    "an except-as target": '\ntry:\n    pass\nexcept ValueError as PROOF:\n    pass\n',
+}
+
+
+def regen_const_refuses_a_rebinding_below_the_top_level() -> bool:
+    """A rebinding ONE BRANCH DEEP is the same drift as a top-level one, and easier to write.
+
+    A reader iterating the module's top-level statements reports ONE binding for a module that
+    ends `if True: PROOF += " extra"`, returns the pre-append literal, and every prefix
+    assertion above it stays green while the producer emits something else. The nesting is not
+    exotic: a feature flag, a platform branch, a lazy import are all one indent deep.
+
+    The COUNT is graded, not the mere refusal: a reader that found the outer binding and
+    stopped would still refuse for the sole-shape reason, and that refusal names nothing about
+    the second binding. Any count above one is accepted — `global PROOF` plus the assignment it
+    licenses is two bindings of one intent, and collapsing them would model scope the reader
+    deliberately does not model.
+    """
+    label = "_regen_const REFUSES a rebinding nested below the top level, naming the count"
+    src = REGEN.read_text()
+    missed = []
+    for how, tail in NESTED_REBINDINGS.items():
+        try:
+            _regen_const("PROOF", src + tail)
+            missed.append(f"{how}: accepted")
+        except AssertionError as e:
+            found = re.search(r"binds PROOF (\d+) times", str(e))
+            if not found or int(found.group(1)) < 2:
+                missed.append(f"{how}: {e}")
+    ok = not missed
+    print(f"{'ok  ' if ok else 'FAIL'}  [{'REFUSE':6}] {label}")
+    for m in missed:
+        print(f"        NESTED REBINDING UNSEEN: {m}")
     return ok
 
 
@@ -2413,6 +2493,7 @@ R = [
     regen_twins_refreshes_a_stale_falsification_twin_to_the_FALSIFICATION_preamble(),
     regen_twins_refreshes_a_preamble_drifted_twin_whose_acceptance_matches(),
     regen_const_refuses_a_twice_bound_literal(),
+    regen_const_refuses_a_rebinding_below_the_top_level(),
     regen_const_refuses_a_sole_binding_that_is_not_a_plain_constant(),
 ]
 

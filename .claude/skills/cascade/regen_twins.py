@@ -71,14 +71,17 @@ for nid, path in sorted(recs.items()):
     t = json.loads(tgt_path.read_text())
     want_acc = t.get("acceptance") or ["(target declared none - that is itself a finding)"]
     # KIND, never lens: check_nodes.py validates kind against the id suffix and validates lens
-    # against nothing, and lens is null on most live proof twins — keying on it hands a twin
+    # against nothing, and a live proof twin may carry a null lens — keying on it hands a twin
     # that never declared one the OTHER lens's instructions, silently.
     if r["kind"] not in KINDS:
         raise SystemExit(f"regen_twins.py: {nid} carries kind {r['kind']!r}; "
                          f"a QA twin is one of {sorted(KINDS)}")
     base = KINDS[r["kind"]]
     want_obj = f"{base} TARGET OBJECTIVE: {t['objective']}"
-    obj = r.get("objective", "")
+    # A null objective is a real record shape, and `.get(k, "")` returns the None it stored:
+    # the endswith below would then die on an AttributeError naming neither the twin nor the
+    # field, and the acceptance read above already uses the or-idiom for the same reason.
+    obj = r.get("objective") or ""
     # Preamble drift is its own staleness: a twin carrying the wrong lens's instructions with
     # an acceptance that happens to match is skipped forever by an acceptance-only compare,
     # and the run prints success over it.
