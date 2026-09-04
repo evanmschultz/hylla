@@ -1,0 +1,41 @@
+{
+  "id": "D25-R2b",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "routes_delete retires a route by key with the same key screen",
+  "objective": "SPLIT FROM D25-R2 (D25-R1f falsification MAJOR-3). crates/hylla-settings/src/routes.rs (and error.rs only if a variant is needed). Add pub async fn routes_delete(&self, agent_type: &str) -> Result<bool, SettingsError>: check_route_key first (the same refusal routes_set applies), then DELETE FROM agent_routes WHERE agent_type = ?1, returning Ok(true) when a row went and Ok(false) when none existed; # Errors names InvalidRouteKey. This is the remedy the ProfileInUse 409 asks the caller to perform; after it, harness_delete on the formerly referenced profile returns Ok(true) -- lock that composition in one test. Section 8: no history. Report the auto_mode attachment PRESENT/ABSENT and refused.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R2"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/routes.rs",
+    "crates/hylla-settings/src/error.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: a test seeds a profile and a route, asserts harness_delete -> Err(ProfileInUse), calls routes_delete(key) -> Ok(true), then harness_delete -> Ok(true); a second call routes_delete(key) -> Ok(false); routes_delete of a padded or blank key -> Err(InvalidRouteKey) with no row touched. MUTANT (executed, restored): drop the key screen -> the padded-key test RED by name. REFUTING OBSERVATION: the composition test failing, or the mutant green.",
+    "GUARD, may only say NO: nextest -p hylla-settings count grows, none removed; the docstring's # Errors names the variant; no history words; fmt and clippy clean. REFUTING OBSERVATION: a removed test or an unnamed error."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 20,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast; clippy; fmt. FALSIFIER: the key-screen mutant, RED by name. SERIALIZER: hylla-settings mutator -- after D25-R2; before D25-R2c."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

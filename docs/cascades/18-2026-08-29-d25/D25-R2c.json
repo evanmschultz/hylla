@@ -1,0 +1,41 @@
+{
+  "id": "D25-R2c",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the devserver exposes DELETE for an agent route",
+  "objective": "SPLIT FROM D25-R2 (D25-R1f falsification MAJOR-3). crates/hylla-fe-api/src/bin/devserver.rs (and crates/hylla-fe-api/src/api.rs only if the route surface lives there -- re-derive where the harness DELETE handler is wired, ~:548-575 and ~:985-1005). Add a DELETE endpoint for an agent route by key calling routes_delete; 404 when Ok(false); the SettingsError mapping already covers InvalidRouteKey (400). Lock it with a devserver test driving the real handler: 409 on profile delete, DELETE the route -> 200/204, profile delete -> success. Section 8: no history. Report the auto_mode attachment PRESENT/ABSENT and refused.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R2b"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: a devserver test asserts the 409 -> route DELETE success -> profile DELETE success sequence and 404 for an absent key; MUTANT (executed, restored): route the endpoint to a no-op -> that test RED by name. REFUTING OBSERVATION: the sequence test green under the mutant.",
+    "GUARD, may only say NO: nextest -p hylla-fe-api --all-features count grows, none removed; cargo check --workspace --all-targets --all-features exit 0; the handler docstring names the statuses; fmt and clippy clean. REFUTING OBSERVATION: a removed test or a check error."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 40,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; workspace check; clippy; fmt. FALSIFIER: the no-op mutant, RED by name. SERIALIZER: fe-api mutator -- after D25-R2b; not with a Playwright run in flight."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

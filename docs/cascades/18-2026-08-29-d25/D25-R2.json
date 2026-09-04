@@ -15,13 +15,15 @@
     "D25-R1g"
   ],
   "paths": [
-    "crates/hylla-settings/src/routes.rs"
+    "crates/hylla-settings/src/routes.rs",
+    "crates/hylla-settings/src/error.rs"
   ],
   "crates": [
     "hylla-settings"
   ],
   "acceptance": [
-    "THE ORACLE: writing a route whose upstream_env_names carries an element that is not a canonical variable NAME (hylla_config::EnvVarName::parse per element, mirroring reject_non_name_key_var in harness.rs ~:440, re-derive) returns Err before any row reaches the database; the error names the offending element's POSITION and the column and nothing else -- never the rejected string, which may BE the secret -- and a read of the table afterwards returns zero rows. The same test writes a route whose every element parses as a NAME and it persists, so the refusal is not vacuous. REFUTING OBSERVATION: the row persists, the error renders the rejected string, or the control fails."
+    "THE ORACLE: writing a route whose upstream_env_names carries an element that is not a canonical variable NAME (hylla_config::EnvVarName::parse per element, mirroring reject_non_name_key_var in harness.rs, re-derive) returns Err before any row reaches the database; the error names the offending element's POSITION and the column and nothing else -- never the rejected string, which may BE the secret -- and a read of the table afterwards returns zero rows. The same test writes a route whose every element parses as a NAME and it persists, so the refusal is not vacuous. FALSIFIERS (executed, restored): the screen moved after the insert -> the zero-rows assertion RED; the rejected string interpolated into the message -> the names-only assertion RED. REFUTING OBSERVATION: the row persists, the error renders the rejected string, or the control fails.",
+    "GUARD, may only say NO: (a) routes.rs ~:48-50 'never their values ... never on disk' is TRUE by this screen and names the screen's test in-sentence, or is deleted; (b) error.rs InvalidRouteKey's WHY either DECLARES the residual (str::trim trims Unicode White_Space only, so U+200B, U+FEFF and U+2060 pass) or check_route_key is widened to refuse any char in categories Cf, Zs, Zl, Zp and locked with those three code points -- the builder chooses and says why; (c) the never-ignored lock: cargo nextest run -p hylla-settings -E 'test(routes)' --run-ignored ignored-only selects ZERO tests and git diff -U0 shows no #[ignore] added; (d) nextest -p hylla-settings count grows, none removed; fmt and clippy clean. REFUTING OBSERVATION: a surviving false sentence at :48-50, an undeclared residual, an ignored test, or a removed test."
   ],
   "context_blocks": [
     {
@@ -56,10 +58,7 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E \"test(routes)\"",
-    "FALSIFIER, RUN IT AND OBSERVE RED: move the value check from before serialization to after the insert, or delete it. The zero-rows-after assertion MUST FAIL. Revert before reporting.",
-    "SECOND FALSIFIER, RUN IT AND OBSERVE RED: interpolate the offending value into the refusal message alongside the variable name. The names-only assertion MUST FAIL. Revert before reporting.",
-    "THE NEVER-IGNORED CLAUSE HAS NO OBSERVER and this is a permanent CI lock, so it matters: under -E 'test(routes)' an #[ignore] on the new refusal test skips it silently while the other routes tests keep the run green. Add BOTH: cargo nextest run -p hylla-settings -E 'test(routes)' --run-ignored ignored-only must select ZERO tests, and git diff -U0 must show no #[ignore] added. Report the selected names from both runs."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast (full count) and -E 'test(routes)'; the two falsifiers RED by name then restored; the --run-ignored ignored-only selection (zero); clippy -p hylla-settings -D warnings; fmt. RISKY: executed probe by the builder (both falsifiers) and a cross-family lens -- Sol is usage-limited until 2026-09-06, so the Opus fallback is declared and a Sol pass is owed on this node afterwards. SERIALIZER: hylla-settings mutator -- after D25-R1g's twins; not with a Playwright run in flight; before D25-R2b (same file)."
   ],
   "unknowns": [],
   "seams": [],
@@ -86,6 +85,11 @@
       "ts": "2026-09-04T07:13:45Z",
       "author": "orchestrator",
       "body": "OWNERSHIP ADD (D25-R1f falsification MAJOR-3): there is no routes_delete -- routes.rs exports routes_set/get/list only and the devserver exposes no routes endpoint -- so the 409 remedy 'retire the route' is unperformable through any public API; one profile with one route is a permanent 409 except by re-pointing to another existing profile. R2 (the route-write contract) owns a typed routes_delete(agent_type) -> Ok(bool) with the same key screen, and the devserver DELETE endpoint for it; state it in R2's acceptance when R2 is re-cut."
+    },
+    {
+      "ts": "2026-09-04T15:09:16Z",
+      "author": "orchestrator",
+      "body": "RE-CUT for one seam: this node keeps the name-shape screen as its oracle with the two doc items (routes.rs :48-50 truth; InvalidRouteKey residual) as guards. routes_delete and its devserver endpoint are split to D25-R2b and D25-R2c (same files, serial). The typed dangling-profile refusal stays with the assembly caller (D25-N2d) unless R2b touches that error path. Sol is limited until 2026-09-06: the Opus fallback grades this RISKY node with the executed falsifiers, and a Sol pass is owed after."
     }
   ],
   "outcome": null

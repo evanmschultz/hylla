@@ -1,0 +1,35 @@
+{
+  "id": "D25-R2b-build-qa-falsification",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for D25-R2b",
+  "objective": "Grade D25-R2b against bytes and executed mutants.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R2b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "D25-R2b's acceptance is met. REFUTING OBSERVATION: the named mutant leaving its test green."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R2b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
