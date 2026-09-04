@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R1k",
   "objective": "Grade MV-R1k: header-raw arm distinguished by a test; the bare dev shape restored; every declared limit names a test; :658-660 scoped; no production hunk.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1k"
@@ -31,5 +31,11 @@
   "target_id": "MV-R1k",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 0 MINOR 3 INFO. Attachment ABSENT; scratchpad write and comm refused by the persona gate, worked around with git show + rg. Diff e9eaf17d 70/8 one file; hunks doc + mod tests only; test fns 58 -> 61, none removed; binary 93 -> 96. ORACLE derived: the header-raw arm mutant (:325-328 -> format [kind]) reddens :1323 plus six pre-existing header-spelling tests (:684, :853, :868, :884, :928, :1004; :898 [replace] stays green as raw == bare) = 7, matching the builder's 89/96. GUARD executed: nextest -p xtask 96 passed exit 0; guard 29 exit 0; all 9 module-doc-cited names resolve to one fn each asserting the stated limit. Given-up clause shape matches :1332's manifest, hedged as the nearest reachable spelling. :667-672 TRUE of the bytes: sweep is per-manifest textual, no member is read; [workspace.dependencies] flags unconditionally, so the accepted false NO is real. INFO: sizing +12 doc / 50 test vs 8/60; the workspace limit lives in a test docstring outside the module-doc list; the given-up clause still phrased as a universal locked at one spelling."
+    ],
+    "ts": "2026-09-04T06:08:25Z"
+  }
 }
