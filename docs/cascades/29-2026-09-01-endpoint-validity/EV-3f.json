@@ -16,7 +16,8 @@
     "EV-4-build-qa-falsification"
   ],
   "paths": [
-    "crates/hylla-search/src/imports.rs"
+    "crates/hylla-search/src/imports.rs",
+    "crates/hylla-search/src/analytics/concept_group.rs"
   ],
   "crates": [
     "hylla-search"
@@ -40,6 +41,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T05:40:00Z",
+      "author": "orchestrator",
+      "body": "WIDENED by EV-3e's falsification (SURVIVES, MAJOR out of paths): crates/hylla-search/src/analytics/concept_group.rs ~:127-131 applies the same Rust-side working-band test on the EDGE side, in the sole consumer of open_node_ids. Same ruling: delete it; storage decides; the oracle gains a concept_group arm (a member edge whose window is a legacy band-0 raw row is kept at a committed pin exactly as the storage edge read yields it). paths now include concept_group.rs."
+    }
+  ],
   "outcome": null
 }
