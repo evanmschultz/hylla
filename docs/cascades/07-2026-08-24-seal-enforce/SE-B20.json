@@ -44,5 +44,36 @@
       "PREMISE LIVE, executed by the builder: a prose line naming SPEC.md, a colon, 999999 and a glued word BINDS and REDs at HEAD. ORACLE MET, orchestrator re-verified (builder self-report VOID as evidence: one denied sed -n compound, reissued as rg). check_nodes.py:978 _token_tail discards a capture whose following char is alphanumeric or underscore; both PROSE_REF call sites (rule_prose_refs_resolve and rule_collect_unanchored_citations) now filter both edges; the _token_head paragraph claiming the tail needed no check deleted. check_nodes_test.py gains four cases after the left-edge partials: two right-edge partials stay GREEN, a full-stop-terminated ref and a hyphen-terminated range ref stay bounds-checked RED. Builder RED-BEFORE against HEAD's checker via the in-tree __file__ runner (2 of 4), GREEN-AFTER 4 of 4; MUTANT executed and restored (_token_tail dropped from both sites): the two green cases RED by name, 172/174. Guard sweep HEAD vs patched over 30 JSON directories: differing=0 and a full stdout line-set diff dropped=0 added=0, so no live ref stopped being checked. Orchestrator: check_nodes_test.py 174/174 (170 -> 174, none removed), node_test.py 129/129, patched checker over all 32 directories missing_RESULT=0 crashed=0. numstat check_nodes.py 18/5, check_nodes_test.py 14/0; node.py untouched. Attachment PRESENT, REFUSED."
     ],
     "ts": "2026-09-05T17:30:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T18:30:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show 84b860aa; recorded by the orchestrator from the proof's evidence",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 13,
+        "test_loc": 14,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 13
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 14
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }
