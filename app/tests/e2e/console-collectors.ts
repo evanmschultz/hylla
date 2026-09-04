@@ -4,14 +4,15 @@ import type { ConsoleMessage, Page } from "@playwright/test";
  * Console-error and page-error listeners for the e2e suite. Sole registration
  * site under `app/tests/e2e` exactly as far as the lock ranges:
  * `console-errors.spec.ts`'s `only console-collectors.ts registers browser error
- * listeners` reads the `*.ts` files in that one directory and fails naming any
- * other file that spells a registration. `playwright.config.ts`, fixtures and
- * anything outside that directory are not scanned, so nothing here is claimed
- * about them.
+ * listeners` reads the `*.ts` files under that one directory, recursively, and
+ * fails naming any other file that spells a registration in a form its pattern
+ * reaches. `playwright.config.ts`, fixtures and anything outside that directory
+ * are not scanned, so nothing here is claimed about them.
  *
- * Consumers assert these arrays are EMPTY, and a negative assertion cannot tell
- * a working listener from a broken one — a wrong event name or a filter matching
- * nothing passes such an assertion. The positive controls in
+ * Most consumers assert these arrays are EMPTY; `search.spec.ts` and
+ * `settings-models.spec.ts` assert a filtered derivative. Either way a negative
+ * assertion cannot tell a working listener from a broken one — a wrong event
+ * name or a filter matching nothing passes it. The positive controls in
  * `console-errors.spec.ts` fire both channels for real, so they are what can say
  * NO about this module.
  *
@@ -28,11 +29,14 @@ export interface ConsoleCollectorOptions {
 }
 
 /**
- * Type filter for the collectors below. NARROWING it drops the provoked error
- * and goes RED in `console-errors.spec.ts`'s positive controls. WIDENING it is
- * invisible to those controls — their `toContain` is monotone under extra
- * entries — and is caught instead by the consumer specs, whose
- * `toHaveLength(0)` then sees the ordinary non-error console traffic.
+ * Type filter for the collectors below. A narrowing that drops a plain
+ * page-evaluated `console.error` goes RED in `console-errors.spec.ts`'s positive
+ * controls. That one shape is the whole of what they sample, so a narrowing
+ * still admitting it — one excluding `Failed to load resource` texts, say —
+ * stays GREEN there and is caught by nothing in this suite. Widening is
+ * invisible to those controls, their `toContain` being monotone under extra
+ * entries, and reaches the consumer specs' `toHaveLength(0)` only for traffic
+ * those specs do not themselves filter out.
  */
 function isConsoleError(message: ConsoleMessage): boolean {
   return message.type() === "error";

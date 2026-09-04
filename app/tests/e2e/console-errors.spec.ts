@@ -15,9 +15,11 @@ import {
  * matching nothing passes such an assertion: the shared module is otherwise
  * unfalsifiable. Two controls here fire both channels for real against the live
  * app and assert the capture — `collectConsoleErrors` with `collectPageErrors`
- * in the first, `collectBrowserErrors` in the second — so a dropped attach or a
- * narrowed filter on those paths goes RED. A WIDENED filter is monotone under
- * their `toContain` and is caught by the consumer specs instead.
+ * in the first, `collectBrowserErrors` in the second — so a dropped attach, or a
+ * narrowing that drops a plain page-evaluated `console.error`, goes RED. They
+ * sample only that shape: a narrowing still admitting it stays GREEN here. A
+ * WIDENED filter is monotone under their `toContain` and reaches the consumer
+ * specs only for traffic those specs do not themselves filter out.
  *
  * A spec defining its own listeners is outside both controls' reach, so
  * `only console-collectors.ts registers browser error listeners` reads the `*.ts`
@@ -32,7 +34,7 @@ const MERGED_PAGE_MARKER = "HYLLA_POSCTL_MERGED_PAGE_9f21";
 
 const SPEC_DIR = import.meta.dirname;
 
-/** Excluded from the ranging lock below; the sibling `*.ts` files are scanned. */
+/** Excluded from the ranging lock below; every other `*.ts` under SPEC_DIR is scanned. */
 const COLLECTOR_MODULE = "console-collectors.ts";
 
 /**
@@ -41,9 +43,12 @@ const COLLECTOR_MODULE = "console-collectors.ts";
  * formatter-wrapped call is matched too, and a copy hiding behind `context`,
  * `addListener` or `once` is matched by the method alternation.
  *
- * DECLARED LIMITS, each of them a MISS this guard does not catch: computed event
- * names, bracket access (`page["on"]`), `.call` and `Reflect.apply`, channel
- * strings built by concatenation or a template, and `page.waitForEvent`.
+ * A plain backtick literal is in the quote class, so only a SUBSTITUTION
+ * template escapes. DECLARED LIMITS, each of them a MISS this guard does not
+ * catch: computed event names, bracket access (`page["on"]`), `.call`,
+ * `Reflect.apply`, channel strings built by concatenation, substitution
+ * templates, `page.waitForEvent`, a comment between `(` and the channel, and
+ * whitespace between the method and its paren.
  *
  * Written so the pattern does not match its own source, which would name this
  * file.
@@ -68,7 +73,8 @@ function typescriptFilesUnder(dir: string, prefix = ""): string[] {
 /**
  * `file:line` per match outside the collector module. Scanned as whole file
  * text, not line by line, so a wrapped call is seen; the reported line is that
- * of the opening call. Exclusion is exact POSIX-relative path
+ * of the method token — the dot — which is the opening-call line unless the
+ * receiver sits on its own line. Exclusion is exact POSIX-relative path
  * equality, so a `console-collectors2.ts` does not slip through it.
  */
 function registrationsOutsideCollectors(): string[] {
