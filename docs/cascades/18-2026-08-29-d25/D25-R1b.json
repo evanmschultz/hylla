@@ -7,11 +7,10 @@
   "lens": null,
   "title": "the migration takes its write lock at BEGIN, so a concurrent writer cannot interleave",
   "objective": "SPLIT OUT OF D25-R1 BY DL-241/DL-242, not added scope. D25-R1 carried a clause reading GUARD: the migration runs in a transaction opened with IMMEDIATE behavior -- and its own validation_plan admitted it could not falsify it, because changing IMMEDIATE to DEFERRED while KEEPING one transaction preserves the single-connection result and stays green against every assertion D25-R1 makes. A plan that tells the builder to invent another falsifier or split the node is delegating a planner decision, so the split is made HERE. THE SEAM IS DIFFERENT: the crash oracle in D25-R1 is one connection reopened after an abort; lock mode is only observable with a SECOND CONNECTION contending live, which is different state and a different observer. THE PRODUCTION CHANGE: migration transactions are opened through ONE named helper in crates/hylla-settings/src/migrate.rs rather than at each site, and that helper takes TransactionBehavior::Immediate. crates/hylla-settings/src/migrate.rs:675 already opens the v11 rebuild that way and :597 documents WHY (execute_batch per-statement autocommit can otherwise expose a dropped-but-unrenamed state, DL-179 F3/F5); the helper makes the property hold for the agent_routes migration D25-R1 adds and for every later one, instead of resting on each author remembering.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
-    "D25-R1",
-    "D25-R2"
+    "D25-R1"
   ],
   "paths": [
     "crates/hylla-settings/src/migrate.rs"
