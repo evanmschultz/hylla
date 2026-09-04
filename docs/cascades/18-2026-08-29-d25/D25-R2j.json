@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T04:10:00Z",
+      "author": "orchestrator",
+      "body": "VERDICT SPLIT: proof SUPPORTED, falsification REFUTED (1 MAJOR prose, 1 MINOR guard), OPUS FALLBACK, Sol pass owed. Work KEPT. MAJOR-1: the bounds list omits that the control needle (upstream_args) and the refused needle (upstream_env_names, one column later) sit at DIFFERENT record offsets, so the control re-checks the straddle hazard for its own placement only; the expect_err at :243, not the scan, is what forecloses a silent pass at the refused offset. MINOR-1: ArtifactScan.control is computed on the refused scan (:236) and never asserted; a one-line assert that no control byte is present before the accepted write is free. Successor D25-R2k carries the lens's exact text plus that guard; after R2k this file's prose is a declared residual."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
