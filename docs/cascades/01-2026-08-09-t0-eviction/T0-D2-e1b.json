@@ -263,6 +263,23 @@
           "measured": 215
         }
       }
+    },
+    {
+      "ts": "2026-09-06T07:10:00Z",
+      "by": "orchestrator",
+      "basis": "build twins re-derived the landed test file at 293 lines",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 293,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 170,
+          "measured": 293
+        }
+      }
     }
   ]
 }

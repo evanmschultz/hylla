@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Located-rows arm - the build surfaces the kind read cannot see",
   "objective": "SUPERSEDES the first half of T0-D2-b2. Second of the two reads DL-228 requires. A DISTINCT read of non-null file_path over open rows at HEAD in the artifact scope recovers the BUILD SURFACES - lockfiles, CI workflows, Dockerfiles - whose node name is a package or workflow identity rather than the walked path, so the kind-read arm structurally cannot see them. Lands in the same crates/hylla-ingest/src/evict_inventory.rs the kind-read arm minted, which is why this is serial on T0-D2-e1r (and on that droplets build-QA twins, which re-run production mutations in the same file) rather than concurrent with it.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": true,
   "blocked_by": [
     "T0-D2-e1b",
