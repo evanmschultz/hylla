@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R2i",
   "objective": "Grade MV-R2i: the four edits present, one hunk, and clause 2 now refutes a committed gut whose SHA is appended without by-form enumeration -- derive the counterexample from MV-R2h-build-qa-falsification against the new text.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R2i"

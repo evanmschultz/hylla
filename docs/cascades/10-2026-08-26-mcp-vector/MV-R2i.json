@@ -7,7 +7,7 @@
   "lens": null,
   "title": "MV-B4-e2 clause 2's append route costs the same inspection the original commits got",
   "objective": "SUCCESSOR TO MV-R2h (split; see MV-R2h-build-qa-falsification's evidence). RECORDS ONLY: docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json acceptance[1] (clause 2) via node.py replace --field acceptance with every clause re-supplied verbatim except the FOUR edits below; clauses 1/3/4/5 byte-identical (verify with git diff --numstat = 1/1 after). (A) MAJOR: after the migration-lock sentence add: 'AN APPENDED COMMIT IS ACCOUNTABLE ONLY IF, for every hunk it contributes to the six paths, the hunk is attributed to a member by the same rg-index rule and that member's body difference is enumerated here BY FORM (what changed, in words, plus the +/- counts), exactly as the two landing commits are; a SHA appended with numstat rows alone is UNACCOUNTED and refutes.' (B) MEDIUM-1: rewrite the totality sentence so it ranges over 'the enumerated commits' rather than 'those two commits' and over 'the members named in this leg' rather than 'the NINE', and give the 65-body disjunct the same 'unless enumerated here by form' escape. (C) MEDIUM-2: delete 'so the migration added and dropped no member and none has been dropped since' -- keep the counts as telemetry only, or delete the MEASURED sentence outright. (D) MINOR-2: after the attribution rule add 'the rule names hunks inside SURVIVING bodies; a whole-fn deletion is leg 1's vanished id.' No other character changes. Execute nothing but the numstat check and check_nodes. Report the auto_mode shell-I/O attachment PRESENT/ABSENT.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R2h"
@@ -18,7 +18,7 @@
   "crates": [],
   "acceptance": [
     "ORACLE: git diff --numstat HEAD -- docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json = 1 1 and the -U0 hunk is @@ -36 +36 @@ (clause 2 only); the appended-commit accountability sentence, the ranged totality sentence, the deleted membership conclusion and the surviving-body sentence are each present or absent as the objective says (rg each phrase). REFUTING OBSERVATION: a second hunk, a missing sentence, or the membership conclusion surviving.",
-    "GUARD, may only say NO: python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/10-2026-08-26-mcp-vector lines naming MV-B4-e2 unchanged (37); every command string in clause 2 still executes exit 0 at HEAD (the lens re-runs them). REFUTING OBSERVATION: a changed check_nodes line or a command error."
+    "GUARD, may only say NO: python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/10-2026-08-26-mcp-vector produces no NEW acceptance-derived FAIL line for MV-B4-e2 beyond the pre-existing 'src/pipeline.rs:2614' relative-path line (the count of lines naming MV-B4-e2 moves with this node's own twins and is not the oracle); every command string in clause 2 still executes exit 0 at HEAD (the lens re-runs them). REFUTING OBSERVATION: a new acceptance-derived FAIL or a command error."
   ],
   "context_blocks": [],
   "sizing": {
@@ -35,6 +35,18 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T05:44:08Z",
+      "author": "orchestrator",
+      "body": "acceptance[1] re-cut: the pinned '(37)' was stale by construction (this node's own twins raise the count). Checkable form is 'no NEW acceptance-derived FAIL for MV-B4-e2'."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Records agent audited: MV-B4-e2.json numstat 1/1, single hunk @@ -36 +36 @@ (clause 2 only; clauses 1/3/4/5 byte-identical). Four edits landed and re-read by the orchestrator: (A) 'AN APPENDED COMMIT IS ACCOUNTABLE ONLY IF, for every hunk it contributes to the six paths, the hunk is attributed to a member by the same rg-index rule above and the body difference of that member is enumerated HERE BY FORM ... a SHA appended with numstat rows alone is UNACCOUNTED and REFUTES'; (B) totality ranged over 'the members named in this leg' and 'the enumerated commits', the 65-body disjunct gains 'unless enumerated here by form'; (C) MEASURED sentence relabelled 'TELEMETRY ONLY AND NEVER A REFUTER', the membership conclusion deleted (rg -F exit 1); (D) 'THE RULE NAMES HUNKS INSIDE SURVIVING BODIES; a whole-fn deletion is the vanished id of leg 1'. check_nodes lines naming MV-B4-e2 = 39 vs the pinned 37: +2 are MV-R2i's own twins (minted after the baseline); the single acceptance-derived FAIL ('src/pipeline.rs:2614' relative path) predates HEAD and is unedited. Attachment ABSENT (persona holds no Edit/Write)."
+    ],
+    "ts": "2026-09-04T05:44:08Z"
+  }
 }

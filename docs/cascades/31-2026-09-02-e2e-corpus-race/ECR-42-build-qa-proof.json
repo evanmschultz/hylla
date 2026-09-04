@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for ECR-42",
   "objective": "Grade ECR-42: the wrapped-registration plant is red under the whole-file scan and green under the per-line mutant (derive; builder executed), the limits are declared, every universal in the two files names its lock or control in-sentence.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-42"
@@ -31,5 +31,11 @@
   "target_id": "ECR-42",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 0 MINOR 4 INFO. Attachment ABSENT. Re-derived both clauses: console-errors.spec.ts:51-52 pattern, :74-87 whole-text /g exec loop with per-file lastIndex reset (:79) and file:line from match.index (:82) = opening-call line by construction; exclusion :77 exact POSIX-relative equality. Oracle discriminates: ECR42_PLANT_RED.txt:9-11,113-117 (3 failed, [smoke.spec.ts:118]) vs ECR42_MUTANT_GREEN.txt:7-11 (same plant, per-line mutant, 3 passed); plant restored, smoke.spec.ts 115 lines clean. Limits declared as MISSES at :44-46. Universal sweep both files 8 hits, all anchored in-sentence (spec :23,:44,:125,:156; collectors :4-10,:13). ECR-41 MAJOR-1/2/3 repaired (collectors :30-36; consumer toHaveLength(0) verified smoke.spec.ts:112). Lock non-vacuous: only console/pageerror registrations in app/tests/e2e are console-collectors.ts:46,54 (27 other .on sites are request/data/error/exit/end/connect/timeout). EXECUTED live backend holding the slot: check-types exit 0; console-errors.spec.ts 5 passed 4 skipped exit 0; full pnpm test:e2e 171 passed 72 skipped 0 failed exit 0, skip set unchanged, no settings-harness flake this run. INFO: sizing prod_loc 20 vs 17/11 + 42/24 over 2 files; typescriptFilesUnder recurses over a flat dir; .playwright-mcp/ pre-existing artifacts untouched; sibling WIP outside paths."
+    ],
+    "ts": "2026-09-04T05:44:08Z"
+  }
 }
