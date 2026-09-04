@@ -10,9 +10,11 @@
 //! and this read follows.
 //!
 //! The kind read is one of TWO. A build surface — a lockfile, a CI workflow —
-//! is named for the package or workflow it declares rather than the file it
-//! came from, so no kind-and-name read can recover its path; that path lives
-//! only in the locator, which the located read below drains.
+//! carries its own kind (`build.Lockfile.*`, `ci.Workflow`), and those kinds sit
+//! outside the declared file roots, so a kind-filtered read never selects it
+//! however it is named. Its producer stamps a whole-file locator, and the
+//! located read below drains every open row's locator under no kind filter at
+//! all, which is what recovers those paths.
 
 use std::collections::BTreeSet;
 
@@ -81,12 +83,13 @@ where
 /// Drains HEAD in `scope` and returns every DISTINCT path a LOCATED open row
 /// points at, sorted.
 ///
-/// The second read an eviction pass needs. A build surface — a lockfile, a CI
-/// workflow — is minted under a package or workflow identity, so its
-/// `NodeCore.name` is not a path and the name-keyed kind read cannot reach it
-/// at any declaration; its walked path survives only in the locator. Many rows
-/// share one file, so the set is deduplicated: an evicting caller must see each
-/// vanished file once.
+/// The second read an eviction pass needs, and it filters on NO kind, which is
+/// how it reaches rows the kind read structurally cannot select. A build surface
+/// — a lockfile, a CI workflow — is minted under `build.Lockfile.*` or
+/// `ci.Workflow`, kinds outside `ingest.file_root_kinds`, so no kind-filtered
+/// read returns it; its producer stamps a whole-file locator, so its walked path
+/// is here. Many rows share one file, so the set is deduplicated: an evicting
+/// caller must see each vanished file once.
 ///
 /// Cursor-drained with no limit, for the same reason the kind read is: a
 /// truncated set evicts a subset and leaves live windows open silently.
