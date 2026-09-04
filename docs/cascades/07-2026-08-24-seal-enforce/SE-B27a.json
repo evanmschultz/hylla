@@ -55,6 +55,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T15:20:00Z",
+      "author": "orchestrator",
+      "body": "CARRIED RESIDUALS from SE-B21's falsification (check_nodes.py, coordinates at 22288426, re-derive): (1) ~:1120-1123 the miss message interpolates the UNSTRIPPED anchor_text while the search used the stripped needle; (2) ~:1060 interpolates the offending anchor_text with no length cap while _anchor_miss truncates at 160 chars; (3) str.strip() leaves U+200B/U+FEFF/U+2060 anchors measuring GREEN - declare or widen, same class as the route-key screen; (4) pre-existing: CB_REF at ~:1025 is re.match with a dot-star that cannot span a newline, so a ref with an interior newline skips existence, bounds, emptiness and comparison entirely. Take (1), (2) and (4) in this droplet since it owns the file; (3) is a declared residual unless a one-line widening is cheap."
+    }
+  ],
   "outcome": null
 }
