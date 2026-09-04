@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The twin regenerator keys the preamble on kind and detects preamble drift",
   "objective": "SUCCESSOR TO CW-N37 (its falsification found three MAJORs in the regenerator's keying; see CW-N37-build-qa-falsification's evidence). .claude/skills/cascade/regen_twins.py and .claude/skills/cascade/node_test.py. (1) regen_twins.py ~:72 keys the preamble on r['lens'], which check_nodes.py never validates and which is null on 216 of 989 live qa-proof records, so those get the FALSIFICATION preamble (nine already do, e.g. docs/cascades/05-2026-08-24-tooling/TL-B1-build-qa-proof.json). Key on r['kind'] (qa-proof / qa-falsification), which check_nodes validates against the id suffix; refuse loud on any other kind. (2) ~:74 decides staleness by acceptance mismatch only; add preamble drift (objective does not start with the preamble its kind demands) as a second staleness trigger so a wrong-lens twin with matching acceptance is refreshed rather than skipped forever. (3) node_test.py: fixture twins mint lens null on one proof twin and a wrong-preamble-matching-acceptance twin so both defects are red by name; _regen_const counts AugAssign, AnnAssign, tuple-unpack and chained assignments as bindings (or asserts the sole binding is a plain Assign of a Constant and fails loud with a correct message); fix the WHY at ~:1556-1557 to name the actual readback; delete the vacuous docstring claim at ~:1539-1541 or make it true. Do NOT run regen_twins.py against a real cascade dir; the fixture is the only target. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "CW-N38"
@@ -37,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:06:18Z",
+      "author": "orchestrator",
+      "body": "SCOPE ADDITIONS from CW-N38's falsification (same file, same lane): (a) _PAIR_TOTAL must admit an intervening word between number and separator ('125 out of 126', 'passed 125 of the 126'); (b) the positive control must provoke BOTH detector branches -- plant a total in a bare-string docstring statement as well as in a comment; (c) SELF widens to node_guard_test.py and check_nodes_test.py (read-only scan of their prose; they are not in paths for editing -- if either carries a literal, report it, do not edit); (d) declare the U+2044 and f-string misses in the blind-spot list. Validation: node_guard_test.py is NOT on the QA allowlist -- the orchestrator runs it; do not put it in a QA brief."
+    }
+  ],
   "outcome": null
 }

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for CW-N38",
   "objective": "Grade CW-N38's shipped bytes: the self-prose guard must be red on a planted literal (derive; the builder executed it), node_guard_test's total must be computed, SKILL.md must carry no literal suite total.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N38"
@@ -31,5 +31,11 @@
   "target_id": "CW-N38",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK LENS declared. Attachment ABSENT. Executed node_test.py 126/126 exit 0 (new case ok); GUARD rg over .claude/skills/cascade/ exit 1 with a positive control on the tool; node_guard_test.py REFUSED by the QA persona allowlist (orchestrator's brief defect, second instance this node; the orchestrator executed it before dispatch: PASS 8/8 computed). Acceptance re-derived: :2282 case registered, :2291-2292 computed total and exit; node_guard_test.py 8 check( calls 1:1 with 8 fresh() and both print sites compute len(graded); SKILL.md pointer resolves to docs/MVP_DECISIONS_LOG.md:8914/8921/8925. SUPPORTED 0 BLOCKING 2 MAJOR 6 MINOR, routed to CW-N40: MAJOR-1 undeclared miss -- _PAIR_TOTAL :1526 allows whitespace only between number and separator, so '125 out of 126 passed' and 'passed 125 of the 126' are missed and not in the :1561-1564 blind-spot list. MAJOR-2 the positive control :1568 provokes only the tokenize COMMENT branch; the ast bare-string branch (:1539-1545) has no positive control, so gutting it ships 126/126 while a docstring-borne total goes unseen. MINOR: U+2044 separator missed; bare f-string statements missed; assigned/argument strings excluded by the population sentence but not the blind-spot list; false-positive class (DL-248/249, dates, count:1/6) with no word boundary -- zero such comments today; class still open in node_guard_test.py and check_nodes_test.py (SELF is node_test.py only); FAIL prints failures/total while PASS prints passes/total. Not a finding: a raising check propagates through sys.exit(main()) with no total printed -- fail-loud."
+    ],
+    "ts": "2026-09-04T05:06:18Z"
+  }
 }
