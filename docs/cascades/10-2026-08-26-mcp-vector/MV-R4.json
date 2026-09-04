@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a production comment names a decision number in bytes Hylla ingests",
   "objective": "RE-SCOPED 2026-09-03 to its FIRST half only. The second half is STALE and is closed by cascade 17; the evidence is in this node comment. LIVE HALF, byte-verified at HEAD: crates/hylla-cli/src/cmd/ingest.rs:269-270 reads \"Refusing here would reject the contentless ingest DL-161 explicitly permits\" - a production comment naming a decision number as narrative. MV-B4-e4 clause 3 forbade exactly that and its own replacement comment landed outside its own constraint. HYLLA.md section 8 bans DL references as narrative in source because Hylla INGESTS this repo and agents generate summaries from these bytes, so the graph learns our changelog instead of our system; the rule states new and touched material conforms NOW, and this comment was written by this cascade. THE WHY MUST SURVIVE THE EDIT: the comment exists to explain that absence of a declaration is deliberately the pipeline guard call here, unlike serve which refuses a widthless corpus outright, because only the guard knows whether THIS walk carries eligible content. That reasoning stays; the number goes. SCOPE IS THAT COMMENT ONLY - the same file carries roughly twenty other DL references that are the deferred RM24 repo-wide sweep, not this node.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-SEAL",

@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "D25-A2i build-QA proof",
   "objective": "Grade D25-A2i over the WHOLE of its five files: unscoped universals about bounds/budgets/reentry/ledgers; misattributed admit() comparisons; dangling SPEC or unit-id narrative.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-A2i"

@@ -194,10 +194,14 @@ pub struct Contribution {
     pub pct: f64,
 }
 
-/// One workflow's durable spawn-lineage record — one row of `workflow_admissions`
-/// (SPEC §14.2.1), persisted BEFORE its first spawn. Without it a child PROCESS
-/// re-enters at depth 0 and recursion is structurally undetectable, so a DECLARED
-/// budget could never be checked across process boundaries.
+/// One workflow's durable spawn-lineage record — one row of
+/// `workflow_admissions`, persisted BEFORE its first spawn. Without it a fresh
+/// child PROCESS has no ancestry to recover and starts at depth 0. With it, that
+/// process can look the row up by `capability_hash`, which is what
+/// `hylla-runtime`'s `admit` does before comparing `artifact_id`, `branch` and
+/// `snapshot` for EQUALITY and `definition_ancestry` for MEMBERSHIP of the
+/// requested definition id. The chain ids — `root_workflow_run_id` and the two
+/// parents — are stored and returned to the caller, not compared there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdmissionRecord {
     /// Primary key: the ADMITTED workflow run (never an agent run id).
@@ -209,14 +213,16 @@ pub struct AdmissionRecord {
     /// Parent AGENT audit run that reached the trigger surface — a DISTINCT
     /// domain from `parent_workflow_run_id`; `None` only at the root.
     pub parent_agent_run_id: Option<String>,
-    /// Lineage depth as STORED DATA. No bound/default is compiled in here
-    /// (HYLLA §1 hardcodes-nothing): a ceiling belongs to the per-definition
-    /// DECLARATION. UNENFORCED AT HEAD — the only site that mints one,
+    /// Lineage depth as STORED DATA. Below the `i64` representation this field
+    /// carries no bound or default (HYLLA §1 hardcodes-nothing): a ceiling
+    /// belongs to the per-definition DECLARATION, and `WorkflowDefinition` has
+    /// no field for one. UNENFORCED AT HEAD — the only site that mints a record,
     /// `hylla-runtime`'s `mint_root_admission`, sets depth 0, and that crate's
-    /// `admit` compares this value against nothing; no declaration carries a
-    /// ceiling, so a persisted row is NOT evidence a budget was checked against
-    /// anything. Cite an enforcement site here once its bytes exist:
-    /// naming one that does not check stops the search for the check.
+    /// `admit` compares `artifact_id`, `branch`, `snapshot` and
+    /// `definition_ancestry` only, never this field. A persisted row is
+    /// therefore NOT evidence any ceiling was checked. Cite an enforcement site
+    /// here once its bytes exist: naming one that does not check stops the
+    /// search for the check.
     pub depth: i64,
     /// JSON array of definition ids, stored VERBATIM (never parsed here); the
     /// column's `json_valid` CHECK rejects malformed text at the storage layer.
@@ -228,8 +234,9 @@ pub struct AdmissionRecord {
     /// Admission wall-clock, epoch millis (caller-supplied — no ambient clock).
     pub created_ms: i64,
     /// Corpus artifact the capability was granted over. REQUIRED, never
-    /// `Option`: an admit-time comparison against an absent scope always
-    /// passes, so a scope-less capability reaches everything.
+    /// `Option`: `hylla-runtime`'s `admit` compares this against the requested
+    /// artifact by EQUALITY, and an absent value gives that comparison nothing
+    /// to disagree with.
     pub artifact_id: String,
     /// Branch within the artifact. Mirrors `ArtifactRef`'s mandatory-non-empty
     /// contract (HYLLA §1); emptiness is refused at the write boundary.

@@ -119,11 +119,15 @@ ALTER TABLE contributions_rebuilt RENAME TO contributions;
 COMMIT;
 "#;
 
-/// v3: `workflow_admissions` — the durable spawn-lineage record persisted BEFORE
-/// a workflow's first spawn (`docs/MVP_DECISIONS_LOG.md` DL-171). Without it, an
-/// agent that reaches a workflow-start surface re-enters at depth 0 and recursion
-/// is structurally undetectable; lineage on disk is what makes chain membership
-/// and definition ancestry checkable across a fresh child PROCESS.
+/// v3: `workflow_admissions` — the spawn-lineage row persisted BEFORE a
+/// workflow's first spawn. Without it a fresh child PROCESS reaches a
+/// workflow-start surface with no ancestry to recover and starts at depth 0.
+/// With it, `hylla-runtime`'s `admit` looks the row up by `capability_hash` and
+/// compares `artifact_id`, `branch` and `snapshot` for EQUALITY plus
+/// `definition_ancestry` for MEMBERSHIP of the requested definition id; the
+/// chain ids are read and returned, not compared. `docs/MVP_DECISIONS_LOG.md`
+/// DL-171 rules the fail-closed typed rejection and DEFERS the cross-process
+/// budget accounting — this table is lineage storage, not that ledger.
 ///
 /// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent like [`DDL_V1`], so
 /// no `column_exists`-style guard is needed (contrast an `ALTER`/`DROP` step,
@@ -136,12 +140,12 @@ COMMIT;
 /// - `parent_workflow_run_id` / `parent_agent_run_id` NULL only at the root, and
 ///   are DISTINCT domains — the parent workflow run vs the parent AGENT audit run
 ///   that reached the trigger surface.
-/// - `depth` = STORED lineage data. **No bound, maximum, or default is compiled
-///   in** — HYLLA §1 hardcodes-nothing; a RECURSION ceiling would belong to the
-///   per-definition declaration, and `WorkflowDefinition` carries no field for
-///   one. Ceilings on OTHER axes are untouched by that: `MAX_NESTING` bounds one
-///   definition's graph shape and `loop.max_iterations` bounds one loop's
-///   iterations, and neither counts spawns across processes.
+/// - `depth` = STORED lineage data. **The column declares no maximum, no CHECK
+///   and no default** — HYLLA §1 hardcodes-nothing; a RECURSION ceiling would
+///   belong to the per-definition declaration, and `WorkflowDefinition` carries
+///   no field for one. Ceilings on OTHER axes are untouched by that:
+///   `MAX_NESTING` bounds one definition's graph shape and `loop.max_iterations`
+///   bounds one loop's iterations, and neither counts spawns across processes.
 /// - `definition_ancestry` = JSON array of definition ids, appended EXACTLY ONCE
 ///   per workflow admission. `json_valid` CHECK rejects malformed text at the
 ///   storage layer so a reader never has to trust the column's shape.
@@ -166,10 +170,10 @@ CREATE TABLE IF NOT EXISTS workflow_admissions (
 "#;
 
 /// v4: pins the GRAPH SCOPE a capability was minted for — `artifact_id`,
-/// `branch`, `snapshot`, all `NOT NULL`. A nullable scope column would let a
-/// capability exist with no scope, and an admit-time comparison against a null
-/// scope is a comparison that always passes; NOT NULL is what makes a capability
-/// structurally unable to reach outside its grant. `branch` mirrors
+/// `branch`, `snapshot`, all `NOT NULL`. `hylla-runtime`'s `admit` compares all
+/// three against the request by EQUALITY, so a nullable column would let a row
+/// exist whose scope that comparison has nothing to disagree with; `NOT NULL` is
+/// what keeps the three comparisons meaningful. `branch` mirrors
 /// `ArtifactRef`'s mandatory-non-empty contract (HYLLA §1) — emptiness is
 /// refused at the write boundary, which the schema cannot express.
 ///
@@ -326,9 +330,11 @@ mod tests {
         );
     }
 
-    /// The three scope columns exist and are declared NOT NULL. A nullable scope
-    /// makes an admit-time comparison vacuous, so the declaration itself is the
-    /// invariant — read off `table_info`, not inferred from an INSERT.
+    /// The three scope columns exist and are declared NOT NULL. `admit` compares
+    /// all three against the request by EQUALITY, so a column that could be
+    /// absent would leave that comparison nothing to decide against; the
+    /// declaration itself is the invariant — read off `table_info`, not inferred
+    /// from an INSERT.
     #[tokio::test]
     async fn v4_scope_columns_exist_and_are_declared_not_null() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -483,8 +489,9 @@ mod tests {
         assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 4);
     }
 
-    /// `depth` is STORED DATA with NO compiled-in ceiling (HYLLA §1), and
-    /// `definition_ancestry` is CHECK-gated JSON so a reader never trusts shape.
+    /// The `depth` column stores 4096 unchanged — the DDL declares no ceiling
+    /// below it (HYLLA §1) — and `definition_ancestry` is CHECK-gated JSON, so a
+    /// reader never trusts that column's shape.
     #[tokio::test]
     async fn depth_is_unbounded_data_and_ancestry_must_be_valid_json() {
         let dir = tempfile::tempdir().expect("tempdir");

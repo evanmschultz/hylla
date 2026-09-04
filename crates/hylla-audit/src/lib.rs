@@ -786,9 +786,9 @@ impl AuditDb {
     /// disk. This path itself decodes no persisted column, so no stored content
     /// can surface through its errors.
     ///
-    /// No depth ceiling is applied here: `depth` is stored data, and a RECURSION
-    /// ceiling would belong to the per-definition declaration (HYLLA §1), which
-    /// has no field to carry one.
+    /// This write path applies no ceiling to `depth`: it binds the caller's
+    /// `i64` as data, and a RECURSION ceiling would belong to the per-definition
+    /// declaration (HYLLA §1), which has no field to carry one.
     ///
     /// # Errors
     /// [`AuditError::EmptyRunId`] on a blank `workflow_run_id`;
@@ -853,9 +853,11 @@ impl AuditDb {
         Ok(())
     }
 
-    /// Reads the spawn lineage bound to `capability_hash` — the root, parents and
-    /// definition ancestry admission recovers across a fresh child PROCESS, which
-    /// is what makes chain membership checkable there.
+    /// Reads the spawn lineage bound to `capability_hash` — the root, parents
+    /// and definition ancestry a fresh child PROCESS recovers. Of what it
+    /// returns, `hylla-runtime`'s `admit` compares `artifact_id`, `branch` and
+    /// `snapshot` for EQUALITY and `definition_ancestry` for MEMBERSHIP of the
+    /// requested definition id; the chain ids it returns uncompared.
     ///
     /// Zero / one / many never guesses: the column has no `UNIQUE` constraint and
     /// no index, so a collision is representable and returns
@@ -2510,8 +2512,9 @@ mod tests {
     }
 
     /// A blank scope column is refused BEFORE any write. `NOT NULL` cannot see
-    /// `""`, so the boundary check is the only thing standing between a stored
-    /// capability and a vacuous admit-time comparison.
+    /// `""`, and `admit` compares scope by EQUALITY — a stored `""` would match
+    /// a request carrying `""`, so this boundary check is what keeps that pair
+    /// off disk.
     #[tokio::test]
     async fn blank_scope_column_is_refused_with_zero_rows() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2562,8 +2565,8 @@ mod tests {
         );
     }
 
-    /// `depth` is stored data: a value far above any plausible ceiling is
-    /// accepted, proving none is compiled into type or schema (HYLLA §1).
+    /// `depth` is stored data: 4096 reaches disk and reads back unchanged, so
+    /// neither this write path nor the `INTEGER` column caps below it (HYLLA §1).
     #[tokio::test]
     async fn deep_admission_is_accepted_no_compiled_in_ceiling() {
         let dir = tempfile::tempdir().expect("tempdir");

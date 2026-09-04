@@ -1,37 +1,38 @@
-//! `hylla-workflow` — declarative typed-DAG workflow engine (SPEC §14.2).
+//! `hylla-workflow` — declarative typed-DAG workflow engine.
 //!
-//! W1 (foundation) lands the parts everything downstream contracts against:
+//! Foundation — the parts everything downstream contracts against:
 //! - [`def`] — the serde-JSON DAG types ([`WorkflowDefinition`]/[`Graph`]/[`Node`])
 //!   + byte-stable round-trip + canonical-JSON `input_hash`/`content_hash`.
 //! - [`validate`] — the static per-delta validator (typed `{code,path,message}`).
 //! - [`selector`] — lexically-scoped step [`Selector`]s + `step_key` instancing.
 //!
-//! W4 adds the runtime observation layer:
+//! Runtime observation:
 //! - [`event`] — the closed [`EventName`] taxonomy + UUIDv7 [`Event`] envelope +
 //!   persist-then-broadcast [`EventEmitter`] over the append-only settings.db log.
 //! - [`board`] — the versioned PURE kanban fold ([`Board`]) of events → columns.
 //!
-//! W3 adds the sandboxed JS hook runtime (§1.1.28 security invariant):
+//! Sandboxed JS hooks (§1.1.28 security invariant):
 //! - [`hooks`] — the rquickjs/quickjs-ng [`HookRuntime`] with all four guardrails
 //!   (memory/stack/interrupt-ops+deadline/gc) + injected `hylla` ops-only surface
 //!   + seeded deterministic clock/rng, backing conditional/fan-out/reducer hooks.
 //!
-//! W5 adds the executor:
+//! Execution:
 //! - [`engine`] — the [`Engine`] driving a pinned def by readiness with bounded
 //!   concurrency (`JoinSet` + `Semaphore`), retries, a durable resume [`StepCache`]
 //!   keyed `(run_id, step_key, input_hash)`, cancel-as-tree-kill, and the single
 //!   [`AgentSpawner`] seam (§1.1.30) pinning branch+snapshot on every agent spawn.
 //!
-//! W8 adds the end-of-workflow audit agent (SPEC §14.2/§14.5, DL-10):
+//! End-of-workflow audit (`docs/MVP_DECISIONS_LOG.md` DL-10):
 //! - [`audit_agent`] — the closed MAST [`FailureMode`] taxonomy (14 verified
 //!   arXiv-2503.13657v3 modes), the typed [`AuditReport`] (contribution % +
 //!   findings + `audit_discrepancy` events + prompting-vs-model verdict) with a
 //!   stub-value guard, and [`spawn_audit`] routing the auditor through the
 //!   [`AgentSpawner`] seam `run_kind = audit` (itself audited).
 //!
-//! D2.5 adds the spawn-containment substrate (SPEC §14.2.1):
+//! Spawn containment:
 //! - [`lineage`] — [`SpawnLineage`], the cross-process ancestry a fresh CLI
-//!   process must RECOVER rather than reset to depth 0. Carries no depth bound.
+//!   process recovers rather than resetting to depth 0. Below its `u32` `depth`
+//!   representation the carrier applies no bound and no reentry rule.
 //!
 //! Persistence deliberately RIDES the existing `hylla-settings` repos (the
 //! `workflow_defs` JSON envelope + the `workflow_events` append-only log), so no

@@ -8,10 +8,11 @@
 //! boundary, hence the serde derives: this is persisted (audit lineage record) and
 //! moved between processes, never reconstructed from process-local state.
 //!
-//! NOT a policy type. It compiles in NO depth bound and NO reentry rule
-//! (HYLLA.md §1 HARDCODES-NOTHING) — `depth` is a plain
-//! observation, and nothing at HEAD reads it as a limit: a ceiling would belong
-//! to the per-definition declaration, and none is declared. Unrelated to
+//! NOT a policy type. Below the `u32` representation of [`SpawnLineage::depth`]
+//! this carrier applies no bound and no reentry rule (HYLLA.md §1
+//! HARDCODES-NOTHING): `depth` is an observation the type never reinterprets as
+//! a limit, and a ceiling would belong to the per-definition declaration, which
+//! [`crate::WorkflowDefinition`] has no field to carry. Unrelated to
 //! [`crate::MAX_NESTING`], which bounds ONE definition's structural shape.
 
 use serde::{Deserialize, Serialize};
@@ -33,9 +34,9 @@ pub struct SpawnLineage {
     /// The parent AGENT audit run that invoked us — distinct from the workflow
     /// run, and the id a child capability binds to server-side.
     pub parent_agent_run_id: String,
-    /// Observed chain length. NO bound is applied here, and none is applied
-    /// anywhere at HEAD: a ceiling would be declared per definition, and
-    /// `WorkflowDefinition` has no field to carry one.
+    /// Observed chain length. Below the `u32` representation this carrier
+    /// applies no bound: a ceiling would be declared per definition, and
+    /// [`crate::WorkflowDefinition`] has no field to carry one.
     pub depth: u32,
     /// Definition ids entered, root-first. Appended EXACTLY ONCE per workflow
     /// ADMISSION — never on ordinary agent spawn — because reentry is a property
@@ -57,7 +58,7 @@ mod tests {
         }
     }
 
-    /// AC1: `depth` + `definition_ancestry` survive the process boundary the
+    /// `depth` + `definition_ancestry` survive the process boundary the
     /// containment hole runs through (construct → serialize → deserialize).
     #[test]
     fn round_trips_through_serde() {
@@ -69,10 +70,9 @@ mod tests {
         assert_eq!(back.definition_ancestry, orig.definition_ancestry);
     }
 
-    /// AC3: NO compiled-in depth constant. `u32::MAX` and a 1024-long ancestry
-    /// round-trip verbatim — below the `u32` representation the carrier clamps,
-    /// rejects and truncates nothing, so depth stays an observation it never
-    /// reinterprets.
+    /// `u32::MAX` and a 1024-long ancestry round-trip verbatim — below the `u32`
+    /// representation the carrier clamps, rejects and truncates nothing, so
+    /// `depth` stays an observation it never reinterprets.
     #[test]
     fn no_numeric_bound_is_applied_to_depth() {
         let mut deep = lineage(u32::MAX);

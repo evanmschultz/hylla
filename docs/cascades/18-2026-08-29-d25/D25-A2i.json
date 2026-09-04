@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Spawn-lineage prose across the whole subsystem scopes every bound to its representation and cites no missing SPEC section",
   "objective": "SUCCESSOR TO D25-A2h (split; see its last orchestrator comment and D25-A2h-build-qa-falsification's evidence). PROSE ONLY. Paths widened to every file the lens's repo sweep found in this subsystem. (1) crates/hylla-workflow/src/lineage.rs:11-12 'compiles in NO depth bound and NO reentry rule' -> scope: below the u32 representation the carrier applies no bound; and :36-37 'none is applied anywhere at HEAD' -> same scoping, no 'anywhere at HEAD' absence claim. (2) crates/hylla-audit/src/model.rs:198-200 AdmissionRecord docstring: drop '(SPEC 14.2.1)' and 'a DECLARED budget could never be checked across process boundaries' (no budget is declarable: WorkflowDefinition def.rs:40-51 deny_unknown_fields); say what the row makes checkable. (3) crates/hylla-workflow/src/lib.rs:32 'D2.5 adds the spawn-containment substrate ...' -- unit-id narrative, section 8; state what the module IS. (4) Re-run the lens's regex repo-wide -- rg -n 'SPEC\\.md:[0-9]|SPEC .?14\\.2|client-invented|DECLARED budget|declared budget|NO depth bound|no depth bound' crates app/src-tauri/src xtask -- and for each surviving hit OUTSIDE your paths, name it in the report with its owner (do not edit). (5) migrate.rs:125-126 and lib.rs:856-858 'chain membership and definition ancestry checkable across a fresh child PROCESS': admit() (hylla-runtime/src/admission.rs:242-250) compares artifact_id/branch/snapshot by equality and definition_ancestry -- say exactly that. Where DL-171 is cited for the durable table, cite it for what it rules (fail-closed typed error; the ledger is deferred there) or drop the cite. Section 8. Report attachment PRESENT/ABSENT.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -42,5 +42,12 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder result audited against bytes: numstat audit lib.rs 13/10, migrate.rs 27/20, model.rs 20/13; workflow lib.rs 9/8, lineage.rs 12/12; non-comment filter empty (exit 1). Oracle over the five paths exit 1 (6 hits before). Every universal about bounds scoped 'below the u32/i64 representation'; every admit() attribution names EQUALITY on artifact_id/branch/snapshot and MEMBERSHIP on definition_ancestry (admission.rs:242-250, :259-268); DL-171 cited for what it rules (fail-closed typed rejection; the ledger deferred); dangling SPEC 14.x cites and unit-id narrative removed across the five files incl. workflow lib.rs:1/:25 module header. 251 passed 1 skipped exit 0; CLIPPY_EXIT=0; FMT_EXIT=0. Attachment PRESENT (headed) and REFUSED.",
+      "ROUTED, repo-wide survivors outside the paths (21 prose + 1 regex false positive at hylla-config models.rs:953): dangling SPEC 14.x / SPEC.md:NNNN cites in hylla-workflow (validate.rs:1, def.rs:1/:95, selector.rs:1, event.rs:2, audit_agent.rs:1, fusion/bage.rs:12/:359, fusion/mod.rs:109, Cargo.toml:1), hylla-storage traits.rs:84/:1634, storage-libsql external_facts.rs:5, model enrichment.rs:19, settings workflow.rs:2, ingest retraction/{openalex,rw_csv,crossref,apply,mod}, cli cmd/retraction.rs:8 -- SPEC.md is 776 lines with lettered sections A-M. A class-scoped successor is owed (D25-SPECCITE). Pre-existing AC1-AC8 / W6a labels in untouched hunks of workflow lib.rs and audit lib.rs named for RM24."
+    ],
+    "ts": "2026-09-04T01:51:59Z"
+  }
 }
