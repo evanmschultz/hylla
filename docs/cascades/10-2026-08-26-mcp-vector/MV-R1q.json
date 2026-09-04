@@ -1,0 +1,41 @@
+{
+  "id": "MV-R1q",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the test-doubles guard reads manifests through Cargo's own TOML parser",
+  "objective": "SUCCESSOR TO MV-R1p (split; orchestrator ruling recorded on MV-R1p). xtask/src/test_doubles_guard.rs and xtask/Cargo.toml. REPLACE the hand-rolled line scanner with toml::de::DeTable::parse over each manifest's bytes -- the same call and the same crate version (toml 1.1.2, already in the workspace lock and inherited via toml.workspace = true; cargo 1.98 pins 1.1.2 and parses manifests with DeTable::parse) -- so the guard's grammar is Cargo's by construction. Keep the manifest WALK (manifests, SKIPPED_DIRS, symlink and out-of-tree bounds) and the POLICY rules, re-implemented over the parsed DOM: a dependency entry under dependencies, build-dependencies, workspace.dependencies (conservative refusal unchanged), any target.<cfg>.dependencies / build-dependencies, and any patch.<source> or replace entry whose features array contains test-doubles is a violation; dev-dependencies (top-level and target.*) are not; the outermost-kind rule and the patch/replace root-position rule survive as stated in the current doc. Report each violation at the LINE of the offending features value, derived from Spanned::span() byte offsets (count newlines before the offset); sort violations by offset (DeTable's map is key-ordered, not document-ordered). A manifest that fails to parse is a violation naming the parse error -- fail loud, never skip. THE THREE CARGO-ACCEPTED ESCAPES (orchestrator executed cargo metadata on each; all yield features [test-doubles]): (a) features = [\"\"\"test-\\ NEWLINE doubles\"\"\"] (line-ending backslash); (b) path = \"\"\" NEWLINE ../a #1\"\"\" then features (hash inside string content); (c) path = \"\"\"x\"\"\"\" (four-quote closer) then features. Write these three as tests FIRST and record them RED against the current scanner, then GREEN. EVERY existing test stays and passes unchanged; if a test encoded a scanner artefact rather than Cargo's reading, list it by name with the reason and the new expected value -- do not delete silently. Module doc rewritten: the grammar is Cargo's (toml 1.1.2 = cargo 1.98's pin, DeTable::parse), the declared limits that REMAIN are the walk bounds and the policy rules, each with its lock test; the 'no toml parser dependency' sentence and every scanner-mechanism sentence go. Section 8: WHY only, no history. Report the auto_mode attachment PRESENT/ABSENT and refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1p"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs",
+    "xtask/Cargo.toml"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: three new tests plant the Cargo-accepted escapes (a), (b), (c) and assert one violation labelled [dependencies] each -- RED against the scanner (recorded), GREEN under the parser; MUTANT (executed, restored): drop the kind check so dev-dependencies are also flagged -> the dev-only tests RED by name while the three stay green; a second mutant reporting line 1 for every violation -> the line-asserting tests RED. REFUTING OBSERVATION: an escape green before the rewrite, or a mutant leaving its tests green.",
+    "GUARD, may only say NO: nextest -p xtask count grows by exactly the added tests, none removed or weakened (any renamed expectation listed by name with reason); cargo xtask test-doubles-guard exits 0 over the real workspace (29 manifests); rg -n 'no toml parser' xtask/src/test_doubles_guard.rs exits 1; xtask/Cargo.toml gains toml.workspace = true and nothing else; Cargo.lock unchanged (toml 1.1.2 already resolved); clippy -p xtask -D warnings and fmt clean. REFUTING OBSERVATION: a removed test, a guard failure on the real tree, a lockfile change, or a scanner sentence surviving."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 4,
+    "prod_loc": 220,
+    "test_loc": 60,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask --no-fail-fast (RED-first for the three, then full count); CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask test-doubles-guard; cargo clippy -p xtask --all-targets -- -D warnings; cargo fmt --all -- --check; git diff --stat Cargo.lock (empty). REVIEWABILITY ARGUMENT (DL-241, past the old size figures): this replaces a tokenizer with a parser call; the 102 existing tests are the contract and the reviewer reads the DOM walk (one function over DeTable) rather than a grammar. SERIALIZER: xtask standalone; none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

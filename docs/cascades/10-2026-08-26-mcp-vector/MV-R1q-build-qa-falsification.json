@@ -1,0 +1,35 @@
+{
+  "id": "MV-R1q-build-qa-falsification",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MV-R1q",
+  "objective": "Grade the parser-backed guard: the three Cargo-accepted escapes, every prior test intact, the policy rules re-implemented over the DOM, line reporting from spans, fail-loud on parse error, and docs/DEPENDENCIES.md's toml row against the crates.io and cargo facts it cites.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1q"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R1q's acceptance is met. REFUTING OBSERVATION: a Cargo-accepted manifest with a production test-doubles edge the parser-backed guard leaves silent, or a prior lock weakened."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R1q",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

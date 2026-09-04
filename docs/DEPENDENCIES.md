@@ -28,7 +28,7 @@
 | xxhash-rust | 0.8.16 | enable `xxh3` feature; **xxHash64** is the bage region-anchor hash |
 | ignore | 0.4.27 | ripgrep's walker |
 | csv | 1.4.0 | Retraction-Watch daily-CSV parser (Wt2c1). Verified 2026-07-14: crates.io newest stable, released 2025-10-17 (well past 72h-age floor), not yanked, zero RUSTSEC advisories (no crates/csv dir in advisory-db), BurntSushi canonical parser (DL-33 OQ4) |
-| toml | 1.1.2 | crates.io shows `1.1.2+spec-1.1.0`; pin `"1.1.2"`. **1.x line** (past 0.8) |
+| toml | 1.1.2 | crates.io shows `1.1.2+spec-1.1.0`; pin `"1.1.2"`. **1.x line** (past 0.8). Re-verified 2026-09-04 via the crates.io API: `MIT OR Apache-2.0`, not yanked, MSRV 1.85 (workspace MSRV 1.90). Zero advisories: OSV `crates.io/toml` returns 0 with `time@0.1.44` → RUSTSEC-2020-0071 as the positive control, and rustsec/advisory-db has no `crates/toml` directory (918-entry listing). It is the version cargo 1.98 pins (`rust-lang/cargo@rust-1.98.0/Cargo.toml:115`), and `toml::de::DeTable::parse` is cargo's own manifest DOM (`src/cargo/util/toml/mod.rs:171`); `xtask`'s `test_doubles_guard` consumes it via `toml.workspace = true` so the guard's grammar is Cargo's by construction. Latest stable at check time was 1.1.5 (2026-09-02), held back by the §2 72h floor; re-evaluate when 1.1.5 clears 72h or at the next dependency-audit wave. |
 | camino | 1.2.4 | Utf8PathBuf |
 | insta | 1.48.0 | snapshot tests (+ cargo-insta) |
 | cargo-nextest | 0.9.140 | test runner (install-action) |
