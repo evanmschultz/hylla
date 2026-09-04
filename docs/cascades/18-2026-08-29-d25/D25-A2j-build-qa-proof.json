@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-A2j",
   "objective": "Grade the shipped bytes of D25-A2j against its own acceptance. Range the universal-word sweep over the WHOLE of each of the six files, not the hunks; re-derive every cite against SPEC.md's lettered sections.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-A2j"

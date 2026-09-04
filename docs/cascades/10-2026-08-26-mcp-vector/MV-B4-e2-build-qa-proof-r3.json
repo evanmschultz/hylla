@@ -39,7 +39,13 @@
   "require_children_complete": false,
   "target_id": "MV-B4-e2",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T00:00:00Z",
+      "author": "planner",
+      "body": "RECORD-ACCURACY NOTE from MV-R2f, records-only, and this node verdict, objective and outcome are UNTOUCHED. THIS LENS GRADED THE MV-R2d ACCEPTANCE ARRAY, not the array MV-B4-e2 now carries. Commit 90a4d5f7 rewrote this node OBJECTIVE afterwards to quote the then-final clauses, so the record now READS as if the SUPPORTED verdict had been returned against the current contract; it was not. Two further repairs have landed since: MV-R2e replaced the membership observable with FULL LISTED IDs and re-scoped clause 3 to cfg(test) gating, and MV-R2f added clause 2 THIRD observable, the cumulative post-landing diff git diff --numstat 9f8aa2f2..HEAD over the six declared paths, which is the only one of the three that a body gutted to {} TODAY cannot evade - MV-R2e own falsification refuted the earlier array on exactly that attack. What SURVIVES from this pass and is still evidence: the EXECUTED suite result, 345 passed 3 skipped exit 0, and attachment ABSENT. What does NOT survive: this pass clause-by-clause reading. The orchestrator reruns fresh twins against the final array; do not read this SUPPORTED as covering it."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
