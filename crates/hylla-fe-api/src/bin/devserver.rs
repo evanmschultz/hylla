@@ -28,7 +28,7 @@ use axum::extract::{FromRequest, Query, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use camino::Utf8PathBuf;
 use hylla_config::{AlgoModelSetting, Cascade, Resolved, models};
@@ -572,6 +572,7 @@ async fn main() -> Result<(), BoxError> {
                 .post(model_settings_upsert)
                 .delete(model_settings_delete),
         )
+        .route("/routes", delete(routes_delete))
         .route("/workflow_events", get(workflow_events))
         // Dev CORS wraps the whole router so an `OPTIONS` preflight on ANY path
         // is answered before routing (`dev_cors`). Applied last = outermost.
@@ -690,8 +691,8 @@ impl IntoResponse for SettingsHttpError {
                     // The delete named an existing profile in a valid request;
                     // what refuses it is the agent_routes rows that still name it.
                     // The caller clears it by re-pointing those routes at another
-                    // profile or otherwise removing the reference — there is no
-                    // route-delete door yet, so no bare retirement to perform.
+                    // profile or retiring them outright (`DELETE /routes`), then
+                    // resubmits the same request.
                     // The variant carries the referencing keys only, so
                     // `e.to_string()` echoes no other declared column.
                     | SettingsError::ProfileInUse { .. } => StatusCode::CONFLICT,
@@ -1037,6 +1038,37 @@ async fn harness_delete(
         Err(SettingsHttpError::NotFound(format!(
             "no harness profile for name {:?}",
             q.name
+        )))
+    }
+}
+
+/// `?agent_type=<k>` for `DELETE /routes`. The key is the `agent_routes`
+/// identity `agent_type`.
+#[derive(Deserialize)]
+struct RouteKeyParam {
+    agent_type: String,
+}
+
+/// `DELETE /routes?agent_type=<k>`: 204 if the route went, 404 if the key named
+/// none, 400 on a key that could never have been written (`InvalidRouteKey`),
+/// 503 on an exhausted write-lock budget.
+///
+/// This is the door the `DELETE /harness` 409 asks the caller to walk through.
+/// Without it the only way past a route reference is re-pointing the route at
+/// some other existing profile, which forces a fiction on a caller who wants
+/// the routing retired outright.
+async fn routes_delete(
+    State(state): State<AppState>,
+    Query(q): Query<RouteKeyParam>,
+) -> Result<StatusCode, SettingsHttpError> {
+    // ENV-2: serialize settings.db writers.
+    let _write = state.write_lock.lock().await;
+    if state.settings.routes_delete(&q.agent_type).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(SettingsHttpError::NotFound(format!(
+            "no agent route for agent_type {:?}",
+            q.agent_type
         )))
     }
 }
@@ -1530,6 +1562,103 @@ mod tests {
         assert_eq!(
             delete_claude().await.into_response().status(),
             StatusCode::NO_CONTENT
+        );
+    }
+
+    /// The 409 the profile delete raises has a door the caller can walk through:
+    /// retire the naming route, and the SAME profile request then succeeds.
+    /// Driven through the REAL handlers against a REAL `SettingsDb` because the
+    /// status the FE sees is the subject — a `SettingsDb`-level check passes
+    /// whatever the transport maps it to. 204 and not 200 on the retirement:
+    /// there is no body to return, matching the sibling harness/prompt/
+    /// model-settings deletes so the FE reads one shape. An absent key is 404
+    /// and not a silent 2xx, or "already retired" and "never existed" become
+    /// indistinguishable; a padded key is 400, because it could never have been
+    /// written and its trimmed twin may still be live.
+    #[tokio::test]
+    async fn route_delete_is_the_door_out_of_the_profile_in_use_conflict() {
+        let db = SettingsDb::open_in_memory().await.expect("open settings");
+        db.seed_default_harness_profiles().await.expect("seed");
+        let donor = db
+            .harness_list(Some(1))
+            .await
+            .expect("list")
+            .items
+            .into_iter()
+            .next()
+            .expect("seeded row");
+        db.routes_set(&AgentRouteRow {
+            agent_type: "enricher".to_owned(),
+            kind: "claude-code".to_owned(),
+            profile_name: "claude".to_owned(),
+            model: "opus".to_owned(),
+            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            upstream_command: "claude".to_owned(),
+            upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
+            upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
+            updated_at: donor.updated_at,
+        })
+        .await
+        .expect("route");
+
+        let state = AppState {
+            api: Arc::new(LiveFeApi::new(Arc::new(
+                LibsqlStorage::open_in_memory().await.expect("corpus"),
+            ))),
+            settings: Arc::new(db),
+            harness_ts_donor: Arc::new(donor),
+            write_lock: Arc::new(Mutex::new(())),
+        };
+        let delete_profile = || {
+            harness_delete(
+                State(state.clone()),
+                Query(NameParam {
+                    name: "claude".to_owned(),
+                }),
+            )
+        };
+        let delete_route = |key: &str| {
+            routes_delete(
+                State(state.clone()),
+                Query(RouteKeyParam {
+                    agent_type: key.to_owned(),
+                }),
+            )
+        };
+
+        assert_eq!(
+            delete_profile().await.into_response().status(),
+            StatusCode::CONFLICT,
+            "a referenced profile must still refuse"
+        );
+        assert_eq!(
+            delete_route("enricher").await.into_response().status(),
+            StatusCode::NO_CONTENT,
+            "retiring the route must succeed"
+        );
+        assert!(
+            state
+                .settings
+                .routes_get("enricher")
+                .await
+                .expect("lookup")
+                .is_none(),
+            "the retired route is still readable"
+        );
+        assert_eq!(
+            delete_profile().await.into_response().status(),
+            StatusCode::NO_CONTENT,
+            "the unreferenced profile must now go"
+        );
+        assert_eq!(
+            delete_route("enricher").await.into_response().status(),
+            StatusCode::NOT_FOUND,
+            "a second retirement of the same key must be a 404"
+        );
+        assert_eq!(
+            delete_route(" enricher").await.into_response().status(),
+            StatusCode::BAD_REQUEST,
+            "a padded key must be refused, never answered as a miss"
         );
     }
 
