@@ -42,10 +42,13 @@ pub const SCHEMA_VERSION: i64 = 11;
 ///
 /// Column contract (SPEC §14.1 / §14.3, plan DDL v1 — FROZEN):
 /// - `settings`: KV, `value` is arbitrary JSON gated by `CHECK(json_valid)`.
-/// - `harness_profiles`: the 10-field harness tuple; `cwd` NULL = per-run tmp
-///   dir; `api_key_env_var` holds a variable *NAME* only — a secret VALUE is
-///   never stored (values stay in env/keychain, HYLLA.md §12); `timeout_ms`
-///   `CHECK(> 0)`.
+/// - `harness_profiles`: the harness tuple; `cwd` NULL = per-run tmp dir;
+///   `api_key_env_var` holds a variable *NAME*, its value read from the
+///   environment at spawn time. The `env` column here is the plaintext one v10
+///   drops; the write path refuses the env MAP by NAME before serialization.
+///   That refusal is the env map ONLY — every other column, `args` here and
+///   `argv` from v11, is stored as declared and never content-screened
+///   (HYLLA.md §12). `timeout_ms` `CHECK(> 0)`.
 /// - `prompt_templates`: per node-TYPE × ACTION template, composite PK, NO
 ///   generic-fallback row (missing key = fail-loud in the repo).
 /// - `workflow_defs`: declarative DAG envelope; `definition` JSON gated by

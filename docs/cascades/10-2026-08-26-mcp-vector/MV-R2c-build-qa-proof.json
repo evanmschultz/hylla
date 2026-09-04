@@ -1,0 +1,37 @@
+{
+  "id": "MV-R2c-build-qa-proof",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "MV-R2c build-QA proof",
+  "objective": "Grade MV-R2c's four clause repairs against crates/hylla-ingest bytes: set equality of the turbofish rg hits vs clause 4's two lists; clause 2's ranging deletion detector; :1971/:1963 descriptions; r3 twins quoting the final array. No cargo.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2c"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "the record's rg commands; check_nodes"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

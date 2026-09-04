@@ -1,0 +1,38 @@
+{
+  "id": "CW-N34-build-qa-falsification",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "CW-N34 build-QA falsification",
+  "objective": "Grade CW-N34: bare invocation refuses with zero writes (positive control writes); success line names the dir; suffix-compare still refreshes conforming twins.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N34"
+  ],
+  "paths": [
+    ".claude/skills/cascade/regen_twins.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N34",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

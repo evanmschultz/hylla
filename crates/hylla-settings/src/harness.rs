@@ -1,13 +1,15 @@
-//! The `harness_profiles` repo: the 10-field harness tuple (SPEC §14.1),
-//! fully user-customizable, FE-editable. Ships idempotent provisional defaults
+//! The `harness_profiles` repo: the harness tuple (SPEC §14.1), fully
+//! user-customizable, FE-editable. Ships idempotent provisional defaults
 //! for `claude` / `codex` / `omp`.
 //!
 //! SECURITY (HYLLA.md §12): a profile carries an API-key env-var *NAME*
 //! ([`HarnessProfile::api_key_env_var`]), never a value, and there is no
-//! dedicated secret-value field at all — see the `no_secret_value_field`
-//! type-level test below. Env VALUES — the `env` map and any `mcp_seed` env
-//! table — are refused before serialization, naming the offending VARIABLES
-//! only.
+//! dedicated secret-value field. `no_secret_value_field` below checks that two
+//! ways: an exhaustive destructure that stops COMPILING if such a field is
+//! added, and a runtime denylist over PRAGMA column NAMES. Both settle NAMING;
+//! neither constrains what a column may CONTAIN. Env VALUES — the `env` map and
+//! any `mcp_seed` env table — are refused by NAME before serialization, naming
+//! the offending VARIABLES only.
 //!
 //! `argv` is persisted VERBATIM and is never content-screened. The line sits
 //! there because an env value has a designated other home, the environment at
@@ -567,7 +569,7 @@ fn default_profiles() -> Vec<HarnessProfile> {
             updated_at: epoch,
         },
         // omp: OpenRouter (good OSS model); API-key auth reads the key from the
-        // NAMED env var — value never stored here.
+        // NAMED env var at spawn time; the profile persists that NAME only.
         HarnessProfile {
             name: "omp".into(),
             argv: vec!["omp".into(), "-p".into()],
@@ -1082,11 +1084,13 @@ mod tests {
     /// Acceptance (e), type-level proof: destructuring EVERY field of
     /// [`HarnessProfile`] without `..` — if a future edit added a secret-value
     /// field (`api_key`, `api_secret`, …) this test would fail to compile,
-    /// forcing review. The assertions then confirm the sole `api_*` credential
-    /// field is a NAME and that no column bears one of the enumerated
-    /// credential names. That is a name denylist over column names, never a
-    /// proof about what a column may CONTAIN: `argv` is a TEXT column and
-    /// carries whatever the user declared.
+    /// forcing review. That compile-time half is the proof. The two assertions
+    /// are weaker and differently scoped: the first compares the destructured
+    /// `api_key_env_var` with the literal `sample` sets, so it confirms the
+    /// FIXTURE rather than the field's contract; the second is a runtime
+    /// denylist over PRAGMA column NAMES. Neither says anything about what a
+    /// column may CONTAIN: `argv` is a TEXT column and carries whatever the
+    /// user declared.
     #[tokio::test]
     async fn no_secret_value_field() {
         let HarnessProfile {

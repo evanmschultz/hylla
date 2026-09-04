@@ -1,0 +1,42 @@
+{
+  "id": "MV-R2c",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "MV-B4-e2's clauses 2 and 4 grade what their words say",
+  "objective": "RECORDS-ONLY SUCCESSOR TO MV-R2b (split; see MV-R2b-build-qa-falsification's evidence, byte-verified). Four edits to MV-B4-e2's acceptance via node.py replace (whole array, only these changes): (F1) clause 4's second refuter reads 'a runtime-LESS site over eligible content that the derivation finds and this clause leaves unnamed', and tests/pipeline.rs:41 (runtime-bearing via :42) is added to the named exclusions; (F2) 'the four turbofish hits ...' becomes an accurate descriptor: name the eight excluded sites and mark which are turbofish and which plain-name (re-derive each by Read); (F3) clause 2 regains a deletion detector that RANGES: the migrated set is 'every test in crates/hylla-ingest whose body calls embedding_pipeline( or embedding_store( or the three test-file pipeline( helpers' -- state the observable as rg -c over those call sites per file at HEAD (measure and record the per-file counts) and the refuter as 'any per-file count below the recorded one, or any of those tests newly #[ignore]d'; (F4) correct ':1971 embedding_store forwards content_embedding_runtime' to what :1971-1972 do (forwards testing::dimension()) and ':1963 embedding_pipeline' to 'forwards the runtime via :1967' (re-derive). Then update MV-B4-e2-build-qa-proof-r3 and -falsification-r3 (fresh reruns) so their objective quotes the final array and their validation_plan names the suite command. e1 byte-unchanged. Report attachment PRESENT/ABSENT.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2b"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json",
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2-build-qa-proof-r3.json",
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2-build-qa-falsification-r3.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: rg -n 'IngestPipeline(::<[^>]*>)?::new' crates/hylla-ingest returns N hits and clause 4 names every one of them as runtime-less-by-design or runtime-bearing (set equality, counted). REFUTING OBSERVATION: a hit named in neither list.",
+    "GUARD, may only say NO: clause 2's refuter fires on the deletion of any migrated test (per-file call-site counts recorded); clauses 1, 3, 5 and e1 byte-unchanged. REFUTING OBSERVATION: a deletable migrated test no count would notice, or a diff in the untouched clauses."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "rg -n 'IngestPipeline(::<[^>]*>)?::new' crates/hylla-ingest; rg -c 'embedding_pipeline\\(|embedding_store\\(|\\bpipeline\\(' over the files named in clause 2; python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/10-2026-08-26-mcp-vector (zero new problems naming e2, its twins, MV-R2b, MV-R2c). No cargo."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

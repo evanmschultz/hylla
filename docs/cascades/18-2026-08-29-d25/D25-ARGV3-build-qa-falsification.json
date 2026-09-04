@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "D25-ARGV3 build-QA falsification",
   "objective": "Grade D25-ARGV3 against its record; falsification ranges over the WHOLE crate for any sentence claiming a value never persists and over touched hunks for a check attributed to an assertion its bytes do not perform; RISKY: declare the Opus fallback in line one.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": true,
   "blocked_by": [
     "D25-ARGV3"

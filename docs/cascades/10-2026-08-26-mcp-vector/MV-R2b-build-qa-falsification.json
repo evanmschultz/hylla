@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "MV-R2b build-QA falsification",
   "objective": "Grade MV-R2b's three record edits against crates/hylla-ingest bytes and the MV-B4-e1/e2 records: e2's proof-r2 twin now carries e2's five clauses; clause 4's enumeration matches the stated rg plus the fn pipeline helper; clause 2 carries no unfalsifiable count refuter; e1 byte-unchanged. No cargo.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R2b"
@@ -34,5 +34,11 @@
   "target_id": "MV-R2b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK declared (node not RISKY). Attachment ABSENT. Landed by the orchestrator from the lens report. MV-R2b's own two clauses HOLD (stale-contract sweep clean, five files classified; e1 and e2 clauses 1/3/5 unchanged by git diff). REFUTED on e2's repaired clauses: F1 MINOR clause 4's second refuter is unqualified ('a site the derivation finds and this clause leaves unnamed') and tests/pipeline.rs:41 (runtime-BEARING, :42) is named nowhere -- 20 turbofish/plain hits, 19 accounted; F2 MINOR 'the four turbofish hits' enumerates eight and two of them (xfile_ingest.rs:49, xfile_references.rs:65) are plain-name; F3 MEDIUM clause 2's headline 'did not remove the red tests' lost its only deletion detector when the count sentence went -- deleting a migrated test leaves the ignore count at 3 and no hand-rolled runtime, clause green; the replacement is NAMING the migrated tests (or a ranging count of shared-constructor call sites), not dropping the observable; F4 MINOR clause 2 says :1971 embedding_store forwards content_embedding_runtime -- it forwards testing::dimension() (:1972), and :1963 forwards the runtime only via :1967; F5 MEDIUM residual: MV-B4-e2-build-qa-proof-r2 is failed/refuted on void evidence and MV-B4-e2-build-qa-falsification-r2's citation is dangling -- the repaired contract has never been graded and nothing schedules it."
+    ],
+    "ts": "2026-09-04T01:25:01Z"
+  }
 }

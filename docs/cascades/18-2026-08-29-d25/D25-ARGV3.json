@@ -7,7 +7,7 @@
   "lens": null,
   "title": "no rustdoc in hylla-settings claims a secret value never lands in settings.db",
   "objective": "SUCCESSOR TO D25-ARGV2 (split; see its last orchestrator comment and D25-ARGV2-build-qa-falsification's evidence). PROSE ONLY, four sites, re-derive every line. Under DL-289/DL-290 argv (and a command source) is stored AS DECLARED, so any sentence saying a secret VALUE never lands / is never stored / cannot be persisted in this crate is false; the true statement is that the env MAP is refused by NAME and argv is stored verbatim. (1) crates/hylla-settings/src/lib.rs:19-20 crate-root rustdoc 'Secrets never land here ... never a secret value'. (2) crates/hylla-settings/src/migrate.rs:45-48 harness_profiles column contract 'a secret VALUE is never stored' (also fix '10-field' -- HarnessProfile destructures twelve fields at harness.rs:1092-1105, count them). (3) crates/hylla-settings/src/harness.rs:1085-1086 'the assertions then confirm the sole api_* credential field is a NAME' -- the assertion at :1107 compares against the fixture literal set at :608 and confirms the fixture, not the contract; say what it asserts. (4) harness.rs:5-7 'no dedicated secret-value field at all -- see the no_secret_value_field type-level test' -- half that test is a runtime PRAGMA name denylist (:1126-1138); say so. Then RANGE over the whole crate (src and tests) for synonyms: never land, never stored, never a secret value, cannot hold, no value column, value-free, schema-level proof, type-level; every survivor is either fixed or shown env-scoped in the report (migrate.rs:303, :425 are env-scoped). Section 8: no history/dates/DL narrative in touched lines. Report the shell-I/O attachment PRESENT or ABSENT. Never print a credential or the sentinel.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": true,
   "blocked_by": [],
   "paths": [
@@ -40,5 +40,12 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder result audited against bytes: numstat harness.rs 16/12, lib.rs 5/2, migrate.rs 7/4; argv_on_disk.rs and secret_on_disk.rs byte-unchanged; non-comment hunk filter empty on every path (exit 1). Four sites landed: lib.rs:19-23 (env MAP refused by NAME; argv stored as declared, a literal typed there is persisted in plaintext), migrate.rs:45-51 (refusal is the env map ONLY; args/argv stored as declared; '10-field' DROPPED because the doc governs the v1 frozen 11-column table while HarnessProfile destructures TWELVE fields at harness.rs:1096-1108), harness.rs:1084-1093 (the assertion compares the destructured api_key_env_var with the literal sample() sets at :608 -- NOT a round-trip, the brief's word would have tripped the guard), harness.rs:1-12 (two checks, both settle NAMING, neither constrains CONTENT); plus harness.rs:569-570 ranging fix. Attachment PRESENT (headed) and REFUSED.",
+      "ORACLE exit 0 with 13 -> 8 hits, all eight quoted with the env or trust-state qualifier in the same sentence (harness.rs:701 code assertion on env; migrate.rs:306 env-scoped; migrate.rs:1695 user_version stamp; error.rs:68, trust.rs:138/663/717/822 trust state) -- acceptance's OR branch satisfied. Second wider synonym sweep (36 hits) found no further whole-record claim. nextest -p hylla-settings 153 passed 0 skipped exit 0; CLIPPY_EXIT=0; FMT_EXIT=0. ARGV2-QA F5 judged not a defect (strings vs the flag shape). ROUTED to D25-S8-SETTINGS: history narrative inside no_secret_value_field harness.rs:1126-1129 and the same class at :614-619, :663-669."
+    ],
+    "ts": "2026-09-04T01:25:01Z"
+  }
 }

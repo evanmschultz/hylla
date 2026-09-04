@@ -16,8 +16,11 @@
 //!   caps): default reads drain fully, an explicit `limit` reports truncation.
 //! - Repos are inherent `impl SettingsDb` blocks per table (`settings`,
 //!   `harness`, `prompt`, `workflow`, `event_log` modules).
-//! - Secrets never land here: harness profiles carry an env-var *NAME*
-//!   ([`HarnessProfile::api_key_env_var`]), never a secret value (HYLLA.md §12).
+//! - Secrets: the `env` MAP is refused by NAME before serialization, and
+//!   [`HarnessProfile::api_key_env_var`] holds a variable NAME whose value is
+//!   read from the environment at spawn time. `argv` is the other case — it is
+//!   stored exactly as declared and never content-screened, so a literal typed
+//!   there is persisted in plaintext (HYLLA.md §12).
 
 mod error;
 mod event_log;

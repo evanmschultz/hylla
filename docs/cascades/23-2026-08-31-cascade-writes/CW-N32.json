@@ -54,6 +54,11 @@
       "ts": "2026-09-04T01:21:57Z",
       "author": "orchestrator",
       "body": "RATIFIED: build-QA proof SUPPORTED (node_test.py 119/119 exit 0; oracle rg exit 1; docstrings only; attachment ABSENT), self-landed and checked against its report. Falsification in flight."
+    },
+    {
+      "ts": "2026-09-04T01:24:10Z",
+      "author": "orchestrator",
+      "body": "RATIFIED both lenses SUPPORTED. Correction: the marker rg in this record's outcome is a GUARD (enumerates), the read is the oracle. MAJOR against the file routed to CW-N34. OWED-paths advisory: the edit WAS applied (paths carries the file); the advisory is the checker re-reading an unstruck comment, no action."
     }
   ],
   "outcome": {
