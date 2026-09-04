@@ -1,0 +1,40 @@
+{
+  "id": "MD-27h",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the retraction report renders working-band refusals to the operator",
+  "objective": "SUCCESSOR from MD-27g's falsification BLOCKING: RetractionApplyReport::working_band_refused (hylla-ingest retraction/apply.rs, entries with doi, node_id, detail) has ZERO readers outside its own test - crates/hylla-cli/src/cmd/retraction.rs (~:203-267) maps forward_blocked and retry_exhausted into the typed Report but not the new field - and MD-27g's arm now diverts those refusals away from the entries that used to name the DOI, so the operator surface got strictly worse. THE SEAM: the cli retraction Report (typed seam, --json and human rendering) carries every working_band_refused entry with its doi, node_id and the detail (which contains To proceed: and the remedy), and the human rendering prints them under their own heading. Re-derive every line number. WHY only in comments.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-cli/src/cmd/retraction.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "ORACLE, one named test: a RetractionApplyReport carrying one working_band_refused entry maps to a cli Report whose --json output contains an array entry with the doi, node_id and the verbatim detail (including To proceed:), and whose human rendering contains the DOI and the remedy sentence. REFUTING OBSERVATION: the entry absent from --json, or the detail truncated.",
+    "GUARDS: existing forward_blocked / retry_exhausted mapping and their tests unchanged; no secret value can ride the detail (the ingest side copies the storage detail unchanged - state where that is guaranteed); cli suite +1; clippy, fmt, cargo check --workspace --all-targets --all-features clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli --no-fail-fast (report count); cargo clippy -p hylla-cli --all-targets -- -D warnings; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. FALSIFIER, RUN AND OBSERVE RED: drop the working_band_refused mapping; the oracle fails on the missing entry. Restore. SERIALIZER: hylla-cli mutated (depends on everything): no builder may mutate any crate while this runs its suite; sibling read-only suites are fine."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,33 @@
+{
+  "id": "EB-B4e-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: EB-B4e",
+  "objective": "Grade EB-B4e: one host log seam admitting WARN by default, honouring RUST_LOG, installed once by devserver and Tauri; no bare fmt::init survives; falsifier RED.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4e"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
