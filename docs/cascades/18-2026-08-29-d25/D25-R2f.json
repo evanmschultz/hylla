@@ -34,7 +34,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T16:24:32Z",
+      "author": "orchestrator",
+      "body": "Both lenses SUPPORTED (170/170). The migration path cannot bypass the screen by construction: agent_routes is introduced by DDL_V12 (migrate.rs:401-413) and step 11 runs that DDL only, so no v11 row exists to survive unscreened. The (b) MINOR on routes.rs:51-57 is routed to D25-R2's lenses."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
