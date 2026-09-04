@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for HS-6",
   "objective": "DL-213 droplet QA. Grade HS-6 at the bytes. HS-6 exists to RULE a conflict its predecessor could not resolve: two bare contended settings.db writes inside a CAS loop, where wrapping them in the shared lock-retry executor produces a product of attempt budgets that the predecessor no-product guard forbids. Verify a ruling was MADE, that it is defended by a WALL-CLOCK worst case derived from the cooperative backoff rather than argued from a bare count, and that the false crate-wide universal in the site comment is gone -- the comment must name the LOOP, not the CRATE.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "HS-6"

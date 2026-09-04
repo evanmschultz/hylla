@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification for SE-B20",
   "objective": "Attack SE-B20 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A CAPTURE WHOSE RIGHT EDGE IS NOT A TOKEN BOUNDARY IS DISCARDED, so the prose is ignored and the directory stays GREEN. REFUTING OBSERVATION: a prose line naming SPEC dot md, a colon, a line number far past EOF, and a bare word immediately after it with no separator producing RED -- it does today.\n  2. GUARD, may only say NO: a genuine trailing-punctuation ref such as a genuine reference to SPEC dot md line five followed by a full stop still binds and is still checked. REFUTING OBSERVATION: a real citation ceasing to be checked, which would turn a false RED into a false GREEN and make this worse than the defect.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "SE-B20"

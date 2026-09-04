@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification twin for HS-6",
   "objective": "DL-213 droplet QA. Attack HS-6 at HEAD. Run the mutation that reintroduces whatever hazard the chosen resolution prevents, mutating PRODUCTION not a test. If the sites were ratified bare, the falsifier is instead a test proving the CAS loop still surfaces a busy lock LOUDLY rather than swallowing it: mutate it to swallow and confirm red. A ruling with no red behind it is an opinion. Also attack the guards -- a second production bound anywhere, or any diff to the two byte-frozen files.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "HS-6",

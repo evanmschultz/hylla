@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a partial capture at the RIGHT edge must be discarded too",
   "objective": "check_nodes.py:537 filters matches with _token_head(text, m.start()) -- the LEFT edge only. Executed: a prose line naming SPEC dot md, a colon, a line number far past EOF, and a bare word immediately after it with no separator captures the path and the number, leaves 'junk' uncaptured, and BINDS, producing a false RED on prose that should have been ignored entirely. SE-B10's requirement is that a capture not ending at a valid token boundary be DISCARDED, and only half of it shipped. The suite tests one left-edge partial at check_nodes_test.py:462 and has no right-edge discriminator, which is why this passed review.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B19",
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "PREMISE LIVE, executed by the builder: a prose line naming SPEC.md, a colon, 999999 and a glued word BINDS and REDs at HEAD. ORACLE MET, orchestrator re-verified (builder self-report VOID as evidence: one denied sed -n compound, reissued as rg). check_nodes.py:978 _token_tail discards a capture whose following char is alphanumeric or underscore; both PROSE_REF call sites (rule_prose_refs_resolve and rule_collect_unanchored_citations) now filter both edges; the _token_head paragraph claiming the tail needed no check deleted. check_nodes_test.py gains four cases after the left-edge partials: two right-edge partials stay GREEN, a full-stop-terminated ref and a hyphen-terminated range ref stay bounds-checked RED. Builder RED-BEFORE against HEAD's checker via the in-tree __file__ runner (2 of 4), GREEN-AFTER 4 of 4; MUTANT executed and restored (_token_tail dropped from both sites): the two green cases RED by name, 172/174. Guard sweep HEAD vs patched over 30 JSON directories: differing=0 and a full stdout line-set diff dropped=0 added=0, so no live ref stopped being checked. Orchestrator: check_nodes_test.py 174/174 (170 -> 174, none removed), node_test.py 129/129, patched checker over all 32 directories missing_RESULT=0 crashed=0. numstat check_nodes.py 18/5, check_nodes_test.py 14/0; node.py untouched. Attachment PRESENT, REFUSED."
+    ],
+    "ts": "2026-09-05T17:30:00Z"
+  }
 }
