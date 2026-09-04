@@ -30,7 +30,13 @@
   "require_children_complete": false,
   "target_id": "MV-R2p",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:52:52Z",
+      "author": "orchestrator",
+      "body": "CONDUCT: self-recorded against the brief. ACCEPTED after content verification: MAJOR-1 (the unanchored re-derive command emits eight attributes) CONVERGES with the falsification's BLOCKING-1 and is the orchestrator's transcription error; MINOR-1 (MV-R2n acceptance[1] names the deleted phrase 'transient RED mutation', which never existed literally) is right. Both applied in MV-R2q."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

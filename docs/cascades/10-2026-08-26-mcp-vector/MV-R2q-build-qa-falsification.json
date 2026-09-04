@@ -1,0 +1,35 @@
+{
+  "id": "MV-R2q-build-qa-falsification",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MV-R2q",
+  "objective": "Grade the anchored re-derive command, the non-durable-compare declaration, the scheduling residual and the R2n telemetry/guard repairs; execute every clause command.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2q"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R2q's acceptance is met. REFUTING OBSERVATION: the written re-derive command emitting an indented attribute, or a production hunk hideable under a span as worded."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R2q",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
