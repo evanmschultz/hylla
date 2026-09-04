@@ -287,20 +287,24 @@ fn embed_bisect<'a>(
     })
 }
 
-/// OpenAI-compatible error envelope (`{"error":{"code":..,"message":..}}`),
-/// parsed so classification keys off the STRUCTURED `code` first (HYLLA §8:
+/// OpenAI-compatible error envelope (`{"error":{"code":..,"type":..,"message":..}}`),
+/// parsed so classification keys off the STRUCTURED discriminant first (HYLLA §8:
 /// prefer a typed discriminant over loose string-matching) and only falls back
-/// to message markers for providers that omit a code.
+/// to message markers for providers that omit one.
 #[derive(serde::Deserialize)]
 struct ProviderError {
     error: ProviderErrorBody,
 }
 
-/// Inner error object; both fields optional — providers vary.
+/// Inner error object; every field optional — providers vary. `code` and `type`
+/// are BOTH typed discriminants: OpenAI routinely sends `code: null` with the
+/// discriminant in `type`, so reading only one loses the classification.
 #[derive(serde::Deserialize)]
 struct ProviderErrorBody {
     #[serde(default)]
     code: Option<String>,
+    #[serde(default, rename = "type")]
+    kind: Option<String>,
     #[serde(default)]
     message: Option<String>,
 }
@@ -357,17 +361,20 @@ fn marks_input_length(text: &str) -> bool {
 }
 
 /// Classifies a provider rejection by which length bound it blames, or `None`
-/// when length is not the cause. A 400/413 whose structured `error.code` is a
-/// known length code, or (absent a code) whose message carries an input-length
-/// marker, is [`LengthFault::Item`]. Matched against real OpenAI
+/// when length is not the cause. A 400/413 whose structured `error.code` or
+/// `error.type` is a known length code, or whose message carries an
+/// input-length marker, is [`LengthFault::Item`]. Matched against real OpenAI
 /// `invalid_request_error` bodies (see `tests/fixtures`); the env-gated live
 /// test asserts the real provider path end-to-end.
 ///
 /// A per-request refusal is `Aggregate`, decided only by the provider's typed
 /// per-request code.
 ///
-/// Every arm keys off the STRUCTURED code before any message text, so a typed
-/// per-item code is never outranked by prose that merely mentions the request.
+/// The typed discriminant is read before any message text, so a typed per-item
+/// code is never outranked by prose that merely mentions the request. The
+/// aggregate scan runs over the WHOLE raw body last, because a gateway may relay
+/// the upstream JSON as a message string where no field lookup reaches it — an
+/// unrecognized envelope must therefore fall through, not answer.
 fn classify_length_fault(err: &LlmError) -> Option<LengthFault> {
     let LlmError::Status { status, body } = err else {
         return None;
@@ -377,21 +384,30 @@ fn classify_length_fault(err: &LlmError) -> Option<LengthFault> {
     }
     // Structured envelope: trust the typed code; else classify on its message.
     if let Ok(pe) = serde_json::from_str::<ProviderError>(body) {
-        if let Some(code) = pe.error.code.as_deref() {
-            if LENGTH_CODES.contains(&code) {
+        for typed in [pe.error.code.as_deref(), pe.error.kind.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if LENGTH_CODES.contains(&typed) {
                 return Some(LengthFault::Item);
             }
-            if marks_aggregate_request(code) {
+            if marks_aggregate_request(typed) {
                 return Some(LengthFault::Aggregate);
             }
         }
-        if let Some(msg) = pe.error.message.as_deref() {
-            return marks_input_length(msg).then_some(LengthFault::Item);
+        // Per-item message markers outrank the aggregate scan below, but a
+        // message WITHOUT one may still nest the typed per-request code, so this
+        // arm must fall through rather than answer for the whole body.
+        if let Some(msg) = pe.error.message.as_deref()
+            && marks_input_length(msg)
+        {
+            return Some(LengthFault::Item);
         }
     }
-    // Non-JSON / non-enveloped body, or an envelope whose code is not a string
-    // (some gateways relay the upstream JSON as text): last-resort scan, where
-    // the typed per-request code survives only as raw bytes.
+    // Non-JSON / non-enveloped body, an envelope whose code is not a string, or
+    // one whose message nests the upstream JSON as text (some gateways relay it
+    // that way): last-resort scan, where the typed code survives only as raw
+    // bytes.
     if marks_aggregate_request(body) {
         return Some(LengthFault::Aggregate);
     }
@@ -773,6 +789,93 @@ mod tests {
             classify_length_fault(&captured),
             Some(LengthFault::Aggregate),
             "the captured per-request refusal must still classify as aggregate"
+        );
+    }
+
+    /// The captured relay body reaches Aggregate only because its INTEGER outer
+    /// `code` defeats the envelope parse. That is an accident of one gateway
+    /// version: the same relay with a string code parses, and the typed code —
+    /// present twice — must still decide. Likewise a provider may carry the
+    /// discriminant in `type` with `code` null, which is OpenAI's own shape.
+    #[test]
+    fn typed_per_request_code_reaches_aggregate_in_every_envelope_shape() {
+        // (a) The captured relay body, byte-identical except the outer `code` is
+        // a STRING, so the envelope parses and the message arm is entered.
+        let string_outer_code = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"HTTP 400: {\n    \"error\": {\n        \"message\": \"Requested 8359489 tokens, max 300000 tokens per request\",\n        \"type\": \"max_tokens_per_request\",\n        \"param\": null,\n        \"code\": \"max_tokens_per_request\"\n    }\n}\n","code":"upstream_error"}}"#
+                .to_string(),
+        };
+        assert_eq!(
+            classify_length_fault(&string_outer_code),
+            Some(LengthFault::Aggregate),
+            "a parsed envelope nesting the typed code must still classify aggregate"
+        );
+
+        // (b) OpenAI-canonical: discriminant in `type`, `code` null.
+        let type_only = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"Requested 8359489 tokens, max 300000 tokens per request","type":"max_tokens_per_request","code":null}}"#
+                .to_string(),
+        };
+        assert_eq!(
+            classify_length_fault(&type_only),
+            Some(LengthFault::Aggregate),
+            "the typed discriminant may live in `type` with a null `code`"
+        );
+
+        // The raw scan alone would satisfy the arm above, because the type
+        // field's own bytes carry the code. This body separates the two: only a
+        // discriminant READ FROM `type` outranks the per-item message marker
+        // below it, so the assertion fails if `type` is merely scanned as text.
+        let type_outranks_message_marker = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"This model's maximum context length is 8192 tokens","type":"max_tokens_per_request","code":null}}"#
+                .to_string(),
+        };
+        assert_eq!(
+            classify_length_fault(&type_outranks_message_marker),
+            Some(LengthFault::Aggregate),
+            "the typed discriminant decides before any message marker"
+        );
+
+        // (c) Control: the per-item typed code is untouched by either change.
+        let per_item_code = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"too many tokens","code":"context_length_exceeded"}}"#
+                .to_string(),
+        };
+        assert_eq!(
+            classify_length_fault(&per_item_code),
+            Some(LengthFault::Item),
+            "the per-item typed code must still classify as per-item"
+        );
+
+        // (d) Control: falling through the message arm must not invent a fault
+        // for a body carrying no typed code at all.
+        let prose_only = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"maximum request size is 300000 tokens per request","type":"invalid_request_error"}}"#
+                .to_string(),
+        };
+        assert_eq!(
+            classify_length_fault(&prose_only),
+            None,
+            "prose alone must not classify once the message arm falls through"
+        );
+
+        // GUARD, the safe direction: a per-item typed code outranks the
+        // aggregate code appearing anywhere else in the body. Lowering this to
+        // Aggregate would abort a batch the bisect could salvage.
+        let item_code_with_aggregate_prose = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"rejected by max_tokens_per_request accounting","code":"context_length_exceeded"}}"#
+                .to_string(),
+        };
+        assert_eq!(
+            classify_length_fault(&item_code_with_aggregate_prose),
+            Some(LengthFault::Item),
+            "the per-item typed code must never be lowered to the batch-fatal arm"
         );
     }
 
