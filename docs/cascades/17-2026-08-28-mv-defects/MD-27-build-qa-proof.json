@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MD-27",
   "objective": "Grade whether the stranded-working-rows refusal renders both remedies (commit or abandon the GDD session, then re-ingest) with no auto-clean implied, locked on the rendered error.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-27"

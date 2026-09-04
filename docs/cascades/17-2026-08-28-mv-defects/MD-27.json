@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the refusal DL-232 ruled tells the operator nothing about what to do next",
   "objective": "DL-232 ruled that an ingest refusing over stranded GDD working rows must fail loud AND state the remedy -- commit or abandon the GDD session, then re-ingest. reject_working_clobber ships the refusal and the zero-mutation guarantee, both test-locked, and omits the remedy entirely. A build-QA lens found this as an UNDISCLOSED miss against a clause claiming the behaviour follows DL-232 EXACTLY. This is small but it is the difference between a fail-loud error and a USEFUL one: DL-234's auto-clean was repealed precisely so a human decides, and a human who is not told the two options cannot decide. Do not invent a third option or imply Hylla can clean up -- it deliberately cannot.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"
@@ -53,5 +53,11 @@
       "body": "Re-derived: the detail string is now apply.rs:683-695 (the context_block ref :637 is stale, repoint when building). It still names no commit, abandon or re-ingest remedy."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified. apply.rs:694-695 the CasDrift detail for a working-band clobber now ends: To proceed: commit the GDD session, or abandon it, then re-ingest. Two remedies, no third option, nothing suggesting Hylla clears the residue; :683-686 WHY-only rustdoc on reject_working_clobber, no ruling number. Test :7758-7797 working_clobber_refusal_states_both_remedies_on_the_rendered_error reaches the guard through a real storage.apply() eviction over a live working-band code.File on embedded libsql and asserts both phrases on err.to_string(). Builder RED (phrase absent), GREEN; MUTANT executed and restored (remedy clause deleted): the only failure in 416, RED by name. The two existing guards (:7521 and :7721, CasDrift plus zero mutation) untouched. Orchestrator: storage-libsql 416/416 (415 -> 416, none removed), clippy exit 0, fmt exit 0, added lines carry no DL or history narrative; numstat 48/1. Attachment PRESENT, REFUSED."
+    ],
+    "ts": "2026-09-05T20:10:00Z"
+  }
 }
