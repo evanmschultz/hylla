@@ -34,7 +34,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T00:40:00Z",
+      "author": "orchestrator",
+      "body": "Both lenses SUPPORTED (OPUS FALLBACK). Falsification MAJOR (f) stands as a successor: the test at lagom_compat.rs:202 makes a fixed 1 s wall clock its oracle while common/mod.rs:4-8 rules every wait liveness-decided; on a loaded machine the probe's two lines may not be written within the ceiling and the assertion fails exactly like a regression. Successor MD-48. MINORs (oracle does not distinguish a drop-the-bad-line mutant; panic-hook process-global residual; first lossy line presence unstated) declared, carried to the handoff."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

@@ -1,0 +1,36 @@
+{
+  "id": "MD-48-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MD-48",
+  "objective": "Grade whether the bad-byte test's assertion is now decided by the child's liveness alone, the executed shrunken-ceiling contrast, and the mutant.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-48"
+  ],
+  "paths": [
+    "crates/hylla-cli/tests/lagom_compat.rs",
+    "crates/hylla-cli/tests/common/mod.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-48",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
