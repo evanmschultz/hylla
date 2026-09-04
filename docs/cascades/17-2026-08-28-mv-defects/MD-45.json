@@ -1,0 +1,41 @@
+{
+  "id": "MD-45",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "every serve-response wait in the cli tests is liveness-driven and bounded below the harness kill",
+  "objective": "SIBLING OF MD-26 (its falsification MAJOR a x2, MINOR b/c/d). crates/hylla-cli/tests/search_after_cli_ingest.rs (~:115-121, the unfixed 10 s recv_timeout clone) and crates/hylla-cli/tests/lagom_compat.rs. (1) ORACLE: search_after_cli_ingest.rs uses the same liveness-driven wait as lagom_compat.rs (share the helper via a tests/common module or duplicate minimally; no sleep), FALSIFIER executed: a /usr/bin/false child fails at once; (2) the ceiling default sits BELOW nextest's slow-timeout kill for this workspace (read .config/nextest.toml; state the number and WHY in one sentence) so the backstop can fire with its own message; ceiling 0 refused loudly as a declaration error, not quantised; (3) stderr drained (or inherited) so a failing child's message reaches the panic; (4) drain the channel before the exit check so a write-then-exit child is not misreported. Section 8: WHY only. Run only the two named test binaries.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-26"
+  ],
+  "paths": [
+    "crates/hylla-cli/tests/search_after_cli_ingest.rs",
+    "crates/hylla-cli/tests/lagom_compat.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: rg -n 'recv_timeout\\(Duration::from_secs\\(10\\)' crates/hylla-cli/tests exits 1 and the search_after test fails at once under the /usr/bin/false falsifier (executed, restored). REFUTING OBSERVATION: a surviving fixed 10 s wait, or the falsifier green.",
+    "GUARDS: the ceiling default is below nextest's kill and the comment cites the config; HYLLA_TEST_SERVE_RESPONSE_CEILING_SECS=0 fails loud naming the declaration; a failing child's stderr appears in the panic (executed with a child that writes to stderr then exits); both binaries green three times; fmt and clippy clean. REFUTING OBSERVATION: a dead backstop, a silent 0, or a swallowed stderr."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 60,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli --test lagom_compat --test search_after_cli_ingest --no-fail-fast x3; the falsifiers; clippy -p hylla-cli --tests; fmt. SERIALIZER: hylla-cli mutator; after MD-44 (same crate) and not with a settings builder in flight."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

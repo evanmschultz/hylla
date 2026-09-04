@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the spec header names the five marker controls and the silent-listener bound",
   "objective": "SUCCESSOR TO ECR-53 (falsification MAJOR-1, MAJOR-2, MINOR-1). app/tests/e2e/console-errors.spec.ts header block ~:11-19 ONLY; comments only; TWO substitutions and nothing else. (1) 'so the controls in' -> 'so the five marker controls in' (the two node-only tests in the same describe fire no browser channel). (2) 'A negative assertion cannot tell a working listener from a broken one, since a wrong event name or a filter matching nothing passes it' -> 'A negative assertion cannot tell a working listener from a SILENT one, since a wrong event name or a filter matching nothing passes it'. Do not touch console-collectors.ts. Do not add, delete or reword any other sentence. Keep the block <= 10 lines. check-types only; NO Playwright.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-53"

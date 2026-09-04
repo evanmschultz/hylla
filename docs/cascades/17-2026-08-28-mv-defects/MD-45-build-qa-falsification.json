@@ -1,0 +1,35 @@
+{
+  "id": "MD-45-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MD-45",
+  "objective": "Grade the shared liveness wait, the backstop below the harness kill, the loud zero, and the drained stderr.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-45"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MD-45's acceptance is met. REFUTING OBSERVATION: a wait the harness kills before the test can explain itself."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-45",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

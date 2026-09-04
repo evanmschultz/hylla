@@ -51,6 +51,11 @@
       "ts": "2026-08-29T05:00:00Z",
       "author": "orchestrator",
       "body": "ORDERED BEHIND MD-SEAL, along with MD-27 and MD-28. All three were minted pending with an EMPTY blocked_by, which made them dispatchable immediately with no barrier at all -- the same DL-236 violation I committed in two other cascades this session, reproduced by hand while creating nodes rather than inherited from an old tree. The eleven other remediation nodes ordered in the same pass are already complete, so for those the edge is retroactive hygiene; for these three it is a live barrier that was genuinely missing."
+    },
+    {
+      "ts": "2026-09-04T15:55:53Z",
+      "author": "orchestrator",
+      "body": "Both lenses SUPPORTED. DECLARED RESIDUALS from the falsification (2 MAJOR (a), 4 MINOR): the 120 s backstop can never fire under nextest's slow-timeout kill (the harness kills first, with a less specific message), so the ceiling default should sit below that kill; stderr is piped and never drained (:145); ceiling 0 quantises to one 250 ms slice and the message prints 0ns; a suspected try_wait-before-drain race (:79-82); unbounded child.wait()/join() at :240/:248. The same fixed-deadline shape survives at crates/hylla-cli/tests/search_after_cli_ingest.rs:115-121 -- successor MD-45 owns that clone and the backstop default; the other residuals ride with it."
     }
   ],
   "outcome": {
