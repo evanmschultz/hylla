@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MD-26",
   "objective": "Grade the lagom_compat deadline change: liveness-driven or measured margin, the falsifier executed, the aggregate under parallel load.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-26"

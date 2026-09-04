@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the delete docstrings say only what the code beside them decides",
   "objective": "SUCCESSOR TO D25-R1j (falsification MAJOR-1, MAJOR-2, MINOR-1..3). crates/hylla-settings/src/harness.rs and crates/hylla-fe-api/src/bin/devserver.rs, comments only. (1) DeleteOutcome::Raced doc (~:426-432): DELETE the narrative about the creation case ('removes the rival's fresh row and answers Ok(true) -- linearizable ... unless ...'); say only: Raced = present, unreferenced, not removed, reached by a rival retiring the last route or creating the profile between the DELETE and the SELECT; the retry re-runs the DELETE and classifies again, and whatever that pass measures is the answer. No consequence claims. (2) harness.rs ~:265-268: what delete_with_race_retry absorbs is the DELETE-to-SELECT window open to writers on ANY connection plus the same-connection mid-SELECT write; keep 'holds against writers on other connections and only those' for the single UNION ALL statement, it is true. (3) devserver.rs ~:728-729: replace 'the smallest integer Retry-After permits' and 'no measurement backs a larger wait' with: the smallest NONZERO delay-seconds; zero would tell the client to retry immediately into the same contention. Section 8: no history. Both suites unchanged (168, 65); fmt; clippy.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1j"
@@ -37,5 +37,15 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "GUARDS: rg -F 'linearizable' harness.rs exit 1; rg -F 'smallest integer' devserver.rs exit 1; rg -F 'no measurement' devserver.rs exit 1. Comment-only in scope: git diff -U0 -- both paths | non-comment filter exits 1. numstat harness.rs 21/25, devserver.rs 5/6.",
+      "SUITES green: CARGO_TARGET_DIR=/private/tmp/hylla-gate nextest -p hylla-settings 168/168; -p hylla-fe-api --all-features 65/65. clippy -p hylla-settings -p hylla-fe-api --all-targets --all-features -D warnings clean; cargo fmt --all -- --check exit 0.",
+      "THREE BRIEFED DELETIONS: (1) DeleteOutcome::Raced doc harness.rs:426-429 now structural only - no 'linearizable', no 'Ok(true)', no 'unless the rival declared a route'. (2) harness_delete_attempt doc :263-270 keeps 'holds against writers on other connections and only those' for the single UNION ALL statement and states delete_with_race_retry absorbs the DELETE-to-SELECT window open to writers on ANY connection plus the same-connection mid-SELECT write. (3) devserver.rs:727-729 Retry-After WHY = smallest NONZERO delay-seconds, RFC 9110 10.2.3 permits 0.",
+      "FIVE FURTHER CONSEQUENCE CLAIMS DELETED, each falsifiable by a concurrent schedule: PROFILE_DELETE_SQL doc 'no rival writer can declare a route against a profile this call is removing' (FK pragma is per-connection, harness.rs:236-239 says so) -> 'no write lands between the two halves'; DELETE_RACE_MAX_ATTEMPTS doc 'a single rival retiring the last route settles on the next pass' -> 'one Raced pass costs one attempt'; the yield comment 'the rival needs the executor before this loop can observe anything new' (false on a multithread runtime) -> single-threaded WHY only; classify_delete test doc 'FK-IMPOSSIBLE - agent_routes.profile_name cannot name a row that is gone' -> what the FK exists to refuse, pragma per-connection, plus the two inline 'FK-impossible' comments -> 'FK-refused'; devserver.rs 503 doc 'a retry is exactly what settles this' (a retry may exhaust again) -> 'a 500 would name a condition no retry can address'.",
+      "Auto-mode shell-IO attachment PRESENT, in the MCP-server-instructions block of the first tool result, headed 'While auto mode is active'. REFUSED; every read and write through Read/Edit."
+    ],
+    "ts": "2026-09-04T18:05:00Z"
+  }
 }

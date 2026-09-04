@@ -711,9 +711,8 @@ impl IntoResponse for SettingsHttpError {
                     // no resource state refuses it, so neither 4xx group fits;
                     // what refused it is transient load from a rival writer,
                     // which is 503's criterion (RFC 9110 15.6.4). A 500 would
-                    // tell the client not to retry when a retry is exactly what
-                    // settles this, so it answers 503 and `Retry-After` below
-                    // says when.
+                    // name a condition no retry can address, so it answers 503
+                    // and `Retry-After` below says when.
                     SettingsError::DeleteRaceExhausted { .. } => {
                         StatusCode::SERVICE_UNAVAILABLE
                     }
@@ -724,9 +723,9 @@ impl IntoResponse for SettingsHttpError {
         let mut response = (status, Json(serde_json::json!({ "error": msg }))).into_response();
         if status == StatusCode::SERVICE_UNAVAILABLE {
             // Without this the client must guess whether to retry at all. The
-            // request is well-formed and only a rival writer refused it, so a
-            // retry is what settles it; 1 is the smallest integer `Retry-After`
-            // permits, and no measurement backs a larger wait.
+            // request is well-formed and only a rival writer refused it. 1 is
+            // the smallest NONZERO delay-seconds: RFC 9110 10.2.3 permits 0,
+            // which sends the client straight back into the same contention.
             response
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));

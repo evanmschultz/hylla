@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof for MD-34",
   "objective": "Grade MD-34 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. NEITHER TOUCHED SITE NAMES A DL NUMBER, AND BOTH STILL CARRY THEIR WHY. rg -n 'DL-161' crates/hylla-cli/src/cmd/ingest.rs returns ZERO, and the two comments state the contentless-ingest rule in self-resolvable words. REFUTING OBSERVATION: either site reduced to a bare statement of what the code does with the justification deleted -- that trades a banned reference for a comment \u00a78 bans on the other side, since a comment must say WHY, never HOW.\n  2. GUARD, may only say NO: the other nine DL references in this file are UNTOUCHED, and no file other than crates/hylla-cli/src/cmd/ingest.rs is edited. REFUTING OBSERVATION: any hunk outside that file, or a diff line touching :17, :18, :153, :155, :179, :194, :224, :226 or :305.\n  3. GUARD, may only say NO: behaviour is unchanged. This is comment text only, so every hunk is inside a comment or docstring. REFUTING OBSERVATION: any change to an executable line.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-34"

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: MD-23",
   "objective": "Attack MD-23 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. crates/hylla-cli/src/cmd/mod.rs:306-308 no longer names a cascade node id and no longer describes a prior state of the code. REFUTING OBSERVATION: any surviving reference to S7a, to 'was undeclared', or to 'never compiled' in that docstring.\n  2. What survives states WHY the test exists -- that it drives the real command tree rather than an Args-flatten harness -- or the docstring is deleted. REFUTING OBSERVATION: a replacement that narrates what the test DOES, which is the same rule violated from the other side.\n  3. ZERO non-comment lines change. REFUTING OBSERVATION: any diff hunk touching an executable line.\n  4. The two sentences this node originally also targeted are NOT re-edited: crates/hylla-cli/src/cmd/workflow.rs:10-13 and the flatten-harness instruction formerly at crates/hylla-cli/src/cmd/mod.rs:415-417 were already corrected by MD-16-r2 and MD-1-r2 and are verified clean. REFUTING OBSERVATION: a diff touching workflow.rs at all.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-23"
