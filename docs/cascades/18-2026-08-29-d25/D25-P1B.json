@@ -7,7 +7,7 @@
   "lens": null,
   "title": "PROBE: re-measure the Engine plus WorkflowAgentSpawner composition, from the crate that can actually name the types",
   "objective": "Supersedes D25-P1, which demanded a real Engine::run from hylla-harness. That is unbuildable there: crates/hylla-harness/tests/workflow_spawner_live_binary.rs:16-21 states the blocker verbatim - Engine::new needs an Arc of EventEmitter, EventEmitter::new needs a hylla_settings SettingsDb, and hylla-harness deliberately carries NO hylla-settings dependency, so the type is unnameable from that crate tests without a dev-dependency outside builder authority. Grep for Engine::new and Engine::run across crates/hylla-harness/tests returns ZERO; every hit is SpawnEngine, a different type. hylla-runtime carries all four path deps - workflow, harness, settings, audit - plus tokio and tempfile as dev-deps, so the composition is nameable there with no manifest change. DL-171 recorded probe D2.5-P1 composing the two with ZERO production LOC changed, and that measurement predates schema v11, the argv collapse, the secret elimination, the capability mint and the admission lineage read.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": true,
   "blocked_by": [],
   "paths": [
