@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for ECR-45",
   "objective": "Grade ECR-45: the withSource control reddens under the early-return mutant while the two existing controls stay green; docstrings name it.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-45"

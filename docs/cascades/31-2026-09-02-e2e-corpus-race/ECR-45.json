@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The withSource option has a positive control that reddens when the console branch is skipped",
   "objective": "SUCCESSOR TO ECR-43 (split; falsification MAJOR-1). app/tests/e2e/console-errors.spec.ts (and console-collectors.ts docstrings only if a sentence must be scoped). Add a control: collect with withSource true (collectConsoleErrors or collectBrowserErrors with { withSource: true }), provoke a page-evaluated console.error(marker), and assert the captured entry carries a source prefix ending in ': ' before the marker (the location url or '<console>'). Then scope console-collectors.ts ~:15-17 and the ConsoleCollectorOptions docstring (~:24-28) so the controls' coverage of the option axis is stated by name. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-44"
@@ -37,5 +37,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat console-collectors.ts 8/1 (docstrings only; the mutant line absent), console-errors.spec.ts 40/6; nothing else. Control at console-errors.spec.ts:226 'prefixes a captured console error with its source when withSource is set': collectConsoleErrors(page, { withSource: true }), page-evaluated console.error(SOURCED_CONSOLE_MARKER :34), expect.poll over entries ending ': <marker>' toHaveLength(1) -- endsWith not toContain, because the unprefixed entry equals the bare marker; runs in all three projects. Builder-executed MUTANT (if (withSource) return; first in attachConsole): 3 failed / 8 passed / 4 skipped, RED by name in all three projects, both existing controls and both static locks GREEN -- ECR-43 MAJOR-1 confirmed real; restored (git diff docstring-only on collectors). Final 11 passed 4 skipped exit 0 on the live :4952 devserver (docs/evidence/ECR45_FINAL.txt); check-types 0; lint 0 (pre-existing kanban.spec.ts:210 warning). Docstrings: collectors :15-19 names the three controls and which option set each covers; :26-36 withSource states its control and the residual limit (the ': ' terminator is asserted, the prefix VALUE is not); spec header :12-22 three controls. settings-models.spec.ts untouched. Attachment PRESENT (headed, MCP-instructions block) and REFUSED; biome format processed 0 files (both outside biome.json includes) -- reported, not worked around."
+    ],
+    "ts": "2026-09-04T06:13:20Z"
+  }
 }
