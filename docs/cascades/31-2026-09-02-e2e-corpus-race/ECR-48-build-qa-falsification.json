@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for ECR-48",
   "objective": "Grade the fallback docstring against the four retained captures and the collector's frame handling.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "ECR-48"
@@ -31,5 +31,11 @@
   "target_id": "ECR-48",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS declared (not RISKY). Attachment ABSENT. No Playwright run (slot held). 0 BLOCKING 1 MAJOR(b) 3 MINOR(c). Acceptance clauses MET: rg -i -F 'the only way' clean in both .ts; the iframe path named with ATTEMPT_3 and declared controlled; the child-frame control asserts the whole '<console>: marker' entry; three-project decision stated in-file; parenthetical true for five controls; check-types exit 0 re-run; count 7x3=21 consistent; no section-8 history words. MAJOR (b) console-collectors.ts:49-52 and spec :23-25 claim the fifth control adds a second sampled shape ('a narrowing growing a frame component goes RED', 'those two shapes are the whole of what they sample'): isConsoleError (:59-61) reads message.type() only, ConsoleMessage exposes args/location/page/text/type with NO frame accessor (Context7, @playwright/test ^1.61.1), attachConsole holds no frame handle; controls 4 and 5 are IDENTICAL at the filter (type error, empty url), so no narrowing is red on the fifth and green on the fourth -- the named falsifier is unconstructible and ATTEMPT_3:12-13 had already called the child-frame capture incidental. MINOR-1 (c) the javascript:-frame claim carries no dev-server bound while its sibling at :34-37 does; app/src-tauri/tauri.conf.json:28 ships script-src without unsafe-inline and frame-src without javascript:, so the origin does not exist in a built target (block SUSPECTED, not executed). MINOR-2 (c) the three-project WHY at :273-275 restates the premise the siblings at :175-178 and :210-213 use to SKIP; all three projects are Desktop Chrome differing only in viewport. MINOR-3 (c) :22-24 'the first four sample only a main-frame console.error' contradicted by :194-198 and :226-230 (two also sample a page exception). SURVIVED: no determinism guarantee claimed in-file; no iframe cleanup needed (per-test page under fullyParallel); other uniqueness universals bounded by 'measured' and 'of the four tried'."
+    ],
+    "ts": "2026-09-04T07:24:45Z"
+  }
 }

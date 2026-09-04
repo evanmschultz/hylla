@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T07:24:45Z",
+      "author": "orchestrator",
+      "body": "SPLIT: falsification REFUTED (the fifth control is a second ORIGIN for the same sampled shape, and the docstring claimed a second shape); proof still owed behind D25-R1g. Work kept at 6cf2ee62. Successor ECR-49."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
