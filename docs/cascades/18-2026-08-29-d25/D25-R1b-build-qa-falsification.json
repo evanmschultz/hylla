@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for D25-R1b",
   "objective": "Attack whether every migration transaction goes through the helper and whether the two-connection oracle can pass for the wrong reason.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1b",

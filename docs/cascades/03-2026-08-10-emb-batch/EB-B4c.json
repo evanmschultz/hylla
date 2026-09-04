@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T22:40:00Z",
+      "author": "orchestrator",
+      "body": "REFUTED BY THE BUILD FALSIFICATION LENS (Opus fallback), verified against bytes. F1: the recorder observes emission, not level, so downgrading the partition report at guard.rs ~:200 from warn keeps every named assertion green - folded into EB-B4d's oracle (assert level WARN on the recorded entries). F2: the report reaches no operator on two of three production hosts - devserver.rs ~:491 installs tracing_subscriber::fmt::init() whose env-filter default admits ERROR only, and app/src-tauri installs no subscriber at all; only hylla-cli (main.rs ~:16, default info) shows it - successor EB-B4e. F3 MINOR carried: the plan.len() < 2 early return leaves an over-budget singleton unreported. EB-B4c stays complete: the ordering property it closed holds at HEAD."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

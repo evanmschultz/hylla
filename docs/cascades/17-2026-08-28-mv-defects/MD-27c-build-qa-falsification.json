@@ -1,0 +1,34 @@
+{
+  "id": "MD-27c-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build falsification for MD-27c",
+  "objective": "Attack whether any is_gdd_working_band refusal still reaches an operator without a remedy.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27c",
+    "MD-27c-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "plan proof for T0-D2-e1r",
   "objective": "Grade T0-D2-e1r at the plan phase through the proof lens.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -27,5 +27,15 @@
   "target_id": "T0-D2-e1r",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "COORDINATES RE-DERIVED, ALL RESOLVE. code.rs:656-658 kind code.File / name file_segment / locator None; doc.rs:315-317 kind doc.File / name file_segment / locator None -- BOTH roots locator-less, so the first falsifier (kind filter -> file_path filter) genuinely erases both. parser.rs:189-195 path AS WALKED. query.rs:79-95 NodeQuery scope+kinds+file_path+snapshot, snapshot None = HEAD, empty kinds = UNFILTERED. pipeline.rs:1035-1051 fold: declared 1035, pushed 1046 under Built only, Skipped 1049 pushes nothing. runner.rs:209-220 Route::Bage(Lang::Markdown) -> DocBuilder. loader.rs:150-170 bind_at 155, impl DocLoader for PdfiumDocLoader 164. builder_doc.rs:294-306 ignore-precedent (attribute 303-306). storage-libsql lib.rs:976 open_local, 961 open_in_memory. docload.rs:198-213 doc_node. ANCHOR STATE CORRECT: evict_inventory.rs absent from disk = new; every other block existing.",
+      "PDFIUM-FREE AND UNTRACKED-BYTE-FREE: CONFIRMED. Both oracle roots are minted by real bage (code builder, DocBuilder via runner.rs:209) with no native library and no tracked fixture -- fixture is a tempdir of one .rs plus one .md. Dep check crates/hylla-ingest/Cargo.toml: hylla-config is a normal dependency (:20), hylla-storage-libsql (:55) and tempfile (:57) are dev-dependencies, so an in-file cfg(test) oracle reaches real on-disk libsql with NO manifest edit -- the declared paths (evict_inventory.rs, lib.rs) suffice. IngestPipeline::ingest (pipeline.rs:543-551) bounds only S: 'static, so None::<PdfiumDocLoader> instantiates L. ORACLE IS ONE NAMED ASSERTION reachable with the named command: nextest -E test(kind_read_yields_every_declared_root_and_carries_the_zero_match_kind); a lib unit test name carries its module path, so the filter selects it.",
+      "MAJOR (owed clarifying edit, not blocking): acceptance clause 2 reads 'No node-kind string literal appears anywhere in crates/hylla-ingest/src/evict_inventory.rs', but the declared paths force the oracle into that same file, and the ORACLE clause demands comparison against ONE LITERAL EXPECTED VALUE whose per-kind counts are keyed code.File / doc.File / doc.Doc. Read literally the two clauses are jointly satisfiable only by indexing the resolved declaration positionally. The clause's own justification (a COMPILED kind list violates ENFORCE-THE-DECLARATION) reaches production code only. OWED REPLACEMENT TEXT for acceptance[1]: 'GUARD: the kinds read are a PARAMETER of the arm taken from the resolved declaration. No node-kind string literal appears in the PRODUCTION code of crates/hylla-ingest/src/evict_inventory.rs (its cfg(test) module may name kinds in the expected value) - a compiled kind list is a HYLLA.md section 1 ENFORCE-THE-DECLARATION violation whatever its value.'",
+      "SIZING re-derived vs stated: prod_symbols 2 / prod_loc 70 / test_loc 120 / prod_files 2, stated SEPARATELY and plausible for one leaf module (per-kind NodeQuery drain accumulating one returned value) plus one lib.rs re-export; prod_loc 70 exceeds 60 so the DL-242 Amendment B reviewability argument is owed and IS present in the objective. NODE.PY SIZING NOT RUN AND DELIBERATELY REFUSED: sizing is a WRITER on the graded node; a QA twin that edits the record it grades destroys the independence its verdict rests on (persona rule: write your OWN node only). Values above are re-derived and reported instead.",
+      "CHECK_NODES: python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/01-2026-08-09-t0-eviction -> RESULT: RED, 62 FAIL lines cascade-wide. ZERO FAIL names T0-D2-e1r or T0-D2-e1b. Unanchored-citation sweep with --anchor-all: e1r and e1b are CLEAN. Chain recorded on the nodes: T0-D2-a (status complete) -> e1r blocked_by [T0-D2-a] -> e1b blocked_by [T0-D2-e1r] -> e2 blocked_by [T0-D2-e1b] -> e3 blocked_by [T0-D2-e2]. Build twins serialized: e1r-build-qa-falsification blocked_by [T0-D2-e1r, T0-D2-e1r-build-qa-proof]; same shape for the e1b pair. No auto-mode / bypass-permissions / bare shell-I/O attachment appeared anywhere in this session: ABSENT."
+    ],
+    "ts": "2026-09-04T18:30:00Z"
+  }
 }

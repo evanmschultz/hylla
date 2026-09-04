@@ -1,0 +1,40 @@
+{
+  "id": "EV-3c",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the open-node helper skips the working band by the pin's BAND, not its presence",
+  "objective": "PRECEDES EV-4, which returned BLOCKED on an executed probe. crates/hylla-search/src/analytics/endpoint.rs computes skip_working = at.is_some() (re-derive, ~:45), conflating a supplied pin with a COMMITTED pin. At a working pin the storage read (crates/hylla-storage-libsql/src/reads.rs ~:685-690) resolves the in-flight overlay as a plain half-open window, so edges see the working band while open_node_ids drops the node half. PROBE RESULT at At(working(1,1)) with a committed edge a->w and w opened via production advance_working_set: edge_targets_has_w=true node_stream_has_w=true open_node_ids_has_w=false. The pin is reachable over the live wire: hylla-mcp authority.rs parses snapshot:N with no band check and analytics.rs passes it straight to shortest_path. THE FIX: skip the working band only when the At predicate's snapshot is committed (is_committed on the Snapshot), mirroring get_node; inequality predicates already exclude the working band in SQL (reads.rs ~:715-721) so only the At arm discriminates. Correct the helper docstring that claims to mirror get_node while inferring from is_some(). WHY only in comments.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-search/src/analytics/endpoint.rs"
+  ],
+  "crates": [
+    "hylla-search"
+  ],
+  "acceptance": [
+    "ORACLE, one named assertion with two arms on one fixture (a node opened in the working band over embedded libsql through production advance_working_set): open_node_ids at At(working pin) CONTAINS the node and at At(committed pin) does NOT; both arms in one test so the discriminating case is the observation. REFUTING OBSERVATION: the helper dropping the node at the working pin, or both arms agreeing.",
+    "GUARDS: EV-3's existing tests pass unmodified; no second node-stream drain is added; the helper's docstring states the band rule it implements. REFUTING OBSERVATION: a changed EV-3 test or a docstring still claiming presence-based skipping."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-search --no-fail-fast (report the count delta); cargo clippy -p hylla-search --all-targets -- -D warnings; cargo fmt --all -- --check. FALSIFIER, RUN AND OBSERVE RED: restore skip_working = at.is_some(); the working-pin arm fails, the committed arm stays green. Restore. SERIALIZER: hylla-search mutated; EV-4 is blocked behind this node and its twins; no agent may run the search, mcp or cli suites meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

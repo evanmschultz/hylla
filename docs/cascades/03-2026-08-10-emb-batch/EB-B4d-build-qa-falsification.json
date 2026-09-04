@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for EB-B4d",
   "objective": "Attack whether the new observation can pass with the warn deferred or with a fixture that never bisects.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B4d",

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for EB-B4d",
   "objective": "Verify the in-sub-batch provider-isolated detection is observed to survive a later fault.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B4d"

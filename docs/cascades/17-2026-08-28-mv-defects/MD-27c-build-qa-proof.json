@@ -1,0 +1,33 @@
+{
+  "id": "MD-27c-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build proof for MD-27c",
+  "objective": "Verify every working-band refusal in apply.rs carries a caller-named remedy.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27c"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

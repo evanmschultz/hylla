@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for D25-R1b",
   "objective": "Verify the migration lock helper takes the write lock at BEGIN with a two-connection witness.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1b"

@@ -7,13 +7,13 @@
   "lens": null,
   "title": "a provider-isolated detection in an earlier sub-batch survives a later sub-batch's fault",
   "objective": "SUCCESSOR TO EB-B4b (falsification MAJOR), work KEPT. crates/hylla-llm/src/guard.rs. EB-B4b's oracle locks the PRE-FLIGHT warn (emitted before any partition exists), not a detection raised INSIDE a sub-batch. The only in-sub-batch detection is the provider_isolated warn in embed_bisect (the singleton arm under a length-class provider error, ~:248-262, re-derive), and no test enters that arm at all: the RecordingEmbedder double never returns a length-class error. So the title's property - an EARLIER sub-batch's detection survives a LATER sub-batch's fatal failure - is unobserved for the one detection that is genuinely sub-batch-internal. Build the observation: extend the test-local recorder/embedder double so a chosen input yields a length-class error (driving bisect to the singleton arm) while a later sub-batch yields a fatal transport error; assert on the shared Timeline that the provider_isolated warn for the earlier item is recorded BEFORE the fatal error propagates and that the call returns Err. Production change expected ZERO; if the property does not hold at HEAD, the fix is in guard.rs and is in scope. Section 8: no history in comments.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B4b",
     "EB-B4b-build-qa-proof",
     "EB-B4c-build-qa-proof",
-    "EB-B4c-build-qa-falsification"
+    "EB-B4-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-llm/src/guard.rs"
@@ -22,7 +22,7 @@
     "hylla-llm"
   ],
   "acceptance": [
-    "ORACLE, one named assertion: provider_isolated_detection_in_an_earlier_sub_batch_survives_a_later_fault - on one call the recorded entries contain the basis=provider_isolated warn for the earlier item at a position before the fatal error, and the call's result is Err. REFUTING OBSERVATION: the warn absent, or recorded only after the error.",
+    "ORACLE, one named assertion: provider_isolated_detection_in_an_earlier_sub_batch_survives_a_later_fault - on one call the recorded entries contain the basis=provider_isolated warn for the earlier item, recorded at level WARN, at a position before the fatal error, and the call's result is Err. REFUTING OBSERVATION: the warn absent, recorded only after the error, or recorded at a level below WARN.",
     "GUARDS: partition logic and per-item cap behaviour untouched (EB-B4 and EB-B4b tests unmodified and green); llm suite grows by one, none removed; clippy -D warnings and fmt clean. REFUTING OBSERVATION: a changed partition test or a removed test."
   ],
   "context_blocks": [],
@@ -41,5 +41,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified. guard.rs test module only (every hunk after the cfg(test) at :343; numstat 83/4; production ZERO - the property held at HEAD). Test provider_isolated_detection_in_an_earlier_sub_batch_survives_a_later_fault (~:958): inputs aaaa/bbbb/zzzz, per-item cap 1000 so the provider is the sole arbiter, aggregate budget 8 -> partition [8,4]; bbbb returns the captured OpenAI 400 length body on every re-issue so embed_bisect reaches the singleton arm; sub-batch two returns a fatal Transport. Asserts Err(Transport), a timeline event at level=WARN with basis=provider_isolated index=1, positioned strictly before the zzzz request. Recorder now records level; RecordingEmbedder gained content-keyed faults via rejecting(); EB-B4/EB-B4b tests byte-unmodified. FALSIFIER 1 (warn deferred past the loop): RED, exactly the new assertion, 59 run 1 failed, zero tracebacks. FALSIFIER 2 (warn -> debug): RED, exactly the new assertion. Both restored by hash. Orchestrator: llm 59 passed 2 skipped (58 -> 59; skips are the env-gated ollama_live pair), clippy 0, fmt 0, section 8 filter empty. Attachment PRESENT, REFUSED; no denied calls."
+    ],
+    "ts": "2026-09-05T23:30:00Z"
+  }
 }

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the migration takes its write lock at BEGIN, so a concurrent writer cannot interleave",
   "objective": "SPLIT OUT OF D25-R1 BY DL-241/DL-242, not added scope. D25-R1 carried a clause reading GUARD: the migration runs in a transaction opened with IMMEDIATE behavior -- and its own validation_plan admitted it could not falsify it, because changing IMMEDIATE to DEFERRED while KEEPING one transaction preserves the single-connection result and stays green against every assertion D25-R1 makes. A plan that tells the builder to invent another falsifier or split the node is delegating a planner decision, so the split is made HERE. THE SEAM IS DIFFERENT: the crash oracle in D25-R1 is one connection reopened after an abort; lock mode is only observable with a SECOND CONNECTION contending live, which is different state and a different observer. THE PRODUCTION CHANGE: migration transactions are opened through ONE named helper in crates/hylla-settings/src/migrate.rs rather than at each site, and that helper takes TransactionBehavior::Immediate. crates/hylla-settings/src/migrate.rs:675 already opens the v11 rebuild that way and :597 documents WHY (execute_batch per-statement autocommit can otherwise expose a dropped-but-unrenamed state, DL-179 F3/F5); the helper makes the property hold for the agent_routes migration D25-R1 adds and for every later one, instead of resting on each author remembering.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1"
@@ -66,5 +66,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified (builder self-report VOID after one denied sed -n pipe; every claim below re-run). migrate.rs: begin_migration_tx (~:683) is the one opener, body transaction_with_behavior(Immediate) at ~:685; rg for transaction openers hits exactly that line; sole caller collapse_profiles_to_argv (~:794). Test migration_helper_holds_the_write_lock_from_begin (~:2766): real on-disk libsql, two local connections; A opens through the helper and executes nothing; B with busy_timeout 0 is refused with a typed lock error (is_retryable_lock, primary 5|6); after A rolls back the identical write succeeds. Guard test every_transaction_opener_in_this_file_is_inside_the_helper (~:2811): include_str line scan with concat-split needles and a positive control. Builder RED-first = falsifier 1 (Deferred): 183 run, 1 failed = the oracle only; Immediate -> green. Falsifier 2 (direct opener at the v12 step): guard RED naming the line, oracle green; reverted. Orchestrator: settings 183/183 (181 -> 183), clippy 0, fmt 0, section 8 filter empty, numstat 114/4 migrate.rs only. Attachment PRESENT, REFUSED. DECLARED RESIDUAL -> successor D25-R1c: migrate() runs each step's DDL and the user_version stamp through conn.execute_batch in autocommit (~:822-940, v12 at ~:914), so the helper governs transaction OPENERS and does not make the v12 step or any future multi-statement step transactional."
+    ],
+    "ts": "2026-09-05T23:00:00Z"
+  }
 }

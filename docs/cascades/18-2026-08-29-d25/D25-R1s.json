@@ -1,0 +1,43 @@
+{
+  "id": "D25-R1s",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "every migration step runs inside the immediate-lock helper's transaction",
+  "objective": "SUCCESSOR TO D25-R1b (declared residual). crates/hylla-settings/src/migrate.rs: migrate() (~:822-940, re-derive) runs each step's DDL through conn.execute_batch in autocommit, including the v12 agent_routes step and the per-step PRAGMA user_version stamp, so D25-R1b's helper governs transaction OPENERS and no migration step actually holds the lock from BEGIN or commits its DDL and its version stamp atomically. THE SEAM: each step's DDL and its user_version stamp execute inside one transaction opened through begin_migration_tx, so a crash between DDL and stamp cannot leave a migrated schema at the old version (or the reverse), and a concurrent writer cannot interleave. Keep collapse_profiles_to_argv's own transaction. WHY only in comments.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1b-build-qa-proof",
+    "D25-R1b-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/migrate.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE, one named assertion: a migration step whose DDL succeeds but whose stamp is made to fail (deterministic fault injected through a test seam, not a production flag) leaves the database with NEITHER the new schema object NOR the new user_version on a dropped and reopened connection; the control run without the fault has both. REFUTING OBSERVATION: DDL applied with the old version, or the version bumped without the DDL.",
+    "GUARDS: D25-R1b's two tests pass unmodified (the opener guard still finds every opener inside the helper); every existing migrate test green; the v12 step's CREATE TABLE IF NOT EXISTS idempotence is unchanged. REFUTING OBSERVATION: a second opener outside the helper, or a removed test."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 25,
+    "test_loc": 50,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast (183 -> 184); cargo clippy -p hylla-settings --all-targets -- -D warnings; cargo fmt --all -- --check. FALSIFIER, RUN AND OBSERVE RED: run the DDL through execute_batch outside the transaction again; the all-or-nothing assertion fails. Restore. SERIALIZER: migrate.rs; after D25-R1b's twins; no agent running a suite that compiles hylla-settings meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
