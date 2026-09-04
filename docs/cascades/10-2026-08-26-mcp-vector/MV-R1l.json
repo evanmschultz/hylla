@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The guard's module doc claims only what its cited tests assert",
   "objective": "SUCCESSOR TO MV-R1k (split; falsification MAJOR-1/2, MINOR-1/2). xtask/src/test_doubles_guard.rs ONLY, DOC COMMENTS ONLY (no test or production line changes). (1) ~:35-39: delete 'so the section a reader is sent to exists in the manifest'; state the label rule as what the tests assert -- the header's own spelling where the header's kind decided (labels_a_target_header_violation_with_the_headers_own_spelling, flags_a_quoted_dependencies_header), else the bare [kind] which a headerless manifest does not contain (flags_a_nested_inline_dependencies_table) -- the reported file:line is what locates it. (2) ~:31-33 and the docstring of does_not_flag_a_dependencies_table_nested_in_a_dev_value_under_a_target_header (~:1326-1330): restore the truth -- a component below a kind position is a dependency NAME by the rule at ~:20-21, so the inner dependencies is a dev dependency named dependencies and the silence is CORRECT, not a false NO; the test stays as the value-path regression lock and the sentence names it as such; the 'given up' framing goes. (3) ~:672: replace 'the alternative is reading every member from here' with the truth (the sweep already reads every member; the alternative is cross-manifest correlation of inheritance kind, not done). (4) ~:16 inventory: add one entry for the workspace dev-only-inheritance false NO, marked accepted with no test, so the inventory is complete. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1k"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat xtask/src/test_doubles_guard.rs +29/-15 only; every changed line a //! or /// comment (non-doc filter empty); orchestrator re-ran the phrase rg (exit 1) and fmt --all --check 0. (1) label rule :38-51 now states what the cited tests assert: header's OWN spelling where the header's kind decided (labels_a_target_header_violation_with_the_headers_own_spelling :1312, flags_a_quoted_dependencies_header :917), else the bare [kind] which a headerless manifest does not contain (flags_a_nested_inline_dependencies_table :1103); 'the label names the deciding kind, never a location: file:line locates it'. (2) given-up class :31-36 and the test docstring :1340-1344 restored to the truth: below a kind position the component is a NAME, so the silence is the rule's verdict; the test stays as the value-path regression lock. (3) :684-686: the sweep already reads every member; resolving needs each member's inheritance KIND correlated back, which the per-manifest scan does not do. (4) :16-17 lead-in widened to allow ACCEPTED entries; new bullet :38-43 records the workspace dev-only-inheritance false NO as ACCEPTED with no test of its own, naming the refusal's lock (:674). Builder: nextest -p xtask 96 passed; guard 29; every module-doc-named test read before its sentence was written. Attachment PRESENT (headed, MCP-instructions block) and REFUSED."
+    ],
+    "ts": "2026-09-04T06:13:56Z"
+  }
 }

@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R1l",
   "objective": "Grade MV-R1l by ranging over every module-doc sentence naming a test: each states what the test asserts; doc-only diff; counts unchanged.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R1l"
