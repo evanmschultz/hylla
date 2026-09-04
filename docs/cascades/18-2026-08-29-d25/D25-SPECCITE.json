@@ -30,7 +30,8 @@
     "crates/hylla-ingest/src/retraction/crossref.rs",
     "crates/hylla-ingest/src/retraction/apply.rs",
     "crates/hylla-ingest/src/retraction/mod.rs",
-    "crates/hylla-cli/src/cmd/retraction.rs"
+    "crates/hylla-cli/src/cmd/retraction.rs",
+    "crates/hylla-cli/src/cmd/ingest.rs"
   ],
   "crates": [],
   "acceptance": [
@@ -52,6 +53,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:42:10Z",
+      "author": "orchestrator",
+      "body": "ADDED SITE from MV-R6's carry-over: crates/hylla-cli/src/cmd/ingest.rs ~:256 cites 'SPEC 14.3' with no file:line under an unanchored 'never'; treat as one of this droplet's numeric-section cites (re-derive; add the path to paths when dispatching)."
+    }
+  ],
   "outcome": null
 }

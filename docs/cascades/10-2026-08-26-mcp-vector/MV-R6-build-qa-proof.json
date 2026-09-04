@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R6",
   "objective": "Grade MV-R6: the enumeration is gone, every universal in the block :255-280 carries its file:line site in-sentence, and no + line adds a claim beyond the quoted pointer phrases.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R6"

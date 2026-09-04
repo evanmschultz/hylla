@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The ingest declaration comment carries no unanchored universal and no enumeration of the resolve",
   "objective": "SUCCESSOR TO MV-R5 (split; see MV-R5-build-qa-falsification's evidence, byte-verified). PROSE ONLY, crates/hylla-cli/src/cmd/ingest.rs ~:261-278 (re-derive). ADD NO CLAIM. (1) Delete the six-item enumeration of what the resolve checks (~:273-275, 'route, declared width, width match against the corpus, key env var set, embedder build, guard deps') and replace it with 'What the resolve checks (content_runtime.rs:305-353) fails loud here' -- a pointer, not a list; 'width match against the corpus' cannot fire at this site (both dims derive from one cascade; a disagreement fails earlier at :246 as VectorDimMismatch). (2) For each of the four universals in untouched lines, either append the establishing site in the SAME sentence or delete the sentence: ~:266-268 'must hold a runtime for every FUTURE ingest' -> delete the rationale and cite serve.rs:137-140's own stated reason (a vector-less corpus has nowhere for an embedding to land); ~:269-270 'only the guard knows whether THIS walk carries eligible content' -> append (pipeline.rs:1125-1130); ~:271-273 'the single enforcement point' -> append (pipeline.rs:1128, the one construction site); ~:277-278 'surfaces only at request time' -> append (openai_compat.rs:88-106 builds a client and stores strings). (3) ~:275-277 'the corpus file and its schema already exist by then (common.rs:285-321, run at :246)' -> 'on the on-disk path (common.rs:285-321, run at :246)'. The MV-R4 lines (~:270-271) stay byte-identical. Section 8. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R5"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat crates/hylla-cli/src/cmd/ingest.rs 13/12 only (path-scoped; sibling lanes dirty elsewhere); orchestrator re-ran the ORACLE rg (exit 1) and the non-comment filter (empty). Block :261-279: enumeration replaced by 'What the resolve checks (content_runtime.rs:305-353) fails loud here'; the FUTURE-ingest rationale deleted in favour of serve.rs:137-140's own reason (re-derived verbatim); 'only the guard knows' -> (pipeline.rs:1125-1130); 'the single enforcement point' -> (pipeline.rs:1128, the one construction site; :2657/:2801 are cfg(test)); 'surfaces only at request time' -> (openai_compat.rs:88-106 builds a client and stores strings); common.rs phrase scoped to the on-disk path (:277-280 Memory arm has no file). Declared extras: 'before any graph row' -> 'before a graph row' (universal token whose sites did not establish it; claim unchanged); the MV-R4 sentence text preserved verbatim but its wrap moved because item 2c mandates the trailing anchor -- ruling: text identity satisfies the guard's intent. Builder: nextest -p hylla-cli -E test(ingest) 31 passed 112 skipped exit 0; check 0; fmt 0; DL sweep over :254-280 zero hits. CARRY-OVER, orchestrator ruling: :256 'never writes under pwd' (SPEC 14.3, no file:line) sits in the separate blob-root comment :254-256, outside the objective's block; the guard's ~:255-280 window was my imprecision -- the objective governs; :256 goes to the D25-SPECCITE class (a numeric SPEC cite) rather than a new droplet here. Attachment PRESENT (bare shape, MCP-instructions block) and REFUSED; one awk denied by the permission layer and redone with rg (conduct note)."
+    ],
+    "ts": "2026-09-04T05:42:10Z"
+  }
 }
