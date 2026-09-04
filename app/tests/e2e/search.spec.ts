@@ -1,5 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import {
+  collectBrowserErrors,
+  collectConsoleErrors,
+  collectPageErrors,
+} from "./console-collectors";
 import { skipUnlessDogfoodCorpus } from "./corpus-scope";
 
 /**
@@ -62,16 +67,6 @@ interface CosmosSeam {
 }
 type CosmosWindow = Window & { __hyllaCosmos?: CosmosSeam };
 
-/** Collects console.error text; asserted 0 at end (errors are a hard fail, §9). */
-function trackConsoleErrors(page: Page): string[] {
-  const errors: string[] = [];
-  page.on("console", (m) => {
-    if (m.type() === "error") errors.push(m.text());
-  });
-  page.on("pageerror", (e) => errors.push(e.message));
-  return errors;
-}
-
 /** Navigate and wait until the live projection reaches Cosmos. */
 async function bootGraph(page: Page): Promise<void> {
   await page.goto(GRAPH_URL);
@@ -102,7 +97,7 @@ test.describe("FE2 search pane vs live corpus", () => {
     page,
     request,
   }, testInfo) => {
-    const errors = trackConsoleErrors(page);
+    const errors = collectBrowserErrors(page);
     await bootGraph(page);
     if (testInfo.project.name === "mobile-375x667") {
       await expect(page.getByTestId("artifact-pane-mobile-toggle")).toBeVisible();
@@ -368,7 +363,7 @@ test.describe("FE2 search pane vs live corpus", () => {
   test("truncated page shows honest load-more that grows; drained page shows none", async ({
     page,
   }, testInfo) => {
-    const errors = trackConsoleErrors(page);
+    const errors = collectBrowserErrors(page);
     await bootGraph(page);
 
     // Truncated: a broad query hits the 20-row page cap → load-more + honest count.
@@ -410,7 +405,7 @@ test.describe("FE2 search pane vs live corpus", () => {
   });
 
   test("empty result set shows an explicit empty state, never blank", async ({ page }, testInfo) => {
-    const errors = trackConsoleErrors(page);
+    const errors = collectBrowserErrors(page);
     await bootGraph(page);
 
     // Compose at runtime so the exact token is absent from this self-ingested source.
@@ -428,12 +423,8 @@ test.describe("FE2 search pane vs live corpus", () => {
   });
 
   test("backend search error surfaces a role=alert / data-tone=error node", async ({ page }) => {
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on("console", (message) => {
-      if (message.type() === "error") consoleErrors.push(message.text());
-    });
-    page.on("pageerror", (error) => pageErrors.push(error.message));
+    const consoleErrors = collectConsoleErrors(page);
+    const pageErrors = collectPageErrors(page);
     await bootGraph(page);
     // Force the NEXT /search to fail (still live for every other route). Registered
     // BEFORE typing so the debounced request lands on the 500.

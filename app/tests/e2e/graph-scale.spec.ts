@@ -20,6 +20,7 @@ import {
   type TestInfo,
 } from "@playwright/test";
 
+import { collectConsoleErrors, collectPageErrors } from "./console-collectors";
 import { skipUnlessDogfoodCorpus } from "./corpus-scope";
 import { grantSweepBudget, sweepForNode } from "./hover-sweep";
 
@@ -1356,12 +1357,8 @@ async function measureCamera(
   testInfo: TestInfo,
   action: "wheel" | "drag",
 ): Promise<void> {
-  const consoleErrors: string[] = [];
-  const pageErrors: string[] = [];
-  page.on("console", (message) => {
-    if (message.type() === "error") consoleErrors.push(message.text());
-  });
-  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const consoleErrors = collectConsoleErrors(page);
+  const pageErrors = collectPageErrors(page);
 
   const evidence = await initialEvidence(
     page,
@@ -1681,12 +1678,8 @@ test.describe("graph @ exact 65,275 declarations (live devserver)", () => {
     page,
     request,
   }, testInfo) => {
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on("console", (message) => {
-      if (message.type() === "error") consoleErrors.push(message.text());
-    });
-    page.on("pageerror", (error) => pageErrors.push(error.message));
+    const consoleErrors = collectConsoleErrors(page);
+    const pageErrors = collectPageErrors(page);
 
     const scale = await loadExactScale(page, request);
     const root = page.getByTestId("graph-canvas-root");
@@ -1759,12 +1752,8 @@ test.describe("graph @ exact 65,275 declarations (live devserver)", () => {
       testInfo.project.name !== "desktop-1280x800",
       "fold check runs once",
     );
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on("console", (message) => {
-      if (message.type() === "error") consoleErrors.push(message.text());
-    });
-    page.on("pageerror", (error) => pageErrors.push(error.message));
+    const consoleErrors = collectConsoleErrors(page);
+    const pageErrors = collectPageErrors(page);
 
     await loadExactScale(page, request);
     const root = page.getByTestId("graph-canvas-root");

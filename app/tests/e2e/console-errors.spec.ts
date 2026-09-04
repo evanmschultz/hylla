@@ -1,38 +1,29 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { collectConsoleErrors, collectPageErrors } from "./console-collectors";
 
 /**
- * POSITIVE CONTROL for every `toHaveLength(0)` console/page-error assertion in
- * this suite. Those assertions are all negative, so a listener wired to the
- * wrong event, a type filter matching nothing, or a page never attached passes
- * all of them — the machinery they rest on is otherwise unfalsifiable. This
- * spec fires both channels for real and asserts the capture, so breaking the
- * wiring goes RED somewhere.
+ * POSITIVE CONTROL for `console-collectors.ts`, which every `toHaveLength(0)`
+ * console/page-error assertion in this suite now runs through. Those assertions
+ * are all negative, so a listener wired to the wrong event or a type filter
+ * matching nothing passes all of them — the shared machinery is otherwise
+ * unfalsifiable. This spec fires both channels for real and asserts the capture,
+ * so breaking that module goes RED here.
  *
- * Adds a control; rewrites no consumer.
+ * A copy that defines its own listeners is outside this control's reach.
  */
 
 /** Unique literals, so a capture can be matched exactly rather than by substring. */
 const CONSOLE_MARKER = "HYLLA_POSCTL_CONSOLE_ERROR_9f21";
 const PAGE_ERROR_MARKER = "HYLLA_POSCTL_PAGE_ERROR_9f21";
 
-/** Mirrors the console half of the suite's collectors: type-filtered text. */
-function collectConsoleErrors(page: Page): string[] {
-  const errors: string[] = [];
-  page.on("console", (message) => {
-    if (message.type() === "error") errors.push(message.text());
-  });
-  return errors;
-}
-
-/** Mirrors the pageerror half: uncaught page exceptions by message. */
-function collectPageErrors(page: Page): string[] {
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  return errors;
-}
-
 test.describe("console + pageerror collector control", () => {
-  test("captures a real console error and a real page error with their text", async ({ page }) => {
+  test("captures a real console error and a real page error with their text", async ({
+    page,
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.name !== "desktop-1280x800",
+      "collector wiring is viewport-agnostic; runs once",
+    );
     const consoleErrors = collectConsoleErrors(page);
     const pageErrors = collectPageErrors(page);
 

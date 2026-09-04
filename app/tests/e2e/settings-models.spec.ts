@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { collectBrowserErrors } from "./console-collectors";
 
 /**
  * Em4f: per-algo model settings acceptance against the real hylla-fe-api
@@ -534,17 +535,9 @@ async function installTauriBridge(page: Page): Promise<void> {
   }, backend.origin);
 }
 
-/** Collects both console errors and uncaught page errors. */
+/** Console errors carry their origin URL: `unexpectedErrors` sorts by request path. */
 function collectPageErrors(page: Page): string[] {
-  const errors: string[] = [];
-  page.on("console", (message) => {
-    if (message.type() === "error") {
-      const source = message.location().url || "<console>";
-      errors.push(`${source}: ${message.text()}`);
-    }
-  });
-  page.on("pageerror", (error) => errors.push(error.message));
-  return errors;
+  return collectBrowserErrors(page, { withSource: true });
 }
 
 /** Only the named model-settings request/status is expected; all else is loud. */

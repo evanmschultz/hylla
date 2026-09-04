@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { collectBrowserErrors } from "./console-collectors";
 import { grantSweepBudget, sweepForNode } from "./hover-sweep";
 
 /**
@@ -86,16 +87,6 @@ function parseMaxSnapshot(text: string): number {
   return Number(/\d+\/\d+\/(\d+)/.exec(text)?.[1] ?? "NaN");
 }
 
-/** Collects every browser console/page exception for happy-path assertions. */
-function trackConsoleErrors(page: Page): string[] {
-  const errors: string[] = [];
-  page.on("console", (message) => {
-    if (message.type() === "error") errors.push(message.text());
-  });
-  page.on("pageerror", (error) => errors.push(error.message));
-  return errors;
-}
-
 /** Reads a `data-testid` HUD count line ("label: N") as a number. */
 async function hudCount(page: Page, testid: string): Promise<number> {
   const t = (await page.getByTestId(testid).textContent()) ?? "";
@@ -110,11 +101,7 @@ test.describe.configure({ mode: "serial" });
 
 test.describe("graph durable e2e (live devserver, native CORS)", () => {
   test("loads the corpus at scale with zero console errors", async ({ page }, testInfo) => {
-    const consoleErrors: string[] = [];
-    page.on("console", (m) => {
-      if (m.type() === "error") consoleErrors.push(m.text());
-    });
-    page.on("pageerror", (e) => consoleErrors.push(e.message));
+    const consoleErrors = collectBrowserErrors(page);
 
     await page.goto(GRAPH_URL);
     const summary = page.getByTestId("graph-data-summary");
@@ -152,7 +139,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
     page,
   }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-1280x800", "nav runs once (viewport-agnostic)");
-    const consoleErrors = trackConsoleErrors(page);
+    const consoleErrors = collectBrowserErrors(page);
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
     await awaitCosmosReady(page);
@@ -224,7 +211,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
   // this locks the real-user single-node fold/expand path through HUD counts.
   test("folds a subtree and expands it back (counts asserted)", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "tablet-768x1024", "fold runs once (viewport-agnostic)");
-    const consoleErrors = trackConsoleErrors(page);
+    const consoleErrors = collectBrowserErrors(page);
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({ timeout: 30_000 });
     await awaitCosmosReady(page);
@@ -268,11 +255,7 @@ test.describe("graph durable e2e (live devserver, native CORS)", () => {
 
     // Console must stay clean through the Cosmos destroy/recreate cycle; this
     // prevents a refetch crash from passing as mere poll staleness.
-    const consoleErrors: string[] = [];
-    page.on("console", (m) => {
-      if (m.type() === "error") consoleErrors.push(m.text());
-    });
-    page.on("pageerror", (e) => consoleErrors.push(e.message));
+    const consoleErrors = collectBrowserErrors(page);
 
     /** Ingests xtask into the throwaway artifact; returns nodes_written. */
     async function ingestGrowth(): Promise<number> {

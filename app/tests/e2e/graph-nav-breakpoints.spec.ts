@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { collectConsoleErrors, collectPageErrors } from "./console-collectors";
 import { awaitHoverPick } from "./hover-sweep";
 
 /**
@@ -113,12 +114,8 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
       testInfo.project.name === DESKTOP,
       "desktop owned by graph-canvas.spec.ts",
     );
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on("console", (message) => {
-      if (message.type() === "error") consoleErrors.push(message.text());
-    });
-    page.on("pageerror", (error) => pageErrors.push(error.message));
+    const consoleErrors = collectConsoleErrors(page);
+    const pageErrors = collectPageErrors(page);
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({
       timeout: 30_000,
@@ -174,12 +171,8 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
       testInfo.project.name === DESKTOP,
       "desktop owned by graph-canvas.spec.ts",
     );
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on("console", (message) => {
-      if (message.type() === "error") consoleErrors.push(message.text());
-    });
-    page.on("pageerror", (error) => pageErrors.push(error.message));
+    const consoleErrors = collectConsoleErrors(page);
+    const pageErrors = collectPageErrors(page);
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({
       timeout: 30_000,
@@ -239,12 +232,8 @@ test.describe("graph canvas nav at mobile + tablet (live devserver)", () => {
     );
     // Console + error surfaces MUST stay clean across load + select + fold
     // re-renders at the small viewport (acceptance d).
-    const consoleErrors: string[] = [];
-    const pageErrors: string[] = [];
-    page.on("console", (message) => {
-      if (message.type() === "error") consoleErrors.push(message.text());
-    });
-    page.on("pageerror", (error) => pageErrors.push(error.message));
+    const consoleErrors = collectConsoleErrors(page);
+    const pageErrors = collectPageErrors(page);
 
     await page.goto(GRAPH_URL);
     await expect(page.getByTestId("graph-hud")).toBeVisible({

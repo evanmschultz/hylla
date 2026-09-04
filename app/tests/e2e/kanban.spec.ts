@@ -3,6 +3,7 @@ import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
 import { runSeeder } from "../global-setup";
+import { collectBrowserErrors, collectPageErrors } from "./console-collectors";
 
 /**
  * K8 — kanban board UI vs the LIVE devserver (never a fixture/binding-less
@@ -86,11 +87,7 @@ test.describe("kanban board (live devserver)", () => {
     page,
   }, testInfo) => {
     await allowCors(page);
-    const consoleErrors: string[] = [];
-    page.on("console", (m) => {
-      if (m.type() === "error") consoleErrors.push(m.text());
-    });
-    page.on("pageerror", (e) => consoleErrors.push(e.message));
+    const consoleErrors = collectBrowserErrors(page);
 
     await page.goto(KANBAN_URL);
 
@@ -166,8 +163,7 @@ test.describe("kanban board (live devserver)", () => {
   });
 
   test("backend unreachable → error banner, no crash", async ({ page }) => {
-    const pageErrors: string[] = [];
-    page.on("pageerror", (e) => pageErrors.push(e.message));
+    const pageErrors = collectPageErrors(page);
 
     // Fail every backend call (unreachable-base-URL equivalent) — the poller must
     // catch the rejection, surface a retained error banner, and keep the page alive.

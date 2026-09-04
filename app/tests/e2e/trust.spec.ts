@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { collectBrowserErrors } from "./console-collectors";
 
 /**
  * T4c — DURABLE trust e2e suite. Locks the four ratified trust-boundary clauses
@@ -78,16 +79,6 @@ function makeDisposableRepo(): string {
   return dir;
 }
 
-/** Attaches a console-error + pageerror collector (acceptance (3): zero). */
-function collectConsoleErrors(page: Page): string[] {
-  const errors: string[] = [];
-  page.on("console", (m) => {
-    if (m.type() === "error") errors.push(m.text());
-  });
-  page.on("pageerror", (e) => errors.push(e.message));
-  return errors;
-}
-
 /** Types `path` into the launcher + clicks Ingest. */
 async function driveIngest(page: Page, path: string): Promise<void> {
   await page.getByTestId("ingest-repo-input").fill(path);
@@ -142,7 +133,7 @@ test.describe("durable trust pre-gate (live devserver, 3 viewports)", () => {
     page,
   }, testInfo) => {
     await allowCors(page);
-    const consoleErrors = collectConsoleErrors(page);
+    const consoleErrors = collectBrowserErrors(page);
 
     await openLauncher(page);
     const path = freshPath(testInfo, "unknown");
@@ -166,7 +157,7 @@ test.describe("durable trust pre-gate (live devserver, 3 viewports)", () => {
     page,
   }, testInfo) => {
     await allowCors(page);
-    const consoleErrors = collectConsoleErrors(page);
+    const consoleErrors = collectBrowserErrors(page);
     let ingestCalls = 0;
     page.on("request", (r) => {
       if (r.method() === "POST" && r.url().includes("/ingest")) ingestCalls += 1;
@@ -205,7 +196,7 @@ test.describe("durable trust pre-gate (live devserver, 3 viewports)", () => {
     page,
   }, testInfo) => {
     await allowCors(page);
-    const consoleErrors = collectConsoleErrors(page);
+    const consoleErrors = collectBrowserErrors(page);
 
     const repo = makeDisposableRepo();
     dirtiedPaths.add(repo);
@@ -251,7 +242,7 @@ test.describe("durable trust pre-gate (live devserver, 3 viewports)", () => {
   // Clause (4): trust-once is session-only → NOT persisted AND reload re-asks.
   test("trust-once is not persisted and a reload re-asks", async ({ page }, testInfo) => {
     await allowCors(page);
-    const consoleErrors = collectConsoleErrors(page);
+    const consoleErrors = collectBrowserErrors(page);
 
     // A DISPOSABLE walkable repo (not a nonexistent /tmp path): the once-grant
     // re-dispatches the guarded ingest, which must reach a real tree so the

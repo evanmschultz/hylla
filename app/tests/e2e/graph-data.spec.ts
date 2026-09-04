@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { collectBrowserErrors } from "./console-collectors";
 
 /**
  * FE1b — graph data wiring @ corpus scale, vs the LIVE devserver (never a
@@ -73,11 +74,7 @@ test.describe("graph data wiring (live devserver)", () => {
     page,
     request,
   }, testInfo) => {
-    const consoleErrors: string[] = [];
-    page.on("console", (m) => {
-      if (m.type() === "error") consoleErrors.push(m.text());
-    });
-    page.on("pageerror", (e) => consoleErrors.push(e.message));
+    const consoleErrors = collectBrowserErrors(page);
 
     await page.goto(GRAPH_URL);
 

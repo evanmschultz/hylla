@@ -1,4 +1,5 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { collectBrowserErrors } from "./console-collectors";
 
 /**
  * FE4c — prompt-templates settings e2e. Locks the PromptTemplatesSection CRUD +
@@ -125,16 +126,6 @@ async function installTauriMock(page: Page): Promise<void> {
   }, BACKEND);
 }
 
-/** Attaches a console-error + pageerror collector (acceptance (3): zero). */
-function collectConsoleErrors(page: Page): string[] {
-  const errors: string[] = [];
-  page.on("console", (m) => {
-    if (m.type() === "error") errors.push(m.text());
-  });
-  page.on("pageerror", (e) => errors.push(e.message));
-  return errors;
-}
-
 /** Unique never-pre-existing node_type, keyed by viewport + time + random. */
 function freshNodeType(info: TestInfo): string {
   return `e2e-${info.project.name}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -188,7 +179,7 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
   test("create persists, edit round-trips exact bytes, delete removes", async ({
     page,
   }, testInfo) => {
-    const consoleErrors = collectConsoleErrors(page);
+    const consoleErrors = collectBrowserErrors(page);
     await openPrompts(page);
 
     const nodeType = freshNodeType(testInfo);
@@ -248,7 +239,7 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
 
   // Acceptance (2): NO generic-fallback affordance anywhere in the section.
   test("offers no generic-fallback affordance", async ({ page }, testInfo) => {
-    const consoleErrors = collectConsoleErrors(page);
+    const consoleErrors = collectBrowserErrors(page);
     await openPrompts(page);
     // Open the create form so every interactive control is mounted.
     await page.getByTestId("prompt-new").click();
@@ -276,7 +267,7 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
   // Acceptance (3): invalid form (empty key) → inline [role="alert"] +
   // [data-tone="error"], with ZERO /prompt POST fired.
   test("invalid form surfaces an alert and fires no request", async ({ page }, testInfo) => {
-    const consoleErrors = collectConsoleErrors(page);
+    const consoleErrors = collectBrowserErrors(page);
     let upsertPosts = 0;
     page.on("request", (r) => {
       if (r.method() === "POST" && r.url().includes("/prompt")) upsertPosts += 1;
@@ -311,7 +302,7 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
   test("client HTTP transport leg round-trips against live backend", async ({
     page,
   }, testInfo) => {
-    const consoleErrors = collectConsoleErrors(page);
+    const consoleErrors = collectBrowserErrors(page);
     await openPrompts(page);
 
     const nodeType = freshNodeType(testInfo);
@@ -354,7 +345,7 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
   test("new draft on an existing key fails loud without clobbering", async ({
     page,
   }, testInfo) => {
-    const consoleErrors = collectConsoleErrors(page);
+    const consoleErrors = collectBrowserErrors(page);
     let upsertPosts = 0;
     page.on("request", (r) => {
       if (r.method() === "POST" && r.url().includes("/prompt")) upsertPosts += 1;

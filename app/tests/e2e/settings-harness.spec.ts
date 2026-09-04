@@ -1,4 +1,5 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { collectBrowserErrors } from "./console-collectors";
 
 /**
  * FE4b — harness-profiles settings e2e. Locks the HarnessSection CRUD surface at
@@ -129,16 +130,6 @@ async function installTauriMock(page: Page): Promise<void> {
   }, BACKEND);
 }
 
-/** Attaches a console-error + pageerror collector (acceptance (3): zero). */
-function collectConsoleErrors(page: Page): string[] {
-  const errors: string[] = [];
-  page.on("console", (m) => {
-    if (m.type() === "error") errors.push(m.text());
-  });
-  page.on("pageerror", (e) => errors.push(e.message));
-  return errors;
-}
-
 /** Unique never-pre-existing profile NAME, keyed by viewport + time + random. */
 function freshName(info: TestInfo): string {
   return `e2e-${info.project.name}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
@@ -191,7 +182,7 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
 
   // Acceptance (1a): the default-seeded profiles render.
   test("lists the default-seeded harness profiles", async ({ page }, testInfo) => {
-    const consoleErrors = collectConsoleErrors(page);
+    const consoleErrors = collectBrowserErrors(page);
     await openHarness(page);
 
     for (const name of ["claude", "codex", "omp"]) {
@@ -211,7 +202,7 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
   // argv element containing a SPACE intact as ONE element; then delete removes
   // the row.
   test("upsert persists across reload and delete removes", async ({ page }, testInfo) => {
-    const consoleErrors = collectConsoleErrors(page);
+    const consoleErrors = collectBrowserErrors(page);
     await openHarness(page);
 
     const name = freshName(testInfo);
@@ -286,7 +277,7 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
   // Acceptance (2): an invalid form (empty required name) → inline
   // [role="alert"] AND [data-tone="error"], with ZERO /harness POST fired.
   test("invalid form surfaces an alert and fires no request", async ({ page }, testInfo) => {
-    const consoleErrors = collectConsoleErrors(page);
+    const consoleErrors = collectBrowserErrors(page);
     let upsertPosts = 0;
     page.on("request", (r) => {
       if (r.method() === "POST" && r.url().includes("/harness")) upsertPosts += 1;
