@@ -120,6 +120,37 @@ impl SettingsDb {
         }
     }
 
+    /// Retires a route by key; `true` when a row went, `false` when none
+    /// existed.
+    ///
+    /// This is the remedy [`SettingsError::ProfileInUse`] asks the caller to
+    /// perform: without it a profile with a route is undeletable except by
+    /// re-pointing the route at another existing profile.
+    ///
+    /// The key is screened by the SAME [`check_route_key`] the write door
+    /// applies, so a key that could never have been written cannot be presented
+    /// here as a miss — a padded key silently answering `Ok(false)` would read
+    /// as "already retired" for a route that is still live under its trimmed
+    /// name. ONE statement, so the lock retry replays it whole.
+    ///
+    /// # Errors
+    /// [`SettingsError::InvalidRouteKey`] when `agent_type` is not a usable
+    /// lookup key; driver failures.
+    pub async fn routes_delete(&self, agent_type: &str) -> Result<bool, SettingsError> {
+        check_route_key(agent_type)?;
+        let affected = execute_with_lock_retry(
+            || {
+                self.conn().execute(
+                    "DELETE FROM agent_routes WHERE agent_type = ?1",
+                    [Value::Text(agent_type.to_string())],
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
+        Ok(affected > 0)
+    }
+
     /// Lists routes ordered by `agent_type` (drain / reported-truncation per
     /// SPEC §1.1.22).
     ///
@@ -547,6 +578,53 @@ mod tests {
                 "and is not resolvable by the name written: {pad:?}"
             );
         }
+    }
+
+    /// The remedy [`SettingsError::ProfileInUse`] asks the caller to perform,
+    /// composed end to end: the referenced profile refuses to delete, retiring
+    /// the route makes the SAME delete succeed, so the refusal is the reference
+    /// and `routes_delete` is what clears it. A second delete of the same key is
+    /// `Ok(false)` — absence is reported, never an error.
+    ///
+    /// The key screen is asserted while a real row exists, so a padded or blank
+    /// key reaching the statement would be visible as both a wrong return and a
+    /// touched row; without [`check_route_key`] such a key returns `Ok(false)`
+    /// instead of the typed refusal.
+    #[tokio::test]
+    async fn routes_delete_retires_the_route_and_unblocks_the_profile_delete() {
+        let db = open_seeded().await;
+        db.routes_set(&sample("enricher")).await.expect("set");
+        let count = async || db.routes_list(None).await.expect("list").items.len();
+
+        let err = db.harness_delete("claude").await.expect_err("must refuse");
+        assert!(
+            matches!(err, SettingsError::ProfileInUse { .. }),
+            "a referenced profile must refuse: {err:?}"
+        );
+
+        assert_eq!(count().await, 1, "the route to be screened against");
+        for key in ["", " ", "\t", " enricher", "enricher\n"] {
+            let err = db.routes_delete(key).await.expect_err("must refuse");
+            assert!(
+                matches!(err, SettingsError::InvalidRouteKey { .. }),
+                "wrong variant for {key:?}: {err:?}"
+            );
+        }
+        assert_eq!(count().await, 1, "a refused key must touch no row");
+
+        assert!(
+            db.routes_delete("enricher").await.expect("delete"),
+            "a row went"
+        );
+        assert_eq!(count().await, 0);
+        assert!(
+            db.harness_delete("claude").await.expect("control"),
+            "the retired route must unblock the profile delete"
+        );
+        assert!(
+            !db.routes_delete("enricher").await.expect("second delete"),
+            "absence is Ok(false), never an error"
+        );
     }
 
     /// A corrupt array column names the COLUMN and the ROUTE and renders no
