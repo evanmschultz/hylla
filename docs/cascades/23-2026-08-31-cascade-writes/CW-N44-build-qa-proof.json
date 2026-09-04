@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for CW-N44",
   "objective": "Grade the deletions and whether every surviving sentence in the touched spans is true of its referent at HEAD; a still-false sentence is a refutation, a missing sentence is not.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N44"
@@ -32,5 +32,20 @@
   "target_id": "CW-N44",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, re-derived at HEAD ee10d91c. Suites executed: check_nodes_test.py 159/159 passed exit 0; node_test.py 129/129 passed exit 0. The four rg checks, absolute paths, no cd: rg -F verbatim from a record check_nodes_test.py exit 1; rg -w ranged check_nodes_test.py exit 1; rg -F constructed check_nodes_test.py exit 1 (removed entirely, not merely moved outside the span); rg -i line wrap|U+00A0 node_test.py exit 0 with one hit at node_test.py:1622.",
+      "EDIT 1 PRESENT check_nodes_test.py:953-954 - A DUTY-SHAPED CLAUSE CANNOT FAIL now reads Each clause below is duty-shaped; the suppressor cases sit beside them. The provenance claim verbatim from a record that shipped in this tree and was later refuted is DELETED, answering CW-N43 MAJOR-1. Referents exist: four duty cases at :955-969 each asserting needle acceptance clause is DUTY-SHAPED, suppressors at :972-983.",
+      "EDIT 2 PRESENT check_nodes_test.py:812-813 states the crash fact ONCE and :837-838 cites it as the mid-run kill named above; the word ranged is gone from the description of the 3-tuple literal whose comprehension is at :842-848. Answers MAJOR-2 and MINOR-3. Referent header A CRASH IS NOT A RED SUITE exists below the citation at :837.",
+      "EDIT 3 PRESENT check_nodes_test.py:979 - comment Reworded from docs/cascades/14-2026-08-28-temporal-proof/TP-2-A.json:38 immediately precedes the ordinary-outcome case at :980-983. CITATION BYTE-VERIFIED: TP-2-A.json:38 reads two ingests of the same corpus under two DIFFERENT declared frontiers produce DIFFERENT sets of review_due rows; the fixture clause at :981-982 is Two ingests under different declarations write different review_due rows - a rewording, so the word constructed was correctly withdrawn. Answers MINOR-4.",
+      "EDIT 4 PRESENT check_nodes_test.py:54 drops the literal six and :56 reads One builder per index in the range(1, 7) below. Loop re-derived at :83 for i in range(1, 7) minting PC-B1..PC-B6, each blocked_by PC-SEAL at :85; no other kind=build record exists in the fixture at :63-82, so the derivation is exact and the prose carries no number to drift. Answers MINOR-2.",
+      "EDIT 5 PRESENT node_test.py:1617-1623 - miss list gains punctuation, and a determiner and a number split by a line wrap, by multiple spaces, or by a U+00A0 - none of which the single-line rg sees, and carries THIS LIST IS DECLARED, NOT MACHINE-CHECKED at :1617. All three added classes verified true of the documented rg at :1614-1615: no -U so a wrap is unseen, a single literal space so a double space and U+00A0 do not match. The five live instances are untouched by the diff. Answers MAJOR-3.",
+      "TRUTH SWEEP over every surviving sentence in the touched spans: each names a referent existing at HEAD and claims no property the referent lacks. No added line carries a date, round, DL number as narrative or a was-X-now-Y. Section 8 PASS. The only provenance line added is a data citation the objective ordered (:979); the date-like string in its path is a directory name, not narrative.",
+      "SCOPE VERIFIED from git show ee10d91c: exactly two files, numstat 10/8 and 7/6, and every changed line is inside a comment or a docstring - the non-hash lines are continuation prose in the build_fixture docstring :54-61 and the suite_total_literals docstring :1596-1629. check_nodes.py and node.py untouched. No case( line added or removed, so the suite counts cannot have moved by this commit; the 151 to 159 growth in check_nodes_test.py since CW-N43's measurement at 1a7307e1 is the SE-B31 sibling, not this droplet.",
+      "SIZING re-derived from the real diff: prod_symbols 0, prod_loc 0, prod_files 0, test_loc 17 added / 14 removed across two test files. Planner stated test_loc 15. Drift +2 on comment lines only, REPORTED not a finding per DL-241. I did NOT run node.py sizing on CW-N44: writing a field on the node I am grading destroys lens independence. OWED NON-WRITABLE FIELD EDIT if the orchestrator wants it corrected: CW-N44 sizing.test_loc 15 to 17, all other sizing fields unchanged at 0.",
+      "RESIDUAL, not a finding against CW-N44: CW-N43 MINOR-1 (check_nodes.py:69 Some shapes kill the run) is unanswered by design - the objective declares check_nodes.py UNTOUCHED, and SE-B31 carries the crash class. Auto-mode shell-I/O attachment ABSENT this session; a cd was attempted once and REFUSED by the gate, re-run with absolute paths, no repo mutation at any point."
+    ],
+    "ts": "2026-09-04T20:40:00Z"
+  }
 }

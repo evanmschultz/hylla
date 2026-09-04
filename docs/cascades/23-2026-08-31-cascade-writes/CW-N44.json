@@ -43,5 +43,24 @@
       "ORACLE MET, orchestrator re-verified: check_nodes_test.py 159/159 and node_test.py 129/129 at HEAD counts, none removed; rg -F verbatim from a record exit 1; rg -w ranged exit 1; rg -F constructed exit 1 (removed entirely); rg -i line wrap|U+00A0 hits node_test.py:1622. Five deletions: (1) :953-954 duty cases stated as duty-shaped with suppressors beside them, no provenance claim; (2) :812-813 states the crash-not-red fact once, :837-838 cites it, the word ranged gone from the 3-tuple literal's description; (3) :979 the TP-2-A case cites docs/cascades/14-2026-08-28-temporal-proof/TP-2-A.json:38 as reworded, not constructed; (4) :54-56 the builder count derived from range(1, 7) at :83, no number in the summary line; (5) node_test.py:1617-1623 miss list gains the wrap-split, multiple-space and U+00A0 classes and says THIS LIST IS DECLARED, NOT MACHINE-CHECKED; the five live instances untouched. numstat 10/8 and 7/6; check_nodes.py and node.py untouched. Attachment PRESENT, REFUSED. DECLARED per CW-N43's comment: prose findings on these two files after this round are a handoff residual, not a sixth round."
     ],
     "ts": "2026-09-05T10:00:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T10:30:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show ee10d91c; recorded by the orchestrator from the proof's evidence",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 17,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 15,
+          "measured": 17
+        }
+      }
+    }
+  ]
 }

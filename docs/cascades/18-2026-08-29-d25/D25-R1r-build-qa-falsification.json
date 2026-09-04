@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1r",
   "objective": "Grade whether the first step of a row-returning write is inside the retried unit, against the pinned libsql local source, and whether the held-lock test is real.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1r"
@@ -32,5 +32,11 @@
   "target_id": "D25-R1r",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited to 2026-09-06); a Sol pass is still owed on this RISKY D25-R1 chain. VERDICT SURVIVES. Flag (a) ORACLE HOLDS, VERIFIED against pinned libsql 0.9.30 (registry index.crates.io-1949cf8c6b5b557f). The first next() IS inside the retried unit on every path: retry.rs:100-110 builds the unit as query() then rows.next(), handed whole to run_with_lock_retry:118-148, which re-invokes the closure per attempt at :129. A retry NEVER re-steps a consumed Rows: libsql/src/connection.rs:193-196 query = prepare then stmt.query, local/impls.rs:35-43 prepare calls local/connection.rs:115 Statement::prepare which allocates a FRESH Arc<libsql_sys::Statement> with no cache, so each attempt binds and steps a new statement. Predecessor's mechanism claim re-derived: local/statement.rs:66-77 query() steps at :68 and stashes (err, extended_code, msg) unconditionally, local/rows.rs:35-56 next() takes the stash at :39 and only then returns Err(SqliteFailure) at :54; extended code masked by is_retryable_lock retry.rs:34 with and 0xff so SQLITE_BUSY extended forms classify."
+    ],
+    "ts": "2026-09-04T23:55:00Z"
+  }
 }
