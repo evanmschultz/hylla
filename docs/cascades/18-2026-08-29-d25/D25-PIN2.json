@@ -13,9 +13,9 @@
     "D25-R1",
     "D25-R1b",
     "D25-R2",
-    "D25-ARGV",
     "SRC-7",
-    "D25-SRC"
+    "D25-SRC",
+    "D25-ARGV2"
   ],
   "paths": [
     "crates/hylla-settings/src/migrate.rs",

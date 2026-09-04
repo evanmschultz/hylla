@@ -1,0 +1,42 @@
+{
+  "id": "ECR-3-build-qa-falsification",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for ECR-3",
+  "objective": "DL-213 droplet QA. Grade ECR-3 against its OWN record and the REAL BYTES at HEAD, never against the builder report or the orchestrator acceptance note -- both are CLAIMS TO CHECK. ECR-3 replaced a count oracle on the artifact picker with an IDENTITY-MEMBERSHIP oracle in the artifacts spec. The single clause it must satisfy is that the rendered artifact identities are compared against the set the live backend returns and that the check FAILS naming any omitted artifact. ATTACK THE DISCRIMINATION, not the responsiveness: construct a mutation that keeps the rendered set size at or above two while making it a strict SUBSET, and confirm the assertion reddens. A mutation that also drops the size below two proves nothing. Re-derive every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-3",
+    "ECR-3-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim in the verdict cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on ECR-3 is graded EXPLICITLY -- supported, refuted, or ungradeable-with-the-reason. A clause skipped in silence is a FAILED QA pass.",
+    "The identity oracle is attacked as a RANGE over the backend artifact set, never by sampling one artifact. Also attack the match rule: a substring match passes because a longer neighbour contains the needle, and that is a recorded repeat defect here.",
+    "The superseded count assertion is confirmed REMOVED rather than left beside its replacement, and any surviving not-toHaveCount-zero or rowCount use is shown to be a render wait or a loop bound rather than a second oracle."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: env -C app pnpm exec playwright test tests/e2e/artifacts.spec.ts against the live self-started backend. ONE PLAYWRIGHT AGENT AT A TIME -- the tier binds port 4952 and shares one corpus, so this node may not be co-scheduled with any other Playwright lane. Confirm 4952 and 1420 are free before starting and reap by exact PID afterwards, never pkill -f.",
+    "READ-ONLY on records. Write NO cascade records: the orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

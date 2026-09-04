@@ -1,0 +1,42 @@
+{
+  "id": "ECR-5-build-qa-falsification",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for ECR-5",
+  "objective": "DL-213 droplet QA. Attack ECR-5 at HEAD. The claim is that ONE hover-sweep helper exists and that a caller CANNOT invoke it without a budget. Try to CONSTRUCT the forbidden state rather than reading for it: find a call path that reaches the sweep without the token, or a second definition anywhere under the e2e tree, or a spec whose coverage was reduced to obtain the fix. Attack the enforcement tier specifically -- if the only real enforcement is a runtime check, the compile-time half is a claim nothing wired ever runs.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-5",
+    "ECR-5-build-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on ECR-5 is graded EXPLICITLY.",
+    "A CONSTRUCTION attempt is made against the budget-travels-with-the-helper claim, not merely a reading. Report what was constructed and what refused it.",
+    "The no-coverage-loss guard is checked per spec and per mark against the baseline, never by comparing totals -- equal totals can hide one spec gaining and another losing."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: env -C app pnpm exec playwright test tests/e2e/graph.spec.ts tests/e2e/graph-canvas.spec.ts. ONE PLAYWRIGHT AGENT AT A TIME -- port 4952, one shared corpus. Do not co-schedule with any other Playwright lane; confirm the port is free first and reap by exact PID.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

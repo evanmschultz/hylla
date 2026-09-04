@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "ECR-35 build-QA falsification",
   "objective": "Grade ECR-35 (one docblock clause in settled-summary.spec.ts) against its record: the clause must state what docs/evidence/ECR33_M2_WIDE_WINDOW_GREEN.txt shows and nothing the capture contradicts; the whole header docblock must carry no other universal contradicted by the enumerated uncovered classes. Proof runs the spec (ONE Playwright agent at a time, port 4952); falsification grades by reading the capture, the ledger and the docblock, plus tsc and biome, and does NOT start Playwright while the proof holds the port.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-35"

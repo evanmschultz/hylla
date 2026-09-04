@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the header docblock stops claiming every summary-refusing literal surfaces",
   "objective": "SUCCESSOR TO ECR-33 (failed split, work kept). ONE SENTENCE. app/tests/e2e/settled-summary.spec.ts header docblock near :61-65 (RE-DERIVE) ends 'so does a readiness literal written to refuse the whole summary' - asserting such a literal leaves residue and FAILS naming the file. ECR-33's own falsifier two (docs/evidence/ECR33_M2_WIDE_WINDOW_GREEN.txt) shows a whole-summary-refusing literal spelling its words more than forty characters apart is GREEN, and the honesty section the same diff wrote (near :83-86) says so. Replace the clause with the falsification lens's text: 'so does a readiness literal that refuses the whole summary while still spelling both words inside the window' - or delete the clause; do not add any new claim. Then sweep the WHOLE header docblock (not only the TIER paragraph) for any other universal the enumerated uncovered classes contradict, and report the sweep even if empty. Comment-only change; zero code lines. Report the shell-I/O attachment as refused or ABSENT.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-33-build-qa-proof"
@@ -37,5 +37,12 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder result, audited against bytes: app/tests/e2e/settled-summary.spec.ts numstat 3 2, comment-only, the clause at :63-66 (re-derived) now reads 'so does a readiness literal that refuses the whole summary while still spelling both words inside the window'; header docblock :6-109 swept for other universals contradicted by the enumerated uncovered classes, one offender, the one fixed. Attachment PRESENT (bare headerless shape, MCP-instructions envelope of the first tool result) and REFUSED.",
+      "env -C app pnpm check-types exit 0; env -C app node_modules/.bin/biome lint ./tests exit 0 (one pre-existing warning kanban.spec.ts:214 noNonNullAssertion, the HEAD warning HYLLA.md section 2.1 records); env -C app pnpm exec playwright test tests/e2e/settled-summary.spec.ts exit 0, 51 passed 0 failed 0 skipped, 17 per project across mobile/tablet/desktop; ports 4952/1420 free before and after (lsof exit 1). Full 234-test suite NOT re-run (comment-only edit adds no test). Committed bdbaa2c8."
+    ],
+    "ts": "2026-09-04T00:57:22Z"
+  }
 }

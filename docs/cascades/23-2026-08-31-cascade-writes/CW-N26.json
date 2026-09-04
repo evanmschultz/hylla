@@ -1,7 +1,7 @@
 {
   "id": "CW-N26",
   "cascade": "cw",
-  "parent": "CW-N",
+  "parent": "CW",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "MV-B4-e2 carries MV-B4-e1 acceptance array verbatim; record repair, not a build",
   "objective": "MV-B4-e2'S ACCEPTANCE ARRAY IS BYTE-IDENTICAL TO MV-B4-e1'S while their objectives describe different work, so at least one node is graded against a contract that is not its own -- found independently by both lenses. MV-B4-e2.json:9 names three observables that appear in NO clause: attaching runtimes, inverting the head case, and adding the zero-eligible sibling. An INERT migration satisfies the array as written (DL-242). The work itself shipped -- crates/hylla-ingest/src/pipeline.rs:2635-2651, :2680-2717, :2799 -- so this is a record defect, and the repair is to give MV-B4-e2 the contract its own objective already states.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-SEAL"

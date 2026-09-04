@@ -7,7 +7,7 @@
   "lens": null,
   "title": "no production dependency edge may enable test-doubles, and nothing enforces it",
   "objective": "RE-SCOPED 2026-09-03 from an undispatchable fork into the one arm that is decidable and enforceable. BYTES, re-derived this session: crates/hylla-ingest/Cargo.toml:43-44 declares test-doubles as a cargo feature and crates/hylla-ingest/src/lib.rs:32-34 gates pub mod testing on it; crates/hylla-llm/Cargo.toml:28 and crates/hylla-fe-api/Cargo.toml:45 declare the same feature name. Cargo features are PUBLIC by construction on stable Rust - the private-feature form is unstable - so the property \"cannot be enabled by an external consumer\" is UNACHIEVABLE without deleting the feature or moving the double into its own crate. THAT IS A RULING, NOT A BUILD, and it is escalated to orch rather than picked here. WHAT IS DECIDABLE AND UNBUILT: every consumer edge enabling the feature is a DEV-dependency today - crates/hylla-fe-api/Cargo.toml:56, crates/hylla-enrich/Cargo.toml:32, crates/hylla-mcp/Cargo.toml:48, app/src-tauri/Cargo.toml:78 - and that property is held BY INSPECTION ONLY. Nothing in the workspace fails when a future edit moves one of those edges under [dependencies], which is exactly the state MV-B4-e1 and MV-B4-e1a assert cannot arise. This droplet builds that guard on the xtask/src/env_guard.rs precedent: a TEXTUAL manifest sweep, no new dependency, wired as an xtask task and into the ci step list at xtask/src/main.rs:71-92. The guard holds under EITHER arm of the ruling, which is why it is separable from it.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-SEAL",

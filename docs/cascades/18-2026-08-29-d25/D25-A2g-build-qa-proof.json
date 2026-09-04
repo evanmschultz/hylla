@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "D25-A2g build-QA proof",
   "objective": "Grade D25-A2g against its record. Falsification ranges over the WHOLE of the four files for any sentence attributing a bound, ledger, refusal or declaration channel HEAD lacks; proof re-runs the oracle rg and both suites with full counts.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-A2g"

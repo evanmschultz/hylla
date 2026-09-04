@@ -1,0 +1,41 @@
+{
+  "id": "ECR-6-build-qa-proof",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for ECR-6",
+  "objective": "DL-213 droplet QA. Grade ECR-6 at the bytes. It claims a WIRED command now type-checks and lints the e2e tree, where previously both read ZERO bytes of it. The load-bearing word is WIRED: establish by execution WHERE the check runs and WHAT invokes it, and confirm the pre-push gate reaches it. Re-derive the file counts from the tools own output rather than from the record.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-6"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on ECR-6 is graded EXPLICITLY.",
+    "The WIRED property is proven by running the wired command and observing a deliberate type error redden it, not by reading a package script. A command a developer must remember to run leaves the guarantee exactly as dormant as before.",
+    "The formatter scope is confirmed NOT to have widened silently, and the src-scoped checks are confirmed byte-identical in population. A silent reformat of the e2e tree would bury the diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: env -C app pnpm exec tsc --noEmit -p tsconfig.e2e.json and env -C app node_modules/.bin/biome lint ./tests, each exit status captured on its OWN line with NOTHING after the command. No Playwright lane needed for the oracle; if the suite is run for the regression guard, take the exclusive Playwright lane -- one agent at a time, port 4952.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-6",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

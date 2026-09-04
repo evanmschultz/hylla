@@ -540,14 +540,12 @@ pub enum EngineError {
         /// What invariant broke.
         detail: String,
     },
-    /// A workflow run reached admission carrying NO [`SpawnLineage`] (missing,
-    /// omitted, or client-invented) — SPEC §14.2.1. Fatal because the ONLY
-    /// alternative is treating it as a new top-level run at depth 0, which is
-    /// exactly the containment hole: a Hylla-spawned agent shelling
-    /// `hylla workflow run` gets a fresh process, and silently restarting the
-    /// chain would defeat any per-definition ceiling a declaration adds, and
-    /// none is declared or enforced at HEAD. NOT a depth limit —
-    /// no bound is compiled in (HYLLA.md §1); this reports ABSENT lineage.
+    /// A workflow admission carrying no [`SpawnLineage`] — missing, omitted, or
+    /// client-invented. WHY its own variant rather than a defaulted depth: an
+    /// unlineaged run treated as a NEW top-level run at depth 0 IS the containment
+    /// hole, because a Hylla-spawned agent that shells `hylla workflow run` gets a
+    /// fresh process and its restarted chain then looks exactly like a genuine
+    /// root. Reports ABSENT lineage; carries no depth and expresses no bound.
     ///
     /// [`SpawnLineage`]: crate::lineage::SpawnLineage
     #[error(

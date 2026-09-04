@@ -1,0 +1,41 @@
+{
+  "id": "ECR-5-build-qa-proof",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for ECR-5",
+  "objective": "DL-213 droplet QA. Grade ECR-5 against its OWN record and the REAL BYTES at HEAD. ECR-5 replaced three duplicated hover-sweep helpers with ONE shared helper whose budget TRAVELS WITH IT, via a token type whose only producer is a grant function. Verify by re-deriving: search the whole e2e tree for every definition and every call of the sweep and confirm exactly one definition survives and no call site can run against the default budget. Then verify the coverage guard by comparing per-spec pass and skip counts, not totals.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-5"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every factual claim in the verdict cites a path and line RE-DERIVED at HEAD.",
+    "Every acceptance clause on ECR-5 is graded EXPLICITLY -- supported, refuted, or ungradeable-with-the-reason.",
+    "The one-definition claim is established by a RANGING SEARCH over the whole e2e tree and the command is quoted so the next reader can re-run it. Sampling the specs the builder happened to edit is the defect that produced this droplet.",
+    "The tier claim on the budget guard is stated at the strength it actually holds. The e2e tree type-check is a separate wired project, so say whether the compile-time arm is ENFORCED by a wired command or only reachable on an explicit invocation, and do not round a runtime check up to a compile-time guarantee."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "NARROWEST COMMAND: env -C app pnpm exec playwright test tests/e2e/graph.spec.ts tests/e2e/graph-canvas.spec.ts against the live self-started backend. ONE PLAYWRIGHT AGENT AT A TIME -- port 4952 and one shared corpus, so no other Playwright lane may run concurrently. Note graph-scale skips without the dogfood corpus and its sweep call site is therefore NOT exercised; say so rather than reading its skip as a pass.",
+    "READ-ONLY on records. The orchestrator lands the verdict."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

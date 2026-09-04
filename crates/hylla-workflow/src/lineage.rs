@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 /// Ids are the existing `String` representation (no newtype introduced yet).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpawnLineage {
-    /// Root of the whole descendant chain — the key the durable spawn ledger
-    /// counts `max_total_spawns` under, so accounting survives process death.
+    /// Root of the whole descendant chain — the shared key every admission row of
+    /// one chain carries, equal to this run's own id at the root.
     pub root_workflow_run_id: String,
     /// The WORKFLOW run that admitted this one.
     pub parent_workflow_run_id: String,
@@ -68,9 +68,9 @@ mod tests {
         assert_eq!(back.definition_ancestry, orig.definition_ancestry);
     }
 
-    /// AC3: NO compiled-in depth constant. `u32::MAX` and a long ancestry are
-    /// carried verbatim — nothing clamps, rejects, or truncates. A user declaring
-    /// `max_depth = 64` (or 6400) must get exactly that (SPEC.md:3030-3037).
+    /// AC3: NO compiled-in depth constant. `u32::MAX` and a 1024-long ancestry
+    /// round-trip verbatim — this type clamps, rejects and truncates nothing, so
+    /// depth stays an observation the carrier never reinterprets.
     #[test]
     fn no_numeric_bound_is_applied_to_depth() {
         let mut deep = lineage(u32::MAX);

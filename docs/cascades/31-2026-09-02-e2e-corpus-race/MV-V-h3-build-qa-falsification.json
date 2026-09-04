@@ -32,7 +32,13 @@
   "require_children_complete": false,
   "target_id": "MV-V-h3",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-03T00:00:00Z",
+      "author": "planner",
+      "body": "MIS-FILED RECORD. This twin grades MV-V-h3, which lives in docs/cascades/10-2026-08-26-mcp-vector/ and is status failed there. Its target_id and parent therefore resolve to NO record in cascade 31, which is why check_nodes reports it as a lens bound to nothing. It is NOT deleted (FORMAT.md forbids deleting a record) and it is NOT moved to superseded/, because the verdict it carries is the one that decided the split and moving it would strand the audit trail. SUPERSEDED BY THE h3 VERDICT ALREADY RECORDED: this lens refuted with four MAJOR and one MINOR, the orchestrator accepted, set MV-V-h3 FAILED and minted MV-V-h4 to deliver the structural property. Nothing further is owed from this node. OUTCOME FIELD IS NOT EMPTY: verdict refuted, one evidence entry, recorded. RESIDUAL, orchestrator-owed: this record and its proof sibling contribute four FAILs in cascade 31 (two unresolved target_id, two unresolved parent). The only sanctioned resolutions are relocating both records into cascade 10 alongside their target, or a ruling that a cross-cascade twin is legitimate. A planner may not relocate a file."
+    }
+  ],
   "outcome": {
     "verdict": "refuted",
     "evidence": [

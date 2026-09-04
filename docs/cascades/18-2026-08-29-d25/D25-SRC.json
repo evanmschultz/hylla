@@ -10,12 +10,12 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "D25-ARGV",
     "D25-ASM2",
     "D25-SEED-FIX-build-qa-proof",
     "D25-SEED-FIX-build-qa-falsification",
     "D25-N",
-    "D25-S8-SETTINGS"
+    "D25-S8-SETTINGS",
+    "D25-ARGV2"
   ],
   "paths": [
     "crates/hylla-config/src/providers.rs",
