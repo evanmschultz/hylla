@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R1l",
   "objective": "Grade MV-R1l by ranging over every module-doc sentence naming a test: each states what the test asserts; doc-only diff; counts unchanged.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1l"
@@ -31,5 +31,11 @@
   "target_id": "MV-R1l",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 0 MAJOR 0 MINOR 1 INFO. Attachment ABSENT. Diff 3b62eb82 +29/-15, every changed line //! or ///. ORACLE ranging table over 11 module-doc sentences naming tests: each states what its test asserts (:1260 len 1 [dependencies] check err; :1278; :1296 empty; :1311 empty; :1244 empty; :1346 header names no kind, value path, empty; :688 len 1 line 5 [workspace.dependencies]; :1326 header raw; :931 quoted raw; :1117 headerless line, [dependencies]; :1225 len 1 + check err); :50-51 matches the report format at check :113-120; phrase rg exit 1. ACCEPTED bullet :38-43 true of the bytes (scan :131-137 per file, no cross-manifest state, no workspace special case; 'workspace = true' appears only in a docstring; no test asserts the exemption). :684-686 matches manifests() :150-175 and per-manifest scan_manifest. Executed nextest -p xtask 96 passed exit 0; guard 29 exit 0. Sizing +29/-15 doc vs 10 (telemetry). INFO-1 :27-31 gives the NAME rule as the reason for :1244's silence, but that test is a value-nested FIELD silent because the header kind is outermost -- adjacent reason, same verdict, not a negation."
+    ],
+    "ts": "2026-09-04T06:16:59Z"
+  }
 }

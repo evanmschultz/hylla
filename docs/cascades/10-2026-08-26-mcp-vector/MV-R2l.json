@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:16:59Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED with three (c)-class one-sentence closes and a false pin I wrote (the census: orchestrator re-derived 339 at 9f8aa2f2, 344 at dce37873). Applied as MV-R2m (recut_e2_m.py, four anchored replacements): body-span rule (fn line to the line before the next fn line); the committed-tree directive replaced by 'records the working-tree rows and REFUTES until that droplet's commit is appended'; the listing pin re-anchored to 6daab372 with the census stated; the exception set scoped to commits APPENDED after the landing (EXCEPTION B excluded by name). The residual class the clause now declares stands; MV-R2m's twins grade this edit."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

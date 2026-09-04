@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R2l",
   "objective": "Grade the orchestrator's clause-2 edit: CE-2 is refuted or falls inside the declared residual with no third outcome; the exception set has one definition; one hunk inside the array; commands execute.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R2l"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2l",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS declared (records-only). Attachment ABSENT. GUARD all legs re-executed PASS (one hunk @@ -36 +36 @@; phrases present, twin referent gone; both numstat forms three rows; 16 hunks at the pinned starts; rg index pins; three ignores none in the six; per-file counts hold). CE-2 falls inside the declared residual. 0 BLOCKING 3 MAJOR 1 MEDIUM 2 MINOR, each tagged (c) one-sentence close. MAJOR-1 the presence predicate is member-scoped but git show <SHA>:<path> is file-scoped with no body-span rule: assert!(matches!(stopped, IngestError::TestStopAfterCandidateApply)) occurs at pipeline.rs:1993 AND :2051 (different members), so gutting the :2025 member and naming that assertion passes every leg outside the residual (untruthful about LOCATION). MAJOR-2 the appended sentence's tail 'and grades the committed tree' contradicts the working-tree primary form's reason for existing. MAJOR-3 edit (D)'s pin '(at 9f8aa2f2 ...)' is FALSE: the test-attribute census is 339 at 9f8aa2f2 and 344 from 7fbd9630 (growth in src/testing.rs and src/report.rs outside the six; orchestrator re-derived 339/344 by git grep) -- the 345 listing was executed at 7fbd9630/6daab372. MEDIUM-1 'a by-form entry under an enumerated commit SHA in this clause' also captures EXCEPTION B under 9f8aa2f2 -> TEN vs 'the NINE'. MINOR-1 the nine spelled short in a clause where the full id is load-bearing (unique prefixes today). MINOR-2 nextest list not re-executed (barred); an executing lens should confirm ~350 at HEAD."
+    ],
+    "ts": "2026-09-04T06:16:59Z"
+  }
 }
