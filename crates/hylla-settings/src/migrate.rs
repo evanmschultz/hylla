@@ -678,11 +678,17 @@ async fn reject_stored_key_var_names(conn: &Connection) -> Result<(), SettingsEr
 /// shared budget rather than being refused outright, because a refused
 /// BEGIN opens nothing and so replays no partial work. Exhaustion is the typed
 /// [`SettingsError::LockRetryExhausted`], never `Backend`: a contended startup
-/// must stay distinguishable from a corrupt file. That `BEGIN` is a step's ONLY
-/// contended acquisition: statements inside run under the write lock this call
-/// already holds, so a rival writer cannot make them busy and a budgeted
-/// executor one of them carries buys nothing here. A lock is never overwrite
-/// authority.
+/// must stay distinguishable from a corrupt file.
+///
+/// A step has TWO contended acquisitions, and BOTH are budgeted. This `BEGIN`
+/// is the first, and a rival WRITER is what refuses it. The second is the
+/// step's COMMIT, which under the shipped `journal_mode=delete` upgrades to
+/// EXCLUSIVE and is refused while any other connection holds SHARED — so a
+/// concurrent READER contends it — and it acquires through the same budget in
+/// [`commit_migration_tx`]. The statements BETWEEN the two run under the write
+/// lock this call already holds, so no rival writer can make them busy and a
+/// budgeted executor one of them carries buys nothing there. A lock is never
+/// overwrite authority.
 ///
 /// # Errors
 /// Driver failures, or [`SettingsError::LockRetryExhausted`] when another
@@ -692,6 +698,38 @@ pub(crate) async fn begin_migration_tx(conn: &Connection) -> Result<Transaction,
         std::future::ready(())
     })
     .await
+}
+
+/// THE ONLY place a migration commits a step, through the SAME shared budget
+/// [`begin_migration_tx`] acquires under.
+///
+/// libsql's `Transaction::commit` CONSUMES the handle and the transaction
+/// inside it, so a refused commit leaves nothing to retry — recovering from
+/// there would mean a second `BEGIN` under a second policy, and two rival
+/// policies over one database are worse than none. Issuing `COMMIT` as a
+/// statement on the transaction's own connection keeps ONE: same cap, same
+/// classifier, same [`SettingsError::LockRetryExhausted`].
+///
+/// RE-RUNNING IS SOUND, without the idempotence argument a replayed write would
+/// owe: SQLite leaves the transaction ACTIVE when `COMMIT` is refused busy, so
+/// an attempt applies all of the step or none of it. An engine that rolled back
+/// instead would leave the next attempt with no transaction to commit, failing
+/// OUTSIDE the busy family — loud, never a silent double-commit. Executed, not
+/// assumed: `a_step_commit_exhausts_the_shared_budget_under_a_held_reader`
+/// observes every attempt of the budget in the busy family.
+///
+/// RELEASING THE HANDLE AFTERWARDS IS NOT A ROLLBACK and needs no `forget`: the
+/// driver's transaction drop is a no-op once the connection is back in
+/// autocommit, which a successful `COMMIT` restores. On the failing path the
+/// handle drops with the transaction still open and the driver rolls it back —
+/// the same unwind a consumed-and-refused `commit` performs.
+///
+/// # Errors
+/// Driver failures, or [`SettingsError::LockRetryExhausted`] when another
+/// connection holds a lock refusing the upgrade for the whole budget.
+async fn commit_migration_tx(tx: Transaction) -> Result<(), SettingsError> {
+    execute_with_lock_retry(|| tx.execute("COMMIT", ()), |_| std::future::ready(())).await?;
+    Ok(())
 }
 
 /// Rebuilds `harness_profiles` into the v11 shape: `name` PK + ONE `argv`
@@ -922,7 +960,7 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
 /// Driver failures, a `user_version` above [`SCHEMA_VERSION`], an unavailable
 /// `secure_delete` ([`SettingsError::SecureDeleteUnavailable`]), unavailable
 /// `foreign_keys` ([`SettingsError::ForeignKeysUnavailable`]), a BUSY
-/// checkpoint ([`checkpoint_truncate`]), or a contended `BEGIN`
+/// checkpoint ([`checkpoint_truncate`]), or a contended `BEGIN` or `COMMIT`
 /// ([`SettingsError::LockRetryExhausted`] — see [`migrate_with_stamp`]).
 pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
     migrate_with_stamp(conn, stamp_sql).await
@@ -932,14 +970,16 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
 /// `user_version` stamp that records it, so neither can be observed without the
 /// other. `stamp` is the injectable half — production passes [`stamp_sql`].
 ///
-/// CONTENTION COST IS PER STEP, because each step takes its own write lock at
-/// `BEGIN` through [`begin_migration_tx`]. One exhausted budget is
+/// CONTENTION COST IS PER ACQUISITION, and a step has TWO: the write lock at
+/// `BEGIN` through [`begin_migration_tx`], and the EXCLUSIVE upgrade at
+/// `COMMIT` through [`commit_migration_tx`]. One exhausted budget is
 /// [`retry::LOCK_RETRY_MAX_ATTEMPTS`] attempts separated by `retry`'s
 /// `cooperative_lock_backoff`, whose capped doubling sums to
-/// 1+2+4+8+16+16+16 = 63 ms. So a TRANSIENTLY contended open can pay that once
-/// per step it still has to run — twelve steps from a fresh file, ~12 × 63 ms
-/// worst case. A lock held THROUGHOUT does not multiply: step one exhausts and
-/// the open fails loud with [`SettingsError::LockRetryExhausted`].
+/// 1+2+4+8+16+16+16 = 63 ms. So a TRANSIENTLY contended open can pay that twice
+/// per step it still has to run — twelve steps from a fresh file, ~24 × 63 ms
+/// worst case. A lock held THROUGHOUT does not multiply: the first acquisition
+/// exhausts and the open fails loud with
+/// [`SettingsError::LockRetryExhausted`].
 async fn migrate_with_stamp(
     conn: &Connection,
     stamp: fn(i64) -> String,
@@ -970,7 +1010,7 @@ async fn migrate_with_stamp(
         let tx = begin_migration_tx(conn).await?;
         apply_step(&tx, v).await?;
         tx.execute_batch(&stamp(v + 1)).await?;
-        tx.commit().await?;
+        commit_migration_tx(tx).await?;
         if v == 9 {
             // AFTER the commit and outside the v10 DROP guard: a checkpoint
             // retires WAL frames, which it cannot do from inside a transaction.
@@ -2922,6 +2962,102 @@ mod tests {
             .execute("INSERT INTO lock_probe (id) VALUES (1)", ())
             .await
             .expect("control write must succeed once A holds no transaction");
+    }
+
+    /// A v11 file on disk, plus a SECOND connection holding SHARED on it
+    /// through a stepped, undrained read.
+    ///
+    /// SHARED, never a write lock: `BEGIN IMMEDIATE` takes RESERVED, which
+    /// coexists with readers, so a refusal on this fixture can only come from
+    /// the COMMIT's EXCLUSIVE upgrade. The reader's connection and database are
+    /// handed back because dropping either finalizes the cursor and releases
+    /// the very lock the fixture exists to hold.
+    async fn v11_file_under_a_held_reader(
+        dir: &tempfile::TempDir,
+    ) -> (Connection, libsql::Database, Connection, libsql::Rows) {
+        let conn_a = v10_file_conn(dir).await;
+        seed_v10_profile(&conn_a, "claude", "claude", "claude", r#"["-p"]"#).await;
+        advance_to_v11(&conn_a).await;
+
+        let db_b = Builder::new_local(dir.path().join("settings.db"))
+            .build()
+            .await
+            .expect("build b");
+        let conn_b = db_b.connect().expect("connect b");
+        let mut reader = conn_b
+            .query("SELECT name FROM sqlite_master", ())
+            .await
+            .expect("open the read");
+        reader
+            .next()
+            .await
+            .expect("step")
+            .expect("sqlite_master carries rows, so the cursor stays open");
+        (conn_a, db_b, conn_b, reader)
+    }
+
+    /// THE ORACLE. A step's COMMIT is a contended acquisition, and it exhausts
+    /// the SHARED budget as the typed [`SettingsError::LockRetryExhausted`]
+    /// rather than handing the busy file up as [`SettingsError::Backend`] — the
+    /// variant reserved for server faults, which no caller above can tell from
+    /// a corrupt database.
+    ///
+    /// A READER is the contender, and only a reader can be: under the shipped
+    /// `journal_mode=delete` a step holds RESERVED from its `BEGIN`, and the
+    /// EXCLUSIVE upgrade the commit needs is refused while any other connection
+    /// holds SHARED.
+    ///
+    /// CONTROL: the same fixture with the reader drained INSIDE the budget
+    /// migrates, and a REOPENED connection carries both the step's table and
+    /// the new version — so a fixture whose commit never contended at all
+    /// cannot pass. The drain is ordered by the BUDGET, not by a wall clock:
+    /// `join!` polls the migration first and libsql's local calls are
+    /// synchronous, so the commit has already met the reader and yielded from
+    /// `retry`'s backoff before the draining half is polled once.
+    #[tokio::test]
+    async fn a_step_commit_exhausts_the_shared_budget_under_a_held_reader() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (conn_a, _db_b, _conn_b, _reader) = v11_file_under_a_held_reader(&dir).await;
+
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), migrate(&conn_a))
+            .await
+            .expect("the contended step must not hang");
+
+        match outcome {
+            Err(SettingsError::LockRetryExhausted {
+                attempts,
+                primary_code,
+            }) => {
+                assert_eq!(attempts, retry::LOCK_RETRY_MAX_ATTEMPTS);
+                assert!(
+                    matches!(primary_code, 5 | 6),
+                    "exhaustion must report the busy/locked family, got {primary_code}"
+                );
+            }
+            Err(other) => panic!("expected LockRetryExhausted, got {other:?}"),
+            Ok(()) => panic!("expected LockRetryExhausted, got a migration under a held reader"),
+        }
+
+        let control = tempfile::tempdir().expect("tempdir control");
+        let path = control.path().join("settings.db");
+        let (conn_a, _db_b, _conn_b, mut reader) = v11_file_under_a_held_reader(&control).await;
+        let (migrated, ()) = tokio::join!(migrate(&conn_a), async move {
+            while reader.next().await.expect("drain").is_some() {}
+        });
+        migrated.expect("a reader draining inside the budget must let the step commit");
+        drop(conn_a);
+
+        let reopened = Builder::new_local(&path).build().await.expect("reopen");
+        let after = reopened.connect().expect("connect reopened");
+        assert_eq!(
+            user_version(&after).await.expect("uv"),
+            SCHEMA_VERSION,
+            "the control's commit must have landed the version stamp"
+        );
+        assert!(
+            table_present(&after, "agent_routes").await,
+            "the control's commit must have landed the step's DDL"
+        );
     }
 
     /// GUARD, may only say NO. EVERY transaction opened in this file is inside
