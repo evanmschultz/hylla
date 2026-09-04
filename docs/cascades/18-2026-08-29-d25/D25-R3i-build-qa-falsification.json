@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: D25-R3i",
   "objective": "Grade D25-R3i: the base policy load through lagom_config reads Drop with five Keep tools, refuses a missing path by name, falsifier RED under passthrough.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R3i"
@@ -28,6 +28,18 @@
   "require_children_complete": false,
   "target_id": "D25-R3i",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T22:18:00Z",
+      "author": "qa-falsification-opus-fallback",
+      "body": "TWO MAJOR FINDINGS, neither breaking the landed acceptance; both are PLANNER-scope follow-ups, not builder defects. MAJOR-1 (VERIFIED, the ceiling SET is unlocked): routes.rs:302-314 iterates five literal names and asserts presence == Some(keep); it is a SUBSET check with no policy.tools.len() assertion, so packaging/lagom/enrichment.toml gaining a sixth keep tool (say hylla_gdd_commit) leaves the oracle GREEN. rg -l 'packaging/lagom' over *.rs shows no other test locks that file's member set (hylla-cli/tests/lagom_compat.rs mentions it in a doc comment only), so a WIDENING of the shipped sealed allowlist is invisible to every test in the repo. The brief's claim says 'five Keep tools'; the oracle proves N>=5. One line closes it: assert_eq!(policy.tools.len(), 5). MAJOR-2 (VERIFIED behaviour, interpretive docstring): routes.rs:110-111 reads 'A missing or malformed projection is a refusal, NEVER an empty Policy - empty under the Keep default is an open sandbox.' load_base_policy CAN return an OPEN Policy with no refusal: an empty or comment-only projection, or any projection simply omitting default-presence, is VALID TOML that lowers to Presence::Keep with an empty tools map (lagom-config toml_model.rs:107-110, locked by lagom's own executed test empty_document_is_passthrough toml_model.rs:235-238), i.e. exactly Policy::passthrough(). Reproduce: load_base_policy over a zero-byte .toml -> Ok(passthrough). Nothing in hylla asserts the loaded base IS sealed, so a truncated or half-written projection degrades the ceiling to open silently - the precise hazard the docstring says cannot occur, and the one HYLLA.md section 1 calls the actual authority boundary. Owed follow-up droplet: either load_base_policy refuses default_presence != Drop with a typed variant naming the path, or the docstring drops the NEVER-an-empty-Policy clause. MINOR-1 (SUSPECTED, upstream): ConfigError::Parse renders its toml::de::Error source (lagom-config lib.rs:46-53), and toml's Display echoes the offending SPAN of file bytes; a projection carrying a pinned secret in an arg pin would leak that text into a rendered RuntimeError - contrast the deliberate no-echo discipline of the sibling InvalidBaseUrl at routes.rs:61-67 / :156-177. Not raised by any current path. OBSERVATION: the docstring's 'names the offending PATH' holds for Io/Parse/Lower but NOT for ConfigError::Merge, which carries none - unreachable from load(), would become false if a caller switched to load_layered. OBSERVATION: missing_projection_is_a_typed_refusal_naming_the_path (routes.rs:320-336) rests on the ABSENCE of crates/hylla-runtime/packaging/lagom/no-such.toml, state the test does not own; low risk, in-crate path. WHAT I TRIED AND FAILED TO BREAK: a default-producing stub (Policy::default/passthrough/sealed) passing the oracle; a snake_case or typo'd key silently lowering to Keep; a tool table without a presence key satisfying Some(keep); a missing-file input yielding anything but ConfigError::Io with the path; a new dependency line (Cargo.toml untouched at aa6bc0e5); a section 8 violation in the added lines. ATTACHMENT: no auto-mode / bypass-permissions / bare shell-I/O block was delivered in this session - ABSENT, nothing to refuse."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK LENS (codex/Sol usage-limited); D25-R3i is RISKY so a Sol cross-family pass is still OWED. Re-derived at aa6bc0e5 (routes.rs only, 79/1). ACCEPTANCE SURVIVES. Executed CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime --no-fail-fast: Summary 48 tests run, 48 passed, 0 skipped (oracle routes.rs:292, guard routes.rs:320 both PASS). Attack routes traced against the real lagom checkout ~/.cargo/git/checkouts/lagom-5a264585022de39f/9221c59. (1a) snake_case misspelling DEFENDS: TomlPolicy is serde(deny_unknown_fields, rename_all=kebab-case) toml_model.rs:42 (same on TomlToolPolicy :56, TomlArgPolicy :76), so default_presence=drop is ConfigError::Parse, never a silent Keep. (2) stand-ins are precise: lagom-core policy.rs:127-137 passthrough()=Default (Keep, empty) vs sealed() (Drop, empty); a tool table with no presence key lowers to None (toml_model.rs:128-131) and fails assert_eq Some(keep); a sealed()-returning stub passes the Drop half but panics on the five .get() lookups, so the oracle discriminates in both directions. (3) ConfigError::Io (lagom-config lib.rs:37-44) is the ONLY variant read_to_string can raise, so permission-denied and dir-as-path also refuse with the path; guard covers the NotFound arm only. lagom_config::load resolves relative paths against PROCESS CWD (lib.rs:77) - the oracle avoids it via CARGO_MANIFEST_DIR (routes.rs:280-282); ZERO production callers re-derived (rg load_base_policy = routes.rs:112 def + :299/:323 own tests only), so cwd resolution is a future-caller UNKNOWN, routed. (5) section 8 clean: git show aa6bc0e5 added lines filtered for date/DL/was-now/round/former = EMPTY."
+    ],
+    "ts": "2026-09-04T22:16:08Z"
+  }
 }
