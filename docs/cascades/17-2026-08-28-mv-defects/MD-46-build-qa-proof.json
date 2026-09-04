@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MD-46",
   "objective": "Grade the streaming stderr sink and the wedge probe.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-46"
@@ -31,5 +31,36 @@
   "target_id": "MD-46",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE SUPPORTED, re-derived from bytes; NOT re-executed (the probe child was removed and this lens writes no source). crates/hylla-cli/tests/common/mod.rs:108-115 spawns a thread that wraps the child stderr in BufReader and iterates lines(), taking the Arc Mutex String lock and pushing each line plus a newline as that line arrives; BufRead::lines yields a line the moment its newline is read from the pipe, so publication happens while the child is ALIVE, unlike the removed read_to_end at the same site which returned only at EOF. stderr_so_far at :129-136 locks that same Arc and renders it, and it is called from all three panic arms, :153 Disconnected, :168 exited, :176 ceiling. The MD-45 falsification MAJOR b, MD-45-build-qa-falsification.json comment, is therefore answered at the mechanism it named.",
+      "GUARDS EXECUTED. CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli --test lagom_compat --test search_after_cli_ingest --no-fail-fast: Summary [ 1.219s] 2 tests run: 2 passed, 0 skipped. cargo clippy -p hylla-cli --tests -- -D warnings exit 0. cargo fmt --all -- --check exit 0. rg from_secs|from_millis|sleep over crates/hylla-cli/tests returns ONLY the pre-existing common/mod.rs:22, :42, :56, so no new fixed wall-clock wait.",
+      "DIFF ACCOUNTED. git show 58cc8dd4 -- crates/hylla-cli/tests/common/mod.rs is 16 added 10 removed, no other path in the commit outside docs/cascades records. Five hunks, each mapped to the objective: the Read import dropped at :10 because read_to_end is gone, the mut binding dropped at :87, the WHY comment added at :104-107, the read_to_end body replaced by the per-line loop at :108-115, and the stderr_so_far docstring replaced at :125-128. Nothing shipped outside paths.",
+      "SECTION 8 CLEAN on both added blocks. The comment at :104-107 and the docstring at :125-128 carry no date, round number, DL reference or was-X-now-Y narrative; the comment states WHY per line rather than restating the loop.",
+      "MINOR (b) NARROWED UNIVERSAL, non-refuting. The docstring at :125 claims every COMPLETE stderr line the child has written and the reader thread has been scheduled to observe. map_while(Result::ok) at :110 ENDS the loop on the first Err, so a single non-UTF8 stderr line silently truncates the sink for the remaining life of the child, and later lines never appear even though the thread was scheduled. The prior read_to_end path used String::from_utf8_lossy and lost no lines. The hedge scheduled to observe does not cover a permanent early stop. Direction is a lost diagnosis on a hostile-bytes path, never a false GREEN, and stderr here is hylla serve tracing output. Suggested successor wording or a lossy per-line decode; not a blocker for MD-46 acceptance.",
+      "SIZING re-derived: prod_symbols 0, prod_loc 0, test_loc 16 added (net +6), prod_files 0, against the planner's test_loc 25. Recorded via node.py sizing on this node. Drift only, no finding (DL-241).",
+      "SHELL-I/O PREFERENCE ATTACHMENT: ABSENT across every tool result envelope in this session. The only system-reminder block received was the context7 MCP server instructions on the first tool result; no auto-mode, bypass-permissions or bare cat/head/sed/heredoc paragraph appeared. This persona holds neither Edit nor Write, matching the documented toolset gate."
+    ],
+    "ts": "2026-09-04T22:56:00Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T22:55:00Z",
+      "by": "qa-proof",
+      "basis": "re-derived from git show 58cc8dd4 numstat 16 added 10 removed, one test-only file; planner stated test_loc 25, actual added 16, net +6, drift reported not a finding per DL-241",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 16,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 0,
+          "measured": 16
+        }
+      }
+    }
+  ]
 }

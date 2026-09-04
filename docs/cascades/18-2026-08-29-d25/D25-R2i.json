@@ -1,0 +1,40 @@
+{
+  "id": "D25-R2i",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the on-disk route env-name scan states its true bound and reaches an overflow page",
+  "objective": "SUCCESSOR TO D25-R2h (proof MAJOR-1, falsification MAJOR-2, MAJOR-3). crates/hylla-settings/tests/routes_env_on_disk.rs ONLY. (1) ORACLE, RED-FIRST: the refused placeholder at position 1 becomes an OVERFLOW-LENGTH element, mirroring secret_on_disk.rs overflow_value (a unique sentinel between two 50000-byte fillers), so the scan covers overflow pages; the refusal still names column and position 1 and no sentinel byte lands in settings.db, -wal, -shm or -journal. MUTANT (executed, restored): remove the reject_non_name_env_names call in routes_set -> that test RED by name because the sentinel reaches the file. (2) GUARDS, prose: the module docstring (~:5-9) states the TRUE bound: SettingsDb's connection arms PRAGMA secure_delete=ON (migrate.rs enable_secure_delete, read-back-proven), so a freed cell is zeroed and this scan bounds never-written-OR-securely-erased on that connection; a screen after the insert with a compensating delete is invisible to it and is DECLARED, not claimed closed. The journal_mode docstrings (~:119-120, ~:216-218) say the mode is read on a FRESH connection and is per-connection for every mode but WAL, so the guard bounds the file header only. Section 8: no history, no DL narrative. Settings suite: same count, none removed; clippy --tests; fmt.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1m"
+  ],
+  "paths": [
+    "crates/hylla-settings/tests/routes_env_on_disk.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: an overflow-length refused element at position 1 leaves no sentinel byte in any of the four files while the positive control is found; MUTANT (executed, restored): routes_set without the screen -> that test RED by name. REFUTING OBSERVATION: the mutant green, the fixture shorter than one page, or a removed test.",
+    "GUARDS, may only say NO: rg -n -F 'freelist, overflow pages or journal' crates/hylla-settings/tests/routes_env_on_disk.rs exits 1; rg -n -F 'secure_delete' crates/hylla-settings/tests/routes_env_on_disk.rs exits 0; rg -n -i 'was |formerly|round |DL-' on the file's added lines exits 1; settings suite count unchanged, none removed; clippy --tests and fmt clean. REFUTING OBSERVATION: any hit or a red run."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 25,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast; cargo clippy -p hylla-settings --tests -- -D warnings; cargo fmt --all -- --check. SERIALIZER: settings test-binary reader and mutator; blocked_by D25-R1m because R1m mutates the crate this suite compiles."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "every exhausted contention budget in settings answers 503, not 500",
   "objective": "SUCCESSOR TO D25-R1l (falsification MAJOR-1, MAJOR-2, MINOR-1..5). crates/hylla-settings/src/{retry.rs,error.rs,harness.rs}, crates/hylla-fe-api/src/bin/devserver.rs. SEAM: an exhausted LOCK retry (retry.rs, LOCK_RETRY_MAX_ATTEMPTS) currently propagates the raw libsql busy/locked error and reaches devserver as SettingsError::Backend -> 500, while DeleteRaceExhausted -> 503; both are exhausted contention budgets the request did not cause. (1) ORACLE, RED-FIRST: retry.rs's exhaustion returns a typed SettingsError::LockRetryExhausted { attempts } (name yours; carry the attempt count and the primary code family, never the SQL); devserver maps it in the same 503 arm with Retry-After; a devserver test drives the real mapping and asserts 503 plus the header; MUTANT (executed, restored): route the new variant to the 500 group -> that test RED by name. cargo check --workspace --all-targets --all-features (the exhaustive SettingsError match). (2) GUARDS (prose, delete-only or citation-only): the 503 test docstring (devserver.rs ~:1403-1408, ~:1423) keeps only citations; harness.rs ~:280-282 consequence sentence deleted; devserver.rs ~:711-713 and ~:723 uncited sentences deleted, keeping 'exhausted contention budget -> 503 (RFC 9110 15.6.4)' and 'Retry-After: 1 because delay-seconds must be a nonzero integer to name a delay (RFC 9110 10.2.3)'. Section 8. Suites: settings and fe-api counts grow by the new tests, none removed; clippy; fmt.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R2f",

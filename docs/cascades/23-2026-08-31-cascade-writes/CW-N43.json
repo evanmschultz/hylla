@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T22:50:00Z",
+      "author": "orchestrator",
+      "body": "VERDICT SPLIT: proof SUPPORTED (3 MINOR), falsification REFUTED (3 MAJOR, 4 MINOR), OPUS FALLBACK LENS. Work KEPT, target stays complete. This is the fourth prose round on this seam (CW-N28, N42, N43) and the lenses converge on the same class each time: a sentence claiming provenance or a property (verbatim, ranged, constructed) that the referent does not have. Successor CW-N44 is DELETION-FIRST: the false halves go, not get re-worded. Carried into N44: MAJOR-1 duty half at check_nodes_test.py:910-912 (3 of 4 cases are not verbatim from a record); MAJOR-2 and MINOR-3 the word ranged at :769 and :793-795 over a 3-tuple literal; MAJOR-3 the wrap-split class missing from node_test.py:1617-1622 (5 live instances); MINOR-2 the loop-minted count at check_nodes_test.py:54 from range(1,7) at :81; MINOR-4 constructed at :937-939 hides TP-2-A.json:38 provenance. MINOR-1 (check_nodes.py:65-69 present-tense killer claim) is owned by SE-B31, whose guard makes it false, so SE-B31 re-trues that paragraph. After N44 lands, whatever its lenses still find in prose becomes a DECLARED residual in the handoff, not a sixth round."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

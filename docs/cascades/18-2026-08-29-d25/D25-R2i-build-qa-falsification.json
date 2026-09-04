@@ -1,0 +1,35 @@
+{
+  "id": "D25-R2i-build-qa-falsification",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for D25-R2i",
+  "objective": "Grade the overflow-length fixture, the executed mutant, and whether the docstring's stated bound is what the code and pragma actually give.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R2i"
+  ],
+  "paths": [
+    "crates/hylla-settings/tests/routes_env_on_disk.rs"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R2i",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

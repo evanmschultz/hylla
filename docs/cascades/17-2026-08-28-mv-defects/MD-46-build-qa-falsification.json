@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MD-46",
   "objective": "Grade the streaming stderr sink and the wedge probe.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-46"

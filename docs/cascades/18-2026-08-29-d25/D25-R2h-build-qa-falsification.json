@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R2h",
   "objective": "Grade the on-disk byte lock (real file, sidecars, journal mode) and the exhaustive source-chain render lock.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-R2h"
@@ -31,5 +31,20 @@
   "target_id": "D25-R2h",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited; parent chain RISKY, Sol pass owed). EXECUTED CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast: 171/171 passed, 0 skipped (170 -> 171 confirmed, none removed). Auto-mode shell-I/O attachment: ABSENT this session. No mutation re-executed by this lens (this persona holds no Edit).",
+      "MAJOR-1 (residual root cause FALSE): D25-R2h outcome states 'libsql-ffi builds with SQLITE_SECURE_DELETE OFF, but the single-row page is rewritten on delete at this data size'. The connection routes_set writes through has PRAGMA secure_delete=ON, armed AND read-back-proven: crates/hylla-settings/src/migrate.rs:451-462 (enable_secure_delete, errors SecureDeleteUnavailable on read-back != 1) called unconditionally at migrate.rs:796, on the single Connection built in crates/hylla-settings/src/lib.rs:111-118 and held as SettingsDb.conn (lib.rs:98-100). The 171/171 green run therefore EXECUTION-PROVES secure_delete read back as 1 on the file-backed opens in the new test. So the insert-then-delete mutant stays GREEN because SQLite zeroes the freed cell, NOT because of row size; the oracle's discrimination is bounded by the pragma, not the data size, and the residual is misscoped in kind.",
+      "MAJOR-2 (docstring contradicts implementation): crates/hylla-settings/tests/routes_env_on_disk.rs:5-9 asserts as fact that a screen after the insert with a compensating delete 'leaves the rejected element in the file's freelist, overflow pages or journal'. Refuted by migrate.rs:796 (secure_delete=ON zeroes freed cells and freed overflow pages) and by the droplet's own measured mutant staying GREEN. The landed artifact's WHY is the opposite of what the droplet measured.",
+      "MAJOR-3 (the fixture is the residual, and the sibling had already solved it): PLACEHOLDER_LEN = 68 at routes_env_on_disk.rs:41 never reaches an overflow page. crates/hylla-settings/tests/secret_on_disk.rs:96-102 overflow_value() embeds the sentinel between two 50000-byte fillers with the comment 'A short fixture passes for the wrong reason' -- so the sibling this file claims to mirror (routes_env_on_disk.rs:18-19) has NO such blind spot and DID declare the hazard. reject_non_name_env_names (routes.rs:174-185) refuses ANY over-ceiling element before serialization, so a 100 KB placeholder is refused identically at position 1: the declared residual 'an element forced into overflow pages is untested' is self-inflicted and closable by a one-line fixture change.",
+      "MAJOR-4 (record field unrepaired): the file carrying the ENTIRE oracle, crates/hylla-settings/tests/routes_env_on_disk.rs (224 lines, git show --stat 05ec4b20), is absent from D25-R2h.paths, which still lists only tests/secret_on_disk.rs and src/routes.rs. An effect-level write-scope compare (HYLLA section 6) sees an undeclared file.",
+      "MINOR-1 (guard cannot fail for most of what it names): journal_mode() at routes_env_on_disk.rs:121-134 reads PRAGMA journal_mode on a NEW connection. journal_mode is per-connection for delete/truncate/persist/memory/off and persisted in the header only for WAL, so a future writer-side switch to memory/off/truncate/persist is undetectable by assert_eq!(..., 'delete') at :219-223 while the docstring at :119-120 and :216-218 implies the mode of the writing connection was measured. Not live today: rg journal_mode over crates/hylla-settings/src returns zero.",
+      "MINOR-2 (acceptance clause cannot pass as written): D25-R2h acceptance[1] requires rg -n '#\\[ignore' over the two files to exit 1. Re-derived: rg -n '#\\[ignore' crates/hylla-settings/tests/ crates/hylla-settings/src/routes.rs exits 0, matching routes_env_on_disk.rs:15 prose. The outcome reinterprets the clause rather than the clause being repaired.",
+      "MINOR-3 (false count, reported not vetoed per DL-241): outcome says the new file is '216 lines'; wc -l measures 224, and git show --stat 05ec4b20 records 224 insertions.",
+      "MINOR-4 (semantics in two places, already drifted): rendered_chain exists twice -- crates/hylla-settings/src/routes.rs:290-302 (four renderings plus depth) and crates/hylla-runtime/src/admission.rs:353-365 (only {} and {:?}, depth dropped). A value visible only under alternate Debug passes the hylla-runtime copy.",
+      "SURVIVED: (1) byte-scan lifetime -- drop(db) at routes_env_on_disk.rs:188/:203 releases the sole Connection (lib.rs:98-100); autocommit under journal_mode=delete means an uncommitted leak would sit in -journal, which IS scanned (ARTIFACTS :31-36); no stale-read counterexample constructed. (3) positive control SYNTHETIC_DISK_CONTROL is 22 bytes, all-caps underscore-broken, absent from schema DDL; no plausible unrelated byte run. (5) depth >= 2 holds exactly: crates/hylla-settings/src/error.rs:261-269 carries #[source] Box<hylla_config::ConfigError>; thiserror's source() yields &ConfigError, not the Box, and Box<T>: Debug delegates to T, so the alternate-Debug rendering is the same object -- no gap. (6) the new file's rustdoc is why-dense with no dated history or DL narrative; its only section 8 violation is MAJOR-2 above."
+    ],
+    "ts": "2026-09-04T17:34:00Z"
+  }
 }

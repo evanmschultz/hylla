@@ -14,6 +14,7 @@
   ],
   "paths": [
     "crates/hylla-settings/tests/secret_on_disk.rs",
+    "crates/hylla-settings/tests/routes_env_on_disk.rs",
     "crates/hylla-settings/src/routes.rs"
   ],
   "crates": [],
@@ -36,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T22:40:00Z",
+      "author": "orchestrator",
+      "body": "VERDICT SPLIT: proof SUPPORTED (1 MAJOR: routes_env_on_disk.rs:5-9 claims only a byte scan separates insert-then-delete, contradicting the measured residual), falsification REFUTED on the residual's ROOT CAUSE, OPUS FALLBACK LENS, Sol pass owed. Work KEPT, target stays complete. Corrected residual (falsification MAJOR-1/2, byte-verified by the lens against migrate.rs:451-462 and :796): SettingsDb's single connection runs PRAGMA secure_delete=ON, armed and read-back-proven, so a freed cell is ZEROED. The insert-then-compensating-delete mutant stays GREEN because of the pragma, not the row size stated in this outcome. The byte scan therefore bounds 'never written OR securely erased on this connection', never 'never written'. MAJOR-3: PLACEHOLDER_LEN 68 never reaches an overflow page; secret_on_disk.rs:96-102 overflow_value already ships the fixture shape, and reject_non_name_env_names refuses any over-ceiling element, so the overflow residual is closable by fixture. MAJOR-4: paths lacked tests/routes_env_on_disk.rs, repaired here. MINOR-1 (journal_mode read on a fresh connection is per-connection for every mode but WAL) and MINOR-4 (rendered_chain duplicated in hylla-runtime admission.rs with depth dropped) are DECLARED residuals carried to the handoff. Successor: D25-R2i."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

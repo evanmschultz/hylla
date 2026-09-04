@@ -1,0 +1,36 @@
+{
+  "id": "CW-N44-build-qa-falsification",
+  "cascade": "cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for CW-N44",
+  "objective": "Grade the deletions and whether every surviving sentence in the touched spans is true of its referent at HEAD; a still-false sentence is a refutation, a missing sentence is not.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N44"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes_test.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N44",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
