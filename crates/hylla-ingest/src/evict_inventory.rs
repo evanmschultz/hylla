@@ -20,7 +20,7 @@
 
 use std::collections::BTreeSet;
 
-use camino::{Utf8Path, Utf8PathBuf};
+use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use futures::StreamExt;
 use hylla_model::{NodeQuery, Scope};
 use hylla_storage::{Storage, StorageError};
@@ -32,7 +32,12 @@ pub struct KindRoots {
     /// The declared kind, echoed back so a caller can tell a kind that matched
     /// nothing from a kind nobody asked for.
     pub kind: SmolStr,
-    /// Each open row's `NodeCore.name`, which IS the walked path verbatim.
+    /// Each open row's `NodeCore.name`. Under the SHIPPED DEFAULT declaration
+    /// every declared kind's producer stamps the walked path there verbatim.
+    /// `ingest.file_root_kinds` is user data, so a corpus declaring a kind
+    /// whose producer names something else — a basename, a page ordinal —
+    /// puts that here instead, and a caller diffing this against a walk must
+    /// know which declaration it is reading.
     pub paths: Vec<Utf8PathBuf>,
 }
 
@@ -121,33 +126,65 @@ where
     Ok(paths.into_iter().collect())
 }
 
+/// A `walked_root` naming no subtree, which every open path would sit under.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EvictionRootError {
+    /// Refused rather than answered: `Utf8Path::starts_with` admits every path
+    /// under a root carrying no normal component, so the restriction would
+    /// silently vanish and the returned list would retire the whole artifact.
+    #[error(
+        "walked root `{walked_root}` names no subtree; every open path in the artifact would be listed as vanished"
+    )]
+    DegenerateRoot {
+        /// The spelling as received, so a caller can see which of its own
+        /// inputs it passed through unvalidated.
+        walked_root: Utf8PathBuf,
+    },
+}
+
 /// The walked paths this artifact still holds OPEN under `walked_root` that
 /// this walk no longer saw — the eviction list.
 ///
-/// ORDER IS LOAD-BEARING: the union of both arms is restricted to
-/// `walked_root` BEFORE `still_seen` is subtracted. Differencing first is
-/// wrong: one artifact id legitimately spans several subtrees, so an
-/// artifact-wide restatement retires every row a partial-subtree ingest never
-/// walked.
+/// The walked-root restriction must EXIST: one artifact id legitimately spans
+/// several subtrees, so an unrestricted difference retires every row a
+/// partial-subtree ingest never walked. WHERE it sits is free — intersection
+/// and difference commute — so only its presence is observable, and a
+/// degenerate root that restricts nothing is refused rather than answered.
 ///
-/// `still_seen` is this walk's built plus skipped paths PLUS the build
-/// surfaces' own input paths. A skipped file is on disk, so retiring it is a
-/// false eviction; and the walk drops lockfiles ([`crate::skiplist`]) and
-/// `.github/workflows/*.yml` ([`crate::surfaces::classify`]) before either
-/// bucket exists, while [`located_file_paths`] carries both — so a walker-only
-/// set evicts live build surfaces.
+/// A path sits under the root COMPONENT-WISE: a sibling subtree merely sharing
+/// the root's string prefix is a different subtree, and its live rows survive.
+///
+/// `still_seen` is this walk's built plus skipped paths PLUS the input path of
+/// every build surface. A skipped file is on disk, so retiring it is a false
+/// eviction; and the walk drops lockfiles ([`crate::skiplist`]) and, through
+/// [`crate::surfaces::classify`], BOTH `.github/workflows/*.yml` AND
+/// Dockerfiles at any depth, before either bucket exists, while
+/// [`located_file_paths`] carries all three — so a walker-only set evicts live
+/// build surfaces.
 ///
 /// Paths compare AS WALKED ([`crate::walker::WalkedFile::path`]): repo-relative
 /// under a relative root, absolute under an absolute one. `walked_root` must
 /// carry the spelling this artifact was ingested under. A mismatched spelling
 /// prefixes nothing and yields an empty list — under-eviction, never the
 /// retirement of live rows.
+///
+/// # Errors
+/// [`EvictionRootError::DegenerateRoot`] when `walked_root` carries no normal
+/// component.
 pub fn vanished_paths(
     inventory: &FileRootInventory,
     located: &[Utf8PathBuf],
     walked_root: &Utf8Path,
     still_seen: &[Utf8PathBuf],
-) -> Vec<Utf8PathBuf> {
+) -> Result<Vec<Utf8PathBuf>, EvictionRootError> {
+    if !walked_root
+        .components()
+        .any(|component| matches!(component, Utf8Component::Normal(_)))
+    {
+        return Err(EvictionRootError::DegenerateRoot {
+            walked_root: walked_root.to_owned(),
+        });
+    }
     let under_root: BTreeSet<&Utf8Path> = inventory
         .kinds
         .iter()
@@ -159,10 +196,10 @@ pub fn vanished_paths(
     let seen: BTreeSet<&Utf8Path> = still_seen.iter().map(Utf8PathBuf::as_path).collect();
     // BTreeSet both dedupes the two arms and fixes the output order a caller
     // diffing runs needs.
-    under_root
+    Ok(under_root
         .difference(&seen)
         .map(|path| (*path).to_owned())
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]
@@ -378,22 +415,36 @@ mod tests {
         );
     }
 
-    /// One set equality over the whole composition.
+    /// The two reads plus the walk an eviction pass over this artifact would
+    /// see, every one of them produced by the real pipeline and real walker.
     ///
-    /// Two real ingests under ONE artifact seed subtree `alpha` and the
-    /// disjoint subtree `beta`; `alpha/gone.rs` is then deleted and `alpha` is
-    /// re-walked with the PRODUCTION walker. The walk yields neither
-    /// `Cargo.lock` (skip-list) nor `.github/workflows/ci.yml`
-    /// (surface-owned), so the still-seen set adds those build-surface inputs
-    /// alongside it — present on disk, unbuilt by the walk, and carried by the
-    /// located arm.
+    /// The tempdirs stay owned so the on-disk libsql file and the walked tree
+    /// outlive the reads taken from them.
+    struct VanishedFixture {
+        inventory: FileRootInventory,
+        located: Vec<Utf8PathBuf>,
+        alpha: Utf8PathBuf,
+        still_seen: Vec<Utf8PathBuf>,
+        _db: TempDir,
+        _blobs: TempDir,
+        _repo: TempDir,
+    }
+
+    /// Three real ingests under ONE artifact seed subtree `alpha`, the
+    /// disjoint subtree `beta`, and `alpha2` — a sibling sharing `alpha`'s
+    /// STRING prefix but no component prefix, which is what tells a
+    /// component-wise restriction from a string one.
     ///
-    /// The one equality goes red if `beta` leaks in, if the still-present
-    /// `a.rs` or `README.md` is retired, if either live build surface is
-    /// retired, or if a path both arms carry appears twice.
-    #[tokio::test]
-    async fn vanished_set_equals_expected_over_deletion_non_walked_sibling_and_present_but_unbuilt()
-    {
+    /// `alpha` carries all three build surfaces: a lockfile
+    /// [`crate::skiplist`] drops, and a root workflow plus a Dockerfile
+    /// [`crate::surfaces::classify`] drops. None reaches the walk's built or
+    /// skipped buckets, all three are on disk, and all three are carried by
+    /// the located arm — so the still-seen set adds them, exactly as a
+    /// production caller must.
+    ///
+    /// Two `alpha` files are deleted before the re-walk, so the expected list
+    /// has two elements in a determinate order.
+    async fn vanished_fixture() -> VanishedFixture {
         let db_dir = TempDir::new().expect("db tempdir");
         let storage = LibsqlStorage::open_local(db_dir.path().join("hylla.db"))
             .await
@@ -406,8 +457,10 @@ mod tests {
         let repo_dir = TempDir::new().expect("repo tempdir");
         let root = Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).expect("utf8 repo");
         let alpha = root.join("alpha");
+        let alpha2 = root.join("alpha2");
         let beta = root.join("beta");
         std::fs::create_dir_all(alpha.join(".github/workflows")).expect("alpha workflows dir");
+        std::fs::create_dir_all(&alpha2).expect("alpha2 dir");
         std::fs::create_dir_all(&beta).expect("beta dir");
         std::fs::write(alpha.join("a.rs"), "/// Stays.\npub fn a() -> u32 { 1 }\n")
             .expect("write surviving root");
@@ -415,7 +468,12 @@ mod tests {
             alpha.join("gone.rs"),
             "/// Vanishes.\npub fn g() -> u32 { 2 }\n",
         )
-        .expect("write vanishing root");
+        .expect("write first vanishing root");
+        std::fs::write(
+            alpha.join("vanished.rs"),
+            "/// Vanishes too.\npub fn v() -> u32 { 4 }\n",
+        )
+        .expect("write second vanishing root");
         std::fs::write(
             alpha.join("README.md"),
             "# Alpha\n\nIntro.\n\n## Usage\n\nUse it.\n",
@@ -431,6 +489,13 @@ mod tests {
             "name: ci\non: push\n",
         )
         .expect("write workflow build surface");
+        std::fs::write(alpha.join("Dockerfile"), "FROM scratch\n")
+            .expect("write dockerfile build surface");
+        std::fs::write(
+            alpha2.join("live.rs"),
+            "/// A string-prefix sibling that stays.\npub fn l() -> u32 { 5 }\n",
+        )
+        .expect("write prefix-sibling root");
         std::fs::write(
             beta.join("b.rs"),
             "/// Never walked.\npub fn b() -> u32 { 3 }\n",
@@ -444,7 +509,7 @@ mod tests {
         let artifact =
             ArtifactRef::new("example/evict-inventory-vanished", "main").expect("artifact");
 
-        for (subtree, snapshot) in [(&alpha, 1), (&beta, 2)] {
+        for (subtree, snapshot) in [(&alpha, 1), (&beta, 2), (&alpha2, 3)] {
             IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs.clone())
                 .with_content_embedding(crate::testing::content_embedding_runtime())
                 .ingest(
@@ -456,7 +521,8 @@ mod tests {
                 .expect("real ingest through the production pipeline");
         }
 
-        std::fs::remove_file(alpha.join("gone.rs")).expect("delete the vanished file");
+        std::fs::remove_file(alpha.join("gone.rs")).expect("delete the first vanished file");
+        std::fs::remove_file(alpha.join("vanished.rs")).expect("delete the second vanished file");
         let mut still_seen: Vec<Utf8PathBuf> = crate::walker::walk(&alpha)
             .expect("re-walk alpha with the production walker")
             .into_iter()
@@ -464,6 +530,7 @@ mod tests {
             .collect();
         still_seen.push(alpha.join("Cargo.lock"));
         still_seen.push(alpha.join(".github/workflows/ci.yml"));
+        still_seen.push(alpha.join("Dockerfile"));
 
         let scope = Scope::Artifact(artifact);
         let inventory = file_root_inventory(&storage, &scope, &declared_kinds())
@@ -473,10 +540,78 @@ mod tests {
             .await
             .expect("located arm drains HEAD");
 
+        VanishedFixture {
+            inventory,
+            located,
+            alpha,
+            still_seen,
+            _db: db_dir,
+            _blobs: blob_dir,
+            _repo: repo_dir,
+        }
+    }
+
+    /// One ordered equality over the whole composition.
+    ///
+    /// Red if `beta` or the string-prefix sibling `alpha2` leaks in, if the
+    /// still-present `a.rs` or `README.md` is retired, if any of the three
+    /// live build surfaces is retired, if a path both arms carry appears
+    /// twice, or if the output order moves.
+    #[tokio::test]
+    async fn vanished_set_equals_expected_over_deletion_non_walked_sibling_and_present_but_unbuilt()
+    {
+        let fixture = vanished_fixture().await;
+
         assert_eq!(
-            vanished_paths(&inventory, &located, &alpha, &still_seen),
-            vec![alpha.join("gone.rs")]
+            vanished_paths(
+                &fixture.inventory,
+                &fixture.located,
+                &fixture.alpha,
+                &fixture.still_seen,
+            )
+            .expect("a real subtree root is accepted"),
+            vec![
+                fixture.alpha.join("gone.rs"),
+                fixture.alpha.join("vanished.rs"),
+            ]
         );
+    }
+
+    /// Accept-vs-control on the SAME real inputs: a root naming a subtree
+    /// answers, a root naming none is refused with its spelling named.
+    ///
+    /// Without the refusal `starts_with` admits every open path, so the
+    /// never-walked `beta` and `alpha2` rows come back as vanished and the
+    /// caller retires the whole artifact.
+    #[tokio::test]
+    async fn a_degenerate_walked_root_is_refused_rather_than_listing_the_whole_artifact() {
+        let fixture = vanished_fixture().await;
+
+        assert!(
+            !vanished_paths(
+                &fixture.inventory,
+                &fixture.located,
+                &fixture.alpha,
+                &fixture.still_seen,
+            )
+            .expect("a real subtree root is accepted")
+            .is_empty(),
+            "control: these inputs do produce a list under a real root"
+        );
+
+        for spelling in ["", "/"] {
+            assert_eq!(
+                vanished_paths(
+                    &fixture.inventory,
+                    &fixture.located,
+                    Utf8Path::new(spelling),
+                    &fixture.still_seen,
+                ),
+                Err(EvictionRootError::DegenerateRoot {
+                    walked_root: Utf8PathBuf::from(spelling),
+                })
+            );
+        }
     }
 
     /// The same shape at the smallest corpus that still carries both
