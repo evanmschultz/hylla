@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "the skill tool's node_exists_at skips the working band by the pin's band",
-  "objective": "SIBLING OF EV-3c, RE-RULED BY EV-3c's falsification: DELETE the skip, do not mirror a predicate. crates/hylla-mcp/src/tools/skill.rs node_exists_at (~:113-131, re-derive) computes skip_working = at.is_some() and then drops any row whose version_start.is_working(). Both halves are wrong: the SQL read for the pin already excludes every scaled working row at a committed pin (push_exclude_working_band, reads.rs ~:740-744) and deliberately KEEPS legacy band-0 raw rows (version_start < SCALE) which is_working() would drop; at a working pin the read resolves the overlay and the skip hides it. THE FIX: remove the skip so node_exists_at answers exactly what the storage node read yields for the pin; docstring says storage owns the band rule. Serial after EV-3e (same ruling, same oracle shape). WHY only in comments.",
+  "objective": "RE-RULED BY EV-3c's falsification and WIDENED by EV-3e's proof: DELETE every Rust-side band test in the MCP tools; storage decides. Sites at HEAD (re-derive): crates/hylla-mcp/src/tools/skill.rs ~:109 (edge filter drops working rows unconditionally), ~:124-131 node_exists_at (skip_working = at.is_some()), ~:161 and ~:171 (node/edge keep filters), and crates/hylla-mcp/src/tools/search.rs ~:195 (unconditional working-row skip, docstring ~:176). Each duplicates or contradicts the SQL rule: push_exclude_working_band (reads.rs ~:740-744) already excludes every scaled working row at a committed pin and deliberately KEEPS legacy band-0 raw rows (version_start below SCALE) that is_working() would drop; at a working pin the read resolves the overlay and the Rust skip hides it; at HEAD the read returns open windows and the Rust skip hides in-flight rows the storage contract says are present. THE FIX: remove the Rust-side band tests so each check answers exactly what the storage read yields for its pin, and rewrite each docstring to say storage owns the band rule. If any site's unconditional skip is DELIBERATE product behaviour (a test or docstring stating a session-less tool must never see working rows), STOP on that site and report BLOCKED naming the test - do not delete a ruled behaviour. Serial after EV-3e. WHY only in comments.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -16,14 +16,15 @@
     "EV-3e-build-qa-falsification"
   ],
   "paths": [
-    "crates/hylla-mcp/src/tools/skill.rs"
+    "crates/hylla-mcp/src/tools/skill.rs",
+    "crates/hylla-mcp/src/tools/search.rs"
   ],
   "crates": [
     "hylla-mcp"
   ],
   "acceptance": [
-    "ORACLE, one named assertion over embedded libsql with three arms on one fixture: a node opened in the working band (production advance_working_set) is PRESENT at At(working pin) and ABSENT at At(committed pin); a legacy band-0 raw row (Snapshot::new(7)) is PRESENT at At(Snapshot::committed(2)); each arm equals what the storage node stream reports. REFUTING OBSERVATION: node_exists_at disagreeing with the storage read on any arm.",
-    "GUARDS: rg -n 'is_working|is_committed|skip_working' crates/hylla-mcp/src/tools/skill.rs exits 1; every existing skill test unmodified and green; mcp suite grows by one, none removed; clippy, fmt, cargo check --workspace --all-targets --all-features clean. REFUTING OBSERVATION: a band predicate surviving in skill.rs, or a removed test."
+    "ORACLE, one property ranged over every site: for each deleted band test, one named assertion over embedded libsql with the same three-arm fixture (a node or edge opened in the working band through production advance_working_set; a legacy band-0 raw row via apply with Snapshot::new(7)): the tool's answer at At(working pin), At(committed pin) and HEAD equals what the storage read yields at that pin. REFUTING OBSERVATION: any site disagreeing with the storage read on any arm.",
+    "GUARDS: rg -n 'is_working|is_committed|skip_working' over crates/hylla-mcp/src/tools/skill.rs and search.rs hits only test code (cfg(test) or tests/) or exits 1; every existing mcp test unmodified and green (a test that LOCKS the old skip is reported BLOCKED, not rewritten); mcp suite grows, none removed; clippy, fmt, cargo check --workspace --all-targets --all-features clean. REFUTING OBSERVATION: a band predicate surviving in production code of those files, or a removed test."
   ],
   "context_blocks": [],
   "sizing": {

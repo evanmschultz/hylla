@@ -1,0 +1,45 @@
+{
+  "id": "EV-3f",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the import-edge reads carry no Rust-side band test; storage decides",
+  "objective": "SIBLING OF EV-3e (found by its build proof). crates/hylla-search/src/imports.rs applies a Rust-side working-band test to pinned reads (docstring ~:129, code near ~:149; re-derive by rg is_working). Same ruling as EV-3e: the SQL rule already excludes scaled working rows at a committed pin, keeps legacy band-0 raw rows, and resolves the overlay at a working pin, so the Rust test is redundant where right and wrong where live. Delete it; the docstring says storage owns the band rule. If the read there is issued with a predicate the storage layer does NOT band-filter (check push_snapshot_predicate for the exact variant used), STOP and report BLOCKED with the variant named. WHY only in comments.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3e-build-qa-proof",
+    "EV-3e-build-qa-falsification",
+    "EV-4-build-qa-proof",
+    "EV-4-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-search/src/imports.rs"
+  ],
+  "crates": [
+    "hylla-search"
+  ],
+  "acceptance": [
+    "ORACLE, one named assertion over embedded libsql: an import edge whose endpoint is a legacy band-0 raw row (Snapshot::new(7)) is returned at At(Snapshot::committed(2)) exactly as the storage edge/node read yields it, and a working-band row is present at At(working pin) and absent at At(committed pin). REFUTING OBSERVATION: the read disagreeing with storage on any arm.",
+    "GUARDS: rg -n 'is_working|is_committed' crates/hylla-search/src/imports.rs exits 1 outside cfg(test); every existing imports test unmodified and green; clippy and fmt clean. REFUTING OBSERVATION: a surviving band predicate or a removed test."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": -4,
+    "test_loc": 35,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-search --no-fail-fast (report delta); cargo clippy -p hylla-search --all-targets -- -D warnings; cargo fmt --all -- --check. FALSIFIER, RUN AND OBSERVE RED: restore the Rust-side test; the legacy arm fails while the working/committed arms stay green. Restore. SERIALIZER: hylla-search, after EV-3e's twins; no agent may run the search, mcp or cli suites meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
