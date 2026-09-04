@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:05:23Z",
+      "author": "orchestrator",
+      "body": "BUILD-QA COMPLETE: proof and falsification both SUPPORTED. Residuals routed to MV-R1g: the nested inline dependencies table hole (a real missed enable), the vacuous-when-untracked sweep test, and the :199-201 comment."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

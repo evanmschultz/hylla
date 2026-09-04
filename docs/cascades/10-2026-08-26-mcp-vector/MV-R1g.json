@@ -1,0 +1,42 @@
+{
+  "id": "MV-R1g",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A nested inline dependencies table is scanned and the sweep test cannot pass on an empty index",
+  "objective": "SUCCESSOR TO MV-R1f (both lenses SUPPORTED; residuals in MV-R1f-build-qa-falsification's evidence). xtask/src/test_doubles_guard.rs ONLY. (1) HOLE: a fully-inline nested table whose dependency component lives INSIDE the value, e.g. target.'cfg(unix)' = { dependencies = { b = { features = [\"test-doubles\"] } } } (one line, and the multi-line form), is silent because kind_of sees only the line/open key path (target, cfg(unix)). Make the section resolution walk inline-table keys on the line up to the features array (or state, in the module doc's declared-limits list AND with a test that asserts the CURRENT silence by name, that inline nested dependency tables are a declared limit) -- choose the scan if it fits one seam; report BLOCKED if it does not. (2) every_tracked_manifest_is_swept: assert tracked is non-empty before comparing (message: git ls-files matched no manifest -- the oracle is vacuous). (3) Comment ~:199-201: replace the universal with the specific case (a line that closes one array and opens another keeps the first opener's key, which is the same top-level key) and name the establishing test in the same sentence. Every universal you keep names its site in-sentence; no dates/rounds/DL narrative. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1f"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "ORACLE: the one-line nested inline shape and its multi-line form are each reported as a violation in [target.'cfg(unix)'.dependencies] (or the declared-limit test asserts their silence by name and the module doc lists the limit); with the nested-key walk reverted (temporary, restored) the new tests are RED by name. REFUTING OBSERVATION: the shape is silent with no declared limit, or the revert mutant ships green.",
+    "GUARD, may only say NO: every_tracked_manifest_is_swept asserts a non-empty tracked set (derived: an empty git ls-files reddens it); all 81 prior tests present by name; cargo xtask test-doubles-guard exits 0 naming 29 manifests; the :199-201 sentence names its test in-sentence. REFUTING OBSERVATION: a removed test, a changed guard verdict, a vacuous pass path, or an unanchored universal."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 20,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask --no-fail-fast (full count); cargo clippy -p xtask --all-targets -- -D warnings; cargo fmt --all -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask test-doubles-guard. xtask is standalone."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,35 @@
+{
+  "id": "MV-R1g-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for MV-R1g",
+  "objective": "Grade MV-R1g: the nested inline dependencies shape is flagged (or declared and locked by name), the sweep test cannot pass vacuously, the comment names its test.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1g"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-R1g's acceptance is met by the shipped bytes. REFUTING OBSERVATION: a nested inline dependency enable that is silent and undeclared, or a vacuous sweep pass."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-R1g",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

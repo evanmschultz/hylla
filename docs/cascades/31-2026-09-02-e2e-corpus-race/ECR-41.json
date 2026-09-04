@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The console-collector universals are locked by a ranging test and name it",
   "objective": "SUCCESSOR TO ECR-38 (its falsification lens found five docstring universals false at HEAD and a narrowing-only falsifier). (1) In app/tests/e2e/console-errors.spec.ts add a RANGING LOCK test: read every *.ts under app/tests/e2e (fs, no Playwright page needed) and assert that page.on('console') / page.on('pageerror') / addListener('console'|'pageerror') registrations occur ONLY in console-collectors.ts; RED by name when a private collector reappears anywhere. (2) Rewrite the universals at console-collectors.ts (~:4 'ONE definition', ~:8-10 'puts all of them behind console-errors.spec.ts', ~:24 'the type filter every console assertion rests on', ~:65 'the only one in the suite') and console-errors.spec.ts (~:5-6 'which every toHaveLength(0) assertion now runs through') so each sentence NAMES the ranging lock test in the same sentence, or state the specific case. (3) Add the WIDENING falsifier as an executed check in your report: mutate isConsoleError to return true, run three repointed consumer specs (settings-prompts, graph-data, kanban) and show at least one goes RED on console noise; restore; the narrowing 'erro' mutation proves only the control. Do NOT edit any other spec. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-40"

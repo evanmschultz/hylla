@@ -39,7 +39,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:05:23Z",
+      "author": "orchestrator",
+      "body": "BUILD-QA COMPLETE: both lenses SUPPORTED. The proof's re-run surfaced a settings-harness 500 under six-worker contention (green in isolation) -- the same lock-contention class ECR-34 named; ECR-36 (read-path lock retry) is the owning droplet and is next in the settings window."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

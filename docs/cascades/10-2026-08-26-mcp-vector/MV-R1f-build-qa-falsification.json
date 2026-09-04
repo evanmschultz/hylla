@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R1f",
   "objective": "Grade MV-R1f: the closing-line-with-trailing-field shape is flagged, the line-first mutant is red by name (derive), the universals are gone, the sweep test is renamed and its message names both miss causes.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1f"
@@ -31,5 +31,11 @@
   "target_id": "MV-R1f",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK LENS declared. Attachment ABSENT. Executed nextest -p xtask 81 passed exit 0; guard 29 exit 0; name diff vs ccadc6b5^ reproduces rename + 2 adds; numstat 73/20 one file. Oracle derived: line-first mutant yields the garbage dotted key and kind_of None -> silent -> RED by name; section_key path yields [dependencies] line 2; headered sibling is a valid control. New shapes survive: open+close then a second array on one line blames the right table and line; two headerless entries with an open array is invalid TOML and flags fail-loud; [dependencies.foo] + features on the next line is header-decided; SKIPPED_DIRS miss cause is reachable (tracked side filters only through is_manifest). SUPPORTED 0 BLOCKING 0 MAJOR 4 MINOR 2 INFO. MINOR-1 :199-201 'the key of the line that OPENED it owns every line inside it' is false for a line that closes one array and opens another under the same top-level key (line 3 carries the first opener's key); harmless because both share one top-level key, but unstated and unpinned, and the anchor sits two sentences away. MINOR-2 every_tracked_manifest_is_swept passes VACUOUSLY when git ls-files returns nothing (foreign index, fresh init); tracked is never asserted non-empty. MINOR-3 pre-existing gate hole: a fully-inline nested table target.'cfg(unix)' = { dependencies = { b = { features = [test-doubles] } } } is silent -- kind_of finds no dependency component in the line/open key -- refuting MV-R1d's 'every activation route cargo accepts is on a live tested path'. MINOR-4 sizing telemetry. INFO: the miss message prints .git among SKIPPED_DIRS though git cannot track under .git; :906-908 scoped to its fixture."
+    ],
+    "ts": "2026-09-04T05:05:23Z"
+  }
 }
