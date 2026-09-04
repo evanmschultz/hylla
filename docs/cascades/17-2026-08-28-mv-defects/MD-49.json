@@ -43,5 +43,24 @@
       "Builder truth check against both waits re-derived: liveness arms wait_for_stderr :189 and :192, recv_response :225, :227, :242; backstops :205-211 and :249-255; the busy-machine sentence kept because it justifies the arms and the override, not a claim that no clock exists. Attachment PRESENT, REFUSED. RESIDUAL declared: this is the fifth prose round on the serve harness (MD-45..49); whatever the lenses still find in its prose after this round is carried to the handoff as a declared residual, not a further droplet."
     ],
     "ts": "2026-09-05T02:45:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T03:30:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show 8b276710: 15 doc lines added, 5 removed, net 10; recorded by the orchestrator from the proof's evidence",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 10,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 6,
+          "measured": 10
+        }
+      }
+    }
+  ]
 }
