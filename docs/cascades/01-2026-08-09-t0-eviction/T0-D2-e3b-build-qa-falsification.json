@@ -1,0 +1,33 @@
+{
+  "id": "T0-D2-e3b-build-qa-falsification",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: T0-D2-e3b",
+  "objective": "Grade T0-D2-e3b: three build surfaces in still_seen, prefix-sharing and two-element fixture, degenerate-root refusal, four executed falsifiers, docstring repairs.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "T0-D2-e3b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0-D2-e3b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

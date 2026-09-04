@@ -1,0 +1,41 @@
+{
+  "id": "T0-D2-e3b",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the still-seen set carries all three build surfaces and the vanished list is locked on a multi-element, prefix-sharing fixture",
+  "objective": "SUCCESSOR TO T0-D2-e3 (kept work), minted from its falsification (Opus fallback; Sol pass owed). BLOCKING: there are THREE build surfaces (pipeline.rs ~:1086 LockfileWalker, ~:1096 GhActionsWalker, ~:1105 DockerfileWalker); the still_seen docstring at crates/hylla-ingest/src/evict_inventory.rs ~:133-138 enumerates two and the oracle fixture has no Dockerfile, while classify.rs ~:34-40 drops any is_dockerfile_name file at any depth before Built/Skipped exist and DockerfileWalker mints build.Dockerfile with a whole-file locator, so vanished_paths returns a LIVE Dockerfile as vanished. ALSO: the ORDER IS LOAD-BEARING docstring (~:126-131) is false - intersection and difference commute, so the only real invariant is that the walked-root restriction EXISTS (F1b); the fixture cannot tell component-wise prefix from string prefix (alpha vs beta share no prefix) so a string-prefix regression stays GREEN; the single-element oracle locks no ordering; KindRoots.paths docstring (~:35) carries the unqualified 'IS the walked path verbatim' universal (build.Dockerfile name is the basename, doc.Page is page-N); an empty or bare-root walked_root admits every open path in the artifact because Path::starts_with is true for an empty prefix. Same file only. Re-derive every line number.",
+  "status": "in_progress",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-ingest/src/evict_inventory.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ORACLE: the existing oracle fixture gains a live Dockerfile at the alpha root AND a sibling subtree named alpha2 (sharing alpha's string prefix) holding one live file, and a SECOND deleted file so the expected vanished set has TWO elements; the still_seen set carries the three build-surface inputs (Cargo.lock, .github/workflows/ci.yml, Dockerfile); the assertion is a single equality on the ordered two-element Vec. REFUTING OBSERVATIONS, each executed by the builder as a production mutation: (a) omit Dockerfile from still_seen -> RED (Dockerfile evicted); (b) replace path.starts_with(walked_root) with as_str().starts_with -> RED (alpha2's live file evicted); (c) drop the restriction entirely -> RED (beta and alpha2 leak); (d) replace the BTreeSet with a Vec preserving insertion order reversed -> RED (order).",
+    "GUARD: a degenerate walked_root (empty, or a bare filesystem root) is a typed refusal, never a silent artifact-wide list; one named test asserts the refusal for the empty spelling. REFUTING OBSERVATION: vanished_paths(.., Utf8Path::new(\"\"), ..) returning a non-empty list. If the builder finds that the refusal belongs to the caller (T0-D2-c) rather than here, it must still land the empty-root test as a documented no-op and say why in the report - a silent no-op is NOT acceptable.",
+    "GUARD, docstrings: (1) the ORDER paragraph is replaced by the true invariant (the restriction must exist; the order is free because intersection and difference commute); (2) the still_seen paragraph enumerates lockfiles via skiplist and workflows AND Dockerfiles via surfaces::classify; (3) KindRoots.paths (~:35) is qualified to the shipped default declaration exactly as ~:12-19 and ~:90-95 are. Section 8: no history, dates, DL numbers. Existing tests unmodified except the oracle fixture; ingest suite grows by one (the empty-root test); clippy, fmt, workspace check clean."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 20,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --no-fail-fast (352 -> 353); cargo clippy -p hylla-ingest --all-targets -- -D warnings; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. FALSIFIERS (a)-(d) above, each RUN, RED observed, restored. SERIALIZER: hylla-ingest mutated; no agent may run ingest, mcp, fe-api or cli suites meanwhile; no builder may mutate storage-libsql, llm, doc or config while this runs its suite."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
