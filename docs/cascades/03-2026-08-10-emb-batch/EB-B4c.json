@@ -38,5 +38,32 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T21:05:00Z",
+      "by": "orchestrator",
+      "basis": "planner left the sizing at zero; set from the split's shape (a report call moved ahead of the request loop plus one ordering test) so build-QA has a number to re-derive against",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 15,
+        "test_loc": 45,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 15
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 45
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }
