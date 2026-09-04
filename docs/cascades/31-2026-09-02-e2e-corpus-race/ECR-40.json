@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Every remaining private console/pageerror collector imports console-collectors.ts",
   "objective": "SUCCESSOR TO ECR-38 (its ranging found four survivors outside its paths). Repoint the private page.on('console')/page.on('pageerror') collectors in graph-canvas.spec.ts (seven pairs), artifacts.spec.ts, smoke.spec.ts and trust-gate.spec.ts to the shared helpers in app/tests/e2e/console-collectors.ts (collectConsoleErrors / collectPageErrors / collectBrowserErrors), preserving each site's array shape and any withSource prefixing as named options, never unifying assertion semantics. Do NOT edit console-collectors.ts or console-errors.spec.ts. Report the auto_mode shell-I/O attachment PRESENT or ABSENT and that it was refused.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-38"

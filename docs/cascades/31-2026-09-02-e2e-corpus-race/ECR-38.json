@@ -60,6 +60,11 @@
       "ts": "2026-09-04T02:12:39Z",
       "author": "orchestrator",
       "body": "OWED FIELD EDIT APPLIED: paths now names app/tests/e2e/settled-summary.spec.ts (the LEDGER row the total-over-directory check required). Build-QA: falsification SUPPORTED (Opus fallback, suite not run in the settings-mutator window; 1 MAJOR docstring universals false until ECR-40 lands -> ECR-41 minted with a ranging LOCK so the sentences name their fixture; 1 MINOR the narrowing falsifier cannot prove consumer reach -> the widening mutation goes into ECR-41's oracle). Proof twin still owed with the Playwright run."
+    },
+    {
+      "ts": "2026-09-04T04:48:49Z",
+      "author": "orchestrator",
+      "body": "BUILD-QA COMPLETE: proof SUPPORTED (executed suite 167/70/0 on the live devserver), falsification SUPPORTED (static). Residuals owned by ECR-40 (four survivors) and ECR-41 (ranging lock + universals + widening falsifier)."
     }
   ],
   "outcome": {
