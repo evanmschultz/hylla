@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1e",
   "objective": "Grade D25-R1e: a referenced profile's delete is refused by a typed variant listing only the referencing keys; the check-and-delete cannot be raced; positive control deletes after the route is gone.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1e"
