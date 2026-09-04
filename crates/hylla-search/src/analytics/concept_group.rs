@@ -521,6 +521,79 @@ mod tests {
         );
     }
 
+    /// The node and edge axes move INDEPENDENTLY here: the member node stays OPEN
+    /// throughout while its `expresses` edge CLOSES at band 2, so the retirement
+    /// is visible only through the edge pin. Streaming the member edges at HEAD
+    /// would drop the membership at BOTH pins, since a closed edge has no open
+    /// window — the band-1 arm is what catches it.
+    #[tokio::test]
+    async fn a_member_whose_expresses_edge_closed_before_the_pin_is_not_membership() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+
+        let concept = concept_node("retired-membership");
+        let member = member_node(&artifact, "member.rs");
+
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![concept.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("concept apply");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![member.clone()],
+                edges: vec![expresses_edge(scope.clone(), &member, &concept)],
+            })
+            .await
+            .expect("member apply");
+
+        let mut retired = expresses_edge(scope.clone(), &member, &concept);
+        retired.version = SnapshotWindow::open(c1).close(c2).expect("close window");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![retired],
+            })
+            .await
+            .expect("edge close apply");
+
+        assert!(
+            open_node_ids(
+                &storage,
+                Some(scope.clone()),
+                Some(SnapshotPredicate::at(c2))
+            )
+            .await
+            .expect("node read")
+            .contains(&member.core.id),
+            "the member NODE is still present at band 2 — only its edge retired"
+        );
+
+        assert_eq!(
+            bounded_members(&storage, &scope, Some(SnapshotPredicate::at(c1))).await,
+            vec![member.core.id.clone()],
+            "the edge was open at band 1, so the pin lists the member"
+        );
+        assert!(
+            bounded_members(&storage, &scope, Some(SnapshotPredicate::at(c2)))
+                .await
+                .is_empty(),
+            "the edge closed at band 2, so a band-2 pin drops the membership"
+        );
+    }
+
     /// The answer the STORAGE reads alone yield at `pin`: every `expresses`
     /// source the edge stream returns at that pin whose node the node stream
     /// also returns there. The oracle [`get_concept_group_bounded`] must equal —

@@ -36,13 +36,15 @@ const IMPORT_HIT_SCORE: f32 = 1.0;
 ///
 /// The pin filters the `imports` EDGE stream via [`EdgeQuery::snapshot`] so a
 /// closed/uncommitted import edge outside the window is excluded at the storage
-/// layer (unit G14-B1), AND — when `snapshot` is `Some` — both endpoint nodes
-/// are hydrated AS OF that same pin ([`hydrate_endpoint`]), never at HEAD: the
-/// import-name match and the returned hit both read the row whose window
-/// straddles the pin, so a rename / eviction / in-flight GDD working edit at a
-/// later band can never leak its HEAD name into a pinned read (G14-B3
-/// falsification). With `snapshot == None` the facet stays HEAD-resolved via
-/// `Storage::get_node`.
+/// layer, AND — when `snapshot` is `Some` — both endpoint nodes are hydrated AS
+/// OF that same pin ([`hydrate_endpoint`]), never at HEAD: the import-name match
+/// and the returned hit both read the row whose window straddles the pin, so a
+/// rename / eviction / in-flight GDD working edit at a later band can never leak
+/// its HEAD name into a pinned read. Both halves are locked by
+/// `imports_find_at_a_pin_reads_the_band_one_name_and_not_a_band_two_edge`, whose
+/// endpoint-node and edge windows move INDEPENDENTLY — either pin dropped alone
+/// turns it red, so neither can shadow the other. With `snapshot == None` the
+/// facet stays HEAD-resolved via `Storage::get_node`.
 ///
 /// For each matching edge this reads both endpoint nodes to confirm the
 /// target's display name and to build the returned [`SearchHit`] from the
@@ -412,10 +414,10 @@ mod tests {
         assert_eq!(page.items[0].id, live_importer.core.id);
     }
 
-    /// Unit G14-B1: the imports facet must apply the temporal pin to its EDGE
-    /// stream, not silently read HEAD. An `imports` edge that only opens at
-    /// committed band 2 must be INVISIBLE to an `At(committed(1))` read (it did
-    /// not exist yet at snapshot 1) yet VISIBLE at HEAD.
+    /// The imports facet applies the temporal pin to its EDGE stream rather than
+    /// silently reading HEAD. An `imports` edge that only opens at committed band
+    /// 2 must be INVISIBLE to an `At(committed(1))` read (it did not exist yet at
+    /// snapshot 1) yet VISIBLE at HEAD.
     #[tokio::test]
     async fn imports_find_honors_the_snapshot_pin_on_the_edge_stream() {
         let storage = store().await;
@@ -459,6 +461,92 @@ mod tests {
         assert!(
             pinned.items.is_empty(),
             "an edge that only opened at band 2 must not surface for an At(band 1) read"
+        );
+    }
+
+    /// The two pins are INDEPENDENT axes, so the fixture moves them apart: both
+    /// importers and the imported package are open from band 1, one import edge
+    /// opens at band 1 and the other only at band 2, and the package row is
+    /// RENAMED at band 2 (band-1 row closed, successor opened under the new name,
+    /// same path id). A read `At(committed(1))` therefore answers wrongly in two
+    /// distinguishable ways: hydrating at HEAD reads the renamed row and matches
+    /// nothing, while streaming edges at HEAD admits the band-2 importer.
+    #[tokio::test]
+    async fn imports_find_at_a_pin_reads_the_band_one_name_and_not_a_band_two_edge() {
+        let storage = store().await;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let c1 = Snapshot::committed(1).unwrap();
+        let c2 = Snapshot::committed(2).unwrap();
+        let opened_at = |n: Node, s: Snapshot| Node {
+            version: SnapshotWindow::open(s),
+            ..n
+        };
+
+        let early = opened_at(node(&artifact, "early.rs", "code.File", "early.rs"), c1);
+        let late = opened_at(node(&artifact, "late.rs", "code.File", "late.rs"), c1);
+        let package = opened_at(node(&artifact, "pkg-glamour", "code.Import", "glamour"), c1);
+        let mut early_edge = imports_edge(scope.clone(), &early, &package);
+        early_edge.version = SnapshotWindow::open(c1);
+
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![early.clone(), late.clone(), package.clone()],
+                edges: vec![early_edge],
+            })
+            .await
+            .expect("band 1 apply");
+
+        let renamed = Node {
+            core: NodeCore {
+                name: "glamour2".into(),
+                ..package.core.clone()
+            },
+            version: SnapshotWindow::open(c2),
+            enrichment: None,
+        };
+        let mut late_edge = imports_edge(scope.clone(), &late, &package);
+        late_edge.version = SnapshotWindow::open(c2);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![renamed],
+                edges: vec![late_edge],
+            })
+            .await
+            .expect("band 2 apply");
+
+        assert_eq!(
+            found_importers(&storage, &scope, "glamour2", None).await,
+            {
+                let mut both = vec![early.core.id.clone(), late.core.id.clone()];
+                both.sort();
+                both
+            },
+            "at HEAD the package answers to its band-2 name and both edges are live"
+        );
+        assert!(
+            found_importers(&storage, &scope, "glamour", None)
+                .await
+                .is_empty(),
+            "at HEAD the band-1 name is gone — the rename really landed"
+        );
+
+        let at_c1 = Some(SnapshotPredicate::at(c1));
+        assert_eq!(
+            found_importers(&storage, &scope, "glamour", at_c1).await,
+            vec![early.core.id.clone()],
+            "the pinned read matches the band-1 NAME and admits only the band-1 edge"
+        );
+        assert!(
+            found_importers(&storage, &scope, "glamour2", at_c1)
+                .await
+                .is_empty(),
+            "the band-2 name did not exist at band 1"
         );
     }
 
