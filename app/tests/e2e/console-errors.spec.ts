@@ -55,7 +55,8 @@ const COLLECTOR_MODULE = "console-collectors.ts";
  * whitespace between the method and its paren — every claim above and every
  * miss here is asserted BY NAME over constant fixtures in `the registration
  * pattern matches every spelling its docstring claims and none it declares
- * missed`, so this list cannot drift from the pattern silently.
+ * missed`, so a claim or a miss that diverges from the pattern ON THOSE FIXTURES
+ * goes red. A spelling no fixture holds is unranged by that test.
  *
  * Written so the pattern does not match its own source, which would name this
  * file.
@@ -121,7 +122,12 @@ const CAUGHT_SPELLINGS: ReadonlyArray<readonly [string, string]> = [
     `page.on(\n  "${PAGE_ERROR_CHANNEL}",\n  handler,\n);`,
   ],
   ["plain backtick template", `page.on(\`${CONSOLE_CHANNEL}\`, handler);`],
+  [
+    "wrap indented as a registration inside test.describe/test",
+    `page.on(\n        "${CONSOLE_CHANNEL}",\n        handler,\n      );`,
+  ],
   ["receiver split onto its own line", `page\n  .on("${CONSOLE_CHANNEL}", h);`],
+  ["non-page receiver", `context.on("${CONSOLE_CHANNEL}", handler);`],
   ["once", `page.once("${CONSOLE_CHANNEL}", handler);`],
   ["addListener", `page.addListener("${PAGE_ERROR_CHANNEL}", handler);`],
   ["prependListener", `page.prependListener("${CONSOLE_CHANNEL}", handler);`],
@@ -241,9 +247,11 @@ test.describe("console + pageerror collector control", () => {
 
     // The SUFFIX, not the whole entry: a bare `toContain` on the marker cannot
     // tell the `withSource` branch from its absence, because the unprefixed
-    // entry satisfies it. Only the presence of a `: `-terminated prefix is
-    // asserted — the prefix VALUE (location url or `<console>`) is the
-    // provider's, not this suite's, to fix.
+    // entry satisfies it. Under the dev server this provokes the URL-TRUTHY
+    // arm — Vite's client patches `console`, so `location().url` is that
+    // module's url, measured `http://localhost:1420/@vite/client`. Only the
+    // `: ` terminator is asserted, so this cannot tell that arm from the
+    // `<console>` fallback, which no control here reaches.
     await expect
       .poll(() =>
         sourced.filter((entry) =>
@@ -253,7 +261,19 @@ test.describe("console + pageerror collector control", () => {
       .toHaveLength(1);
   });
 
+  /**
+   * Ranges the pattern over the two fixture tables above, one `expect` per row.
+   * `expect` THROWS, so a run names the FIRST failing row only — a second broken
+   * row stays hidden until the first is fixed.
+   */
   test("the registration pattern matches every spelling its docstring claims and none it declares missed", () => {
+    // `registrationsOutsideCollectors` drives `exec` in a loop, which advances
+    // `lastIndex` only while the pattern is global; without `g` it would re-match
+    // the first real violation forever. Nothing else here can say NO about the
+    // flag: with zero violations on disk that loop exits on the first `null`
+    // either way.
+    expect(LISTENER_REGISTRATION.global, "pattern must stay global").toBe(true);
+
     // The live constant, not a copy: a narrowing of the pattern must reach here.
     // `lastIndex` is reset per fixture because the pattern is global.
     for (const [name, source] of CAUGHT_SPELLINGS) {
