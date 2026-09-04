@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Located-rows arm - the build surfaces the kind read cannot see",
   "objective": "SUPERSEDES the first half of T0-D2-b2. Second of the two reads DL-228 requires. A DISTINCT read of non-null file_path over open rows at HEAD in the artifact scope recovers the BUILD SURFACES - lockfiles, CI workflows, Dockerfiles - whose node name is a package or workflow identity rather than the walked path, so the kind-read arm structurally cannot see them. Lands in the same crates/hylla-ingest/src/evict_inventory.rs the kind-read arm minted, which is why this is serial on T0-D2-e1r (and on that droplets build-QA twins, which re-run production mutations in the same file) rather than concurrent with it.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "T0-D2-e1b",
@@ -71,5 +71,11 @@
       "body": "ROUND-2 EDITS from the e1r/e1b plan-QA. Owed proof edit applied: objective, acceptance clause 1 and the evict_inventory.rs context_block label now name T0-D2-e1r instead of the terminal-failed T0-D2-e1. MINOR 7 from the e1r falsification lens closed: the command was -E test(evict_inventory), a SUBSTRING filter that would match e1r tests once they land and report GREEN with this droplets own oracle absent or misnamed; it now names test(located_arm_recovers_the_build_surface_root_the_kind_read_misses) exactly. MAJOR 5 ordering closed: blocked_by now carries T0-D2-e1r-build-qa-proof and T0-D2-e1r-build-qa-falsification alongside T0-D2-e1b, because both twins re-run production mutations in crates/hylla-ingest/src/evict_inventory.rs and are therefore WRITERS. The falsifier text now names the file it mutates and its observing assertion. Nothing else changed."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified (builder self-report VOID after one denied sed pipe; every gate re-run). evict_inventory.rs ~:96 pub async fn located_file_paths(storage, scope) -> Result<Vec<Utf8PathBuf>, StorageError>: one storage.nodes drain over NodeQuery { scope: Some(artifact scope), kinds: empty, file_path: None, snapshot: None } (HEAD, scope-bound), projecting core.locator.file_path into a BTreeSet (DISTINCT, sorted) with no limit and no nodes_page; no Storage trait change; e1r's arm, tests and lib.rs untouched. Test located_arm_recovers_the_build_surface_root_the_kind_read_misses: one real IngestPipeline ingest (embedding precondition as e1r/e1b) of lib.rs (two decls sharing one path), Cargo.lock and .github/workflows/ci.yml; ONE assert_eq over the pair (located, kind-read flattened) = ([ci.yml, Cargo.lock, lib.rs], [lib.rs]) - the build surfaces are in the located arm and absent from the kind read, lib.rs appears once. Producer facts re-derived by the builder: lockfile and workflow nodes carry whole_file_locator with package/workflow names (surfaces/lockfile.rs, surfaces/gh_actions.rs), deps.Package is locator-less. RED-first: E0425 before the arm existed; GREEN 1/1; FALSIFIER (arm returns the kind-read output keyed on core.name): RED with Cargo.lock and ci.yml missing; restored by hash. Orchestrator: ingest 351/351 (350 -> 351), 3 env-gated skips, clippy 0, fmt 0, numstat 124/0 evict_inventory.rs only, no history narrative. Attachment PRESENT, REFUSED. Sol pass owed (RISKY, Opus fallback)."
+    ],
+    "ts": "2026-09-06T08:00:00Z"
+  }
 }

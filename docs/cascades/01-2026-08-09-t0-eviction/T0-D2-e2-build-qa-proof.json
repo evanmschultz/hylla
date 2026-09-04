@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for T0-D2-e2",
   "objective": "Grade T0-D2-e2 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. ORACLE - ONE named assertion: located_arm_recovers_the_build_surface_root_the_kind_read_misses. One real ingest into real on-disk libsql of a fixture carrying a lockfile and a CI workflow alongside one code file; on that single ingest the located arm CONTAINS the lockfile path while the kind-read arm from T0-D2-e1 does NOT. Both arms are read from the same corpus in the same assertion, so a change that makes either arm wrong turns it red, and neither arm can be shown redundant.\n  2. GUARD: the read is scope-bound to Scope::Artifact, HEAD only, and yields DISTINCT values - a duplicated path from two rows under one file must not appear twice.\n  3. GUARD: cursor-drained with no explicit limit argument.\n  4. GUARD: no new method on the Storage trait and no change to any existing Storage signature.\n  5. GUARD: builds and passes clippy -D warnings alone, with no allow(dead_code).",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "T0-D2-e2"
