@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: T0-D2-e3c",
   "objective": "Grade T0-D2-e3c: EvictionScope enum makes whole-artifact explicit and degenerate subtrees refused; still_seen rule names the walker predicates; yaml workflow covered; falsifiers RED.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "T0-D2-e3c"
