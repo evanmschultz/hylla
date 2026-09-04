@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R2l",
   "objective": "Grade whether the selectivity witness distinguishes a keyed delete from a whole-table delete, and the executed mutant.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R2l"
@@ -31,5 +31,11 @@
   "target_id": "D25-R2l",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE SUPPORTED, judged from bytes: crates/hylla-settings/src/routes.rs:636-664 routes_delete_leaves_every_other_route_in_place seeds enricher (profile claude, :639) and judge re-pointed at codex (:640-644, referent harness.rs:723), asserts both live (:645-649), deletes enricher (:651-654), then routes_get(judge).is_some() :656-659, routes_get(enricher)==None :660, list len 1 :662, survivor key judge :663. Under the builder mutant at :144 DELETE FROM agent_routes WHERE ?1 IS NOT NULL every row goes, so :656 fails by name = RED; the composition test :593-628 seeds ONE row only, so whole-table delete yields identical affected>0 true, count 0, harness_delete unblocked, second delete Ok(false) = GREEN. MAJOR-1 reproduced and closed."
+    ],
+    "ts": "2026-09-04T00:00:00Z"
+  }
 }

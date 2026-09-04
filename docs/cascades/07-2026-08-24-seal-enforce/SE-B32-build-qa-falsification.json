@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for SE-B32",
   "objective": "Grade range-scoped anchor discharge and the reachable listing.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B32"
@@ -30,6 +30,18 @@
   "require_children_complete": false,
   "target_id": "SE-B32",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T18:43:21Z",
+      "author": "qa-falsification",
+      "body": "FINDINGS (verdict supported; the outcome field holds only the first entry because outcomes are write-once). 1. MINOR guard, VERIFIED by enumeration \u2014 the LOWER slack boundary is unlocked. Every SE-B32 case cites a line ABOVE its anchor: check_nodes_test.py:1155-1189 cites 118, 65, 66, 400 against anchors 40-60, 100-140 and 40. A mutant replacing s[0] - _ANCHOR_SLACK with s[0] at check_nodes.py:1163, or widening the lower slack to any value, passes 170/170 undetected. The comment at check_nodes_test.py:1172-1174 claiming the slack is pinned from BOTH sides means inside/outside of the UPPER edge only. Owed: a first-5 GREEN plus first-6 RED pair. 2. MINOR guard \u2014 only the unknown-option arm of the argv refusal has a case (check_nodes_test.py:1229-1231). The len(_dirs) != 1 arm at check_nodes.py:33 has none. EXECUTED probe shows it works today (two positionals exit 2, zero positionals exit 2), but a mutant deleting that clause turns zero positionals into an IndexError crash and the suite cannot see it. A duplicate --anchor-all is silently accepted at check_nodes.py:31; harmless, untested. 3. MINOR declared-residual honesty, OWED NON-WRITABLE FIELD EDIT on the SE-B32.json outcome prose. SE-B32.json:43 says residual, a citation a twin adds of its own is checked by nothing, dropping the docstring word here. As written that is false: rule_prose_refs_resolve at check_nodes.py:980-1002 sweeps EVERY kind with no qa gate, so a twin own citation IS existence-, ambiguity-, escape- and bounds-checked; only the ANCHOR duty is exempt, via the kind filter at check_nodes.py:1204. EXACT REPLACEMENT TEXT for that clause: residual: a citation a twin adds of its own is exempt from the ANCHOR duty only \u2014 existence and bounds still grade it through rule_prose_refs_resolve. The docstring at check_nodes.py:1198-1199 is defensible because it says here. 4. Flag (f) start-line-only grading is HONEST and completely declared. SE-B32.json:44 states it and names the workflow.rs:88-131 citation discharged by an :81-86 anchor through the slack. VERIFIED no suite case would change if the range end were graded: no prose citation in check_nodes_test.py carries a range, and every range there is an anchor ref (:751, :754, :1160, :1167, :1179, :1184). 5. INFO, safe direction \u2014 an inverted range file:N-M with N greater than M builds a span at check_nodes.py:1159 covering nothing, and the bounds rule at :1094 tests only last, so it is accepted with no diagnostic. Under-discharge, and the backlog line at :1226-1229 prints the inverted range back to the author. 6. INFO \u2014 exit 2 at check_nodes.py:36 leaves the RESULT line absent. Acceptable for a usage error since nonzero reads as red; but check_nodes_test.py:100 maps every nonzero return code to RED, so usage error, validation RED and crash are indistinguishable except by needle. 7. CARRIED, not a defect of this node \u2014 rule_collect_unanchored_citations at check_nodes.py:1207-1211 applies NO anchor_state filter, so a context_block with anchor_state new discharges citations of bytes that do not exist yet, while rule_existing_anchor_resolves at :1052 skips new refs entirely. An unverifiable range can silence the backlog. Pre-existing from SE-B15 and STRICTLY NARROWED by SE-B32 (file-wide became range-wide). Route to the handoff. 8. RESTORATION VERIFIED \u2014 git show d3948f09 --stat is exactly two files (check_nodes.py 90, check_nodes_test.py 93); node.py untouched. node_test.py 129 was NOT re-run, outside this brief EXECUTE scope, so that half of the evidence line stands unverified by this lens. 9. Auto-mode shell-IO attachment: ABSENT in every tool-result envelope this session; nothing refused."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited to 2026-09-06; SE-B32 not RISKY). ORACLE SURVIVES. (a) parse traced exhaustively: CB_REF at check_nodes.py:1012 with _cb_span at :1155-1159 yields span None only when no :digits tail exists, and the junk then stays IN the name, so file.py: and file.py:abc key as file.py: / file.py:abc and never collide with the cited file key from _cite_key at :1167 \u2014 NO parse turns a lined ref into a whole-file span on the same file, and no whole-file ref becomes lined. Both malformed shapes are separately reported NO SUCH PATH by rule_existing_anchor_resolves at :1073. (b) slack symmetric in code at :1163 and no underflow (Python ints, line 0 harmless). (c) _covers at :1163 is any-of, so any covering span discharges and a gap between two spans is covered only through each span's own slack, exactly as the rule docstring at :1188 states. (d) argv at :29-37 refuses both arms: EXECUTED probe, two positionals exit 2, zero positionals exit 2. Suite EXECUTED: 170/170 passed. Tree clean after the run."
+    ],
+    "ts": "2026-09-04T18:43:21Z"
+  }
 }

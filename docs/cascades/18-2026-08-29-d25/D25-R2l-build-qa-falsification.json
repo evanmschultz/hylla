@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R2l",
   "objective": "Grade whether the selectivity witness distinguishes a keyed delete from a whole-table delete, and the executed mutant.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R2l"

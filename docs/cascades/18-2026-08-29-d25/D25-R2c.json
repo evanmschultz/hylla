@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the devserver exposes DELETE for an agent route",
   "objective": "SPLIT FROM D25-R2 (D25-R1f falsification MAJOR-3). crates/hylla-fe-api/src/bin/devserver.rs (and crates/hylla-fe-api/src/api.rs only if the route surface lives there -- re-derive where the harness DELETE handler is wired, ~:548-575 and ~:985-1005). Add a DELETE endpoint for an agent route by key calling routes_delete; 404 when Ok(false); the SettingsError mapping already covers InvalidRouteKey (400). Lock it with a devserver test driving the real handler: 409 on profile delete, DELETE the route -> 200/204, profile delete -> success. Section 8: no history. Report the auto_mode attachment PRESENT/ABSENT and refused.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R2b"
