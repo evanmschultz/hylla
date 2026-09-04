@@ -82,7 +82,9 @@
     "EB-R6-build-qa-proof",
     "EB-R6-build-qa-falsification",
     "EB-B4d-build-qa-proof",
-    "EB-B4d-build-qa-falsification"
+    "EB-B4d-build-qa-falsification",
+    "EB-B5b-build-qa-proof",
+    "EB-B5b-build-qa-falsification"
   ],
   "paths": [
     "docs/evidence/",

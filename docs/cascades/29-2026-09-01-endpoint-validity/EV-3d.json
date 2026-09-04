@@ -6,11 +6,14 @@
   "kind": "build",
   "lens": null,
   "title": "the skill tool's node_exists_at skips the working band by the pin's band",
-  "objective": "SIBLING OF EV-3c (found by its build proof). crates/hylla-mcp/src/tools/skill.rs node_exists_at (~:113-131, re-derive) computes skip_working = at.is_some(), the same presence-for-band conflation EV-3c removed from the search helper: at a WORKING At pin - the pin a GDD session supplies over the wire - a node open in the working band reads as absent, while the storage read resolves the overlay. EV-3c's docstring (endpoint.rs ~:33-34) cites this function as applying the band rule; after this node the citation is true. THE FIX: skip the working band only for a COMMITTED At pin (matches!(at, Some(SnapshotPredicate::At(v)) if v.is_committed())), with a WHY comment; if the same predicate is now spelled twice in two crates, say so in the report and leave the shared helper to a later node (hylla-mcp depends on hylla-search, so a pub predicate in hylla-search is the natural home - but that widens paths; report BLOCKED only if the duplication is judged unacceptable, otherwise duplicate and declare it). WHY only in comments.",
+  "objective": "SIBLING OF EV-3c, RE-RULED BY EV-3c's falsification: DELETE the skip, do not mirror a predicate. crates/hylla-mcp/src/tools/skill.rs node_exists_at (~:113-131, re-derive) computes skip_working = at.is_some() and then drops any row whose version_start.is_working(). Both halves are wrong: the SQL read for the pin already excludes every scaled working row at a committed pin (push_exclude_working_band, reads.rs ~:740-744) and deliberately KEEPS legacy band-0 raw rows (version_start < SCALE) which is_working() would drop; at a working pin the read resolves the overlay and the skip hides it. THE FIX: remove the skip so node_exists_at answers exactly what the storage node read yields for the pin; docstring says storage owns the band rule. Serial after EV-3e (same ruling, same oracle shape). WHY only in comments.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "EV-3c-build-qa-proof"
+    "EV-3c-build-qa-proof",
+    "EV-3e",
+    "EV-3e-build-qa-proof",
+    "EV-3e-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/skill.rs"
@@ -19,8 +22,8 @@
     "hylla-mcp"
   ],
   "acceptance": [
-    "ORACLE, one named assertion with two arms on one fixture (a node opened in the working band through production advance_working_set over embedded libsql): node_exists_at reports the node PRESENT at At(working pin) and ABSENT at At(committed pin). REFUTING OBSERVATION: absent at the working pin, or both arms agreeing.",
-    "GUARDS: every existing skill test unmodified and green; mcp suite grows by one, none removed; clippy, fmt, cargo check --workspace --all-targets --all-features clean. REFUTING OBSERVATION: a removed test."
+    "ORACLE, one named assertion over embedded libsql with three arms on one fixture: a node opened in the working band (production advance_working_set) is PRESENT at At(working pin) and ABSENT at At(committed pin); a legacy band-0 raw row (Snapshot::new(7)) is PRESENT at At(Snapshot::committed(2)); each arm equals what the storage node stream reports. REFUTING OBSERVATION: node_exists_at disagreeing with the storage read on any arm.",
+    "GUARDS: rg -n 'is_working|is_committed|skip_working' crates/hylla-mcp/src/tools/skill.rs exits 1; every existing skill test unmodified and green; mcp suite grows by one, none removed; clippy, fmt, cargo check --workspace --all-targets --all-features clean. REFUTING OBSERVATION: a band predicate surviving in skill.rs, or a removed test."
   ],
   "context_blocks": [],
   "sizing": {

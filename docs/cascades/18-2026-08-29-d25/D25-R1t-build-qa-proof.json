@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for D25-R1t",
   "objective": "Verify the migration begin contends through the shared lock budget and exhausts typed.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1t"

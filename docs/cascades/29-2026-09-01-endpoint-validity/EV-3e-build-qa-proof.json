@@ -1,0 +1,33 @@
+{
+  "id": "EV-3e-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build proof for EV-3e",
+  "objective": "Verify the helper carries no band predicate and matches the storage read on legacy, working and committed rows.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3e"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

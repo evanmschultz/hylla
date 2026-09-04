@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for D25-R1t",
   "objective": "Attack whether a second retry policy crept in and whether the exhaustion is the begin's, not a later statement's.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1t",

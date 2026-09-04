@@ -13,7 +13,9 @@
     "EV-3",
     "EV-3c",
     "EV-3c-build-qa-proof",
-    "EV-3c-build-qa-falsification"
+    "EV-3e",
+    "EV-3e-build-qa-proof",
+    "EV-3e-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-search/src/analytics/shortest_path.rs"

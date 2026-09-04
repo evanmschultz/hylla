@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for T0-D2-e1r",
   "objective": "Grade T0-D2-e1r at the build phase through the falsification lens.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "T0-D2-e1r",
