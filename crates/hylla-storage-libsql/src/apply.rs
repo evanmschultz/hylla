@@ -680,6 +680,10 @@ pub(crate) fn is_gdd_working_band(s: Snapshot) -> bool {
 /// offending open row; `kind` labels the write path for the reason. Node and
 /// edge close sites all hold the id as a raw column string, so this parses it
 /// (via [`crate::reads::parse_node_id`]) only on the reject path.
+///
+/// The detail states BOTH remedies — commit the session or abandon it, then
+/// re-ingest — because only a human can choose between keeping and discarding
+/// in-flight work, and Hylla will not clear the residue on their behalf.
 fn reject_working_clobber(id_raw: &str, open_start: i64, kind: &str) -> Result<(), LibsqlError> {
     if is_gdd_working_band(Snapshot::new(open_start)) {
         return Err(LibsqlError::CasDrift {
@@ -687,7 +691,8 @@ fn reject_working_clobber(id_raw: &str, open_start: i64, kind: &str) -> Result<(
             detail: format!(
                 "{kind} would close a LIVE GDD working open row (version_start {open_start}) into \
                  the committed band — a committed apply must not clobber an in-flight edit \
-                 (advance_working/promote_working own the working band)"
+                 (advance_working/promote_working own the working band). To \
+                 proceed: commit the GDD session, or abandon it, then re-ingest."
             ),
         });
     }
@@ -7753,6 +7758,48 @@ mod tests {
                 .contains(live.core.id.as_str()),
             "fail-loud means ZERO mutation — the working row stays open"
         );
+    }
+
+    /// The refusal is only useful if the operator learns what to do next: Hylla
+    /// deliberately cannot clear the residue, so the message must name BOTH
+    /// human choices and the retry. Asserted on the RENDERED error, because that
+    /// is the only text an operator ever sees.
+    #[tokio::test]
+    async fn working_clobber_refusal_states_both_remedies_on_the_rendered_error() {
+        let storage = store().await;
+        let main = artifact();
+        let working = Snapshot::committed(1).unwrap().value() + 9;
+        let live = kinded_node(&main, "src/remedy", "code.File", working);
+        storage
+            .seed_raw(ChangeSet {
+                scope: Scope::Artifact(main.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![live.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed live working file node raw");
+
+        let err = storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(main.clone()),
+                evict_file_paths: vec!["src/remedy".into()],
+                nodes: vec![plain_node(
+                    "remedy-post",
+                    Snapshot::committed(2).unwrap().value(),
+                )],
+                edges: Vec::new(),
+            })
+            .await
+            .expect_err("eviction over a live GDD working row must be rejected");
+
+        let rendered = err.to_string();
+        for remedy in ["commit the GDD session", "abandon it", "then re-ingest"] {
+            assert!(
+                rendered.contains(remedy),
+                "the rendered refusal must state the remedy {remedy:?}, got {rendered}"
+            );
+        }
     }
 
     // ---- E4C-1B1E unit A: atomic enrichment-submit CAS ----------------------
