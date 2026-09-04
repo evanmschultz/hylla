@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R1r",
   "objective": "Grade the equals-sign header label fix and the two declared or reported silences against bytes and executed mutants.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1r"
@@ -31,5 +31,11 @@
   "target_id": "MV-R1r",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. OPUS FALLBACK LENS declared (not RISKY). Attachment ABSENT. 0 BLOCKING 1 MAJOR(a) 3 MINOR 3 INFO. Executed: nextest -p xtask 112 passed exit 0; guard 29 exit 0; test-fn diff vs f21d01d0 6 added 0 removed (#[test] 70 -> 76). SURVIVED: the whole-line-bracket header rule (no parsed key span sits on a bracket-only line in Cargo-parseable TOML); [[patch.crates-io.x]] is REPORTED under the bare [patch] label; the at+2 bound table -- dependencies/target/workspace/patch/features shapes reported, [dependencies].features (a crate named features) correctly silent, dev silent by declaration; the classify gate does not silence workspace.dependencies. MAJOR(a) NEW FALSE-NO: kind_at cannot tell a dependency table from Cargo's free-form [package.metadata] or [workspace.metadata] subtree, so [package.metadata.dependencies.x] features = \"a\" -- Cargo-valid, no feature named -- is reported as UNPARSED and CI goes red; before this commit that path was silent, so the regression is this droplet's (TRACED). MINOR(c) :353-354 and :55 'Cargo refuses it' is false for that subtree. MINOR(c) classify (:334, no at+2 bound) and is_feature_list disagree at [dependencies] features = [...]: the array is flagged, the scalar silent; the doc states the bound as the file's rule. MINOR(b) MV-R1r's outcome says 107 -> 112, +5; the truth is 106 -> 112, +6 (#[test] 70 -> 76) -- the orchestrator's transcription. MINOR(c) :411-413 narrates the prior code (three lines) beyond the section-8 carve-out. INFO strip_comment ignores backslash escapes inside a basic string (no Cargo-valid counterexample); per-line dedup can relabel a mixed line as unparsed; no escape found and no prior lock weakened."
+    ],
+    "ts": "2026-09-04T15:10:08Z"
+  }
 }

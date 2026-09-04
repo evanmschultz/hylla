@@ -1,0 +1,40 @@
+{
+  "id": "MV-R1s",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the guard never reads package or workspace metadata as dependency tables",
+  "objective": "SUCCESSOR TO MV-R1r (closed SUPPORTED; falsification MAJOR(a) and two MINOR(c)). xtask/src/test_doubles_guard.rs. FALSE-NO REGRESSION: visit and classify walk every table, and kind_at matches a 'dependencies' component anywhere in the key path, so Cargo's free-form [package.metadata] and [workspace.metadata] subtrees (which Cargo ignores entirely) are read as dependency tables: [package.metadata.dependencies.x] features = \"a\" is reported UNPARSED and CI goes red on a manifest Cargo builds. FIX: a path whose first two components are package.metadata or workspace.metadata is never a dependency table or a features table -- skip the subtree in visit (or make kind_at/is_feature_list refuse it), and say WHY in the module doc's limits (Cargo defines those subtrees as opaque to itself). LOCKS: (1) [package.metadata.dependencies.x] features = \"a\" -> zero violations (RED today); (2) [workspace.metadata.dependencies.x] features = [\"test-doubles\"] -> zero violations (RED today: a false positive on the FEATURE name too); (3) the real [dependencies] under a manifest that ALSO carries a metadata subtree still flags. DOC CLOSES: :353-354 and :55 'Cargo refuses it' bounded to the shapes Cargo actually refuses (a non-list at a real feature-list position); :411-413's three-line narration of the prior code deleted -- keep only the WHY. Section 8. Report the auto_mode attachment PRESENT/ABSENT and refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-R1r"
+  ],
+  "paths": [
+    "xtask/src/test_doubles_guard.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: locks (1) and (2) RED before the fix (recorded) and GREEN after, lock (3) green throughout; MUTANT (executed, restored): drop the metadata exclusion -> locks (1) and (2) RED by name. REFUTING OBSERVATION: a lock green before the fix, or the mutant green.",
+    "GUARD, may only say NO: nextest -p xtask count grows by three, none removed; cargo xtask test-doubles-guard exits 0 over the real workspace; rg -F 'Cargo refuses it' xtask/src/test_doubles_guard.rs hits are bounded in-sentence to a non-list at a real feature-list position; rg -F 'same-line PREFIX instead' exits 1; clippy -p xtask -D warnings and fmt clean. REFUTING OBSERVATION: a removed test, a guard failure, a surviving unbounded refusal claim, or the narration surviving."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 15,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p xtask --no-fail-fast (RED-first for locks 1 and 2, mutant, restore); CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask test-doubles-guard; clippy -p xtask -D warnings; fmt. SERIALIZER: xtask standalone; none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

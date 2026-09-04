@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T15:10:08Z",
+      "author": "orchestrator",
+      "body": "CORRECTION to this node's outcome evidence (write-once): the count is 106 -> 112, +6 tests, none removed (#[test] attributes in the guard 70 -> 76); the orchestrator wrote 107 -> 112, +5 from the builder's mid-run figure. CLOSED both lenses SUPPORTED; the falsification's MAJOR(a) is a false-NO regression on Cargo's metadata subtrees and is minted as MV-R1s with the two doc closes."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
