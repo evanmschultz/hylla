@@ -9,7 +9,9 @@
   "objective": "TWO MINORS FROM THE MV-V-h2 PROOF LENS, BOTH THE SAME CLASS AS THE DEFECT MV-V-h2 JUST FIXED -- a check whose scope or threshold is looser than the property it advertises. FIRST AND SHARPER: the coverage floor on the error-prose file is THREE against a MEASURED FIVE. A shipped region ending anywhere in the wide band between the third and fifth span yields exactly three and PASSES, SILENTLY DROPPING the deepest protected span -- one of the five spans this cascade exists to keep oracled. The floor's stated job is to catch a vacuous scan; at that value it does not catch losing a span it was built to protect. A floor far below the real count is a weak tripwire, which is the sampling-instead-of-ranging shape again, one level up. SECOND: the shipped-region split fails loud when the marker is ABSENT but NOT when a SECOND one appears earlier. A future column-anchored test marker above the current one would silently SHORTEN the scan and every assertion would keep passing over the truncated prefix. The rustdoc explains why the split exists but does not say this. Today exactly one such marker exists per file, so neither is live -- these are LATENT, and the point is to make the properties STRUCTURAL rather than incidentally true. RE-DERIVE every coordinate.",
   "status": "failed",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MV-SEAL"
+  ],
   "paths": [
     "crates/hylla-mcp/src/lib.rs"
   ],

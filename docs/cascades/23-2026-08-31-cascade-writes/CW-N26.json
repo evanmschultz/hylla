@@ -9,7 +9,11 @@
   "objective": "AN EXECUTED BYPASS OF OUR OWN GUARDRAIL, found by CW-N20's falsification twin - a twin that had NEVER RUN while its target sat complete. CW-N20 is complete and TERMINAL, so this droplet carries the debt. MEASURED, NOT DERIVED, against the live hook: git apply --check /dev/null is DENIED, while case x in x)git apply --check /dev/null;; esac is ALLOWED AND GIT EXECUTES. Likewise a cp to a repo path is DENIED with a space and ALLOWED without one. ONLY THE SPACE DIFFERS - no parameter expansion, no quoting trick, no exotic construct. MECHANISM: _word_break strips only the LEADING and TRAILING parens of a shlex token, but a close-paren is a shell metacharacter that breaks a word ANYWHERE, so x)git survives as ONE token. The case keyword clears command position, the glued token is not in CMD_POS_PUNCT so nothing reopens it, and command_word_indices yields ZERO INDICES. The git arm, the mechanism arm and the confined arm then all see NOTHING TO JUDGE. That is not a misjudgement, it is a total absence of judgement, and it breaches HYLLA section 6 read-only-git and DL-211 confinement at once. THE SEAM IS WORD-BREAKING, AND THE FIX MUST TARGET THE METACHARACTER, NEVER THE QUOTING - the same constraint that governs the sibling parameter-expansion bypass, because quoted text is inert by design and a fix that keys on quotes breaks a property other droplets require. TWO MORE THINGS TO CLOSE, both found in the same pass. An interior open-paren glued to a reserved word yields then(git as command word zero, so the git verdict never fires; on a write-confined persona the confined allowlist catches it, but that branch is unreachable when mechanism is true, so BUILDER personas get ALLOW. And CW-N20's OWN second fix opened a new hole: the write-target truncation at the first paren token is unconditional, while the re-split correctly treats a QUOTED paren as data - so a bare paren token can only arrive from a quoted one, which is exactly where truncating is wrong, and cp with a quoted paren first argument truncates its targets to empty and ALLOWS while the shell still writes. Pre-CW-N20 that was denied; grade the repair, not only the original. TWO COMMENTS IN THE HOOK ARE FALSE AND ARE WHAT PROTECTED THIS: one says nothing hides behind the cut, when what follows is yielded as a COMMAND WORD rather than a write target; the other says an interior open-paren is a bash syntax error and uses that to justify skipping BOTH parens, when an interior close-paren is ordinary bash. Remove the false justifications with the fix. DO NOT WIDEN BEYOND THE SEAM: the case terminators are genuinely safe and the reasoning is sound, command substitution is masked before splitting, edge-position paren spellings are already closed, and the two known over-denials only ADD denials so they are usability defects rather than holes. RE-DERIVE EVERY COORDINATE - the CW-N20 record's citations drifted by up to 82 lines and its suite count is stale at 642 against a real 674.",
   "status": "pending",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "CW-GATE",
+    "CW-GATE-ARM",
+    "CW-GATE-COPROC"
+  ],
   "paths": [
     ".claude/hooks/subagent_gate.py",
     ".claude/hooks/subagent_gate_test.py"
@@ -51,6 +55,11 @@
       "ts": "2026-09-03T00:00:00Z",
       "author": "planner",
       "body": "RECORDS HYGIENE: parent repaired from CW-N to CW. CW-N.json does not exist in this directory, so every tree check silently skipped this node. CW is the parent CW-N24 and CW-N25 carry. Verified by running python3 -B .claude/skills/cascade/check_nodes.py against this directory."
+    },
+    {
+      "ts": "2026-09-04T02:07:00Z",
+      "author": "orchestrator",
+      "body": "ORDERED behind CW-GATE, CW-GATE-ARM and CW-GATE-COPROC: all four build subagent_gate.py, and DL-288 queues this exhibit rather than patching it first. Serializer named: same file."
     }
   ],
   "outcome": null

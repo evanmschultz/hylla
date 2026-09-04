@@ -7,7 +7,7 @@
   "lens": null,
   "title": "A STALE falsification twin makes the lens ternary red by name in the falsification direction too",
   "objective": "SUCCESSOR TO CW-N36 (its falsification lens found the falsification direction unlocked). In .claude/skills/cascade/node_test.py ONLY: (1) add a STALE falsification-lens twin to _regen_fixture so that the mutant regen_twins.py:72 'base = PROOF' (unconditional) turns a test RED by name -- today the only STALE fixture twin is lens proof and :1631's FALS startswith reads back the value the fixture itself wrote; (2) correct the docstring at :1612-1614 to state which direction each assertion locks; (3) make _regen_const fail loud when the name is assigned more than once at module level (or read the LAST assignment) so an appended 'PROOF = PROOF + extra' in regen_twins.py cannot drift fixture from emitter silently; add the case; (4) delete the comment at :1683 that restates :1684-1685. regen_twins.py is NOT in paths: mutate it only to execute the two falsifiers and restore it byte-identical (git diff -- .claude/skills/cascade/regen_twins.py empty at the end). Report the auto_mode shell-I/O attachment PRESENT or ABSENT and that it was refused.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "CW-N36"
