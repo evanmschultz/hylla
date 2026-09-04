@@ -536,7 +536,7 @@ async function installTauriBridge(page: Page): Promise<void> {
 }
 
 /** Console errors carry their origin URL: `unexpectedErrors` sorts by request path. */
-function collectPageErrors(page: Page): string[] {
+function collectPrefixedBrowserErrors(page: Page): string[] {
   return collectBrowserErrors(page, { withSource: true });
 }
 
@@ -663,7 +663,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
   test("create exact fields, reload, edit, delete, and post-delete reload", async ({
     page,
   }, testInfo) => {
-    const errors = collectPageErrors(page);
+    const errors = collectPrefixedBrowserErrors(page);
     const algoId = freshAlgoId(testInfo);
     liveRows.add(algoId);
     const first: Required<ModelSetting> = {
@@ -734,7 +734,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
   test("new-key collision fails loud without clobbering", async ({
     page,
   }, testInfo) => {
-    const errors = collectPageErrors(page);
+    const errors = collectPrefixedBrowserErrors(page);
     const algoId = freshAlgoId(testInfo);
     liveRows.add(algoId);
     const original: ModelSetting = {
@@ -783,7 +783,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
   test("backend validation failures are visible and persist zero rows", async ({
     page,
   }, testInfo) => {
-    const errors = collectPageErrors(page);
+    const errors = collectPrefixedBrowserErrors(page);
     await openModels(page);
     let posts = 0;
     page.on("request", (request) => {
@@ -844,7 +844,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
   test("native CORS HTTP client leg round-trips live bytes", async ({
     page,
   }, testInfo) => {
-    const errors = collectPageErrors(page);
+    const errors = collectPrefixedBrowserErrors(page);
     await openModels(page);
     const algoId = freshAlgoId(testInfo);
     liveRows.add(algoId);
@@ -902,7 +902,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
   test("keyboard, accessibility, and responsive layout remain usable", async ({
     page,
   }) => {
-    const errors = collectPageErrors(page);
+    const errors = collectPrefixedBrowserErrors(page);
     await openModels(page);
 
     const add = page.getByTestId("algo-new");
@@ -966,7 +966,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
   test("backend unavailability renders an alert with no uncaught page error", async ({
     page,
   }) => {
-    const errors = collectPageErrors(page);
+    const errors = collectPrefixedBrowserErrors(page);
     await backend.stop();
     try {
       await page.goto(SETTINGS_URL);

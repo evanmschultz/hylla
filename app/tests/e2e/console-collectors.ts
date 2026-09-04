@@ -1,15 +1,18 @@
 import type { ConsoleMessage, Page } from "@playwright/test";
 
 /**
- * ONE definition of the suite's console-error and page-error listeners.
+ * Console-error and page-error listeners for the e2e suite. That this module is
+ * the SOLE registration site is not a convention: `console-errors.spec.ts`'s
+ * `only console-collectors.ts registers browser error listeners` scans every
+ * `*.ts` in the directory and fails naming any other file that registers one.
  *
- * Every consumer asserts these arrays are EMPTY, and a negative assertion cannot
- * tell a working listener from a broken one — a wrong event name or a type
- * filter matching nothing would pass everywhere at once. Sharing one definition
- * is what puts all of them behind `console-errors.spec.ts`, which fires both
- * channels for real and so is the only thing that can say NO here.
+ * Consumers assert these arrays are EMPTY, and a negative assertion cannot tell
+ * a working listener from a broken one — a wrong event name or a filter matching
+ * nothing passes everywhere at once. `console-errors.spec.ts`'s positive control
+ * fires both channels for real, so it is what can say NO about this module; the
+ * ranging test above is what keeps a private copy from escaping that control.
  *
- * Listeners attach on call, so collect BEFORE `page.goto`.
+ * Listeners attach on call, so collect BEFORE navigation.
  */
 
 /** Per-call-site differences, named here rather than forked into a second copy. */
@@ -21,7 +24,10 @@ export interface ConsoleCollectorOptions {
   readonly withSource?: boolean;
 }
 
-/** The type filter every console assertion in the suite rests on. */
+/**
+ * Type filter for the collectors below; widening or narrowing it goes RED in
+ * `console-errors.spec.ts`'s positive control.
+ */
 function isConsoleError(message: ConsoleMessage): boolean {
   return message.type() === "error";
 }
@@ -61,8 +67,9 @@ export function collectPageErrors(page: Page): string[] {
 
 /**
  * Both channels into ONE array, for the sites whose assertion does not separate
- * them. Merging at the sink rather than in a second listener pair keeps the
- * filter above the only one in the suite.
+ * them. Merging at the sink rather than forking a second listener pair reuses
+ * `isConsoleError` above instead of adding a filter the positive control in
+ * `console-errors.spec.ts` would not reach.
  */
 export function collectBrowserErrors(
   page: Page,
