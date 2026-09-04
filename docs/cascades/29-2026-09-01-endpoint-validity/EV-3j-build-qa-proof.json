@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: EV-3j",
   "objective": "Grade EV-3j against its record: two decoupled-axis oracles, three executed falsifiers, docstring repair, no production logic change.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-3j"
@@ -28,6 +28,30 @@
   "require_children_complete": false,
   "target_id": "EV-3j",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T00:00:00Z",
+      "author": "qa-proof",
+      "body": "FALSIFIER TRACE over real bytes. VERIFIED by trace, not by execution: this persona holds no Edit, so the executed runs are the builder's and are re-derived here. (a) hydrate_endpoint pin Some(at) turned to None at imports.rs:152-157. At At(c1) the edge stream yields early_edge only, the target hydrates at HEAD as glamour2, the name comparison at :95 fails, the result is empty, so imports.rs:540-544 assert_eq of early against empty goes RED; :545-550 also flips non-empty. Oracle 2 is a different module and is untouched. (b) EdgeQuery snapshot at imports.rs:79 turned to None. At At(c1) both edges stream because both windows are open at HEAD, while hydration at c1 still names the package glamour, so :540-544 gets early plus late against early and goes RED; :545-550 stays green because the hydrated name is glamour. Oracle 2 untouched. (c) concept_group.rs:131 snapshot member_at turned to None. The retired edge carries a version_end, so a HEAD stream drops it at BOTH pins and the At(c1) arm asserting the member goes RED, while the At(c2) arm and the open_node_ids control stay green. Oracle 1 untouched. Each falsifier turns EXACTLY ONE oracle red."
+    },
+    {
+      "ts": "2026-09-04T00:00:01Z",
+      "author": "qa-proof",
+      "body": "GUARDS. The pre-existing three-arm tests imports.rs:615, concept_group.rs:650 and concept_group.rs:450, and the older pin test imports.rs:422, have byte-unchanged bodies in the diff and stay green under all three falsifiers because in those fixtures the endpoint node window co-moves with the edge window, which is exactly EV-3f falsification's shadowing finding. Docstring: imports.rs:39-47 carries no unit-reference narrative and names the locking test in-sentence at :44, stating the independence as the reason neither pin can shadow the other; imports.rs:417-420 is likewise clean. An rg over both files for G14, DL numbers, round N, formerly and dates returns ZERO hits in imports.rs. GATES, executed by me with CARGO_TARGET_DIR set to the standing gate dir: cargo nextest run -p hylla-search --no-fail-fast gave Summary 0.092s, 82 tests run, 82 passed, 0 skipped, exit 0, which is the planned 80 to 82; cargo clippy -p hylla-search --all-targets with -D warnings exit 0 with no diagnostics; cargo fmt --all --check exit 0."
+    },
+    {
+      "ts": "2026-09-04T00:00:02Z",
+      "author": "qa-proof",
+      "body": "SIZING re-derived from git show 3144a4a0 --numstat, which reads 73 added and 0 removed in concept_group.rs and 99 added and 11 removed in imports.rs. Hunk split: imports.rs 9 added and 7 removed production doc lines, 4 added and 4 removed test doc lines, 86 added test lines; concept_group.rs 73 added test lines. Re-derived prod_symbols 0 against planner 0, MATCH. prod_loc 9 added doc-only lines, net plus 2, against planner 4, DRIFT. test_loc 163 against planner 120, DRIFT of plus 43. prod_files 2 against planner 2, MATCH. Telemetry only and not a finding per DL-241: the droplet is test plus doc and no production symbol moved. I did NOT run node.py sizing on EV-3j, since writing a field on the node I grade is forbidden. INFO, outside the droplet's stated scope: concept_group.rs:75 still carries the unit-reference narrative G14-B4b; the objective and guard clause named only imports.rs near :38, :43 and :415, and :75 is untouched material in a touched file, so this is not a defect of this droplet but a candidate for the RM24 sweep. ATTACHMENT: no auto-mode block, no bypass-permissions block and no bare shell-I/O block was delivered to this agent. ABSENT. Read used for every file read, rg only to locate, Bash only to run cargo, read-only git show, and node.py. No Edit or Write held, no source edits, no cd, no export, no sed, no awk, no tee, no redirect, no inline-python spelling. Graphify first: graph_stats then query_graph; the graph was noted stale for imports.rs test line numbers, so every line here is re-derived from bytes."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. Diff shape, from git show 3144a4a0 with zero context: exactly four hunks. concept_group.rs at 523,0 plus 524,73 is a pure addition INSIDE mod tests (mod tests opens at :153). imports.rs at 39,7 plus 39,9 is the production docstring on imports_find and every removed and added line begins with three slashes. imports.rs at 415,4 plus 417,4 is a test docstring, doc lines only. imports.rs at 464,0 plus 467,86 is a pure addition inside mod tests. ZERO non-doc production lines changed; production bodies imports_find :70-122, hydrate_endpoint :146-170, get_concept_group_bounded :108-151 are unchanged.",
+      "ORACLE 1, imports.rs:475 imports_find_at_a_pin_reads_the_band_one_name_and_not_a_band_two_edge. Band-1 apply :493-501 nodes early, late, package each opened_at(c1) via the closure at :482-485, edges early_edge open(c1) set at :491. Band-2 apply :513-521 nodes renamed, edges late_edge open(c2) set at :512. The renamed node :503-510 is NodeCore with name glamour2 and the rest cloned from package.core, so the path id built by NodeIdBuilder from segment pkg-glamour (helper :190-205) is UNCHANGED: a rename in place, not a new node. The band-1 row is REALLY closed, proved by two assertions that cannot both hold under an in-place overwrite: :532-537 HEAD glamour is EMPTY, and :540-544 At(c1) glamour equals early. Four assertions and what each discriminates: :523-531 HEAD glamour2 equals sorted early plus late, discriminating that both edges are live at HEAD and the successor row carries the new name; :532-537 discriminating that the rename landed at all, the control against a fixture that merely added a row; :540-544 the load-bearing arm, band-1 NAME plus band-1 EDGE only; :545-550 At(c1) glamour2 EMPTY, discriminating that the successor row is invisible before its window opens. found_importers :593-605 calls imports_find and sorts the ids.",
+      "ORACLE 2, concept_group.rs:530 a_member_whose_expresses_edge_closed_before_the_pin_is_not_membership. The member_node helper :197-212 opens at committed(1) and the node is NEVER closed; the expresses edge is re-applied at :558-568 with retired.version set to SnapshotWindow open(c1) then close(c2), so the NODE axis stays open while the EDGE axis retires. CONTROL at :570-581 asserts open_node_ids(scope, At(c2)) still contains member.core.id, which is the assertion that the node did not move. Then At(c1) bounded_members equals the member and At(c2) is EMPTY. bounded_members :628-640 additionally asserts groups.len() equals 1, so the concept node is present at both pins."
+    ],
+    "ts": "2026-09-04T00:00:00Z"
+  }
 }
