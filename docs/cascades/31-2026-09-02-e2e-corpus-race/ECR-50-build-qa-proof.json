@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for ECR-50",
   "objective": "Grade the narrowing-axis sentences and the CSP retraction against bytes and the Playwright types.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-50"
