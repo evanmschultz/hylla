@@ -45,5 +45,32 @@
       "ORACLE MET, orchestrator re-verified. EXECUTED REPRODUCTION first (RED before any production change): on a real v11 settings.db with connection B holding SHARED through a stepped undrained SELECT, migrate()'s step commit returned Backend(SqliteFailure 5). MECHANISM: commit_migration_tx (migrate.rs ~:730, called at ~:1013) issues COMMIT as a statement on the transaction's own connection through execute_with_lock_retry - the same core, no retry.rs change - because libsql 0.9.30's Transaction::commit consumes the handle and LibsqlTx::commit takes the inner transaction, so no retryable commit exists; no forget and no unsafe: local/transaction.rs's Drop returns early once the connection is back in autocommit, which a successful COMMIT restores, and on the failing path the handle drops with the transaction open and rolls back exactly as a refused commit would; SQLite leaves the transaction ACTIVE on a busy COMMIT so each attempt replays no partial work, which the oracle observes (all eight attempts in the busy family). Docstring (~:683-693) now states TWO budgeted acquisitions, BEGIN (refused by a rival writer) and COMMIT (refused by any SHARED holder under the shipped delete journal), with statements between running under the held lock; migrate's Errors section and migrate_with_stamp's cost model corrected (per acquisition, ~24 x 63 ms worst case). Test a_step_commit_exhausts_the_shared_budget_under_a_held_reader (~:3018): exhaustion arm asserts LockRetryExhausted { attempts: LOCK_RETRY_MAX_ATTEMPTS, primary_code: 5|6 }; control drains B inside the budget via tokio::join! ordered by the budget, then a reopened connection sees user_version == SCHEMA_VERSION and agent_routes. GREEN 187/187; FALSIFIER (tx.commit() restored): the same test RED with Backend; restored. Opener guard green unmodified. Orchestrator: settings 187/187 (186 -> 187), clippy 0, fmt 0, workspace check 0, numstat 149/13 migrate.rs only (the remaining tx.commit() at ~:2649 is the test helper advance_to_v11), no forget, no history narrative. Attachment PRESENT, REFUSED; one denied rg pattern the write gate misread, re-issued plainly."
     ],
     "ts": "2026-09-06T12:40:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T12:58:00Z",
+      "by": "build-qa-proof",
+      "basis": "build-qa-proof re-derived from git show --numstat d828412c: one prod symbol commit_migration_tx, ~53 prod lines (about 5 executable, the rest docstring), ~96 test lines in one file; planner 1/30/60/2",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 53,
+        "test_loc": 96,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 53
+        },
+        "test_loc": {
+          "recorded": 60,
+          "measured": 96
+        },
+        "prod_files": {
+          "recorded": 2,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

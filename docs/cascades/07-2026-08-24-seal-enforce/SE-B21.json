@@ -13,7 +13,10 @@
     "SE-B20",
     "SE-SEAL"
   ],
-  "paths": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
   "crates": [],
   "acceptance": [
     "AN anchor_text THAT IS EMPTY AFTER STRIPPING IS REJECTED, with a problem naming the block. REFUTING OBSERVATION: a single-space anchor_text measuring GREEN -- it does today.",
