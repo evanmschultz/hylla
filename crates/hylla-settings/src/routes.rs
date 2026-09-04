@@ -7,9 +7,8 @@
 //! `settings.db` boundary this crate owns — schema plus typed CRUD, nothing
 //! that resolves policy.
 //!
-//! Secrets: [`AgentRouteRow::upstream_env_names`] holds variable NAMES and this
-//! table has no column a VALUE could occupy (HYLLA.md §12). Values are read
-//! from the environment at spawn time.
+//! Secrets: [`AgentRouteRow::upstream_env_names`] holds variable NAMES
+//! (HYLLA.md §12). Values are read from the environment at spawn time.
 
 use libsql::{Row, Value};
 use serde_json::Value as Json;
@@ -57,8 +56,10 @@ impl SettingsDb {
     /// Upserts a route, stamping `updated_at = now()`.
     ///
     /// # Errors
-    /// JSON serialization, timestamp formatting, or driver failures.
+    /// [`SettingsError::InvalidRouteKey`] when `agent_type` is not a usable
+    /// lookup key; JSON serialization, timestamp formatting, or driver failures.
     pub async fn routes_set(&self, route: &AgentRouteRow) -> Result<(), SettingsError> {
+        check_route_key(&route.agent_type)?;
         let args_json = serde_json::to_string(&route.upstream_args)?;
         let env_names_json = serde_json::to_string(&route.upstream_env_names)?;
         let now = util::now_rfc3339()?;
@@ -125,6 +126,24 @@ impl SettingsDb {
         )
         .await
     }
+}
+
+/// Refuses an `agent_type` that cannot serve as a lookup key.
+///
+/// RULE: refused when it is empty or is not identical to its [`str::trim`]ed
+/// form. Nothing narrower is enforced — the interior of the key is the user's
+/// DECLARATION and a compiled vocabulary is what HYLLA.md §1 forbids — and
+/// `routes_set_refuses_a_blank_or_padded_agent_type` is the lock on both halves.
+fn check_route_key(agent_type: &str) -> Result<(), SettingsError> {
+    if agent_type.is_empty() {
+        return Err(SettingsError::InvalidRouteKey { reason: "empty" });
+    }
+    if agent_type != agent_type.trim() {
+        return Err(SettingsError::InvalidRouteKey {
+            reason: "leading or trailing whitespace",
+        });
+    }
+    Ok(())
 }
 
 /// The `SELECT` column list — 9 names, positions `0..=8`, EXACTLY the order
@@ -230,7 +249,7 @@ mod tests {
             base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
             upstream_command: "claude".to_owned(),
             upstream_args: vec!["-p".to_owned(), "--json".to_owned()],
-            // Synthetic NAMES; this table has no column a value could occupy.
+            // Synthetic NAMES; no real credential value appears in a fixture.
             upstream_env_names: vec!["HYLLA_TEST_TOKEN_NAME".to_owned()],
             updated_at: OffsetDateTime::UNIX_EPOCH,
         }
@@ -318,6 +337,32 @@ mod tests {
                 "column {i} moved"
             );
         }
+    }
+
+    /// A blank or whitespace-padded `agent_type` is not a usable lookup key, so
+    /// `routes_set` refuses every such form with the typed variant and leaves
+    /// the table empty; the positive control writes the trimmed name straight
+    /// afterwards, so a refusal coming from a broken write door rather than from
+    /// the rule would show here.
+    #[tokio::test]
+    async fn routes_set_refuses_a_blank_or_padded_agent_type() {
+        let db = open_seeded().await;
+        for key in ["", " ", "\t", "\u{a0}", " enricher", "enricher\n"] {
+            let err = db.routes_set(&sample(key)).await.expect_err("must refuse");
+            assert!(
+                matches!(err, SettingsError::InvalidRouteKey { .. }),
+                "wrong variant for {key:?}: {err:?}"
+            );
+        }
+        assert!(
+            db.routes_list(None).await.expect("list").items.is_empty(),
+            "a refused key must leave no row"
+        );
+
+        db.routes_set(&sample("enricher")).await.expect("control");
+        let listed = db.routes_list(None).await.expect("list");
+        assert_eq!(listed.items.len(), 1, "control must round-trip");
+        assert_eq!(listed.items[0].agent_type, "enricher");
     }
 
     /// A corrupt array column names the COLUMN and the ROUTE and renders no

@@ -649,7 +649,12 @@ impl IntoResponse for SettingsHttpError {
                     // ConfigError source carries the rejected string, which may
                     // itself be a pasted credential, so `e.to_string()` cannot
                     // echo it into the body or a log.
-                    | SettingsError::InvalidApiKeyEnvVar { .. } => StatusCode::BAD_REQUEST,
+                    | SettingsError::InvalidApiKeyEnvVar { .. }
+                    // Client sent an agent_type that cannot serve as a lookup
+                    // key → rejected caller input. The variant carries a
+                    // `&'static str` rule name and never the offending string,
+                    // so `e.to_string()` echoes nothing the client supplied.
+                    | SettingsError::InvalidRouteKey { .. } => StatusCode::BAD_REQUEST,
                     SettingsError::PromptNotFound { .. }
                     | SettingsError::LspNotRegistered { .. } => StatusCode::NOT_FOUND,
                     // Refcounted trust-reserve CAS races (F2): a rival artifact

@@ -204,6 +204,23 @@ pub enum SettingsError {
         observed: i64,
     },
 
+    /// `routes_set` was handed an `agent_type` that is empty or is not identical
+    /// to its [`str::trim`]ed form. The key IS the lookup identity, so a padded
+    /// declaration mints a second row nobody can resolve by the name they wrote
+    /// — refused before any statement executes rather than stored and silently
+    /// unreachable (locked by `routes_set_refuses_a_blank_or_padded_agent_type`).
+    /// Case and Unicode form are deliberately NOT folded: `trust.rs` folds
+    /// because one filesystem location has several spellings, whereas two
+    /// differently-spelled `agent_type`s are two DECLARATIONS, and collapsing
+    /// them would compile in the vocabulary HYLLA.md §1 forbids. The offending
+    /// string is omitted because it is by construction blank or a padded form of
+    /// a name the caller already holds; `reason` carries the rule it broke.
+    #[error("agent_type is not a usable route key: {reason}")]
+    InvalidRouteKey {
+        /// Which half of the rule the key broke.
+        reason: &'static str,
+    },
+
     /// An underlying libsql driver failure (SQL, IO, or a `CHECK`/constraint
     /// violation — e.g. `json_valid` rejecting a malformed `definition`).
     #[error("settings.db backend error: {0}")]
