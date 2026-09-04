@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for EB-B4d",
   "objective": "Verify the in-sub-batch provider-isolated detection is observed to survive a later fault.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B4d"
@@ -29,5 +29,40 @@
   "target_id": "EB-B4d",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SCOPE VERIFIED: diff of 9f988ee5 at -U0 over crates/hylla-llm/src/guard.rs shows hunk headers @@-409 -423 -431 -433 -446 -925; cfg(test) at guard.rs:343, mod tests :344, file ends :1005. Every hunk sits inside the test module. Production ZERO. numstat 83/4, one file.",
+      "TRACE VERIFIED (singleton arm reached, fault on a LATER sub-batch): cfg max_input_tokens=1000 margin=0 gives cap 1000; count_tokens is chars so aaaa/bbbb/zzzz all equal 4, none pre-flight over-cap (guard.rs:137), all sendable; counts [4,4,4] against budget 8 so plan_batches yields 2 ranges totals [8,4] and report_partition fires (:193 plan.len()>=2). Sub-batch one is [aaaa,bbbb]: RecordingEmbedder::embed :464 matches length_offender bbbb and returns LlmError::Status{400, include_str! of ../tests/fixtures/openai_input_too_long_400.json, file present 252B}, so production is_length_error :321 is true and embed_bisect :248 runs with len 2, mid=1, split_off leaves left [aaaa] Ok and right [bbbb] len==1 which is the SINGLETON ARM :249-262 emitting the warn for orig index 1 with basis=provider_isolated. Sub-batch two is [zzzz] and hits :473 fatal_text, returning Transport which propagates through the ? at guard.rs:171. Call ordinals come from fetch_add pre-increment (:456) so requests are [0]=[aaaa,bbbb] [1]=[aaaa] [2]=[bbbb] [3]=[zzzz]; the test's request[3] [zzzz] key is exact and correct.",
+      "LEVEL ASSERTION VERIFIED on metadata, not message: Recorder::event :412-416 formats event.metadata().level() into the entry and the test at :989 checks contains level=WARN. No production message text contains level=. The co-emitted preflight_partition WARN is excluded by the basis clause at :990.",
+      "POSITIONAL ASSERTION VERIFIED as an index compare, not presence: :986 position() for the isolated warn and :996 position() for the fatal request, both unwrap_or_else(panic) so absence is loud, then :1000 assert!(isolated < fatal).",
+      "GUARDS VERIFIED: no hunk touches any existing test body, so the EB-B4 and EB-B4b test fns are byte-unmodified. Test fn count moves 9 to 10 (rg -c over the parent and child blobs of guard.rs), none removed. Shared Recorder::event format widened from 'event ' to 'event level=X '; the EB-B4b ordering test at guard.rs:851 keys on starts_with('event ') so it survives, and it passes.",
+      "RUN, pasted: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features --no-fail-fast gave 'Summary [0.191s] 59 tests run: 59 passed, 2 skipped', with PASS (26/59) hylla-llm guard::tests::provider_isolated_detection_in_an_earlier_sub_batch_survives_a_later_fault. SKIPS NAMED: hylla-llm::ollama_live embed_round_trips_against_real_ollama and generate_round_trips_against_real_ollama, both #[ignore] at tests/ollama_live.rs:28 and :47, env-gated on HYLLA_TEST_OLLAMA=1. cargo fmt --all -- --check exit 0; cargo clippy -p hylla-llm --all-targets --all-features -- -D warnings finished with zero diagnostics.",
+      "FALSIFIERS TRACED, not run, per the brief. rg provider_isolated over crates/ returns exactly four sites: guard.rs:258 the production warn, and :959/:990/:994 in this test only, so no other test can absorb either mutation. F1 deferring the warn past the sub-batch loop: the ? at guard.rs:171 returns Err on sub-batch two before any post-loop emit, the entry is absent, position() at :986 is None and it panics 'provider_isolated WARN for the earlier item is missing' at :993-995. F2 warn to debug at :254: the entry records level=DEBUG, the contains level=WARN clause at :989 fails, same :986 position() None, same panic. Both redden the isolated-position lookup and nothing else; the matches!(err, LlmError::Transport(_)) at :984 and the fatal lookup stay green.",
+      "SIZING re-derived on this node: prod_symbols 0, prod_loc 0, test_loc 83 added (net 79), prod_files 0 prod-changed against 1 file touched. Planner stated 0/0/60/1. test_loc drift is +23; telemetry only per DL-241, not a finding.",
+      "MINOR N1: the index oracle at guard.rs:991 is a substring match, contains('index=1'), which would also match index=1x for a two-digit index. It cannot false-pass here (three inputs, indices 0..2) but the clause is not range-safe if the fixture grows.",
+      "INFO N2: the acceptance clause 'EB-B4 and EB-B4b tests unmodified' holds at the test-fn level; SHARED test infra (Recorder::event, RecordingEmbedder fields and ctor) did change. Deliberate, and green.",
+      "ATTACHMENT: no 'While auto mode is active' / 'bypass permissions' / bare shell-I/O block was received at any point in this session - ABSENT. Read-only honoured: zero Edit/Write, zero history-mutating VCS calls; working tree shows only this node record changed by me."
+    ],
+    "ts": "2026-09-04T00:05:00Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T00:00:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show 9f988ee5 --numstat: 83 added / 4 deleted, all hunks (409,428,438,442,464,957) after the cfg(test) at guard.rs:343. prod 0/0/0. Planner stated 0/0/60/1; test_loc drift +23 added (net 79); prod_files 1 counts the touched file, 0 counts prod-changed files. Telemetry only, DL-241.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 83,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 0,
+          "measured": 83
+        }
+      }
+    }
+  ]
 }
