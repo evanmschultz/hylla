@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the guard reads a multi-line basic string inside an inline table",
   "objective": "SUCCESSOR TO MV-R1o (split; falsification MAJOR-2 code, MAJOR-1 doc truth, MINOR-1/2/3 doc). xtask/src/test_doubles_guard.rs ONLY. THE ESCAPE, ACCEPTED BY CARGO (orchestrator executed cargo metadata on cargo 1.98.0): [dependencies] NEWLINE a = { path = \"\"\" NEWLINE ../a\"\"\", features = [\"test-doubles\"] } -- the lens traced feature_values' quote branch (~:553-565, re-derive) pairing the opening triple quote as an empty string plus an unterminated opener, so the scan swallows ', features = [' and the production edge is SILENT, and braces is never popped so was_nested sticks to the next header. Write the failing test FIRST (plant that manifest; expect one violation labelled [dependencies]); report BLOCKED-inert if it is green today. FIX: recognise triple-quoted basic AND literal strings (\"\"\" and ''') as one token that may span lines -- carry an open-multiline-string state in OpenValue exactly as depth and braces are carried, skipping content until the matching closer -- so the features array after it is read. DOC TRUTH (MAJOR-1): the cross-line inline-table sentences (~:16-18, ~:514-518) state that Cargo 1.98 ACCEPTS the shape (executed) and that a TOML-1.0-strict reader would refuse it; no claim about the spec. MINOR-1: qualify the symlink lock as unix-only where named (:20, :71-74, :158-163). MINOR-2: OpenValue.braces docstring says what the Vec holds and that a depth-0 '}' pops it (name the underflow limit as declared). MINOR-3: :266-271 bounded to a non-dotted continuation key or fixed. Section 8: WHY only, no history. Report the auto_mode attachment PRESENT/ABSENT and refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1o"
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Verified against bytes: numstat xtask/src/test_doubles_guard.rs +98/-13, one file. RED-FIRST (builder): 102 run, 1 failed = flags_a_multi_line_basic_string_inside_an_inline_dependency_table at :1276 (quote \"\"\": left 0 right 1) -- the escape reproduced. FIX: OpenValue gains multiline: Option<char> (:551) carried across lines like depth and braces; feature_values skips content until the matching triple closer (backslash-escape skip only inside a basic string), pushes the content as a value when an array is open (preserving the existing catch of features = ['''test-doubles''']); helper triple_at (:699). MUTANT (carry dropped): 101/102 with that test the sole failure; restored; 102/102. Orchestrator re-ran: nextest -p xtask 102 passed exit 0; guard 29 exit 0; fmt --all --check 0; builder clippy -p xtask -D warnings clean. DOC: module doc :19 and OpenValue doc :531 state the EXECUTED cargo 1.98 acceptance and that a TOML-1.0-strict reader refuses the split table (spelled 'TOML-1.0-strict', so the acceptance's rg 'TOML 1.0' is satisfied by the in-sentence 'cargo 1.98'); symlink lock qualified cfg(unix) at both naming sites; OpenValue.braces docstring states contents, push/pop and the underflow limit; base comment bounded to a non-dotted continuation key. Attachment PRESENT (MCP-instructions envelope) and REFUSED. Twins grade."
+    ],
+    "ts": "2026-09-04T07:00:36Z"
+  }
 }

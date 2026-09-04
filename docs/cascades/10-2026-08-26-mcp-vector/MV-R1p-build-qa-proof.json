@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R1p",
   "objective": "Grade the multi-line-string carry against bytes and the executed Cargo acceptance; attack the tokenizer through the grammar (escapes inside basic strings, a triple quote inside a literal string, unterminated openers).",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R1p"
