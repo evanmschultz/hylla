@@ -84,17 +84,22 @@ where
 /// Retrying a later step would be worse than useless: it would replay a
 /// statement whose earlier rows the caller already consumed.
 ///
-/// One row is the whole answer: each caller issues a statement keyed on a
-/// primary key, so a second row cannot exist for the cursor to carry.
+/// One row is the whole answer: every PRODUCTION caller issues a statement keyed
+/// on a primary key, so a second row cannot exist for the cursor to carry.
 ///
 /// No `budgeted_writes` row drives this shape, so that table says nothing about
 /// what happens here under contention — and an argument about which caller can
 /// reach a held lock goes stale the moment a caller is added. Execution settles
-/// it instead:
+/// it instead, from tests that ENTER this executor:
 /// `query_first_row_lock_retry_exhausts_the_cap_on_a_real_returning_update`
-/// contends this executor directly, and
-/// `trust_acquire_first_write_exhausts_the_shared_cap_under_a_held_lock` runs a
-/// caller's whole path against a real held lock.
+/// contends a real held lock to exhaustion, and
+/// `query_first_row_lock_retry_returns_the_row_once_a_real_lock_clears` gets the
+/// row back when that lock clears inside the budget.
+///
+/// `trust_acquire_first_write_exhausts_the_shared_cap_under_a_held_lock` is not
+/// evidence for this shape. The cap is SHARED, so under a held lock the caller's
+/// FIRST budgeted statement exhausts it and propagates; control never reaches
+/// this executor.
 pub(crate) async fn query_first_row_with_lock_retry<Query, QueryFuture, OnRetry, RetryFuture>(
     mut query: Query,
     on_retry: OnRetry,
