@@ -13,13 +13,16 @@ import {
  *
  * Consumers assert emptiness, so a listener wired to the wrong event or a filter
  * matching nothing passes such an assertion: the shared module is otherwise
- * unfalsifiable. Two controls here fire both channels for real against the live
+ * unfalsifiable. Three controls here fire the channels for real against the live
  * app and assert the capture — `collectConsoleErrors` with `collectPageErrors`
- * in the first, `collectBrowserErrors` in the second — so a dropped attach, or a
- * narrowing that drops a plain page-evaluated `console.error`, goes RED. They
- * sample only that shape: a narrowing still admitting it stays GREEN here. A
- * WIDENED filter is monotone under their `toContain` and reaches the consumer
- * specs only for traffic those specs do not themselves filter out.
+ * in the first, `collectBrowserErrors` in the second, `collectConsoleErrors`
+ * under `{ withSource: true }` in `prefixes a captured console error with its
+ * source when withSource is set` — so a dropped attach, or a narrowing that
+ * drops a plain page-evaluated `console.error`, goes RED, and so does a skipped
+ * `withSource` branch. They sample only that message shape: a narrowing still
+ * admitting it stays GREEN here. A WIDENED filter is monotone under their
+ * `toContain` and reaches the consumer specs only for traffic those specs do not
+ * themselves filter out.
  *
  * A spec defining its own listeners is outside both controls' reach, so
  * `only console-collectors.ts registers browser error listeners` reads the `*.ts`
@@ -31,6 +34,7 @@ const CONSOLE_MARKER = "HYLLA_POSCTL_CONSOLE_ERROR_9f21";
 const PAGE_ERROR_MARKER = "HYLLA_POSCTL_PAGE_ERROR_9f21";
 const MERGED_CONSOLE_MARKER = "HYLLA_POSCTL_MERGED_CONSOLE_9f21";
 const MERGED_PAGE_MARKER = "HYLLA_POSCTL_MERGED_PAGE_9f21";
+const SOURCED_CONSOLE_MARKER = "HYLLA_POSCTL_SOURCED_CONSOLE_9f21";
 
 const SPEC_DIR = import.meta.dirname;
 
@@ -217,6 +221,36 @@ test.describe("console + pageerror collector control", () => {
     // the two assertions below.
     await expect.poll(() => merged).toContain(MERGED_CONSOLE_MARKER);
     await expect.poll(() => merged).toContain(MERGED_PAGE_MARKER);
+  });
+
+  test("prefixes a captured console error with its source when withSource is set", async ({
+    page,
+  }) => {
+    // Runs in every project, unlike the two controls above: the option is the
+    // axis under test and the branch is the same in each, so a viewport skip
+    // here would only narrow what can go RED.
+    const sourced = collectConsoleErrors(page, { withSource: true });
+
+    await page.goto("/");
+    await expect(page.locator("#root")).toBeAttached();
+
+    await page.evaluate(
+      (marker) => console.error(marker),
+      SOURCED_CONSOLE_MARKER,
+    );
+
+    // The SUFFIX, not the whole entry: a bare `toContain` on the marker cannot
+    // tell the `withSource` branch from its absence, because the unprefixed
+    // entry satisfies it. Only the presence of a `: `-terminated prefix is
+    // asserted — the prefix VALUE (location url or `<console>`) is the
+    // provider's, not this suite's, to fix.
+    await expect
+      .poll(() =>
+        sourced.filter((entry) =>
+          entry.endsWith(`: ${SOURCED_CONSOLE_MARKER}`),
+        ),
+      )
+      .toHaveLength(1);
   });
 
   test("the registration pattern matches every spelling its docstring claims and none it declares missed", () => {
