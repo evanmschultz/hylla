@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for ECR-46",
   "objective": "Grade ECR-46: the bounded-repetition mutant and the g-flag mutant each redden a named row; drift sentence bounded; first-failure limit declared.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-46"

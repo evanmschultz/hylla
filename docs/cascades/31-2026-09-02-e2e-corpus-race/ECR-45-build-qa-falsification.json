@@ -30,7 +30,13 @@
   "require_children_complete": false,
   "target_id": "ECR-45",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:46:01Z",
+      "author": "orchestrator",
+      "body": "MAJOR-1's premise REFUTED by execution in ECR-46: the withSource control's captured location().url is http://localhost:1420/@vite/client (Vite's console patch), so the control asserts the url-truthy arm and the <console> fallback is the arm with NO control. The docstrings now say so; the finding's substance (the control cannot tell the arms apart) stands, its attribution of WHICH arm was wrong."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
