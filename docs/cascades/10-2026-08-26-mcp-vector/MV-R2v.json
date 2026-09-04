@@ -1,0 +1,46 @@
+{
+  "id": "MV-R2v",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the golden fixture is a seventh byte-leg path and an appended commit needs a complete grader",
+  "objective": "SUCCESSOR TO MV-R2u (closed SUPPORTED; its falsification's closes applied). RECORDS ONLY, APPLIED BY THE ORCHESTRATOR via recut_e2_v.py: (1) MV-B4-e2 acceptance[1]: the DECLARED EXCLUSION is REPLACED -- crates/hylla-ingest/tests/xfile_fixtures.rs (three mounts: xfile_ingest.rs:96, xfile_references.rs:42, xfile_resolve.rs:16; asserted through by 42 of the 74) joins the body-equality and post-landing-diff legs as a seventh path; measured at HEAD: no numstat row in either form, last touched 14ca8f5b before the landing; its own two test fns stay outside the 74. (2) acceptance[2]: an appended commit accounts a range only if the named grading node is COMPLETE with both lenses SUPPORTED and its evidence quotes the hunk. (3) acceptance[2]'s refuting observation cross-references the migration lock. GUARD SPELLING RULE as on MV-R2t.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2u"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: executing git diff --numstat 9f8aa2f2 -- crates/hylla-ingest/tests/xfile_fixtures.rs and the ..HEAD form both return no row, so a weakening there would now produce an UNACCOUNTED row under clause 2 as worded; and a range appended under a commit whose grading node is pending, failed or unnamed accounts nothing under clause 3 as worded. REFUTING OBSERVATION -- ONLY A LAUNDERING ROUTE THROUGH THE WHOLE CONTRACT REFUTES THIS NODE: a present hunk in the seven paths or a present production hunk in pipeline.rs that the clauses as worded account or leave unseen; everything else is telemetry.",
+    "GUARD, may only say NO: in the decoded acceptance[1] 'SEVENTH PATH FOR THE BYTE LEGS' 1 and 'DECLARED EXCLUSION' 0; in the decoded acceptance[2] 'COMPLETE with both lenses SUPPORTED' 1 and 'the MIGRATION LOCK below does not account' 1; the recut's hunks inside the acceptance array; rg -n 'xfile_fixtures.rs' crates/hylla-ingest/tests/*.rs shows the three mounts; every clause-2 and clause-3 command executes exit 0, the numstat forms now over seven paths. REFUTING OBSERVATION: a missing or surviving phrase in the decoded fields, the recut's hunk outside the array, or a command error."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "Read MV-B4-e2.json and decode; git show -U0 on the landing; rg the mounts; execute the clause commands over seven paths. SERIALIZER: none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Applied by the orchestrator via recut_e2_v.py: one anchor in acceptance[1] (the exclusion sentence replaced whole) and two in acceptance[2], each unique; the three mounts and the empty numstat re-derived before writing. Lenses grade."
+    ],
+    "ts": "2026-09-04T07:36:41Z"
+  }
+}

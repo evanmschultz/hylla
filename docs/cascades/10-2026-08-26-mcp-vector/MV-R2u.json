@@ -35,7 +35,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T07:36:41Z",
+      "author": "orchestrator",
+      "body": "CLOSED: both lenses SUPPORTED. The falsification's (b) stands as the orchestrator's error -- an exclusion delegated to a non-existent owner -- and is repaired in MV-R2v by making xfile_fixtures.rs a SEVENTH PATH of the byte legs (measured: no numstat row in either form at HEAD; three mounts); the (a) closes the append arm to a COMPLETE grading node; the (c) cross-references the refuting observation to the migration lock."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

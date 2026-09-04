@@ -5,21 +5,23 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "harness_delete never answers Ok(false) for a profile that still exists",
-  "objective": "SUCCESSOR TO D25-R1e (falsification MAJOR-1). crates/hylla-settings/src/harness.rs only. THE WINDOW: PROFILE_DELETE_SQL affects 0 because a route names the profile; a rival writer (second process or connection on the same settings.db -- VERIFIED reachable cross-process) retires the route before routes_naming_profile runs; the empty set is classified Ok(false) though the row is there, and the devserver renders 404. Mirror trust.rs ~:383-395 (re-derive; RESERVE_ACQUIRE_MAX_ATTEMPTS): when the route set is empty and affected was 0, RE-RUN the DELETE; affected 1 -> Ok(true); 0 -> if the profile row is absent Ok(false), else loop under the same bounded attempt cap and fail loud with a typed error naming the cap when it expires (never the transient answer). The docstring universals at ~:236-239 and ~:373 become true statements of what the loop guarantees. ORACLE SHAPE, and it must be REAL: open a SECOND SettingsDb on the same on-disk file (tempdir), and drive the interleaving deterministically through the function's own seam -- if no seam exists to pause between the DELETE and the SELECT, add the narrowest one the production path already tolerates (an attempt-scoped hook is NOT acceptable in production; a test-only cfg is NOT acceptable per HYLLA section 8's product-primitives rule) -- and if the window cannot be provoked deterministically, report BLOCKED with the exact reason rather than shipping an unlocked loop. Section 8: no history. Report the auto_mode attachment PRESENT/ABSENT and refused.",
+  "title": "harness_delete classifies through a pure function whose every arm is constructible",
+  "objective": "RE-CUT AFTER A MEASURED BLOCKED (see comment). crates/hylla-settings/src/harness.rs, crates/hylla-settings/src/error.rs, crates/hylla-fe-api/src/bin/devserver.rs (arm for the new variant). THE DEFECT: harness_delete infers 'absent' from an empty route set after a zero-row DELETE, so the delete/classify window (cross-process reachable) yields Ok(false) for a profile that exists. THE FIX, SHAPED SO EVERY ARM IS CONSTRUCTIBLE: (1) extract the classification as a pure private production fn classify_delete(affected: u64, profile_present: bool, route_keys: Vec<String>) -> DeleteOutcome with arms Removed, Absent, InUse(keys), Raced (affected 0, present true, no routes) -- its whole domain is deterministically testable with no race, and the Raced arm is where today's lie is made; (2) fold presence and routes into ONE classifying statement (a single SELECT returning profile-present and the route keys) so the classification cannot be inconsistent with itself; (3) a bounded re-run over a private harness_delete_attempt when Raced, named cap constant, typed exhaustion error DeleteRaceExhausted { name, attempts } with a devserver arm (cargo check --workspace --all-targets --all-features); the loop's cap and exhaustion locked through the pure fn and an attempt-count test, the three reachable arms locked against real connections. Docstrings at ~:236-241 and ~:373 become true statements of what the loop guarantees. Section 8: no history. Report the auto_mode attachment PRESENT/ABSENT and refused.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "D25-R1f"
+    "D25-R1f",
+    "D25-R1h"
   ],
   "paths": [
     "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-settings/src/error.rs",
     "crates/hylla-fe-api/src/bin/devserver.rs"
   ],
   "crates": [],
   "acceptance": [
-    "ORACLE: a test provokes the window (route retired by a second connection between the DELETE and the classification) and observes Ok(true) or ProfileInUse -- never Ok(false) while the row exists; MUTANT (executed, restored): remove the re-run -> that test RED by name. REFUTING OBSERVATION: Ok(false) observed with the row present, or the window unprovokable (then BLOCKED, not green).",
-    "GUARD, may only say NO: the cap is a named constant with a typed exhaustion error; nextest -p hylla-settings count grows, none removed; the existing ProfileInUse oracle stays green; fmt and clippy clean. REFUTING OBSERVATION: an unnamed cap, a removed test, or the transient answer surviving in any arm."
+    "ORACLE: classify_delete(0, true, vec![]) returns Raced -- never Absent -- and the three reachable arms are asserted (1 -> Removed; 0/false/[] -> Absent; 0/true/[k] -> InUse([k])); MUTANT (executed, restored): make the Raced arm return Absent -> that test RED by name. REFUTING OBSERVATION: Raced classified as Absent surviving, or the mutant green.",
+    "GUARD, may only say NO: presence and routes come from ONE statement (rg shows a single SELECT feeding the classification); the cap is a named constant and DeleteRaceExhausted is typed with a devserver arm; the existing ProfileInUse oracle and the ascending lock stay green; nextest -p hylla-settings count grows, none removed; cargo check --workspace --all-targets --all-features exit 0; clippy both crates -D warnings; fmt. REFUTING OBSERVATION: two statements feeding the classification, an unnamed cap, a removed test, or a check error."
   ],
   "context_blocks": [],
   "sizing": {
@@ -29,7 +31,7 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast; clippy -p hylla-settings -D warnings; fmt. FALSIFIER: the re-run removed, RED by name. SERIALIZER: hylla-settings mutator -- after D25-R1f; not with D25-R2 or a Playwright run in flight."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast; -p hylla-fe-api --all-features; workspace check; clippy; fmt. FALSIFIER: the Raced->Absent mutant, RED by name. SERIALIZER: hylla-settings mutator -- after D25-R1h; not with a Playwright run in flight."
   ],
   "unknowns": [],
   "seams": [],
@@ -41,6 +43,11 @@
       "ts": "2026-09-04T07:13:45Z",
       "author": "orchestrator",
       "body": "CARRIED FROM D25-R1f's falsification (three doc closes, devserver.rs added to paths): (1) devserver.rs ~:660-663 the 409 group WHY must not say the caller 'can resolve and resubmit unchanged' for every member -- say 'might' (RFC 9110 15.5.10) and name that a double trust release is a caller bug the caller reports, not resolves; (2) harness.rs ~:236-237 replace 'DB-wide, against every other writer' with 'against every writer on a connection hylla-settings opened -- the pragma is per-connection (migrate::enable_foreign_keys)'; (3) devserver.rs ~:604 the type docstring's 'Conflict = a create-only collision' names the three 409 sources (create-only collision, trust CAS, ProfileInUse). GUARD for all three: rg -F 'resubmit unchanged' devserver.rs exits 1; rg -F 'DB-wide' harness.rs exits 1; rg -F 'create-only collision' devserver.rs either exits 1 or the sentence names ProfileInUse."
+    },
+    {
+      "ts": "2026-09-04T07:36:41Z",
+      "author": "orchestrator",
+      "body": "BLOCKED BY THE BUILDER, MEASURED: the oracle was built first and run against unmodified production code across four designs and ~5,500 racing trials on two file-backed SettingsDb handles; Ok(false) was observed ZERO times, the distribution strictly bimodal (Ok(true) or ProfileInUse). MECHANISM (migrate.rs:587, journal_mode=delete): a rival's route retirement is a write commit that cannot begin until the subject's DELETE releases the write lock and costs orders of magnitude more than the inter-statement gap, so it lands wholly before the DELETE or wholly after the classifying SELECT; provoking the window needs the subject descheduled between two adjacent statements -- cross-process reachable, in-process unprovokable without the banned hook. trust.rs's precedent is a stochastic churn oracle over a three-statement window with two contended writes, which is why the same shape yields zero here. Tree restored (numstat empty, 165 passed). RE-CUT below per the builder's recommendation; the doc closes split to D25-R1h."
     }
   ],
   "outcome": null

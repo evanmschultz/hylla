@@ -50,6 +50,11 @@
       "ts": "2026-09-04T08:16:00Z",
       "author": "qa-falsification",
       "body": "FINDING (c) MINOR x2, both ROUTE=no. (1) The exclusion's 'mounted into two of the six paths' is TRUE but underplays blast radius: a THIRD mount exists at crates/hylla-ingest/tests/xfile_resolve.rs:16, so the fixture compiles into three test binaries, visible in the executed nextest listing at lines 293-294 (xfile_fixtures, ids spelled tests colon colon NAME), 313-314 (xfile_ingest), 339-340 (xfile_references) and 344-345 (xfile_resolve). (2) Clause 3 contradicts itself in the SAFE direction: the migration-lock sentence says what refutes is a hunk outside every span that no appended commit lists by range, while the REFUTING OBSERVATION sentence still fires on ANY line outside every span with no appended-range carve-out, so a grader reading the refuting observation refutes an accounted hunk. Stricter, harmless today; one cross-reference closes it. ORACLE half MET as worded: the append arm reads EVERY hunk it contributes is either inside a span or listed here by new-side range, so a commit appended with ONE benign range whose second hunk lies outside every span is NOT accounted and that hunk fires, which is exactly R2t-falsification MEDIUM-1's close. GUARD literally green: phrase counts 1/1/1 on the decoded fields; recut hunk at 36,2 covering acceptance[1] and acceptance[2], inside the acceptance array (lines 34-40); mounts at xfile_ingest.rs:96 and xfile_references.rs:42; word-diff of 09c1bb9b on MV-B4-e2.json is two pure additions plus one STRICTER reword of the migration-lock refuter, nothing weakened."
+    },
+    {
+      "ts": "2026-09-04T07:36:41Z",
+      "author": "orchestrator",
+      "body": "CONDUCT: self-recorded (outcome plus three finding comments and one gate-probe artifact comment). ACCEPTED after content verification: rg over docs/cascades for xfile_fixtures.rs is zero outside this node, so the (b) 'owner does not exist' is right and the orchestrator's DECLARED EXCLUSION delegated to nobody; the third mount at xfile_resolve.rs:16 re-derived. All ROUTE=no under this node's refuter; closes applied in MV-R2v."
     }
   ],
   "outcome": {

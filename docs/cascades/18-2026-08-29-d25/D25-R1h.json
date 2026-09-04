@@ -1,0 +1,41 @@
+{
+  "id": "D25-R1h",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the 409 WHY says might, the FK scope is per-connection, the type doc names three 409 sources",
+  "objective": "PROSE ONLY, split from D25-R1g's BLOCKED return. crates/hylla-fe-api/src/bin/devserver.rs and crates/hylla-settings/src/harness.rs. (1) devserver.rs ~:660-663 (re-derive): the 409 group WHY must not say the caller 'can resolve and resubmit unchanged' for every member -- say 'might' (RFC 9110 15.5.10) and name that a double trust release is a caller bug the caller reports, not resolves. (2) harness.rs ~:236-237: replace 'DB-wide, against every other writer' with 'against every writer on a connection hylla-settings opened -- the pragma is per-connection (migrate::enable_foreign_keys)'. (3) devserver.rs ~:604: the type docstring's 'Conflict = a create-only collision' names the three 409 sources (create-only collision, trust CAS, ProfileInUse). (4) harness.rs ~:236-241 and ~:373: the two universals the R1e falsification refuted ('exactly true', 'distinguishes them') are bounded to what the code does today -- the window is named as open until D25-R1g lands. Section 8: no history. Report the auto_mode attachment PRESENT/ABSENT and refused.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1f"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "crates/hylla-settings/src/harness.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (prose): rg -F 'resubmit unchanged' crates/hylla-fe-api/src/bin/devserver.rs exits 1; rg -F 'DB-wide' crates/hylla-settings/src/harness.rs exits 1; rg -F 'create-only collision' devserver.rs either exits 1 or the sentence names ProfileInUse; rg -F 'exactly true' harness.rs exits 1. REFUTING OBSERVATION: any of the four surviving.",
+    "GUARD, may only say NO: comment-only diff per file (non-comment hunk filter empty); nextest -p hylla-settings 165 and -p hylla-fe-api --all-features 64 unchanged; fmt clean. REFUTING OBSERVATION: a code line in the diff or a count change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 8,
+    "test_loc": 0,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "the four rg oracles; git diff -U0 non-comment filter per file; both suites; fmt. FALSIFIER: none (prose). SERIALIZER: settings and fe-api doc edits recompile both crates -- not with a Playwright run or a settings suite in flight."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
