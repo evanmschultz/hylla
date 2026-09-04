@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import json
-import os, re, sys, pathlib, re, functools
+import re, sys, pathlib, re, functools
 
 REQUIRED = ["id","cascade","structural_type","kind","title","objective","status",
             "blocked_by","acceptance","unknowns"]
@@ -21,7 +21,20 @@ LIST_FIELDS_ALWAYS = ("blocked_by", "acceptance", "unknowns", "context_blocks",
 # there are no commands for the rule to have read.
 LIST_FIELDS_PLANNER = ("paths", "crates", "validation_plan")
 
-d = pathlib.Path(sys.argv[1])
+# OPTIONS ARE FLAGS, NEVER ENVIRONMENT. `.claude/hooks/subagent_gate.py` denies an env assignment
+# prefixed to an exempt script, so an env-only switch is unreachable to every planner and QA
+# persona — exactly the readers a backlog listing is written for.
+# An unrecognised option is REFUSED rather than ignored: a typo'd flag silently dropped prints a
+# TRUNCATED listing indistinguishable from the complete one.
+_args = sys.argv[1:]
+ANCHOR_ALL = "--anchor-all" in _args
+_unknown = [a for a in _args if a.startswith("-") and a != "--anchor-all"]
+_dirs = [a for a in _args if not a.startswith("-")]
+if _unknown or len(_dirs) != 1:
+    print(f"unknown option {_unknown[0]!r}" if _unknown
+          else "usage: check_nodes.py <cascade-dir> [--anchor-all]")
+    sys.exit(2)
+d = pathlib.Path(_dirs[0])
 # ADVISORIES are reported and never gate. Both rules below decide a property that is genuinely
 # a judgement — whether a clause names an observable, whether a plan named its falsifier — and a
 # judgement wired to an exit code teaches authors to phrase around the checker instead of fixing
@@ -1126,10 +1139,28 @@ sweep(rule_context_block_has_a_ref)
 # Unresolvable refs are excluded: the prose loop above already reports them, and one cause must
 # not produce two lines.
 #
-# Matched on the FILE, never the line. Whether a cited line sits inside the anchored range is a
-# second, differently-failing question; this one asks only whether the record points at the file
-# it cites.
+# Matched on the RANGE where the anchor carries one. A block naming a file and nothing else claims
+# the whole file and discharges every line of it; a block naming `path:N` or `path:N-M` claims those
+# lines, and a citation outside them is re-derived by nobody. Measured: one anchor forty lines away
+# discharged twelve citations, so file-level matching certified exactly the false anchors the rule
+# exists to catch.
 _ANCHOR_SHOWN = 8
+# A RANGE IS A READING WINDOW, NOT A BOUNDING BOX. Whoever opens `:40-60` reads the lines either
+# side of it, and an edit shifting a boundary by one or two must not convert a live anchor into a
+# backlog entry. Wide enough to absorb that drift, an order of magnitude narrower than the gap the
+# exemplar carried, so it cannot swallow a genuinely wrong anchor.
+_ANCHOR_SLACK = 5
+
+
+def _cb_span(ref: str) -> tuple[str, tuple[int, int] | None]:
+    """-> (file, (first, last)) | (file, None) for a whole-file ref."""
+    m = CB_REF.match(ref.strip())
+    name, start, end = m.group(1), m.group(2), m.group(3)
+    return name, None if start is None else (int(start), int(end or start))
+
+
+def _covers(spans: list, line: int) -> bool:
+    return any(s is None or s[0] - _ANCHOR_SLACK <= line <= s[1] + _ANCHOR_SLACK for s in spans)
 
 
 @functools.lru_cache(maxsize=None)
@@ -1154,14 +1185,30 @@ _backlog, _cites = [], 0
 
 
 def rule_collect_unanchored_citations(nid, n):
+    """Report every objective/acceptance citation no context_block RANGE covers.
+
+    Escape hatch for the listing cap is the `--anchor-all` FLAG, never an environment
+    variable: `.claude/hooks/subagent_gate.py` denies an env assignment before an exempt
+    script, so an env switch is unreachable to the personas that read the backlog.
+
+    `qa-` twins are EXEMPT, and graded through their targets. A twin's objective and
+    acceptance are REGENERATED from the record it grades, citations included, so the
+    anchor duty for those bytes is already owed by that record; billing it twice makes a
+    correct repair red until two records are edited, and the twin has no scope to anchor
+    from. RESIDUAL, stated because it is real: a citation a twin adds of its OWN, in a
+    hunt instruction, is checked by nothing here.
+    """
     global _cites
     # `plan` and `build` are the kinds whose text BINDS execution. A failed droplet is terminal
     # and can never be re-anchored, so the duty is unpayable there.
     if n.get("kind") not in ("build", "plan") or n.get("status") == "failed":
         return
-    anchored = {_cite_key(CB_REF.match(cb["ref"].strip()).group(1))
-                for cb in n.get("context_blocks") or []
-                if isinstance(cb.get("ref"), str) and cb["ref"].strip()}
+    anchored: dict[str, list] = {}
+    for cb in n.get("context_blocks") or []:
+        if not isinstance(cb.get("ref"), str) or not cb["ref"].strip():
+            continue
+        name, span = _cb_span(cb["ref"])
+        anchored.setdefault(_cite_key(name), []).append(span)
     loose = set()
     _prose = [("objective", n.get("objective") or "")]
     _prose += [("acceptance", a) for a in (n.get("acceptance") or []) if isinstance(a, str)]
@@ -1171,8 +1218,15 @@ def rule_collect_unanchored_citations(nid, n):
                 continue
             if _resolve(m.group(1))[0] != "ok":
                 continue
-            if _cite_key(m.group(1)) not in anchored:
-                loose.add((field, f"{m.group(1)}:{m.group(2)}"))
+            spans = anchored.get(_cite_key(m.group(1)), [])
+            if _covers(spans, int(m.group(2))):
+                continue
+            # The ranges that DO exist are named: without them the author reads a file nobody
+            # anchored and adds a duplicate block, repairing the wrong half of the finding.
+            near = ", ".join(f"{s[0]}" if s[0] == s[1] else f"{s[0]}-{s[1]}"
+                             for s in sorted(spans))
+            loose.add((field, f"{m.group(1)}:{m.group(2)}",
+                       f" — anchored only at {near}" if near else ""))
     if loose:
         _backlog.append((nid, sorted(loose)))
         _cites += len(loose)
@@ -1183,15 +1237,17 @@ if _backlog:
     # thousands of near-identical failures in front of every other verdict in the run, and a
     # report nobody reads enforces nothing. Truncation is EXPLICIT and its remainder counted —
     # a silent cap here would hide exactly the size this entry exists to state.
-    _show = len(_backlog) if os.environ.get("CASCADE_ANCHOR_ALL") else _ANCHOR_SHOWN
-    _lines = [f"      {nid}: {field} cites '{ref}'"
-              for nid, loose in _backlog[:_show] for field, ref in loose]
+    # TOTAL, never "newly firing": a baseline is measurable only while the rule is new, and the
+    # number stops meaning anything the moment backfill starts moving it.
+    _show = len(_backlog) if ANCHOR_ALL else _ANCHOR_SHOWN
+    _lines = [f"      {nid}: {field} cites '{ref}'{why}"
+              for nid, loose in _backlog[:_show] for field, ref, why in loose]
     _rest = len(_backlog) - min(_show, len(_backlog))
     problems.append(
-        f"UNANCHORED CITATIONS in {d}: {len(_backlog)} node(s), {_cites} citation(s) cite bytes "
-        f"with NO context_block naming that file, so nothing re-derives them and every anchor "
-        f"rule skips the record. Anchor each with `node.py anchor`:\n" + "\n".join(_lines)
-        + (f"\n      +{_rest} further node(s) not listed — CASCADE_ANCHOR_ALL=1 lists every one"
+        f"UNANCHORED CITATIONS in {d}: TOTAL {len(_backlog)} node(s), {_cites} citation(s) cite "
+        f"bytes NO context_block range covers, so nothing re-derives them and every anchor rule "
+        f"skips the record. Anchor each with `node.py anchor`:\n" + "\n".join(_lines)
+        + (f"\n      +{_rest} further node(s) not listed — --anchor-all lists every one"
            if _rest else ""))
 
 # A SPLIT VERDICT IS NOT A PASS. Measured: two oracles were closed with proof SUPPORTED and

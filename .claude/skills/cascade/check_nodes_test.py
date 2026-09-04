@@ -89,8 +89,13 @@ def build_fixture(dst):
         (dst / f"{name}.json").write_text(json.dumps(n, indent=2))
 
 
-def run(dst) -> tuple[str, str]:
-    r = subprocess.run([sys.executable, "-B", str(CHECK), str(dst)],
+def run(dst, flags=()) -> tuple[str, str]:
+    """Run the checker over <dst>. `flags` go AFTER the directory.
+
+    Trailing, because that is the position a reader reaches for and the position an
+    argument parser is likeliest to drop on the floor.
+    """
+    r = subprocess.run([sys.executable, "-B", str(CHECK), str(dst), *flags],
                        capture_output=True, text=True)
     return ("RED" if r.returncode else "GREEN"), r.stdout
 
@@ -115,7 +120,7 @@ def ensure_seal(dst):
     }, indent=2))
 
 
-def case(label, expect, mutate, needle=None, absent=None):
+def case(label, expect, mutate, needle=None, absent=None, flags=()):
     """Build the reference cascade, mutate it, assert the verdict.
 
     `needle` pins WHICH rule fired: a RED that any rule can produce proves
@@ -145,7 +150,7 @@ def case(label, expect, mutate, needle=None, absent=None):
         # A fixture minted INSIDE the repo outlives this tempdir, so its removal cannot
         # ride on TemporaryDirectory and must survive the checker failing.
         try:
-            got, out = run(dst)
+            got, out = run(dst, flags)
         finally:
             if callable(teardown):
                 teardown()
@@ -1144,6 +1149,86 @@ RESULTS = [
                       objective="At crates/hylla-model/src/ids.rs:10 it changes."),
                  indent=2)) for i in range(7, 11)]),
          needle=["10 node(s), 10 citation(s)", "+2 further node(s) not listed"]),
+
+    # --- AN ANCHOR DISCHARGES ONLY WHAT ITS RANGE COVERS. Matching on the FILE let a block 40
+    # lines away certify twelve citations nothing re-derives, which is the exemplar the rule was
+    # written for. The whole-file route is untouched: it claims the file, so it claims every line
+    # of it. ---
+    case("[SE-B32] an anchor on the cited file at unrelated lines does NOT discharge", "RED",
+         lambda d: (edit(d, "PC-B2.json", lambda n: n.__setitem__(
+             "objective", "The gate at .claude/skills/cascade/check_nodes.py:118 moves.")),
+             anchor("PC-B2.json", ".claude/skills/cascade/check_nodes.py:40-60")(d)),
+         needle=["UNANCHORED CITATIONS in",
+                 "PC-B2: objective cites '.claude/skills/cascade/check_nodes.py:118'",
+                 "anchored only at 40-60"]),
+    case("[SE-B32] moving the anchor to cover the cited line clears it", "GREEN",
+         lambda d: (edit(d, "PC-B2.json", lambda n: n.__setitem__(
+             "objective", "The gate at .claude/skills/cascade/check_nodes.py:118 moves.")),
+             anchor("PC-B2.json", ".claude/skills/cascade/check_nodes.py:100-140")(d)),
+         absent="UNANCHORED CITATIONS"),
+    case("[SE-B32] a whole-file anchor still discharges any line of that file", "GREEN",
+         lambda d: (edit(d, "PC-B2.json", lambda n: n.__setitem__(
+             "objective", "The gate at .claude/skills/cascade/check_nodes.py:118 moves.")),
+             anchor("PC-B2.json", ".claude/skills/cascade/check_nodes.py")(d)),
+         absent="UNANCHORED CITATIONS"),
+    # THE SLACK IS A DECLARED CONSTANT, so it is pinned from BOTH sides. Only-inside would pass a
+    # rule with no slack at all; only-outside would pass one whose window is arbitrarily wide.
+    case("[SE-B32] a citation just inside the declared slack is discharged", "GREEN",
+         lambda d: (edit(d, "PC-B2.json", lambda n: n.__setitem__(
+             "objective", "The gate at .claude/skills/cascade/check_nodes.py:65 moves.")),
+             anchor("PC-B2.json", ".claude/skills/cascade/check_nodes.py:40-60")(d)),
+         absent="UNANCHORED CITATIONS"),
+    case("[SE-B32] one line past the declared slack fires", "RED",
+         lambda d: (edit(d, "PC-B2.json", lambda n: n.__setitem__(
+             "objective", "The gate at .claude/skills/cascade/check_nodes.py:66 moves.")),
+             anchor("PC-B2.json", ".claude/skills/cascade/check_nodes.py:40-60")(d)),
+         needle="PC-B2: objective cites '.claude/skills/cascade/check_nodes.py:66'"),
+    # A SINGLE-LINE ANCHOR IS A ONE-LINE RANGE, not a claim on the file — the shape every
+    # record that anchors `path:N` carries.
+    case("[SE-B32] a single-line anchor does not discharge a distant citation", "RED",
+         lambda d: (edit(d, "PC-B2.json", lambda n: n.__setitem__(
+             "objective", "The gate at .claude/skills/cascade/check_nodes.py:400 moves.")),
+             anchor("PC-B2.json", ".claude/skills/cascade/check_nodes.py:40")(d)),
+         needle=["PC-B2: objective cites '.claude/skills/cascade/check_nodes.py:400'",
+                 "anchored only at 40"]),
+    # The exemption the rule's docstring states: a twin's prose is REGENERATED from its target's,
+    # so its citations are the target's citations and the target already owes the anchor.
+    case("[SE-B32] a qa- twin's citations are graded through its target, not again here", "GREEN",
+         lambda d: edit(d, "PC-B1-build-qa-proof.json", lambda n: n.__setitem__(
+             "objective", "Attack the predicate at crates/hylla-model/src/ids.rs:10.")),
+         absent="UNANCHORED CITATIONS"),
+    # THE COUNTS ARE THE TOTAL. 'Newly fires on' is measurable only while the rule is new, so the
+    # word the entry uses is what keeps it meaningful once backfill starts.
+    case("[SE-B32] the entry states its counts are the TOTAL", "RED",
+         lambda d: edit(d, "PC-B2.json", lambda n: n.__setitem__(
+             "objective", "At crates/hylla-model/src/ids.rs:10 the predicate changes.")),
+         needle="TOTAL 1 node(s), 1 citation(s)"),
+    # THE LISTING MUST BE REACHABLE BY THE READER IT WAS WRITTEN FOR. An env assignment before
+    # the exempt script is denied to every subagent, so the hatch is a FLAG.
+    case("[SE-B32] --anchor-all lists the nodes the cap hides", "RED",
+         lambda d: (every_builder(lambda n: n.__setitem__(
+             "objective", "At crates/hylla-model/src/ids.rs:10 the predicate changes."))(d),
+             [(d / f"PC-B{i}.json").write_text(json.dumps(
+                 _rec(id=f"PC-B{i}", parent="PC", structural_type="droplet", kind="build",
+                      blocked_by=["PC-SEAL"], title=f"Fixture builder {i}",
+                      objective="At crates/hylla-model/src/ids.rs:10 it changes."),
+                 indent=2)) for i in range(7, 11)]),
+         needle=["10 node(s), 10 citation(s)", "PC-B9: objective cites"],
+         absent="further node(s) not listed", flags=("--anchor-all",)),
+    case("[SE-B32] without the flag the same run hides them and names the flag", "RED",
+         lambda d: (every_builder(lambda n: n.__setitem__(
+             "objective", "At crates/hylla-model/src/ids.rs:10 the predicate changes."))(d),
+             [(d / f"PC-B{i}.json").write_text(json.dumps(
+                 _rec(id=f"PC-B{i}", parent="PC", structural_type="droplet", kind="build",
+                      blocked_by=["PC-SEAL"], title=f"Fixture builder {i}",
+                      objective="At crates/hylla-model/src/ids.rs:10 it changes."),
+                 indent=2)) for i in range(7, 11)]),
+         needle="--anchor-all lists every one", absent="PC-B9: objective cites"),
+    # A TYPO'D FLAG MUST NOT READ AS THE FLAG'S ABSENCE: silently ignoring it prints a TRUNCATED
+    # listing that looks like the whole one.
+    case("[SE-B32] an unknown option is refused, never ignored", "RED",
+         lambda _d: None, needle="unknown option '--anchor-al'",
+         flags=("--anchor-al",)),
 ]
 
 print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")
