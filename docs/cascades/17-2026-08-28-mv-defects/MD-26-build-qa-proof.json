@@ -1,0 +1,35 @@
+{
+  "id": "MD-26-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for MD-26",
+  "objective": "Grade the lagom_compat deadline change: liveness-driven or measured margin, the falsifier executed, the aggregate under parallel load.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-26"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MD-26's acceptance is met. REFUTING OBSERVATION: a wall-clock constant with no measurement, or a falsifier that cannot go red."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-26",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,35 @@
+{
+  "id": "D25-R2-build-qa-proof",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for D25-R2",
+  "objective": "Grade the agent_routes name-shape screen: refusal before any row, error names position and column only, the persisting control, both executed falsifiers, the never-ignored lock. RISKY: Opus fallback declared, Sol pass owed.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "D25-R2's acceptance is met. REFUTING OBSERVATION: a row persisting after a refused write, the rejected string in any rendering, an ignored test, or a false sentence at routes.rs :48-50."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
