@@ -627,6 +627,42 @@ mod tests {
         );
     }
 
+    /// Only the NAMED route is retired: a second declaration under a different
+    /// key is still readable afterwards and is the one surviving row.
+    ///
+    /// The composition test witnesses that a row goes and that the profile
+    /// unblocks, and both hold for a statement that clears the whole table —
+    /// selectivity has no witness there, so it needs one here.
+    #[tokio::test]
+    async fn routes_delete_leaves_every_other_route_in_place() {
+        let db = open_seeded().await;
+        db.routes_set(&sample("enricher")).await.expect("first");
+        let mut judge = sample("judge");
+        // A distinct referent, so the survivor differs from the deleted route in
+        // more than its key.
+        judge.profile_name = "codex".to_owned();
+        db.routes_set(&judge).await.expect("second");
+        assert_eq!(
+            db.routes_list(None).await.expect("list").items.len(),
+            2,
+            "both declarations must be live before the delete"
+        );
+
+        assert!(
+            db.routes_delete("enricher").await.expect("delete"),
+            "a row went"
+        );
+
+        assert!(
+            db.routes_get("judge").await.expect("get").is_some(),
+            "a route under another key must survive the delete"
+        );
+        assert_eq!(db.routes_get("enricher").await.expect("get"), None);
+        let listed = db.routes_list(None).await.expect("list");
+        assert_eq!(listed.items.len(), 1, "only the named row may go");
+        assert_eq!(listed.items[0].agent_type, "judge");
+    }
+
     /// A corrupt array column names the COLUMN and the ROUTE and renders no
     /// stored element — the untyped-decode discipline, checked by a positive
     /// control that the sentinel really would have shown through.
