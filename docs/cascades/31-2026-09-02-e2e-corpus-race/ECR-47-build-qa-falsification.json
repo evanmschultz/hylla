@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for ECR-47",
   "objective": "Grade the four docstring closes and the executed fallback-reachability attempts against bytes and the retained captures.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-47"
