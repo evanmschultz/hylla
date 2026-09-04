@@ -15,7 +15,13 @@
 //! it is what names the table in `flags_a_nested_inline_dependencies_table`.
 //! That stack CROSSES lines, because the keys naming the table and the array
 //! they name it for need not share one —
-//! `flags_a_nested_inline_dependencies_table_split_across_lines`.
+//! `flags_a_nested_inline_dependencies_table_split_across_lines`. What Cargo
+//! BUILDS is what this must read: executed `cargo metadata` on cargo 1.98
+//! ACCEPTS an inline table split over lines, and accepts a triple-quoted string
+//! spanning them inside one, where a TOML-1.0-strict reader would refuse the
+//! split table — so a scan bounded by the stricter grammar leaves a buildable
+//! edge silent, per
+//! `flags_a_multi_line_basic_string_inside_an_inline_dependency_table`.
 //!
 //! Declared limits, each locked by a test naming it:
 //!
@@ -70,8 +76,9 @@
 //! `sweeps_the_workspace_excluded_tauri_manifest`. Three bounds on that
 //! "every", each locked: the [`SKIPPED_DIRS`] subtrees are never entered at any
 //! depth (`skips_build_output_vendored_js_and_the_git_dir`), a symlinked
-//! directory is not descended (`does_not_descend_a_symlinked_directory`), and a
-//! member declared outside the root is not reached
+//! directory is not descended (`does_not_descend_a_symlinked_directory`, whose
+//! lock is `cfg(unix)` — the behaviour is the walk's on every platform, the
+//! PROOF is unix-only), and a member declared outside the root is not reached
 //! (`does_not_reach_an_out_of_tree_member`) — [`manifests`] states all three.
 //! Keyed on the FEATURE NAME, never a crate list, for the same reason.
 
@@ -158,7 +165,9 @@ const SKIPPED_DIRS: [&str; 3] = ["target", "node_modules", ".git"];
 /// (`skips_build_output_vendored_js_and_the_git_dir`); by the `is_dir` arm
 /// below testing the entry's OWN `file_type`, so a symlinked directory is not
 /// descended and a link back up cannot loop the walk
-/// (`does_not_descend_a_symlinked_directory`); and by the TREE itself — this
+/// (`does_not_descend_a_symlinked_directory`, a `cfg(unix)` lock — the arm runs
+/// everywhere, the proof only where a symlink can be minted); and by the TREE
+/// itself — this
 /// descends, it never resolves `members`, so a member declared outside the root
 /// is not reached (`does_not_reach_an_out_of_tree_member`). Walked rather than
 /// listed, so a workspace exclusion (`app/src-tauri`) and a nested manifest
@@ -263,12 +272,15 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
         // A line that closes one array and opens a SECOND keeps the first
         // opener's key, which sits under the same top-level table there, per
         // `flags_a_second_array_opened_on_the_line_that_closed_the_first`.
-        // An inline table an earlier line left open already carries the whole
-        // path down to this line's key, so the line's OWN key must not be
+        // An inline table an earlier line left open carries the path down to a
+        // NON-DOTTED continuation key, so the line's OWN key must not be
         // prepended to it: doing so would put a dependency NAMED for a kind
         // ahead of the table it actually sits under, and `kind_at` takes the
         // outermost — see
         // `does_not_flag_a_dependency_named_for_the_production_table_split_across_lines`.
+        // Bounded there: a DOTTED continuation key (`dependencies.foo = {…}`)
+        // names components the brace stack never saw, and dropping the line's
+        // own key drops them with it.
         let base = if was_open {
             open_key.clone()
         } else if was_nested {
@@ -511,18 +523,32 @@ struct FeatureArray<'a> {
     values: Vec<&'a str>,
 }
 
-/// What a line leaves unterminated for the next one. BOTH halves must cross the
-/// break: an inline dependency TABLE may be opened on one line and its
-/// `features` array written on the next, and a continuation line rebuilt from
-/// its own text alone names no table at all — see
-/// `flags_a_nested_inline_dependencies_table_split_across_lines`.
+/// What a line leaves unterminated for the next one. ALL THREE halves must
+/// cross the break: an inline dependency TABLE may be opened on one line and
+/// its `features` array written on the next, and a continuation line rebuilt
+/// from its own text alone names no table at all — see
+/// `flags_a_nested_inline_dependencies_table_split_across_lines`. A
+/// triple-quoted string crosses it too: executed `cargo metadata` on cargo 1.98
+/// ACCEPTS `path = """` closed on the next line inside such a table, so a scan
+/// that ends the string at the line end reads the `features` array after the
+/// closer as string content and the edge goes silent —
+/// `flags_a_multi_line_basic_string_inside_an_inline_dependency_table`.
 #[derive(Default)]
 struct OpenValue {
     /// Bracket depth of a `features = [` value left open.
     depth: i32,
-    /// The key each still-open inline table was assigned to, outermost first;
-    /// `None` where a table opened under no key.
+    /// One entry per inline table still open, outermost first, holding the key
+    /// it was assigned to — `None` where it opened under no key. Pushed at
+    /// `= {`; popped by any `}` seen at depth 0, so a `{` that opened inside a
+    /// non-`features` ARRAY (never pushed, since the scan is inside that
+    /// array's depth) can pop an ancestor it never matched. That underflow
+    /// drops real ancestors and is DECLARED, not resolved: it needs the brace
+    /// stack to distinguish array-borne braces from table-borne ones.
     braces: Vec<Option<String>>,
+    /// The delimiter of a triple-quoted string left open, `"` or `'`. Such a
+    /// string is ONE token that may span lines, so everything up to the
+    /// matching closer is content — not a key, not a fresh opener.
+    multiline: Option<char>,
 }
 
 /// The feature names a DEPENDENCY line enables: the elements of every
@@ -547,10 +573,40 @@ fn feature_values<'a>(line: &'a str, open: &mut OpenValue) -> Vec<FeatureArray<'
     // What an `=` would assign to; only `features` opens a value list.
     let mut key: Option<&str> = None;
     let mut braces: Vec<Option<String>> = std::mem::take(&mut open.braces);
+    let mut multiline = open.multiline.take();
+    // Where the open multi-line string's content starts on THIS line: a string
+    // an earlier line opened runs from the line's first byte.
+    let mut ml_start = 0;
     let mut i = 0;
     while i < cs.len() {
         let (at, c) = cs[i];
+        if let Some(q) = multiline {
+            // A basic string takes escapes, so `\"` inside one is content and
+            // cannot start the closer; a literal string takes none.
+            if q == '"' && c == '\\' {
+                i += 2;
+                continue;
+            }
+            if triple_at(&cs, i, q) {
+                let s = &line[ml_start..at];
+                if let Some(array) = current.as_mut() {
+                    array.values.push(s);
+                }
+                key = Some(s);
+                multiline = None;
+                i += 3;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
         if c == '"' || c == '\'' {
+            if triple_at(&cs, i, c) {
+                multiline = Some(c);
+                ml_start = cs.get(i + 3).map_or(line.len(), |&(b, _)| b);
+                i += 3;
+                continue;
+            }
             let start = at + c.len_utf8();
             let mut j = i + 1;
             while j < cs.len() && cs[j].1 != c {
@@ -631,10 +687,17 @@ fn feature_values<'a>(line: &'a str, open: &mut OpenValue) -> Vec<FeatureArray<'
     }
     open.depth = depth;
     open.braces = braces;
+    open.multiline = multiline;
     // An array left open runs on to the next line; its elements from THIS line
     // are still elements of it.
     out.extend(current);
     out
+}
+
+/// Do three copies of `q` start at `i`? The delimiter of a multi-line string,
+/// which opens and closes on the same shape.
+fn triple_at(cs: &[(usize, char)], i: usize, q: char) -> bool {
+    cs.len() >= i + 3 && cs[i..i + 3].iter().all(|&(_, c)| c == q)
 }
 
 /// Bare-key characters, so `default-features` reads as one token rather than
@@ -1255,6 +1318,28 @@ mod tests {
         );
 
         assert_eq!(sweep(dir.path()), vec![]);
+    }
+
+    /// A triple-quoted string is ONE token that may span lines: `cargo 1.98`
+    /// accepts a `path` written that way inside an inline dependency table, so
+    /// the `features` array after its closer is a live production edge. Pairing
+    /// the opening `"""` as an empty string plus a fresh opener swallows that
+    /// array and the edge goes silent. Both spellings, because a literal `'''`
+    /// takes no escapes and a basic `"""` does.
+    #[test]
+    fn flags_a_multi_line_basic_string_inside_an_inline_dependency_table() {
+        for q in ["\"\"\"", "'''"] {
+            let dir = tempfile::tempdir().unwrap();
+            let content = format!(
+                "[dependencies]\na = {{ path = {q}\n../a{q}, features = [\"test-doubles\"] }}\n"
+            );
+            write_manifest(dir.path(), "hylla-fake", &content);
+
+            let violations = sweep(dir.path());
+            assert_eq!(violations.len(), 1, "quote {q}: {violations:?}");
+            assert_eq!(violations[0].line, 3, "quote {q}");
+            assert_eq!(violations[0].section, "[dependencies]", "quote {q}");
+        }
     }
 
     /// Locks the EXEMPTION the walk reaches: the dev spelling of that nested
