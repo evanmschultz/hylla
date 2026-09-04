@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the on-disk scan names the control's offset bound and asserts the refused scan's control absence",
   "objective": "SUCCESSOR TO D25-R2j (falsification MAJOR-1, MINOR-1). crates/hylla-settings/tests/routes_env_on_disk.rs ONLY. (1) CITATION-ONLY prose, the lens's exact text: add a fifth bounds bullet after the two-artifacts bullet (~:27): The overflow control rides upstream_args; the refused element rides upstream_env_names one column later, so the two needles sit at DIFFERENT record offsets and the control re-checks the straddle hazard for ITS own placement, never for the refused element's. What forecloses a silent pass at the refused offset is the expect_err, not this scan. Replace the overflow_element docstring sentence (~:158-159) with: Used for BOTH needles, so the control's needle sits MID-ELEMENT as the refused one would, at its own record offset and never the refused element's. Delete the :24-25 clause claiming the overflow control re-checks the hazard on every run if it survives contradicting the new bullet. (2) GUARD, one line: after the refused scan (~:236-241) assert that no artifact reports control=true, with the rendered scan in the message, since nothing accepted has been written yet; it can only say NO. ORACLE: rg -n -F 'DIFFERENT record offsets' exits 0; rg -n -F 'never for the refused' exits 0; rg -n -F 're-checks it on every run' exits 1; the new assertion present and the settings suite unchanged at its count, none removed; clippy --tests; fmt. Section 8; re-derive every line.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R1n"
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified from the diff (15/4, one file): fifth bounds bullet :27-31 in the lens's exact text (DIFFERENT record offsets at :29, never for the refused element's at :30); the :24 clause claiming the control re-checks the hazard on every run deleted; overflow_element docstring :162-163 replaced with the lens's sentence; guard :247-252 asserts no artifact reports control=true on the refused scan, with the rendered scan in the message. rg -F DIFFERENT record offsets exit 0, rg -F never for the refused exit 0, rg -F re-checks it on every run exit 1. Settings 172/172 (unchanged, none removed; the 171 in the R2j lens record predates R1n), clippy --tests exit 0, fmt exit 0. Attachment PRESENT, REFUSED. DECLARED: after this round, prose findings on routes_env_on_disk.rs are a handoff residual, not a further droplet."
+    ],
+    "ts": "2026-09-05T05:40:00Z"
+  }
 }

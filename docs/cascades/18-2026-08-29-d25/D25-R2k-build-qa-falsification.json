@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R2k",
   "objective": "Grade the citation-only bounds text against the code and the new refused-scan guard; a surviving false sentence refutes.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R2k"
