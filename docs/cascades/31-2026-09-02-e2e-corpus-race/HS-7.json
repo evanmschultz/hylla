@@ -7,7 +7,7 @@
   "lens": null,
   "title": "range the lock-retry contract over the whole settings.db write population",
   "objective": "THE FIFTH RECORDED paths UNDER-CUT OF THIS SESSION, AND HS-5 OWN BUILDER REPORTED IT AGAINST ITSELF. HS-5 oracle said RANGE over the settings.db write sites; its paths admitted only three files, so the range was unsatisfiable inside the droplet by construction -- the same defect class as HS-3. The builder named the remaining production sites it was not permitted to touch: lsp.rs:76,104 - workflow.rs:60,104 - prompt.rs:41,100 - session.rs:124,218,251 - settings.rs:66,89,128 - migrate.rs:497,680,849. FIFTEEN cited, in six files. TREAT THAT LIST AS A HINT, NOT AN INVENTORY: re-derive the population yourself and report the true count, because a list inherited from the node that under-cut it may itself be short. migrate.rs and settings.rs deserve particular care -- migration writes may run under a schema lock where retry semantics differ, and settings.rs carries the DL-164 secret-name contract and the setting_create tests that HS-4 and HS-5 both held byte-frozen. A site that must stay bare is a legitimate outcome IF the reason is recorded in code at the site, as HS-5 did at trust.rs:407-410.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "HS-6"
