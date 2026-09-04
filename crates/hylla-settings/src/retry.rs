@@ -346,6 +346,13 @@ mod tests {
     /// a MISSING ROW a reviewer must spot, never a failing one. A budgeted fn
     /// may be absent from the table — absence says nothing about whether it
     /// reaches [`super::execute_with_lock_retry`].
+    ///
+    /// The v11 profile rebuild (`migrate::collapse_profiles_to_argv`) is a
+    /// contention surface — `BEGIN IMMEDIATE` takes the write lock, so a rival
+    /// writer fails it — yet it can never be a row here and is DECLARED outside
+    /// the budget: the executor re-runs its argument WHOLE, and a transaction is
+    /// not one re-runnable statement, so a budget there would replay part-applied
+    /// DDL. Its busy stays loud, and an operator quiesces a schema rebuild.
     fn budgeted_writes() -> Vec<(&'static str, ContendedWrite)> {
         vec![
             ("setting_set", |db| {
@@ -469,6 +476,60 @@ mod tests {
                 ),
                 other => panic!("{name}: expected LockRetryExhausted, got {other:?}"),
             }
+        }
+    }
+
+    /// The v10 env harvest's settings upsert is a production write no
+    /// `budgeted_writes` row can reach: the table's rows take an already-open
+    /// handle, and this statement runs INSIDE `SettingsDb::open` on a v9 file.
+    ///
+    /// A rival process holding the write lock across that open must still get the
+    /// typed exhausted budget. Every other settings write is downstream of an
+    /// open, so `Backend` here would make a contended startup indistinguishable
+    /// from a corrupt file — and the caller would fail the whole process over a
+    /// lock that clears.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn migration_env_harvest_exhausts_the_cap_under_a_held_lock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        crate::migrate::seed_v9_file_with_env(&path)
+            .await
+            .expect("seed a real v9 file");
+
+        // A RAW handle, never `SettingsDb::open`: opening would migrate the very
+        // file the contender must still find at v9.
+        let holder = libsql::Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("build holder")
+            .connect()
+            .expect("connect holder");
+        holder
+            .execute_batch("BEGIN IMMEDIATE")
+            .await
+            .expect("begin");
+        holder
+            .execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
+            .await
+            .expect("take the reserved write lock");
+
+        let outcome = tokio::time::timeout(Duration::from_secs(5), SettingsDb::open(&path))
+            .await
+            .expect("the contended open must not hang");
+
+        match outcome {
+            Err(SettingsError::LockRetryExhausted {
+                attempts,
+                primary_code,
+            }) => {
+                assert_eq!(attempts, LOCK_RETRY_MAX_ATTEMPTS);
+                assert!(
+                    matches!(primary_code, 5 | 6),
+                    "exhaustion must report the busy/locked family, got {primary_code}"
+                );
+            }
+            Err(other) => panic!("expected LockRetryExhausted, got {other:?}"),
+            Ok(_) => panic!("expected LockRetryExhausted, got a migrated db out of a locked file"),
         }
     }
 

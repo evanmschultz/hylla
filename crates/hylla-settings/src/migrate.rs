@@ -29,7 +29,7 @@ use hylla_config::EnvVarName;
 use libsql::{Connection, TransactionBehavior, Value};
 use serde_json::Value as JsonValue;
 
-use crate::{SettingsError, util};
+use crate::{SettingsError, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
 pub const SCHEMA_VERSION: i64 = 12;
@@ -566,15 +566,24 @@ async fn record_dropped_env_names(conn: &Connection) -> Result<(), SettingsError
     }
     // `settings.value` is CHECK(json_valid) — the marker is a JSON array, never
     // a bare string. Raw upsert: `migrate` holds only a `Connection`, so
-    // `SettingsDb::setting_set` is out of reach here.
-    conn.execute(
-        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+    // `SettingsDb::setting_set` is out of reach here — but it carries the SAME
+    // shared budget, because a rival process locking the file during an open
+    // must reach the caller as the typed exhausted budget rather than a fault.
+    // Bound once and cloned per attempt: the retry re-executes the statement.
+    let params = vec![
+        key,
+        Value::Text(serde_json::to_string(&names)?),
+        Value::Text(util::now_rfc3339()?),
+    ];
+    execute_with_lock_retry(
+        || {
+            conn.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-        [
-            key,
-            Value::Text(serde_json::to_string(&names)?),
-            Value::Text(util::now_rfc3339()?),
-        ],
+                params.clone(),
+            )
+        },
+        |_| std::future::ready(()),
     )
     .await?;
     Ok(())
@@ -931,6 +940,46 @@ pub(crate) async fn repair_stale_reserves(conn: &Connection) -> Result<u64, Sett
         )
         .await?;
     Ok(cleared)
+}
+
+/// A REAL v9 file: every shipped DDL through [`DDL_V9`], stamped 9, carrying one
+/// legacy `harness_profiles` row with an `env` blob — the only shape on which a
+/// later [`crate::SettingsDb::open`] actually reaches the v10 harvest's settings
+/// upsert.
+///
+/// Here rather than in a test module because the `DDL_V*` blocks are private and
+/// FROZEN: `retry.rs` locks that upsert's contention budget and must contend the
+/// shape the real producer left on disk, not a hand-built imitation.
+#[cfg(test)]
+pub(crate) async fn seed_v9_file_with_env(path: &camino::Utf8Path) -> Result<(), SettingsError> {
+    let db = libsql::Builder::new_local(path.as_std_path())
+        .build()
+        .await?;
+    let conn = db.connect()?;
+    for ddl in [
+        DDL_V1,
+        DDL_V2,
+        DDL_V3,
+        DDL_V4,
+        DDL_V5,
+        DDL_V6_REFS,
+        DDL_V6_DURABLE,
+        DDL_V7,
+        DDL_V8,
+        DDL_V9,
+    ] {
+        conn.execute_batch(ddl).await?;
+    }
+    conn.execute(
+        "INSERT INTO harness_profiles (prefix, cmd, headless_cmd, args, env, cwd, config_dir, \
+         mcp_seed, output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, \
+         updated_at) VALUES ('a', 'c', 'c', '[]', '{\"A\":\"1\"}', NULL, '/cfg', NULL, 'text', \
+         1000, 'none', NULL, NULL, '2020-01-01T00:00:00Z')",
+        (),
+    )
+    .await?;
+    conn.execute_batch("PRAGMA user_version = 9").await?;
+    Ok(())
 }
 
 #[cfg(test)]

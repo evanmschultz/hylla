@@ -404,10 +404,10 @@ impl SettingsDb {
         artifact_id: &str,
     ) -> Result<Acquired, SettingsError> {
         let canon = normalize_abs_gated(path.as_ref())?;
-        // The two statements below are the crate's only contended writes NOT
-        // under the shared lock retry: they already sit inside this bounded
-        // classify loop, and nesting the two bounds would make the worst-case
-        // execution count their PRODUCT. A busy lock here stays loud.
+        // The two statements below are NOT under the shared lock retry: they
+        // already sit inside this bounded classify loop, and nesting the two
+        // bounds would make the worst-case execution count their PRODUCT. A
+        // busy lock here stays loud.
         for _ in 0..RESERVE_ACQUIRE_MAX_ATTEMPTS {
             // TOFU bind: claim the still-unbound trusted root (atomic CAS).
             let bound = self
