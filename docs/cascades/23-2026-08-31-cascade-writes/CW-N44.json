@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T11:00:00Z",
+      "author": "orchestrator",
+      "body": "VERDICT SPLIT: proof SUPPORTED, falsification REFUTED (1 MAJOR prose), OPUS FALLBACK. Work KEPT. DECLARED RESIDUAL per CW-N43's comment, no further droplet: node_test.py:1618-1619 lists all but one of the four as a miss of the rg at :1614, but the rg catches it (the four matches the unanchored alternation), executed by the lens; the example predates N44. Correction for the next droplet touching node_test.py: drop that example or replace it with one the rg genuinely misses (e.g. the four with a different determiner than the alternation lists). Carried in the handoff until then."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

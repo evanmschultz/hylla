@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for CW-N44",
   "objective": "Grade the deletions and whether every surviving sentence in the touched spans is true of its referent at HEAD; a still-false sentence is a refutation, a missing sentence is not.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "CW-N44"
@@ -32,5 +32,17 @@
   "target_id": "CW-N44",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS (Sol usage-limited until 2026-09-06; not RISKY) - declared. Auto-mode shell-I/O attachment ABSENT this session; nothing to refuse. 0 BLOCKING 1 MAJOR 2 MINOR. Executed at ee10d91c: check_nodes_test.py 159/159, node_test.py 129/129; four rg oracles met - verbatim from a record exit 1, -w ranged exit 1, -F constructed exit 1, -i line wrap|U+00A0 hits node_test.py:1622.",
+      "MAJOR-1 (a) FALSE SURVIVING SENTENCE, node_test.py:1618-1619. The miss list names 'all but one of the four' as a class the documented rg at :1614 cannot see. It sees it: the alternation is unanchored, so the substring 'the four' matches 'the' + space + 'four'. EXECUTED: printf of the four claimed examples piped to rg -n -i with the pattern verbatim from :1614 returned line 2, 'all but one of the four', exit 0; 'the last remaining two', 'three further shapes' and the two-space form returned nothing. The CLASS (a word between determiner and number) is true and its first example is a true miss; the SECOND example is caught. Refuting observation for acceptance clause 2. Harm direction is the safe one - the guard understates its own rg rather than overstating it - but the sentence is the docstring's whole payload and it is false of its referent. This line is inside the span CW-N44 rewrote (present in the + block of git show ee10d91c, reflowed from the - block), so it is a surviving-sentence finding, not pre-existing-out-of-scope.",
+      "MINOR-1 (a) check_nodes_test.py:953. 'Each clause below is duty-shaped' is an unbounded universal that is literally false of the three suppressor clauses below it at :974, :977 and :981-982, which the checker does NOT flag - their cases assert absent=DUTY-SHAPED and pass. The same sentence's second half names the suppressors, so the scope is recoverable by a careful reader; the universal is not.",
+      "MINOR-2 (b) check_nodes_test.py:979 citation is CORRECT and the word reworded is accurate - TP-2-A.json:38 at HEAD is the two-ingests-under-DIFFERENT-declared-frontiers clause and the case text at :981-982 condenses it. But that same TP-2-A.json:38 quotes verbatim the duty clause used at :957 (caller wiring is in scope, or the declaration cannot reach the writer), so the file now cites one derivation from that line and leaves the other silent. Observation, not a false claim.",
+      "SURVIVED, tried and failed to break. (1) :54-56 range-derived count TRUE: range(1, 7) at :83 is the sole mint of kind=build in the fixture - the other six _rec calls at :64-82 carry kind plan, seal, probe, audit and qa-proof/qa-falsification - so one builder per index holds and no number appears in the summary line. (2) :812-813 and :837-838: the citation resolves - the header A CRASH IS NOT A RED SUITE exists at :837, the fact is stated once at :812-813 and the second span references rather than restates it. The fact itself is a pre-quarantine measurement, unverifiable at HEAD without mutating check_nodes.py, which this persona holds no Edit for and did not attempt: SUSPECTED-unverifiable, not refuted. (3) THIS LIST IS DECLARED, NOT MACHINE-CHECKED is TRUE: rg for the determiner alternation over .claude/skills/cascade returns exactly one hit, node_test.py:1614, inside the docstring; the function's real detector is _prose_pair_totals, a different property. (4) The four duty cases at :955-969 ARE duty-shaped by the checker's own definition - all four needles acceptance clause is DUTY-SHAPED fire in a passing run.",
+      "GUARD (c) MET. git show ee10d91c -U0 with hash-comment lines filtered leaves only docstring prose: zero executable lines, zero case( added or removed, so both suites run at their pre-droplet counts by construction; numstat 10/8 and 7/6 over the two declared paths; check_nodes.py and node.py untouched. Section 8: no added line carries a round, a DL number or a was-X-now-Y; the only date is inside the cited cascade directory name, a coordinate rather than narrative. Counts moved 151 to 159 between CW-N43 and here via SE-B31, the declared blocker, not via this droplet.",
+      "ROUTING (b) declared-residual honesty HOLDS. CW-N44's outcome declares, per CW-N43's comment, that prose findings on these two files after this round are a handoff residual rather than a sixth round. MAJOR-1 is therefore routed as that residual: docs/HANDOFF.md owes 'node_test.py:1618-1619 lists all but one of the four as an rg miss; the rg catches it - delete that example or replace it with one the pattern truly misses'. The verdict is refuted because the guard's own refuting observation was met; the residual governs where the fix lands, not whether the clause failed."
+    ],
+    "ts": "2026-09-04T20:35:00Z"
+  }
 }

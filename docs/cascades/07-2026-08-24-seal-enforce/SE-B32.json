@@ -7,7 +7,7 @@
   "lens": null,
   "title": "an anchor discharges only the citations its range covers, and the listing is reachable",
   "objective": "SUCCESSOR TO SE-B15 (falsification MAJOR a, MAJOR c, MINORs). .claude/skills/cascade/check_nodes.py and check_nodes_test.py. (1) ORACLE: a context_block ref carrying a line or range (file:N, file:N-M) discharges only citations of that file whose line falls inside the block's range (with a small declared slack, say 5 lines, stated as a constant with WHY); a whole-file ref (no line) discharges all, as today. RED-FIRST: D25-R3's exemplar (anchors on the cited file but at unrelated lines) fires. (2) the listing escape hatch becomes a CLI flag (--anchor-all) rather than an env assignment, because subagent_gate.py denies env prefixes before the exempt script; the docstring names the flag. (3) qa- twins: either include them or state in the rule's docstring why their citations are graded through the target. (4) the entry's wording says TOTAL, not newly. Byte-identical on directories with no line-carrying anchors is NOT expected -- report the per-directory delta instead. Section 8. Serial after SE-B31 (same files).",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "SE-B31"
