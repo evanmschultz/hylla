@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for ECR-44",
   "objective": "Grade ECR-44: the pattern table test reads the live constant, covers every caught and declared-missed spelling by name, reddens under the two mutants, and the docstring cites it.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-44"

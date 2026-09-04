@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The registration pattern has a positive control over constant fixtures for every caught and missed spelling",
   "objective": "SUCCESSOR TO ECR-43 (split; falsification MAJOR-2). app/tests/e2e/console-errors.spec.ts ONLY. Add a test in the same file, e.g. 'the registration pattern matches every spelling its docstring claims and none it declares missed', that applies LISTENER_REGISTRATION (the live constant, not a copy) to constant fixture strings: CAUGHT rows -- double-quoted, single-quoted, newline after the paren (wrapped), plain backtick template, receiver split onto its own line, once/addListener/prependListener/prependOnceListener; MISSED rows -- the nine declared misses (computed name, page[\"on\"], .call, Reflect.apply, concatenation, substitution template, waitForEvent, comment between ( and channel, whitespace before paren). Each row asserts match/no-match by name so a red names the spelling. Also cover the line-derivation helper: a wrapped registration reports the opening-call line (extract the file:line mapping into a pure function over (text, index) if needed -- TS, test-file scope only). The declared-miss list in the docstring (~:41-51) then cites this test in-sentence instead of standing alone. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-43"
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat console-errors.spec.ts 91/2 only. lineOfIndex(text, index) extracted at :77 and called by registrationsOutsideCollectors (:88); fixtures :108-153 assemble the channel names at run time so this file's bytes carry no caught spelling (the ranging lock would otherwise name it); new test :222 applies the LIVE LISTENER_REGISTRATION (:59, no copied literal) with lastIndex reset per fixture; 9 CAUGHT rows (double, single, newline after paren, plain backtick, receiver split, once, addListener, prependListener, prependOnceListener) and 9 MISSED rows asserted by name; line derivation asserted on WRAPPED_IN_CONTEXT (:153, opens line 3); docstring miss list :47-54 cites the test in-sentence. Builder-executed MUTANTS, restored (pattern line absent from the diff): (1) \\s* deleted -> RED 'CAUGHT row not matched: newline after the paren', existing lock and both controls GREEN (docs/evidence/ECR44_MUTANT1.txt) -- the executed proof of ECR-43 MAJOR-2; (2) waitForEvent added -> RED 'DECLARED-MISS row now matched: waitForEvent' (ECR44_MUTANT2.txt). MEASURED DEVIATION from my acceptance: mutant 1 does NOT name the receiver-split row -- its newline precedes the DOT, not the paren, so \\s* is never exercised by it (executed control: receiver-split live true / mutant true; wrapped live true / mutant false); the row locks a different axis. The expect loop stops at the first failing row so a mutant names one row -- ruling: the clause's intent (RED naming a caught row) holds; the wording overreached. Counts: 5/4 -> 8 passed 4 skipped exit 0 three projects on the live :4952 devserver (ECR44_FINAL.txt); check-types 0; lint 0 (only the pre-existing kanban.spec.ts:210 warning; a first-draft noTemplateCurlyInString warning fixed). Attachment PRESENT (headed, MCP-instructions block) and REFUSED; one rg denied by the hook on a quoting artifact, re-issued."
+    ],
+    "ts": "2026-09-04T06:04:34Z"
+  }
 }
