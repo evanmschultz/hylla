@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-R2",
   "objective": "Grade the agent_routes name-shape screen: refusal before any row, error names position and column only, the persisting control, both executed falsifiers, the never-ignored lock. RISKY: Opus fallback declared, Sol pass owed.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R2"
@@ -30,6 +30,27 @@
   "require_children_complete": false,
   "target_id": "D25-R2",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T17:06:00Z",
+      "author": "qa-proof",
+      "body": "SIZING re-derived from bb1a83c4: routes.rs plus 131 minus 4, error.rs plus 30 minus 0. prod_symbols 3 versus planner 2, prod code LOC about 26 excluding rustdoc versus planner 40, test_loc about 78 versus planner 60. Drift reported, never a finding, DL-241. MINOR-1 OWED NON-WRITABLE FIELD EDIT on D25-R2: its status failed cites the owed migrate.rs:2542 edit, which LANDED in this same commit as SYNTHETIC_TOKEN_NAME. Exact comment text for the orchestrator to apply on D25-R2: OWED EDIT CLOSED, migrate.rs:2542 renamed to SYNTHETIC_TOKEN_NAME in bb1a83c4 by D25-R2f, hylla-settings is 170 of 170 green, the failed status recorded the planner-defect blocker and never an oracle failure. RISKY: graded under the declared Opus fallback, Sol usage-limited to 2026-09-06, Sol cross-family pass OWED on D25-R2. REFUSAL CLAUSE: no auto-mode, bypass-permissions or bare shell-I/O block arrived in any tool-result envelope this session. ABSENT."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORDER BY BYTES: routes.rs:72 check_route_key, :73 reject_non_name_env_names, :74-75 serde to_string, :91 execute_with_lock_retry. Screen precedes serialization and execution",
+      "NO-LEAK BY BYTES: error.rs InvalidRouteEnvName carries column, position, boxed source only. Source ConfigError InvalidProviderKeyEnvVar lib.rs:375-380 carries provider plus refusal reason, and provider comes from declaration_label providers.rs:204-212, a canonical key-domain string. Chain renders the COLUMN, never the rejected element",
+      "ORACLE AT HEAD routes.rs:454-504: typed matches on column and position :466-476, source chain :477, eight renderings Display and alternate and Debug and alternate for err and chain :478-479, pasted absent :480-483, accepted element absent :484-487, column and position present :488-491, zero rows :492-495, control persists :497-503",
+      "EXECUTED: cargo nextest run -p hylla-settings --no-fail-fast = 170 run, 170 passed, 0 skipped. -E test(routes) = 11 run, 11 passed, 159 skipped",
+      "GUARD c EXECUTED: --run-ignored ignored-only selects 0 tests, 170 skipped. Diff of bb1a83c4 adds no ignore attribute and removes no test function",
+      "GUARD d: two tokio test attributes added, none removed. 168 to 170 consistent",
+      "GUARD a: routes.rs:49-57 sentence true as qualified, names the lock test at :54, residual declared at :57",
+      "GUARD b: choice DECLARE. error.rs InvalidRouteKey doc declares the trim White_Space residual with U+200B, U+FEFF, U+2060 and the WHY. Locked by routes.rs:511 zero_width_padded_agent_type_persists_as_an_unresolvable_key, which passes",
+      "WRITE DOOR: only production insert into agent_routes is ROUTE_UPSERT_SQL in routes.rs; migrate.rs :2605, :2623, :2648 are inside mod tests",
+      "FALSIFIERS CORROBORATED not re-executed, proof lens holds no Edit: builder RED lines routes.rs:492 and :481 match HEAD bytes and both mutations discriminate their clause"
+    ],
+    "ts": "2026-09-04T17:05:00Z"
+  }
 }

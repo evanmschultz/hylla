@@ -395,7 +395,7 @@ def _writing_verbs(mod, field) -> tuple:
 
 
 def piece_grammar_cases() -> list:
-    """The eaten-piece contract over FOUR ranged axes: field, verb, carrier and spelling.
+    """The eaten-piece contract over RANGED axes: field, verb, carrier and spelling.
 
     Fields come from production's PATH_SHAPED, verbs from production's own subparsers,
     carriers from each verb's own value-taking options, spellings from the grammar. A field
@@ -719,8 +719,8 @@ NARROW = "PC-NARROW"
 def the_contract_was_narrowed_not_opened() -> bool:
     """`set` reaches EXACTLY the pinned fields, and every OTHER key a record carries refuses.
 
-    The refusal half ranges over the keys of a record the PRODUCTION writer minted, not over
-    three names someone listed, so a field added to the record tomorrow is graded the day it
+    The refusal half ranges over the keys of a record the PRODUCTION writer minted, not over a
+    sample someone listed by hand, so a field added to the record tomorrow is graded the day it
     exists. The acceptance half ranges over SETTABLE itself, because a guard that refused
     every field would satisfy the refusals alone.
     """
@@ -1492,12 +1492,12 @@ def only_node_py_writes_a_record() -> bool:
     path as a handle without being called there — the alias spelling, which carries the
     destination away from the call site.
 
-    NOT FOLLOWED, so a green line is not read as more than it is. The first two were TRIED
-    and each stayed green, so they are measured holes rather than cautious ones:
-      · a path handed to a helper IMPORTED from another module — the caller's taint and the
-        callee's parameter are in different parses, and joining them needs import resolution
+    NOT FOLLOWED, so a green line is not read as more than it is. A bullet marked TRIED was
+    written as a control and stayed green, so it is a measured hole rather than a cautious one:
+      · TRIED — a path handed to a helper IMPORTED from another module: the caller's taint and
+        the callee's parameter are in different parses, and joining them needs import resolution
         this pass does not do;
-      · an argument delivered by UNPACKING — `emit(*pair)` or `emit(**{"record_path": p})`,
+      · TRIED — an argument delivered by UNPACKING: `emit(*pair)` or `emit(**{"record_path": p})`,
         and any `*args`/`**kwargs` parameter that would receive one: the two joins above
         need a position or a literal keyword, and an unpacking supplies neither;
       · a callback delivered other than as a lambda or a bare function name: a
@@ -1594,23 +1594,30 @@ def suite_total_literals_stay_out_of_this_files_own_prose() -> bool:
     BLIND SPOTS — named AS blind spots, never as coverage. Each is a spelling that reaches prose
     unseen: a total spelled in WORDS; a BARE total with no pair form; a U+2044 FRACTION SLASH in
     place of the ASCII one; a bare f-string statement, which is a JoinedStr rather than a Constant
-    and so is not a string statement to `ast`; and a separator carrying MORE THAN ONE word on a
+    and so is not a string statement to `ast`; a bare statement built with `+` from string parts,
+    which is a BinOp and likewise not a Constant, so its halves are never joined and a pair split
+    across the operator is unseen; and a separator carrying MORE THAN ONE word on a
     side — the pattern admits exactly one, so `N tests out of M` reads as covered and is not.
     Strings that are assigned or passed as arguments are outside the population by design, not by
-    oversight. A pair SPLIT ACROSS A WRAP is no longer among these: comment runs and multi-line
-    strings are flattened before the search.
+    oversight. A pair split across a WRAP is caught only where the halves are LINE-ADJACENT:
+    `_comment_runs` joins by line number, so a blank line or a code line between the halves ends
+    the run and the pair is missed. A multi-line string is flattened whole.
 
     THE WORD-SPELLED COUNT IS NOT MACHINE-CHECKED HERE, AND A REVIEWER OWES IT BY EYE. `all four
     arms refuse`, `these three stay closed`, `the fifth spelling is covered` are the same rot in
     words, and they rot faster, because the case lists they describe are RANGED and a generator
-    moves the referent without touching the sentence. A pattern over `all|these|those` beside a
-    number word was TRIED across these suites and nearly every hit was innocent prose about
-    branches, fixtures or bullet items, so as a gate it would fire on prose it must not and be
-    turned off. WHAT TO DO INSTEAD, on any diff that adds or removes a case: read the comments
-    bracketing the case list touched, and reject any sentence whose truth depends on HOW MANY
-    cases sit above or below it. To narrow the reading, not to decide it:
-        rg -n "(all|these|those|the) (one|two|three|four|five|six)" .claude/skills/cascade
-    Its output is mostly innocent; the judgement is the reader's.
+    moves the referent without touching the sentence. A determiner-plus-number-word pattern hits
+    innocent prose about branches, fixtures and bullet items far oftener than a stale count, so it
+    narrows a reading and may not gate. WHAT TO DO INSTEAD, on any diff that adds or removes a
+    case: read the comments bracketing the case list touched, and reject any sentence whose truth
+    depends on HOW MANY cases sit above or below it.
+        rg -n -i "(all|these|those|the|first|last) (one|two|three|four|five|six)" \
+            .claude/skills/cascade
+    IT FAILS IN BOTH DIRECTIONS AND THE READER OWES BOTH. Most hits are innocent prose — noise the
+    reader discards. The misses are silent: any word standing between the determiner and the
+    number (`the last remaining two`, `all but one of the four`), and any count carried by a
+    determiner or number word the alternation does not list. `-i` is load-bearing: without it a
+    sentence-initial spelling is invisible.
 
     FALSE POSITIVES are a declared class too, because a guard that fires on innocent prose gets
     disabled: `\\w+` admits DIGITS, so an ordinal beside a count — `step N of the M` — matches

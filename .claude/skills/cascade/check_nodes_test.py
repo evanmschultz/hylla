@@ -790,8 +790,9 @@ RESULTS = [
                         lambda n: n.__setitem__("paths", "crates/hylla-model/src/lib.rs")),
          needle="PC-B1: 'paths' is str, not a list",
          absent="both build 'c' with NO blocker"),
-    # A CRASH IS NOT A RED SUITE. Each of these three killed the checker mid-run, printing no
-    # verdict line at all while still exiting non-zero — every OTHER record's problems lost.
+    # A CRASH IS NOT A RED SUITE. Every field/value pair ranged below killed the checker mid-run,
+    # printing no verdict line at all while still exiting non-zero — every OTHER record's
+    # problems lost.
     # The needle is the summary line, which only a run that REACHED THE END can emit.
     # Nulling blocked_by also strands the builder off the seal, so the count is 2 — the
     # quarantine is what lets that SECOND, unrelated verdict survive at all.
@@ -906,8 +907,8 @@ RESULTS = [
          needle="PC-B2: validation_plan names no falsifier",
          absent="PC-B1: validation_plan names no falsifier"),
 
-    # A DUTY-SHAPED CLAUSE CANNOT FAIL. All three needles below are verbatim clauses that shipped
-    # in this tree and were later refuted.
+    # A DUTY-SHAPED CLAUSE CANNOT FAIL. Every clause fed in below is verbatim from a record that
+    # shipped in this tree and was later refuted.
     case("[NEW] duty clause: work declared in scope", "GREEN",
          acceptance("PC-B1.json",
                     ["Caller wiring is in scope, or the declaration cannot reach the writer"]),
@@ -962,7 +963,7 @@ RESULTS = [
     # --- ONE MALFORMED RECORD MUST NOT ABANDON THE SWEEP VERDICTLESS. `RESULT: RED` is pinned
     # beside each message because a traceback ALSO exits non-zero: without that needle a crash and
     # a report are the same observation, and the case would pass over the defect it exists to
-    # catch. The last two shapes are already reported and are locked here so they stay that way. ---
+    # catch. Shapes already reported are locked here too, so they stay that way. ---
     case("[SE-B19] a top-level JSON null is reported, and the sweep still ends", "RED",
          lambda d: (d / "PC-B1.json").write_text("null"),
          needle=["top-level JSON is NoneType", "RESULT: RED"]),

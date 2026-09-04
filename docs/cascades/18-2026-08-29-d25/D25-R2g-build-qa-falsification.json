@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R2g",
   "objective": "Grade the 400 arm, its test, the executed mutant, and that no rejected value can reach the body.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R2g"
@@ -31,5 +31,19 @@
   "target_id": "D25-R2g",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited); not RISKY; auto-mode shell-I/O attachment ABSENT in my envelope",
+      "NO-LEAK VERIFIED by reading every arm: body = e.to_string() (devserver.rs:726) -> SettingsError::InvalidRouteEnvName Display (error.rs:255) interpolates column:&'static str + position:usize + source; source = ConfigError::InvalidProviderKeyEnvVar Display (hylla-config/src/lib.rs:374) interpolates provider + reason ONLY; all FOUR EnvVarNameRefusal Display arms are value-free (providers.rs:97-120: ReservedPrefix/TooLong/CharacterClass/SegmentTooLong); provider = declaration_label(ENV_NAMES_COLUMN) (providers.rs:204) which is a const, not caller data. No arm can carry the rejected element",
+      "ORACLE DISCRIMINATES: placeholder QZSYNTHETICPLACEHOLDERVALUE9X4TVB8 len 33 <=MAX_LEN 64, starts uppercase, [A-Z0-9] only -> falls to SegmentTooLong (33>MAX_SEGMENT_LEN 16, providers.rs:178-182); element 0 SYNTHETIC_TOKEN_NAME has max run 9 so the loop genuinely reaches index 1 (routes.rs:175) and 'element 1' is not a hardcoded-0 pass",
+      "STATUS CHOICE CONSISTENT: 400 group members are all malformed caller DECLARATIONS (InvalidRouteKey :661, InvalidApiKeyEnvVar :656, EnvValuesNotPersistable :650); 409 group is state-conflict only (:680-697); the shim converts axum's own 422 to a uniform 400 (:742-746), so 422 would break the one error shape the FE asserts",
+      "EXECUTED: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast = 66 passed 0 skipped, route_env_name_refusal_is_a_400_locating_the_element_without_echoing_it PASS; cargo check --workspace --all-targets --all-features exit 0",
+      "NO LOG LEAK: devserver.rs has no tracing::error/warn anywhere (only info at :185,:472,:480,:525,:581) and none on this path; TAURI LEG CONSISTENT: app/src-tauri/src/settings_cmds.rs matches no SettingsError variant and maps every failure via e.to_string() (:205,:230,:249,...), i.e. the same value-free Display, and exposes no routes command",
+      "MINOR (b) MESSAGE-VOCABULARY DRIFT, not in this droplet's paths: the rendered body reads 'agent_routes.upstream_env_names element 1 is not a variable name: provider upstream_env_names key_env_var has an underscore-free run over 16 bytes' -- the reused ConfigError variant calls a route column a provider and its key_env_var. FE-visible wording; fix belongs in hylla-config/src/lib.rs:374 or a route-specific variant. Route to D25-R2 follow-up",
+      "MINOR (c) ARM UNREACHABLE IN PRODUCTION: rg over crates + app/src-tauri shows routes_set called ONLY from tests (devserver.rs:1467,:1508,:1552; settings harness.rs:935-941; migrate.rs:2545) -- no HTTP handler can raise InvalidRouteEnvName today, so the 400 is exhaustiveness-forced rather than a served status. Consistent with the droplet's stated PATHS-FIX scope; not a defect of R2g",
+      "NOT A DEFECT, recorded: the test's contains(upstream_env_names) is satisfied twice over (column field AND the source's declaration label) but both read the single const ENV_NAMES_COLUMN (routes.rs:178,:189), so no wrong-column mutation exists to miss"
+    ],
+    "ts": "2026-09-04T18:05:00Z"
+  }
 }

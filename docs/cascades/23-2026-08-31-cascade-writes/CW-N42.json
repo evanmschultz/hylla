@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the count recogniser's own limits are true and its instrument is case-blind",
   "objective": "SUCCESSOR TO CW-N28 (falsification BLOCKING, MAJOR x2, MINOR x6). Paths: .claude/skills/cascade/node_test.py, .claude/skills/cascade/check_nodes_test.py, .claude/skills/cascade/check_nodes.py (comments only in the last two; do NOT touch node.py). (1) node_test.py ~:1612 reviewer rg gains -i and the docstring ~:1613 declares BOTH failure directions (false positives are noise; sentence-initial and intervening-word spellings such as 'the last two' are misses); (2) check_nodes_test.py ~:897 'All three needles below' -> count-free (four cases sit below it); ~:781 'these three' and ~:953 'the last two' likewise; (3) node_test.py ~:722-723 'not over three names someone listed' -> count-free; ~:398 'FOUR ranged axes' and ~:1495 'The first two were TRIED' -> count-free or derived; (4) ~:1600-1601: the wrap claim qualified to LINE-ADJACENT comment runs (a blank line between halves is a declared miss); (5) declare the BinOp concatenation hole beside the JoinedStr one (~:1596); (6) check_nodes.py ~:82 'four later loops' -> count-free; (7) section 8: delete 'no longer' at ~:1600 and reduce ~:1606-1609 to at most one load-bearing line. Re-derive every line (SE-B15 lands in the checker files first). Baselines node_test.py 129/129 and check_nodes_test.py at HEAD; both unchanged after. Report the attachment PRESENT/ABSENT.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N28"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "All seven items landed: the reviewer rg carries -i and its docstring declares both failure directions (misses: an intervening word, an unlisted determiner or number word); check_nodes_test.py :793/:909/:965 and node_test.py :722/:398/:1495 count-free or derived; the wrap claim qualified to line-adjacent runs with the blank-line miss declared; the BinOp hole declared beside JoinedStr; check_nodes.py:81 count-free; 'no longer' deleted and the history reduced to one load-bearing line. ORACLE re-run by the builder: 68 hits classified -- 47 idiomatic 'the one/two', 14 static enumerations of described code, 3 fixture counts, 3 quoted specimens, 1 superseded-sample description; zero loop-minted survivors. Orchestrator re-ran node_test.py 129/129 and check_nodes_test.py 151/151 (unchanged), 'no longer among these' exit 1. numstat 1/1, 6/5, 26/19; comment-only in the two checker files; node.py untouched. Attachment PRESENT, REFUSED; one awk attempt denied at the permission layer and replaced with rg."
+    ],
+    "ts": "2026-09-04T16:26:21Z"
+  }
 }

@@ -78,7 +78,7 @@ for f in sorted(d.glob("*.json")):
                 f"does so as `or []`, so a non-list silently SKIPS them all while the record "
                 f"validates. Write [] for none")
             n[k] = []
-    # Same quarantine, one level down. The list is typed above while its ENTRIES are not, and four
+    # Same quarantine, one level down. The list is typed above while its ENTRIES are not, and the
     # later loops read each as `cb.get`, so a single non-object aborts the sweep verdictless at
     # whichever loop reaches it first. Dropped after reporting, never before: the defect belongs to
     # this record and the anchor rules must keep running over every other block in the tree.

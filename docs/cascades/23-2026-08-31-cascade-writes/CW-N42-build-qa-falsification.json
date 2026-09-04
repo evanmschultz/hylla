@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for CW-N42",
   "objective": "Read every hit of the case-blind count rg over .claude/skills/cascade and classify its referent.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "CW-N42"
