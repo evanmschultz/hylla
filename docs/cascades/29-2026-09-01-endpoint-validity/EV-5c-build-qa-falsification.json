@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: EV-5c",
   "objective": "Grade EV-5c: the god_nodes cross-scope bullet is true at HEAD (Corpus disjoint, None unreachable on the wire), docstring-only diff.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-5c"
