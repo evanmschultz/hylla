@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T14:59:30Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED on three (c) prose closes plus the carried (a). Work kept at 2020c791. The closes fold into D25-R1g (same two files, next settings builder); the (a) stays on D25-R2's ownership list."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

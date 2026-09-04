@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1h",
   "objective": "Grade the four prose closes against bytes and the RFC/pragma facts they cite.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-R1h"
@@ -31,5 +31,11 @@
   "target_id": "D25-R1h",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS declared (not RISKY). Attachment ABSENT. 0 BLOCKING 3 MAJOR 1 MINOR. Executed: nextest -p hylla-settings 165 passed exit 0; all four guards pass at 2020c791; non-comment filter empty; no history tokens. MAJOR-1 (c) devserver.rs:666-668 'a double trust release ... is a caller BUG to report, not to retry' is a new false universal: trust.rs:507-513 states that with a co-holder present a buggy double-release silently consumes the co-holder's ref and the HONEST co-holder's later release is the one that errors; and a revocation race (trust_revoke DELETEs the row at trust.rs:282-293; the release decrement at :538-540 is scoped to decision = trusted) yields TrustReleaseNotHeld to a non-buggy caller. MAJOR-2 (c) devserver.rs:604-607 says three 409 sources; the CONFLICT arm at :674-681 maps TrustReserveLost, TrustReleaseNotHeld and ProfileInUse plus the local Conflict = FOUR, and TrustReleaseNotHeld is a refcount-underflow floor (trust.rs:512-513), not a CAS refusal; :1332 repeats the undercount. MAJOR-3 (a, carried and strengthened) :665-666 newly asserts 'a ProfileInUse caller retires the routes and resubmits' -- no routes_delete, no routes endpoint (:548-575), so over HTTP the 409 is permanent; owned by D25-R2. MINOR-4 (c) :1332-1333 'not asserted here, so this is not the whole 409 map' is false as a module claim: ProfileInUse -> 409 is locked at :1427 inside harness_delete_of_a_referenced_profile_is_a_conflict; only the trust-CAS 409s are unasserted. SURVIVED: the FK scope sentence (both constructors call migrate, which arms the pragma unconditionally at migrate.rs:799; FK real at :405); the window sentence names no cascade id and no shipped behaviour; PROFILE_DELETE_SQL's bound; the MIGHT framing."
+    ],
+    "ts": "2026-09-04T14:59:30Z"
+  }
 }
