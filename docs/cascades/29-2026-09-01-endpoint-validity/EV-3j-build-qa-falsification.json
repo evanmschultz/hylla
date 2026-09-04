@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: EV-3j",
   "objective": "Grade EV-3j against its record: two decoupled-axis oracles, three executed falsifiers, docstring repair, no production logic change.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3j"

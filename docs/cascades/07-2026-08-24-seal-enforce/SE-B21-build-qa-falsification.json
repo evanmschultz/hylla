@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification for SE-B21",
   "objective": "Attack SE-B21 to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. AN anchor_text THAT IS EMPTY AFTER STRIPPING IS REJECTED, with a problem naming the block. REFUTING OBSERVATION: a single-space anchor_text measuring GREEN -- it does today.\n  2. GUARD, may only say NO: an anchor_text with real content and incidental surrounding whitespace still binds and is still compared. REFUTING OBSERVATION: a valid padded anchor newly failing.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "SE-B21"

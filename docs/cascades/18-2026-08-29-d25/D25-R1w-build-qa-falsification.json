@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: D25-R1w",
   "objective": "Grade D25-R1w: the retry.rs docstring paragraph is true at HEAD, consistent with migrate.rs, section 8 clean, code untouched.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1w"

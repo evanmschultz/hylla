@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof for SE-B21",
   "objective": "Grade SE-B21 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. AN anchor_text THAT IS EMPTY AFTER STRIPPING IS REJECTED, with a problem naming the block. REFUTING OBSERVATION: a single-space anchor_text measuring GREEN -- it does today.\n  2. GUARD, may only say NO: an anchor_text with real content and incidental surrounding whitespace still binds and is still compared. REFUTING OBSERVATION: a valid padded anchor newly failing.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "SE-B21"

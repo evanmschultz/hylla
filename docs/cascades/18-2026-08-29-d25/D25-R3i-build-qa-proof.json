@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: D25-R3i",
   "objective": "Grade D25-R3i: the base policy load through lagom_config reads Drop with five Keep tools, refuses a missing path by name, falsifier RED under passthrough.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R3i"
