@@ -38,7 +38,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T13:50:00Z",
+      "author": "orchestrator",
+      "body": "DECLARED RESIDUALS from the build twins (both Opus fallback; Sol pass owed): (1) the control arm never counts a retry (no-op on_retry); (2) the exhaustion assertion does not discriminate COMMIT-exhaustion from BEGIN-exhaustion, which matters only if the begin ever leaves Immediate; (3) the docstring universal 'the only place a migration commits a step' is unlocked (opener guard needles cover BEGIN only); (4) the autocommit prose at ~:713-715 is stronger than sqlite3_get_autocommit's contract. Prose residuals ride the next migrate.rs droplet; the retry.rs half is D25-R1w."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
