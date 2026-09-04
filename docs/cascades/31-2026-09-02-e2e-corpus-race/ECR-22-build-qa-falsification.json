@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification twin for ECR-22",
   "objective": "DL-213 droplet QA. Attack ECR-22 at HEAD. Run the mutation the record names: make the renderer report not-ready while the counts are already correct, and confirm the new same-snapshot assertion goes RED while the earlier settled-summary match STAYS GREEN. Those two outcomes together are the demonstration that the earlier match does not cover the gate snapshot. Attack the guards: was a third read introduced, did the finding degrade into a skip, did the diagnostic stop naming readiness, and did any production line change.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-22",

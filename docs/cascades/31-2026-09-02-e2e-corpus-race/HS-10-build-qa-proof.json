@@ -1,15 +1,17 @@
 {
   "id": "HS-10-build-qa-proof",
   "cascade": "e2e-corpus-race",
-  "parent": "HS",
+  "parent": "ECR",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": null,
   "title": "build proof for HS-10",
   "objective": "Verify the query executor docstring names only tests that enter it.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "HS-10"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [],

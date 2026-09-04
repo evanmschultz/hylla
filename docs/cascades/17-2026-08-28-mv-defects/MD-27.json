@@ -51,6 +51,11 @@
       "ts": "2026-09-04T15:35:04Z",
       "author": "orchestrator",
       "body": "Re-derived: the detail string is now apply.rs:683-695 (the context_block ref :637 is stale, repoint when building). It still names no commit, abandon or re-ingest remedy."
+    },
+    {
+      "ts": "2026-09-05T20:45:00Z",
+      "author": "orchestrator",
+      "body": "REFUTED BY THE BUILD FALSIFICATION LENS (Opus fallback), verified against bytes: reject_working_clobber has eight call sites (apply.rs :1770, :2109, :2393, :2573, :2668, :3482, :3564 at HEAD, re-derived) and one format! site, so the ingest remedy \"commit the GDD session, or abandon it, then re-ingest\" is rendered for the structural CAS and enrichment submit CAS callers too, where it is the wrong action. MD-27 stays complete and its work is KEPT: the eviction remedy is right and its test stands. Successor MD-27b makes the remedy a typed caller-supplied value. DECLARED RESIDUALS carried to the handoff, not droplets: the MCP ingest tool classifies the refusal as internal_error (opaque rendering per its own docstring); hylla-mcp tools/enrich.rs drops the detail on the enrichment route; the test's three independent contains needles leave ordering and connectives unlocked; the test docstring's \"only text an operator ever sees\" is false of the enrichment route."
     }
   ],
   "outcome": {

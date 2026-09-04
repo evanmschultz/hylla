@@ -11,7 +11,10 @@
   "risky": false,
   "blocked_by": [
     "HS-7",
-    "HS-6-build-qa-falsification"
+    "HS-9",
+    "HS-10-build-qa-proof",
+    "HS-10-build-qa-falsification",
+    "HS-9-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-settings/src/retry.rs",

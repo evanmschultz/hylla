@@ -36,7 +36,8 @@
     "SRC-6-plan-qa-proof-r2",
     "SRC-6-plan-qa-falsification-r2",
     "SRC-7-plan-qa-proof-r2",
-    "SRC-7-plan-qa-falsification-r2"
+    "SRC-7-plan-qa-falsification-r2",
+    "D25-R3P-plan-qa-proof-r2"
   ],
   "paths": [],
   "crates": [],

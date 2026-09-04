@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for ECR-22",
   "objective": "DL-213 droplet QA. Grade ECR-22 at the bytes. The defect is a SNAPSHOT SPLIT: readiness is matched on an earlier text snapshot while the exact-count gate parses a later one, so a not-ready renderer whose counts have already settled passes the gate. Verify the readiness term is asserted off THE SAME snapshot the gate parses -- a second textContent call is a THIRD snapshot and reintroduces the split one step later. Verify the failure stays a named FINDING rather than degrading into a SKIP, and that the earlier settled-summary match survives.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-22"

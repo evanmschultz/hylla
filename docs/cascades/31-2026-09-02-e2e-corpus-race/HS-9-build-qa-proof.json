@@ -1,7 +1,7 @@
 {
   "id": "HS-9-build-qa-proof",
   "cascade": "e2e-corpus-race",
-  "parent": "HS",
+  "parent": "ECR",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",

@@ -1,0 +1,33 @@
+{
+  "id": "MD-27b-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build proof for MD-27b",
+  "objective": "Verify the working-clobber remedy is a typed caller-supplied value rendered per call site.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
