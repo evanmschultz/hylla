@@ -30,7 +30,13 @@
   "require_children_complete": false,
   "target_id": "ECR-48",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T07:40:36Z",
+      "author": "orchestrator",
+      "body": "CONDUCT: self-recorded against the brief. ACCEPTED after content verification: executed Playwright 17 passed 4 skipped exit 0 with the child-frame control green in all three projects; the falsification's MAJOR CONFIRMED from playwright-core types.d.ts (no frame accessor on ConsoleMessage)."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

@@ -41,6 +41,11 @@
       "ts": "2026-09-04T07:24:45Z",
       "author": "orchestrator",
       "body": "SPLIT: falsification REFUTED (the fifth control is a second ORIGIN for the same sampled shape, and the docstring claimed a second shape); proof still owed behind D25-R1g. Work kept at 6cf2ee62. Successor ECR-49."
+    },
+    {
+      "ts": "2026-09-04T07:40:36Z",
+      "author": "orchestrator",
+      "body": "CLOSED AS SPLIT: proof SUPPORTED on the executed oracle, falsification REFUTED on the false-guarantee sentence the proof confirms. ECR-49 carries it."
     }
   ],
   "outcome": {
