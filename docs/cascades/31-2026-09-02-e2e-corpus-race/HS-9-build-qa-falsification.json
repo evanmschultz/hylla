@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for HS-9",
   "objective": "Grade whether the query executor's docstring is true of every production caller at HEAD.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "HS-9"

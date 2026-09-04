@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the query-shaped executor's docstring names every caller's shape",
   "objective": "SUCCESSOR TO HS-6 (falsification MAJOR). crates/hylla-settings/src/retry.rs docstring ONLY (query_first_row_with_lock_retry, ~:87-93, re-derive), no executable change. Replace the only-caller sentences with what holds at HEAD: the executor returns the first row and later steps are outside the budget; its callers are statements that yield at most one row (rg query_first_row_with_lock_retry crates/hylla-settings/src lists them: session.rs's RETURNING keyed on a primary key, trust.rs's classify SELECT on trusted_paths.path, a primary key); no budgeted_writes row drives it, and held-lock reachability is locked by the two held-lock tests by name rather than by a reachability argument. No count that drifts. ORACLE: rg -n -i 'only caller' crates/hylla-settings/src/retry.rs exits 1; every caller rg finds is covered by the docstring; settings suite count unchanged; clippy; fmt. Section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "HS-6"
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified: retry.rs:87-97 docstring now says one row is the whole answer because each caller issues a statement keyed on a primary key (re-derived callers session.rs:165 RETURNING and trust.rs:456 SELECT on trusted_paths.path), that no budgeted_writes row drives the shape, and that held-lock behaviour is settled by execution, naming query_first_row_lock_retry_exhausts_the_cap_on_a_real_returning_update (contends the executor directly) and trust_acquire_first_write_exhausts_the_shared_cap_under_a_held_lock (a caller's whole path under a real held lock, deliberately NOT claimed to reach this executor). rg -i only caller exit 1; the orchestrator's filtered diff shows zero non-doc lines; settings 181/181 unchanged; clippy exit 0 (builder); fmt exit 0. numstat 10/6. Attachment PRESENT, REFUSED."
+    ],
+    "ts": "2026-09-05T19:40:00Z"
+  }
 }
