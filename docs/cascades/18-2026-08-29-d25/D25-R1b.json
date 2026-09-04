@@ -65,7 +65,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T00:10:00Z",
+      "author": "orchestrator",
+      "body": "REFUTED BY THE BUILD FALSIFICATION LENS (Opus fallback), verified against bytes: DDL_V6_DURABLE (~:252-258) carries a literal BEGIN ... COMMIT executed in production at ~:872, a DEFERRED transaction opened by SQL string that the guard's needles (transaction_with_behavior, .transaction() cannot see; libsql local execute_batch steps each statement raw so the BEGIN is real. D25-R1b stays complete: its oracle holds and its work is kept. The guard's false universal and the SQL-string opener form are folded into successor D25-R1s, whose acceptance now ranges over every opener spelling. MINORs carried on the falsification record."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
