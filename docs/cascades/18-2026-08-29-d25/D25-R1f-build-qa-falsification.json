@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1f",
   "objective": "Grade D25-R1f against bytes and executed mutants.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-R1f"
@@ -31,5 +31,11 @@
   "target_id": "D25-R1f",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS declared (not RISKY). Attachment ABSENT. 0 BLOCKING 3 MAJOR 2 MINOR. Executed: nextest -p hylla-settings 165 passed; -p hylla-fe-api --all-features 64 passed (63 -> 64). MAJOR-1 (c) devserver.rs:660-663 the rewritten 409 WHY says the caller 'can resolve and resubmit unchanged' for the whole group; TrustReleaseNotHeld (error.rs:108-113, a double-release is a BUG, no state makes it succeed) and TrustReserveLost { bound: None } (:92-96, re-read to report, not resolve) contradict it; RFC 9110 says 'might'. MAJOR-2 (c) harness.rs:236-237 'DB-wide, against every other writer' is contradicted by migrate.rs:465-467 'the pragma is per-connection': an external sqlite3 or any connection not opened through SettingsDb::open has foreign_keys OFF and can strand a route; true scope is every writer on a connection hylla-settings opened. MAJOR-3 (a) the 409's own remedy is unperformable: no routes_delete exists (routes.rs exports routes_set/get/list; the only DELETE FROM agent_routes is the test's raw SQL at harness.rs:864; devserver exposes no routes endpoint), so one profile with one route is a permanent 409 except by re-pointing to another existing profile -- D25-R2 must own routes_delete. MINOR-4 (c) devserver.rs:604 type docstring 'Conflict = a create-only collision -> 409' is stale-by-narrowness. MINOR-5 (b, SUSPECTED) the ORDER BY drop mutant reddens only because the planner scans rowid order (agent_routes is a rowid table, profile_name unindexed); rests on planner choice, not a locked property. SURVIVED: no leaked route (agent_type is the PK, routes_set upserts, moving the reference clears exactly the guarded predicate); body is JSON via serde_json with Display escaped; no 'surfaced as', no 'previously', both agent_routes.profile_name spellings correct; the :809-811 block states a general truth. CARRIED: R1e MAJOR-1 (the delete/classify window) is R1g's."
+    ],
+    "ts": "2026-09-04T07:13:45Z"
+  }
 }

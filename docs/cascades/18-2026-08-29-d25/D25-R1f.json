@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T07:13:45Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED on (c) doc closes and one (a) gap. MAJOR-1/2 and MINOR-4 fold into D25-R1g (same lane; devserver.rs added to its paths); MAJOR-3 (no routes_delete) is placed on D25-R2's ownership list; MINOR-5 declared: the ORDER BY lock rests on the DESC mutant, and the drop mutant's red on planner order is telemetry. Work kept at fd253615."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

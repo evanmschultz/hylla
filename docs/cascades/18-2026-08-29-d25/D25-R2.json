@@ -81,6 +81,11 @@
       "ts": "2026-09-04T06:42:08Z",
       "author": "orchestrator",
       "body": "RESIDUAL LIST ADDS (from D25-R1d falsification F3): the agent_routes FK violation on a dangling profile_name reaches callers as SettingsError::Backend and routes_set's # Errors does not name it; zero production consumers today; a typed DanglingProfile refusal is owed by whichever droplet lands the assembly caller (D25-N2d), not by R2 unless R2 already touches routes_set's error path -- if it does, take it."
+    },
+    {
+      "ts": "2026-09-04T07:13:45Z",
+      "author": "orchestrator",
+      "body": "OWNERSHIP ADD (D25-R1f falsification MAJOR-3): there is no routes_delete -- routes.rs exports routes_set/get/list only and the devserver exposes no routes endpoint -- so the 409 remedy 'retire the route' is unperformable through any public API; one profile with one route is a permanent 409 except by re-pointing to another existing profile. R2 (the route-write contract) owns a typed routes_delete(agent_type) -> Ok(bool) with the same key screen, and the devserver DELETE endpoint for it; state it in R2's acceptance when R2 is re-cut."
     }
   ],
   "outcome": null

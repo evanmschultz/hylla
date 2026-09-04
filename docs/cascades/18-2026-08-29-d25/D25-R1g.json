@@ -13,7 +13,8 @@
     "D25-R1f"
   ],
   "paths": [
-    "crates/hylla-settings/src/harness.rs"
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs"
   ],
   "crates": [],
   "acceptance": [
@@ -35,6 +36,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T07:13:45Z",
+      "author": "orchestrator",
+      "body": "CARRIED FROM D25-R1f's falsification (three doc closes, devserver.rs added to paths): (1) devserver.rs ~:660-663 the 409 group WHY must not say the caller 'can resolve and resubmit unchanged' for every member -- say 'might' (RFC 9110 15.5.10) and name that a double trust release is a caller bug the caller reports, not resolves; (2) harness.rs ~:236-237 replace 'DB-wide, against every other writer' with 'against every writer on a connection hylla-settings opened -- the pragma is per-connection (migrate::enable_foreign_keys)'; (3) devserver.rs ~:604 the type docstring's 'Conflict = a create-only collision' names the three 409 sources (create-only collision, trust CAS, ProfileInUse). GUARD for all three: rg -F 'resubmit unchanged' devserver.rs exits 1; rg -F 'DB-wide' harness.rs exits 1; rg -F 'create-only collision' devserver.rs either exits 1 or the sentence names ProfileInUse."
+    }
+  ],
   "outcome": null
 }
