@@ -1053,10 +1053,12 @@ def _anchor_text_unusable(nid: str, ref: str, cb: dict) -> str | None:
     if not isinstance(at, str):
         return (f"{nid}: context_block cites '{ref}' with anchor_text of type "
                 f"{type(at).__name__} — only a str is comparable against the cited lines")
-    if not at:
-        return (f"{nid}: context_block cites '{ref}' with an EMPTY anchor_text — it "
-                f"matches every range, so it enforces nothing. Give it the bytes it "
-                f"must find, or drop the field")
+    # Falsiness is narrower than the reason: a lone space is a substring of nearly every
+    # range, so it certifies whatever it is pointed at exactly as "" does.
+    if not at.strip():
+        return (f"{nid}: context_block cites '{ref}' with an EMPTY anchor_text "
+                f"({at!r} leaves nothing after stripping) — it matches every range, so "
+                f"it enforces nothing. Give it the bytes it must find, or drop the field")
     return None
 
 
@@ -1108,8 +1110,12 @@ def rule_existing_anchor_resolves(nid, n):
             problems.append(f"{nid}: context_block cites '{ref}' but that file has only {info} "
                             f"lines — anchor_state='existing' that does not resolve is a FAIL, "
                             f"never a note (METHODOLOGY §11.1b)")
-        elif isinstance(cb.get("anchor_text"), str) and cb["anchor_text"]:
-            got = _anchor_miss(name, int(start), last, cb["anchor_text"])
+        elif isinstance(cb.get("anchor_text"), str) and cb["anchor_text"].strip():
+            # Compare the same stripped bytes the emptiness rule ruled on, or padding an
+            # author cannot see reads as a mis-anchored ref and sends them to re-derive a
+            # line that was correct. Stripping the NEEDLE can only accept more.
+            want = cb["anchor_text"].strip()
+            got = _anchor_miss(name, int(start), last, want)
             if got is not None:
                 problems.append(f"{nid}: context_block cites '{ref}' expecting "
                                 f"{cb['anchor_text']!r}, but those lines say {got!r} — the ref "

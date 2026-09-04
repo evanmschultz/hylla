@@ -783,6 +783,29 @@ RESULTS = [
     case("[RB/GA] EMPTY anchor_text", "RED",
          anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1", ""),
          needle="EMPTY anchor_text"),
+    # Whitespace satisfies the emptiness rationale identically while passing it: a lone
+    # space is a substring of nearly every range, so it certifies whatever it is pointed
+    # at. The two cases below range over the shapes falsiness cannot see, and each pins
+    # the EMPTINESS diagnosis — a tab-only anchor already reddened under the COMPARISON,
+    # which reads as a mis-anchored ref and sends its author to re-derive a correct line.
+    case("[RB/GA] anchor_text that is a single space", "RED",
+         anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1", " "),
+         needle="EMPTY anchor_text",
+         absent="pointing at code it does not describe"),
+    case("[RB/GA] anchor_text that is only a tab and a newline", "RED",
+         anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1", "\t\n"),
+         needle="EMPTY anchor_text",
+         absent="pointing at code it does not describe"),
+    # GUARD, paired: stripping must not become an excuse to stop comparing. The GREEN
+    # proves a padded anchor still BINDS to its line; the RED beside it proves the
+    # comparison still RUNS on the stripped bytes, which a skip would pass.
+    case("[RB/GA] padded anchor_text still matches its line", "GREEN",
+         anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1",
+                "  #!/usr/bin/env python3  ")),
+    case("[GG] padded anchor_text absent from its line still fails the compare", "RED",
+         anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1",
+                "  def _anchor_miss  "),
+         needle="pointing at code it does not describe"),
     case("[RB/GA] anchor_text that is an int", "RED",
          anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1", 123),
          needle="anchor_text of type int"),
