@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R1m",
   "objective": "Grade MV-R1m by ranging over EVERY module-doc sentence (construct counterexamples through the code); the two-manifest lock asserts one violation at the root; delete-only otherwise.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R1m"

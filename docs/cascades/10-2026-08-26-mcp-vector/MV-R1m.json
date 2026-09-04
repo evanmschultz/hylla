@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The guard's module doc keeps only sentences a test asserts; the workspace dev-only false NO gets its two-manifest lock",
   "objective": "SUCCESSOR TO MV-R1l (split; falsification MAJOR-1/2, MINOR-1/2). xtask/src/test_doubles_guard.rs ONLY. MODULE DOC: DELETE-ONLY, no rewording -- (a) delete 'a spelling a headerless manifest does not contain' (~:48-50), leaving 'else the bare [kind] (flags_a_nested_inline_dependencies_table)'; (b) delete 'never a location' from ~:50-51, leaving 'the reported file:line is what locates it'; (c) delete 'since the flag fires on that one table and no member manifest can express the exemption' and change the :16-17 lead-in's 'where no manifest set expresses it' to nothing (the entry is simply ACCEPTED, now locked by the test below); (d) at ~:684 qualify 'every member' with 'under the workspace root' (the one added phrase, because the sweep is rooted -- name manifests()). TEST: add flags_a_workspace_dependency_inherited_only_under_dev (two-manifest fixture: root [workspace] members + [workspace.dependencies] x = { path = \"crates/x\", features = [\"test-doubles\"] }, member crates/y/Cargo.toml [dev-dependencies] x = { workspace = true }) asserting the guard reports exactly one violation at the ROOT table -- the accepted false NO locked as a verdict; the ACCEPTED bullet names it. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1l"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat xtask/src/test_doubles_guard.rs only; orchestrator re-ran nextest -p xtask 97 passed exit 0 (96 -> 97), fmt --all --check 0, the phrase rg (exit 1); hunks = doc comments plus one test. Deletions (a) 'a spelling a headerless manifest does not contain' gone; (b) 'never a location' gone; (c) 'since the flag fires on that one table and no member manifest can express the exemption' gone, lead-in 'where no manifest set expresses it' gone, and 'with no test of its own' gone (declared deviation: the new test makes it false and the ACCEPTED bullet must name the test); (d) 'every member' qualified 'under the workspace root' naming [manifests]. New test flags_a_workspace_dependency_inherited_only_under_dev: root [workspace] members + [workspace.dependencies] x = { path, features = [test-doubles] }; crates/x [package]; crates/y [dev-dependencies] x = { workspace = true }; asserts exactly one violation at Cargo.toml line 5 section [workspace.dependencies]; its docstring claims only those four assertions (a drafted 'Cargo's ONLY spelling' universal was softened). Builder: guard 29 exit 0; clippy 0. Attachment PRESENT (headed, MCP-instructions block) and REFUSED."
+    ],
+    "ts": "2026-09-04T06:22:05Z"
+  }
 }
