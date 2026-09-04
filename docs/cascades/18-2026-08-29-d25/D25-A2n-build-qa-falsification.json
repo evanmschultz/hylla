@@ -1,0 +1,35 @@
+{
+  "id": "D25-A2n-build-qa-falsification",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for D25-A2n",
+  "objective": "Grade D25-A2n: no line anchor survives in the admit/mint prose across the six paths; every named symbol resolves; pointers prefixed crates/; depth premise restored; comment-only; counts unchanged; doc clean.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-A2n"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "D25-A2n's acceptance is met. REFUTING OBSERVATION: a surviving line anchor, a dangling symbol, or an unprefixed pointer."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-A2n",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,49 @@
+{
+  "id": "D25-A2n",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the canonical admit statement names symbols not lines, and every pointer to it resolves from the workspace root",
+  "objective": "SUCCESSOR TO D25-A2m (split; falsification MAJOR-1/2/3, MINOR-1/2, byte-verified). COMMENT-ONLY. Paths: crates/hylla-runtime/src/admission.rs, crates/hylla-audit/src/{model.rs,migrate.rs,lib.rs,error.rs}, crates/hylla-workflow/src/lineage.rs. (1) admission.rs canonical docstring (~:197-210): replace EVERY in-file line anchor (:253 :256 :260 :262 :266 :270 :273-276 :280 :286 :287-288) with the symbol or expression it names -- AdmissionLineage::Unique, record.artifact_id != / record.branch != / record.snapshot != with AdmissionError::ScopeMismatch { column }, serde_json::from_str::<Vec<String>> with AncestryNotDecodable, ancestry.iter().any(...) with DefinitionNotInAncestry, AdmissionLineage::Absent, AdmissionLineage::Ambiguous { workflow_run_ids } with AmbiguousLineage -- so the statement is rg-locatable and edit-stable; MINOR-1: 'Absent -- the lookup returned no row -- refuses NotAdmitted' (the SELECT always runs). (2) The three mint citations 'admission.rs:56-83' (model.rs ~:221, migrate.rs ~:150, lineage.rs ~:50) -> the symbol mint_root_admission with no range. (3) Every pointer 'hylla-runtime/src/admission.rs' -> 'crates/hylla-runtime/src/admission.rs' (seven sites; rg to range). (4) model.rs depth docstring (~:216-226): restore the own-column premise as one clause -- 'and admit reads this field on none of its three arms' -- before the pointer, so the surviving 'therefore' has its ground. (5) lib.rs ~:2512-2515: 'would match a request carrying \"\"' -> 'would be admitted against a request carrying \"\" (equality on this column)'. No other line changes. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "D25-A2m"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs",
+    "crates/hylla-audit/src/model.rs",
+    "crates/hylla-audit/src/migrate.rs",
+    "crates/hylla-audit/src/lib.rs",
+    "crates/hylla-audit/src/error.rs",
+    "crates/hylla-workflow/src/lineage.rs"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-audit",
+    "hylla-workflow"
+  ],
+  "acceptance": [
+    "ORACLE (ranging): rg -n ':[0-9]{2,3}' over the canonical docstring's span and rg -n 'admission.rs:[0-9]' over the six paths both exit 1 (no line anchor survives in comments describing admit or its minting); every symbol the canonical statement names resolves by rg to exactly the construct it describes (the lens lists each). REFUTING OBSERVATION: a surviving line anchor, or a named symbol that does not exist.",
+    "GUARD, may only say NO: rg -n 'hylla-runtime/src/admission.rs' crates/hylla-audit crates/hylla-workflow shows every hit prefixed crates/; the depth premise clause present (rg -n 'none of its three arms' crates/hylla-audit/src/model.rs exit 0); comment-only diff; nextest -p hylla-workflow -p hylla-audit -p hylla-runtime 297 passed 1 skipped unchanged; cargo doc -p hylla-runtime --no-deps zero warnings. REFUTING OBSERVATION: an unprefixed pointer, the premise absent, a code line changed, a count moved, or a doc warning."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 6
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-workflow -p hylla-audit -p hylla-runtime --no-fail-fast; clippy on the three -- -D warnings; cargo fmt --all -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo doc -p hylla-runtime --no-deps. SERIALIZER: workflow/audit/runtime mutator -- no harness/cli suite concurrently; serial with any hylla-settings mutator."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

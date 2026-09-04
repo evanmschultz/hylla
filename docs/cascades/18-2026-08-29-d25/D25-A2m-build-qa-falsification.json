@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-A2m",
   "objective": "Grade D25-A2m by RANGING over both crates: no admit-behaviour restatement survives outside admission.rs; every pointer resolves; the canonical docstring's anchors resolve; comment-only; counts unchanged; no column WHY lost.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-A2m"
@@ -31,5 +31,11 @@
   "target_id": "D25-A2m",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS declared (not RISKY). Attachment ABSENT. Executed nextest -p hylla-workflow -p hylla-audit -p hylla-runtime 297 passed 1 skipped exit 0. SURVIVED: oracle regex admit-describing subset empty; seven pointers present; comment-only; canonical statement TRUE against admit :239-291 (three arms exhaustive, eleven anchors resolve at HEAD, :56-83 resolves); engine.rs MissingSpawnLineage still true; lineage.rs:5-6 replacement byte-true (RunSpec has no depth field). 0 BLOCKING 3 MAJOR 2 MINOR. MAJOR-1 the canonical docstring pins ELEVEN in-file line numbers with zero detector (no xtask task, hook or rustdoc check reads them; doc_counts.rs checks only HYLLA.md 10) -- A2m's own +14 lines already moved admit from :225 to :239; the next sentence above :200 falsifies every anchor silently and, via seven pointers, all seven sites at once; same class cross-file at model.rs:221, migrate.rs:150, lineage.rs:50 (admission.rs:56-83). Proposed form: variant/expression names (AdmissionLineage::Unique, record.artifact_id != ..., serde_json::from_str, ancestry.iter().any, mint_root_admission as a symbol), never lines. MAJOR-2 the pointer path 'hylla-runtime/src/admission.rs' resolves from no directory a reader anchors at; house convention is workspace-rooted 'crates/...' (12+ sites cited); the node's own acceptance names a non-resolving pointer as refuting. MAJOR-3 model.rs:216-226 depth: the deleted clause 'so this field is read on none of the three' was the PREMISE of the surviving 'therefore NOT evidence a ceiling was checked' -- an own-column negative claim the objective said to keep; restore one clause 'admit reads this field on none of its three arms'. MINOR-1 'Absent reads no row' is true of the arm, false of the call (the SELECT always runs; Absent is its zero-row outcome). MINOR-2 lib.rs:2512-2515 'would match a request' lost the relation ('by equality') that justifies the boundary check. Deletion audit: every other deletion's WHY survives."
+    ],
+    "ts": "2026-09-04T06:07:59Z"
+  }
 }

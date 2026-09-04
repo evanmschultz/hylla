@@ -44,7 +44,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:07:59Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED (anchors resolve today; 297/297), falsification REFUTED (MAJOR-1 the anchors I asked for are line numbers with no detector -- HYLLA.md 12 says line numbers are hints, never facts, and I wrote them into the canonical statement; MAJOR-2 pointer path lacks crates/; MAJOR-3 the depth premise was deleted with its restatement). Work KEPT (8f08200c). Successor D25-A2n: anchors become symbol and expression names, the pointer gains crates/, the depth premise returns as an own-column clause, the two MINOR wordings fixed."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
