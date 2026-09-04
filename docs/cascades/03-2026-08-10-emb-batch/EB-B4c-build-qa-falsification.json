@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for EB-B4c",
   "objective": "Grade the shipped bytes of EB-B4c against its ONE oracle.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B4c"

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the partition must be reported before the first request leaves the machine",
   "objective": "SPLIT OUT OF EB-B4, which carried three positive oracles where DL-241 allows one. THE SEAM: batch count and per-batch token totals are emitted BEFORE the first request is sent, not after the fact. Reporting after the fact is useless for the case that matters -- a run that never returns -- and NO SILENT CAPS requires the partition be observable at the moment it is decided. Ordering is the whole content of this oracle: a report emitted late satisfies a naive reading and defeats the purpose. Production bytes exist in EB-B4's changeset.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B4",
@@ -38,7 +38,13 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null,
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "CLOSED BY ANOTHER LANDING, verified by execution (builder, no denied calls; orchestrator re-derived the structure and the empty diff). guard.rs: plan_batches then report_partition (:161) run BEFORE the sub-batch loop (:168); report_partition (:192) emits batches, budget, per-batch totals, model and basis=preflight_partition through tracing::warn and early-returns for an unsplit plan. Ordering is observed by one shared Timeline recorder (~:379-420) so warn order and request order are a single sequence. EXECUTED FALSIFIER (report moved after the loop): baseline 58 passed 2 skipped; mutant 58 run, 3 FAILED by name on their ordering asserts (over_budget_input_set_becomes_several_in_budget_requests_reported_first, declared_item_cap_splits_independently_of_the_token_budget, later_sub_batch_fault_still_errs_after_earlier_detections_are_reported), zero tracebacks; restored, sha256 identical, git diff on guard.rs empty. Both acceptance failing cases (a) and (b) are detected, and case (b) is exactly the executed mutation. No new test added: the report exists only when plan.len() >= 2, so a dedicated ordering test would redden under the same mutation set and add no detection power. Post-restore: llm 58/2 skipped (env-gated, reported), clippy 0, fmt 0. Attachment PRESENT, REFUSED."
+    ],
+    "ts": "2026-09-05T21:20:00Z"
+  },
   "sizing_rederived": [
     {
       "ts": "2026-09-05T21:05:00Z",
