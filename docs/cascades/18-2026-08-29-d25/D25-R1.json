@@ -11,7 +11,7 @@
   "risky": true,
   "blocked_by": [
     "D25-R0",
-    "D25-SEAL"
+    "D25-S8-SETTINGS2"
   ],
   "paths": [
     "crates/hylla-settings/src/migrate.rs",

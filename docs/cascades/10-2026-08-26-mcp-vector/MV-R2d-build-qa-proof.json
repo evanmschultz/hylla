@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "MV-R2d build-QA proof",
   "objective": "Grade MV-R2d: exact per-file test-attribute counts, equality refuter, both fn pipeline callers, r3 twins re-quoting. Falsification: try to delete a migrated test without changing any recorded count.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R2d"

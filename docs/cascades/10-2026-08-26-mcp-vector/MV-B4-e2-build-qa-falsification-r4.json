@@ -1,0 +1,40 @@
+{
+  "id": "MV-B4-e2-build-qa-falsification-r4",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification r2 for MV-B4-e2",
+  "objective": "Falsify MV-B4-e2 against its FINAL five-clause acceptance (repaired by MV-R2d; read MV-B4-e2.json acceptance verbatim -- do not trust any twin's quotation). Attack each clause's refuting observation with crates/hylla-ingest bytes; execute the ingest suite.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-e2-build-qa-proof-r3"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MV-B4-e2's acceptance is met by the shipped code."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "ATTACK THE BYTES, and every clause of the target is quoted in this node objective. Re-derive every line number cited there; they are hints. Report the suite counts DIFFERENTIALLY and distinguish a CRASH from a RED SUITE on two observables - traceback count AND case count.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --no-fail-fast",
+    "STATIC INSTRUMENTS for clauses 2 and 4: rg -n IngestPipeline(::<[^>]*>)?::new crates/hylla-ingest - 20 hits, and try to find one that clause 4 names in NEITHER the 11 runtime-BEARING nor the 9 runtime-less half, or one it puts in the wrong half (a hit is BEARING iff it chains .with_content_embedding); and rg -c per file for embedding_pipeline(, embedding_store( and the word-boundary pipeline(, against the eight counts clause 2 records. A MUTATION worth trying, on a scratch checkout only: delete one migrated test body and confirm its file count drops below the recorded number, which is the deletion detector clause 2 exists to supply.",
+    "SHARES THE -p hylla-ingest SCOPE with MV-B4-b, MV-B4-c and with this node proof twin. MUST NOT run concurrently with any of them (METHODOLOGY 2.3); this twin is ordered BEHIND the proof twin."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B4-e2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

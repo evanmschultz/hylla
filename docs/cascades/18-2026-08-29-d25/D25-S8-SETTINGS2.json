@@ -1,0 +1,45 @@
+{
+  "id": "D25-S8-SETTINGS2",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "no sentence in hylla-settings carries a universal its own sentence does not fixture",
+  "objective": "SUCCESSOR TO D25-S8-SETTINGS (split; see D25-S8-SETTINGS-build-qa-falsification's evidence, byte-verified). PROSE ONLY, crates/hylla-settings/src/{harness.rs,lib.rs,migrate.rs}. Sites (re-derive): (1) harness.rs:463-464 -- say only what row_to_profile does: env is reconstructed empty; mcp_seed is returned verbatim, so a seed's env table can surface and the write path is what refuses it (collect_declared_env_names). (2) harness.rs:1123-1124 -- 'the one column that would persist plaintext values' is false (argv does, tests/argv_on_disk.rs); say why env is first-class in THIS denylist (it is the column whose values the write path refuses by name). (3) migrate.rs:48 -- 'screens THREE fields' -> name the secret-bearing screens as such and note timeout_ms is refused too (harness.rs:166-170), or drop the count. (4) harness.rs:537-539 vs :525-526 -- reconcile: what the seed isolates (config_dir + clean MCP seed) and what it does not suppress (host inheritance); no 'none'. (5) migrate.rs:611, :614, :621, :541, :803, :1443 -- probe-round ids and 'outside this change's scope' narrative removed or replaced by an evidence-file pointer in the same sentence. HARD RULE for every touched sentence: a universal (never/only/one/none/all/no/every/always) appears ONLY if the same sentence names the fixture, test or destructure that establishes it; otherwise write the specific case. Section 8. Report attachment PRESENT/ABSENT; never print a credential or the sentinel.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-S8-SETTINGS"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-settings/src/lib.rs",
+    "crates/hylla-settings/src/migrate.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE: for every touched sentence containing a universal token (never|only|one column|none|all |no [a-z]+ can|every|always), the same sentence names a test, fixture or destructure -- the builder lists each touched universal with its anchor in the report, and the falsification lens finds none unanchored. REFUTING OBSERVATION: one touched universal with no anchor in its sentence, or an anchor that does not establish it.",
+    "GUARD, may only say NO: the five sites read as specified; rg -n 'LEG [A-Z] (reproduced|measured)|outside this change|\\bM[0-9]\\b' over the three files exits 1 or every survivor carries an evidence-file pointer in the same sentence. REFUTING OBSERVATION: a bare probe id or scope narrative surviving.",
+    "GUARD, may only say NO: comment-only diff; 153 unchanged. REFUTING OBSERVATION: a code line or a count change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 12,
+    "test_loc": 4,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast; cargo clippy -p hylla-settings --all-targets --all-features -- -D warnings; cargo fmt -p hylla-settings -- --check. SERIALIZER: hylla-settings mutator; no suite compiling hylla-settings runs concurrently."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

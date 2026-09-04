@@ -54,6 +54,16 @@
       "ts": "2026-09-04T01:29:25Z",
       "author": "orchestrator",
       "body": "ABSORBED FROM D25-ARGV3's falsification (byte-verified, re-derive lines): (1) migrate.rs:49-51 must state the FOUR cases -- env map refused by name (reject_env_values :330-354), mcp_seed env tables refused at any depth (collect_declared_env_names :396-423, test :999-1050), api_key_env_var shape-refused (reject_non_name_key_var :440-452 via EnvVarName::parse), argv stored verbatim and never content-screened (DL-289) -- never 'the env map ONLY'. (2) lib.rs:19-23 same four cases. (3) migrate.rs:10 'Ten versions today' vs SCHEMA_VERSION = 11 at :34. Plus the earlier routes: harness.rs:1121-1129, :614-619, :663-669 edit narrative; harness.rs:1 (done) ; a new GUARD for this droplet: every scope claim written about a write path is true of reject_env_values and its two sibling refusals' bytes -- REFUTING OBSERVATION: a sentence naming fewer or more refusals than the code performs."
+    },
+    {
+      "ts": "2026-09-04T01:47:56Z",
+      "author": "orchestrator",
+      "body": "RATIFIED: build-QA proof SUPPORTED (4/4; 153/153; 12 oracle survivors all SQL-fixture timestamp literals; attachment ABSENT), self-landed and checked. Falsification in flight."
+    },
+    {
+      "ts": "2026-09-04T01:51:10Z",
+      "author": "orchestrator",
+      "body": "SPLIT VERDICT: proof SUPPORTED, falsification REFUTED -- two NEW universals introduced by the sweep (harness.rs:463-464 mcp_seed surfaces; :1123-1124 argv persists), the exact class the third guard forbids; three MINORs. Pattern across five prose rounds in this crate: every rewrite that drops a tense or a scope qualifier mints a new false universal. Terminal complete; work KEPT. Successor D25-S8-SETTINGS2 with a hard rule: a rewritten sentence may carry a universal ONLY if the same sentence names the fixture or destructure that establishes it; otherwise state the specific case."
     }
   ],
   "outcome": {

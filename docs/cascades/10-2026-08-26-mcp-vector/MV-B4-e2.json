@@ -134,6 +134,11 @@
       "ts": "2026-09-04T01:43:58Z",
       "author": "orchestrator",
       "body": "Falsification r3 REFUTED the pre-MV-R2d array on clause 3 (fires on the correct diff; unpathed second disjunct) and clause 4 (partition not by-name), plus the count detector MV-R2d already replaces. Folded into MV-R2d; twins rerun as r4 once it lands. Proof r3 SUPPORTED stands as the executed suite evidence (345/345)."
+    },
+    {
+      "ts": "2026-09-04T01:49:39Z",
+      "author": "orchestrator",
+      "body": "Contract repaired a fourth time by MV-R2d (attribute-count equality; clause 3 scoped; clause 4 by-name partition). Falsification rerun as r4 against the final array; proof r3's executed suite evidence (345/345) stands and its clause reading is superseded by r4's falsification -- if r4 supports, the node closes on r3-proof + r4-falsification."
     }
   ],
   "outcome": {
