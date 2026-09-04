@@ -54,8 +54,8 @@ async fn cooperative_lock_backoff(retry_number: u32) {
 /// exhausted contention budget from a server fault, and `Backend` is the
 /// variant reserved for the latter.
 pub(crate) async fn execute_with_lock_retry<Execute, ExecuteFuture, OnRetry, RetryFuture>(
-    mut execute: Execute,
-    mut on_retry: OnRetry,
+    execute: Execute,
+    on_retry: OnRetry,
 ) -> Result<u64, SettingsError>
 where
     Execute: FnMut() -> ExecuteFuture,
@@ -63,9 +63,54 @@ where
     OnRetry: FnMut(u32) -> RetryFuture,
     RetryFuture: Future<Output = ()>,
 {
+    run_with_lock_retry(execute, on_retry).await
+}
+
+/// [`execute_with_lock_retry`]'s row-RETURNING shape, for a statement issued
+/// through `query` — an `UPDATE ... RETURNING` writes and therefore contends,
+/// but answers rows rather than an affected count, which the `u64` shape cannot
+/// carry. Same cap, same classifier, same exhaustion variant: a caller must not
+/// have to know which shape a write used to tell contention from a fault.
+///
+/// The rows are returned UNSTEPPED, so a lock met while STEPPING them is outside
+/// this budget; every current caller steps a `RETURNING` result the statement has
+/// already produced.
+///
+/// No `budgeted_writes` row exercises this: the only caller reaches it after an
+/// INSERT that has itself already run the full budget, so under a whole-budget
+/// held lock the INSERT exhausts first and a table row could never get here. The
+/// unit tests below are the observable instead.
+pub(crate) async fn query_with_lock_retry<Query, QueryFuture, OnRetry, RetryFuture>(
+    query: Query,
+    on_retry: OnRetry,
+) -> Result<libsql::Rows, SettingsError>
+where
+    Query: FnMut() -> QueryFuture,
+    QueryFuture: Future<Output = Result<libsql::Rows, libsql::Error>>,
+    OnRetry: FnMut(u32) -> RetryFuture,
+    RetryFuture: Future<Output = ()>,
+{
+    run_with_lock_retry(query, on_retry).await
+}
+
+/// The ONE retry loop, generic over what the statement answers.
+///
+/// Generic rather than duplicated per shape: two copies would be two policies
+/// the moment one is edited, and the cap, the classifier and the exhaustion
+/// variant are the contract — not the return type.
+async fn run_with_lock_retry<Answer, Run, RunFuture, OnRetry, RetryFuture>(
+    mut run: Run,
+    mut on_retry: OnRetry,
+) -> Result<Answer, SettingsError>
+where
+    Run: FnMut() -> RunFuture,
+    RunFuture: Future<Output = Result<Answer, libsql::Error>>,
+    OnRetry: FnMut(u32) -> RetryFuture,
+    RetryFuture: Future<Output = ()>,
+{
     for attempt in 1..=LOCK_RETRY_MAX_ATTEMPTS {
-        match execute().await {
-            Ok(affected) => return Ok(affected),
+        match run().await {
+            Ok(answer) => return Ok(answer),
             Err(error) if is_retryable_lock(&error) && attempt < LOCK_RETRY_MAX_ATTEMPTS => {
                 on_retry(attempt).await;
                 cooperative_lock_backoff(attempt).await;
@@ -408,5 +453,98 @@ mod tests {
                 other => panic!("{name}: expected LockRetryExhausted, got {other:?}"),
             }
         }
+    }
+
+    /// SQLite's busy code, the retryable family's representative.
+    fn locked() -> libsql::Error {
+        libsql::Error::SqliteFailure(5, "database is locked".into())
+    }
+
+    /// A constraint violation — the caller's own fault, never contention.
+    fn constraint() -> libsql::Error {
+        libsql::Error::SqliteFailure(19, "constraint failed".into())
+    }
+
+    /// The row-returning shape exhausts the SAME budget as the affected-rows one
+    /// and reports the SAME typed variant: a caller cannot answer 503 for a
+    /// contention it cannot distinguish from a server fault, and the two shapes
+    /// answering differently would make the transport's mapping shape-dependent.
+    #[tokio::test]
+    async fn query_lock_retry_exhausts_the_shared_cap_with_the_typed_variant() {
+        let calls = std::cell::Cell::new(0_u32);
+        let outcome = super::query_with_lock_retry(
+            || {
+                calls.set(calls.get() + 1);
+                std::future::ready(Err::<libsql::Rows, _>(locked()))
+            },
+            |_| std::future::ready(()),
+        )
+        .await;
+
+        match outcome {
+            Err(SettingsError::LockRetryExhausted {
+                attempts,
+                primary_code,
+            }) => {
+                assert_eq!(attempts, LOCK_RETRY_MAX_ATTEMPTS);
+                assert_eq!(primary_code, 5);
+            }
+            other => panic!("expected LockRetryExhausted, got {other:?}"),
+        }
+        assert_eq!(calls.get(), LOCK_RETRY_MAX_ATTEMPTS);
+    }
+
+    /// A non-lock failure is the caller's, so it surfaces UNRETRIED as `Backend`:
+    /// retrying a constraint violation burns the budget on an outcome that cannot
+    /// change, and hides the real fault behind an exhaustion report.
+    #[tokio::test]
+    async fn query_lock_retry_passes_a_non_lock_error_through_as_backend_at_once() {
+        let calls = std::cell::Cell::new(0_u32);
+        let outcome = super::query_with_lock_retry(
+            || {
+                calls.set(calls.get() + 1);
+                std::future::ready(Err::<libsql::Rows, _>(constraint()))
+            },
+            |_| std::future::ready(()),
+        )
+        .await;
+
+        assert!(
+            matches!(
+                outcome,
+                Err(SettingsError::Backend(libsql::Error::SqliteFailure(19, _)))
+            ),
+            "a constraint failure must surface as Backend"
+        );
+        assert_eq!(calls.get(), 1, "a non-lock error must not be retried");
+    }
+
+    /// A lock that clears INSIDE the budget yields the rows — the whole point of
+    /// the budget. Real libsql rows, so the success arm carries a value the
+    /// production caller can actually step.
+    #[tokio::test]
+    async fn query_lock_retry_returns_rows_once_the_lock_clears_inside_the_cap() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let calls = std::cell::Cell::new(0_u32);
+        let mut rows = super::query_with_lock_retry(
+            || {
+                calls.set(calls.get() + 1);
+                let attempt = calls.get();
+                let conn = db.conn().clone();
+                async move {
+                    if attempt < 3 {
+                        Err(locked())
+                    } else {
+                        conn.query("SELECT 1", ()).await
+                    }
+                }
+            },
+            |_| std::future::ready(()),
+        )
+        .await
+        .expect("a lock clearing inside the budget must succeed");
+
+        assert_eq!(calls.get(), 3);
+        assert!(rows.next().await.expect("step").is_some());
     }
 }

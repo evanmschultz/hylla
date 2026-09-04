@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use libsql::Value;
 
-use crate::retry::execute_with_lock_retry;
+use crate::retry::{execute_with_lock_retry, query_with_lock_retry};
 use crate::util;
 use crate::{SettingsDb, SettingsError};
 
@@ -151,25 +151,31 @@ impl SettingsDb {
         // identity matches (NULL-safe `IS`). A returned row ⇒ same-identity
         // continuation; the single statement leaves no read->write window for a
         // concurrent clear to slip through.
-        let mut updated = self
-            .conn()
-            .query(
-                "UPDATE gdd_sessions
+        // Bound once and cloned per attempt: the retry re-executes the same
+        // statement, so the values must outlive a single call.
+        let claim_params = vec![
+            Value::Text(artifact_id.to_string()),
+            Value::Text(branch.to_string()),
+            Value::Integer(band),
+            opt(session_id),
+            opt(shadow_id),
+            Value::Text(now),
+            Value::Integer(generation),
+        ];
+        let mut updated = query_with_lock_retry(
+            || {
+                self.conn().query(
+                    "UPDATE gdd_sessions
                     SET generation = ?7, bound_at = ?6
                   WHERE artifact_id = ?1 AND branch = ?2 AND band = ?3
                     AND session_id IS ?4 AND shadow_id IS ?5
                 RETURNING generation",
-                [
-                    Value::Text(artifact_id.to_string()),
-                    Value::Text(branch.to_string()),
-                    Value::Integer(band),
-                    opt(session_id),
-                    opt(shadow_id),
-                    Value::Text(now),
-                    Value::Integer(generation),
-                ],
-            )
-            .await?;
+                    claim_params.clone(),
+                )
+            },
+            |_| std::future::ready(()),
+        )
+        .await?;
         if updated.next().await?.is_some() {
             return Ok(SessionBind::Matched { generation });
         }
