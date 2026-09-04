@@ -1,0 +1,41 @@
+{
+  "id": "ECR-47",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the collector docstrings say which control fires what, bounded to the topology",
+  "objective": "SUCCESSOR TO ECR-46 (split; falsification MAJOR-1, MINOR-2/3/4). app/tests/e2e/console-collectors.ts and app/tests/e2e/console-errors.spec.ts, docstrings plus ONE execution. (1) collectors ~:17-18 (re-derive): the parenthetical '(only the first fires pageerror)' is byte-false -- the second control also captures a pageerror (spec ~:211/:220-229); write '(the third fires console only)' or delete it. (2) collectors ~:33-35: bound the Vite-patch sentence in-sentence to the dev-server topology, as spec ~:250 already does (a Tauri build has no @vite/client). (3) EXECUTE, then write what happened: try to reach the || '<console>' fallback under the devserver -- a console.error from a Worker, from a data: or blob: script, from a javascript: URL, or from page.addInitScript before Vite's client loads -- if any yields an empty location().url, ADD that as the fallback control and name it; if none does after those four attempts, write 'UNREACHABLE under the dev server: every attempted origin (list them) carried a url; the arm exists for built targets without @vite/client, where it is uncontrolled' -- never 'has no control' alone. Retain each attempt's captured entry in the scratchpad for promotion. (4) spec ~:47-48: 'a copy hiding behind context' -- context is a RECEIVER; say the pattern has no receiver component and the :130 row is what covers it. Section 8: WHY only, no history. Report the auto_mode attachment PRESENT/ABSENT and refused.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-46"
+  ],
+  "paths": [
+    "app/tests/e2e/console-collectors.ts",
+    "app/tests/e2e/console-errors.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: for item (3), either a new control asserts the '<console>' prefix on a captured entry (executed, green) or the docstring names UNREACHABLE with the four attempted origins listed and each attempt's captured entry retained in evidence. REFUTING OBSERVATION: a docstring saying 'no control' without the execution, or a listed origin whose retained capture shows an empty url while the docstring says unreachable.",
+    "GUARD, may only say NO: rg -F 'only the first fires' app/tests/e2e exits 1; rg -n 'Vite' app/tests/e2e/console-collectors.ts hits carry 'dev server' or 'devserver' in-sentence; rg -F 'hiding behind' app/tests/e2e/console-errors.spec.ts either exits 1 or the sentence names the receiver row; env -C app pnpm check-types exit 0; env -C app pnpm lint exit 0; playwright test tests/e2e/console-errors.spec.ts exit 0 with the count unchanged unless a control is added and named. REFUTING OBSERVATION: a surviving false sentence, a type error, or an unnamed count change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 2,
+    "test_loc": 12,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "env -C app pnpm check-types; env -C app pnpm lint; env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts; the four fallback attempts each captured to the scratchpad as ECR47_ATTEMPT_{1..4}.txt and promoted by the orchestrator. FALSIFIER: none beyond the attempts (doc droplet); the attempts ARE the executed observation. SERIALIZER: Playwright slot; same files as ECR-46's proof, so after it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

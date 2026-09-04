@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:48:12Z",
+      "author": "orchestrator",
+      "body": "Falsification REFUTED on the orchestrator's own transcription error (the re-derive command lost its ^ anchor). Held until the proof twin lands (records frozen under a running lens), then MV-R2q applies: the lens's replacement sentence verbatim; 'the other twin and' deleted with the compare declared orchestrator-live and non-durable; MEDIUM-1 declared as accepted residual (a co-scheduled builder's WIP in the six paths is a false red routed to that builder, a scheduling fact); MV-R2n's census made telemetry to match e2."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

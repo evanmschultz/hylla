@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R2p",
   "objective": "Grade the exemption deletion, the cfg(test) span ranging and the census disjunct; attempt every laundering route.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-R2p"
@@ -31,5 +31,11 @@
   "target_id": "MV-R2p",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS declared (not RISKY). Attachment ABSENT. 1 BLOCKING 1 MAJOR 1 MEDIUM 1 MINOR. BLOCKING-1 (c, a ROUTE) clause 3: the re-derive command as written, rg -n '#\\[cfg\\(test\\)\\]' pipeline.rs, emits EIGHT attributes (26, 246, 483, 516, 529, 1309, 1775, 1778), not the three named; the author derived with ^ and wrote the command without it; the column-0 restriction is used and never stated. The five indented attributes gate single items inside PRODUCTION constructs (:246 error-enum variant, :483 IngestPipeline field, :516 inside pub fn from_shared, :529 fn in the production impl, :1309 an if inside a production async fn whose body continues at :1310-1318) with no derivable span bound, so 'every gated region' lets a production hunk at :1310 hide under :1309 -- exactly R2p acceptance[0]'s refuter. Replacement sentence supplied verbatim in the transcript (anchored ^ command, caret load-bearing, its omission a refutation, the five indented attributes named and excluded). MAJOR-1 (c, not a route) clause 2 tail claims 'the other twin and the orchestrator read' the post-result git status; executed: .claude/agent-audits holds 2098 agent-* files and no orchestrator file, .claude/* gitignored -- the compare lives only in the orchestrator's context; delete 'the other twin and' or declare non-durable. MEDIUM-1 (a, scheduling fact) a co-scheduled builder legitimately mid-edit in pipeline.rs turns e2 red -- the ratified cost of deleting the exemptions; declare, do not re-cut. MINOR-1 (c) cross-record contradiction: e2 acceptance[1] labels the attribute counts TELEMETRY ONLY while MV-R2n acceptance[0] makes the census a REFUTING OBSERVATION; executed census 18/1/8/18/24/5; the compensated case is caught by the whole-line listing, not the census. SURVIVED: all four enumerated routes dead; guard fully supported (EXCEPT = the enumerated-commit set only; phrases present; b22d8bf7 hunks inside the acceptance arrays; every command exit 0; numstat forms identical; 30 hunks inside 1779..2815); the :27 carried item closed."
+    ],
+    "ts": "2026-09-04T06:48:12Z"
+  }
 }

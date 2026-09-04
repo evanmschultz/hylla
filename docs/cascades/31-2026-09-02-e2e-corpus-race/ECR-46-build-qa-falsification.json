@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for ECR-46",
   "objective": "Grade ECR-46: the bounded-repetition mutant and the g-flag mutant each redden a named row; drift sentence bounded; first-failure limit declared.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "ECR-46"
@@ -31,5 +31,11 @@
   "target_id": "ECR-46",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED. OPUS FALLBACK LENS declared (not RISKY). Attachment ABSENT. No Playwright run (slot held). 0 BLOCKING 1 MAJOR 3 MINOR 1 INFO, all (c) except INFO. MAJOR-1 console-collectors.ts:17-18 'the first two cover the DEFAULT option set (only the first fires pageerror)' is byte-FALSE: the SECOND control fires and captures a pageerror (spec :211 collectBrowserErrors -> collectors :99 attachPageError; throw provoked :220-224; captured :229); the parenthetical closed ECR-45's INFO on the wrong control -- replace with '(the third fires console only)'. MINOR-2 collectors :33-35 states the Vite-patch fact with no topology bound while spec :250 says 'Under the dev server'; a Tauri build has no @vite/client. MINOR-3 collectors :35 'the <console> fallback has no control at all' collapses NO-CONTROL with UNREACHABLE: if Vite patches console, the || '<console>' at :61 is dead on the only topology this suite runs -- SUSPECTED, settles by one execution. MINOR-4 spec :47-48 says a copy hiding behind context is matched by the METHOD alternation; context is a RECEIVER and the pattern has no receiver component; the :130 row proves behaviour not mechanism. INFO-1 (a) \\s* unbounded, fixtures sample widths 3 and 9 so \\s{0,9} stays green -- declared at :58-59; unranged-and-missed: destructured const { on } = page, absent from the limits list which claims no exhaustiveness. SURVIVED: g-flag guard reads the same regex object (no new RegExp in the file); withdrawn control leaves no residue; all four evidence files run 15 tests with contexts byte-identical to HEAD; MUTANT1 discriminating (\\s{0,3} leaves the 3-wide row green, reddens only the 9-wide row); drift guard exit 1; check-types exit 0."
+    ],
+    "ts": "2026-09-04T06:50:34Z"
+  }
 }
