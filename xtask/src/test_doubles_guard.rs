@@ -41,6 +41,10 @@ pub struct Violation {
 /// `Err` (failing the `ci` step) if any were found. The clean line carries the
 /// swept COUNT, and a sweep that read NOTHING is refused rather than reported
 /// green — a gate that scanned no manifests has proved nothing about them.
+///
+/// That floor is NON-EMPTY only. That the swept set equals every manifest git
+/// tracks is asserted in the TEST tier, which both gates run — production here
+/// takes no dependency on a git index that a working tree may lag.
 pub fn check(workspace_root: &Path) -> Result<()> {
     let manifests = manifests(workspace_root)?;
     anyhow::ensure!(
@@ -152,12 +156,15 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
     // Carried across lines so a multi-line array is still attributed to the
     // feature key that opened it. `None` = this line is outside `[features]`.
     let mut feature_key: Option<String> = None;
+    // Bracket depth of a `features = [` value a previous line left open.
+    let mut open_features = 0i32;
     for (idx, raw) in content.lines().enumerate() {
         let line = strip_comment(raw);
         let trimmed = line.trim();
         if trimmed.starts_with('[') && trimmed.ends_with(']') {
             header = parse_header(trimmed);
             feature_key = None;
+            open_features = 0;
             continue;
         }
 
@@ -165,13 +172,19 @@ fn scan_manifest(workspace_root: &Path, path: &Path) -> Result<Vec<Violation>> {
             feature_key = features_key(header.as_ref(), &key);
         }
 
+        // Scanned on EVERY line, used on some: the carried depth is only right
+        // if every line advances it.
+        let dep_values = feature_values(line, &mut open_features);
+
         let section = match feature_key.as_deref() {
             // The same-name passthrough IS the declaration of the feature;
             // only some OTHER key turning it on is an unwanted enable.
-            Some(key) => {
-                (key != FEATURE && enables_feature(line)).then(|| features_section(header.as_ref()))
+            Some(key) => (key != FEATURE
+                && feature_key_values(line).into_iter().any(names_feature))
+            .then(|| features_section(header.as_ref())),
+            None if dep_values.into_iter().any(names_feature) => {
+                production_section(header.as_ref(), line)
             }
-            None if enables_feature(line) => production_section(header.as_ref(), line),
             None => None,
         };
 
@@ -325,21 +338,107 @@ fn unquote(part: &str) -> String {
     trimmed.to_string()
 }
 
-/// Does this line enable [`FEATURE`]? True for the bare name and for the
-/// forwarding forms. Compared whole, never as a substring, so
+/// Is this feature-list ELEMENT [`FEATURE`]? The bare name, or a
+/// `<dep>/test-doubles` forwarding form including the weak `<dep>?/` and
+/// explicit `dep:<dep>/` spellings. Compared whole, never as a substring, so
 /// `test-doubles-extra` is a different feature.
-fn enables_feature(line: &str) -> bool {
-    quoted_strings(line).into_iter().any(|s| s == FEATURE) || forwards_feature(line)
+fn names_feature(s: &str) -> bool {
+    s == FEATURE
+        || s.strip_suffix(FEATURE)
+            .is_some_and(|prefix| prefix.ends_with('/'))
 }
 
-/// A `<dep>/test-doubles` element, including the weak `<dep>?/` and the
-/// explicit `dep:<dep>/` spellings — how a `[features]` key turns the feature
-/// on in a dependency.
-fn forwards_feature(line: &str) -> bool {
-    quoted_strings(line).into_iter().any(|s| {
-        s.strip_suffix(FEATURE)
-            .is_some_and(|prefix| prefix.ends_with('/'))
-    })
+/// The elements a `[features]` key declares: every quoted string RIGHT of the
+/// key, so a key spelling the feature is not read as its own enable. A
+/// continuation line carries no key, so all of it is value.
+fn feature_key_values(line: &str) -> Vec<&str> {
+    match top_level_eq(line) {
+        Some(eq) => quoted_strings(&line[eq + 1..]),
+        None => quoted_strings(line),
+    }
+}
+
+/// The feature names a DEPENDENCY line enables: the elements of a
+/// `features = [...]` value and nothing else. Only that list can turn a
+/// feature on, while a `path`, `git`, `package` or `registry` value may spell
+/// one and enable nothing (`path = "../test-doubles"`). `open` carries the
+/// bracket depth of an array a previous line left unterminated.
+fn feature_values<'a>(line: &'a str, open: &mut i32) -> Vec<&'a str> {
+    let cs: Vec<(usize, char)> = line.char_indices().collect();
+    let mut out = Vec::new();
+    let mut depth = *open;
+    // What an `=` would assign to; only `features` opens a value list.
+    let mut key: Option<&str> = None;
+    let mut i = 0;
+    while i < cs.len() {
+        let (at, c) = cs[i];
+        if c == '"' || c == '\'' {
+            let start = at + c.len_utf8();
+            let mut j = i + 1;
+            while j < cs.len() && cs[j].1 != c {
+                j += 1;
+            }
+            let s = &line[start..cs.get(j).map_or(line.len(), |&(b, _)| b)];
+            if depth > 0 {
+                out.push(s);
+            }
+            key = Some(s);
+            i = j + 1;
+            continue;
+        }
+        if depth > 0 {
+            match c {
+                '[' | '{' => depth += 1,
+                ']' | '}' => depth -= 1,
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        if c == '=' {
+            let value_at = cs[i + 1..]
+                .iter()
+                .position(|&(_, ch)| !ch.is_whitespace())
+                .map(|p| i + 1 + p);
+            if key == Some("features")
+                && let Some(v) = value_at
+                && cs[v].1 == '['
+            {
+                depth = 1;
+                key = None;
+                i = v + 1;
+                continue;
+            }
+            key = None;
+            i += 1;
+            continue;
+        }
+        if is_key_char(c) {
+            let mut j = i;
+            while j < cs.len() && is_key_char(cs[j].1) {
+                j += 1;
+            }
+            key = Some(&line[at..cs.get(j).map_or(line.len(), |&(b, _)| b)]);
+            i = j;
+            continue;
+        }
+        // A dot joins a dotted key (`dependencies.foo.features`); whitespace
+        // separates a key from its `=`. Anything else ends the key, so
+        // `default-features` and a `,`-separated neighbour cannot be mistaken
+        // for one.
+        if !c.is_whitespace() && c != '.' {
+            key = None;
+        }
+        i += 1;
+    }
+    *open = depth;
+    out
+}
+
+/// Bare-key characters, so `default-features` reads as one token rather than
+/// ending in a `features` key.
+fn is_key_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '-' || c == '_'
 }
 
 /// Every quoted string on the line, basic and literal.
@@ -779,6 +878,78 @@ mod tests {
         assert!(sweep(dir.path()).is_empty());
     }
 
+    /// A dependency LIVING at a path that ends in the feature name enables
+    /// nothing: only a `features` list turns a feature on.
+    #[test]
+    fn does_not_flag_a_dependency_path_ending_in_the_feature_name() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dependencies]\nfoo = { path = \"../test-doubles\" }\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
+    }
+
+    /// Nor does a git URL whose last segment spells it.
+    #[test]
+    fn does_not_flag_a_dependency_git_url_ending_in_the_feature_name() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dependencies]\nfoo = { git = \"https://example.invalid/test-doubles\", tag = \"v1\" }\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
+    }
+
+    /// Nor a renamed dependency whose real package — or registry — is named
+    /// for it; those are identity, not a feature list.
+    #[test]
+    fn does_not_flag_a_package_or_registry_value_spelling_the_feature() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dependencies]\nfoo = { package = \"test-doubles\", version = \"1\" }\nbar = { version = \"1\", registry = \"test-doubles\" }\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
+    }
+
+    /// …and the restriction is not blanket silence: the real enable beside
+    /// such a path is still caught, on its own line.
+    #[test]
+    fn flags_the_features_list_beside_a_path_spelling_the_feature() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dependencies]\nfoo = { path = \"../test-doubles\" }\nbar = { path = \"../test-doubles\", features = [\"test-doubles\"] }\n",
+        );
+
+        let violations = sweep(dir.path());
+        assert_eq!(violations.len(), 1);
+        assert_eq!(violations[0].line, 3);
+        assert_eq!(violations[0].section, "[dependencies]");
+    }
+
+    /// `default-features` is one key, not a `features` one — and the value it
+    /// takes is no list.
+    #[test]
+    fn does_not_read_default_features_as_a_feature_list() {
+        let dir = tempfile::tempdir().unwrap();
+        write_manifest(
+            dir.path(),
+            "hylla-fake",
+            "[dependencies]\nfoo = { path = \"../foo\", default-features = false, package = \"test-doubles\" }\n",
+        );
+
+        assert!(sweep(dir.path()).is_empty());
+    }
+
     /// The workspace-excluded Tauri manifest is swept, or a whole consumer of
     /// the feature is invisible to the gate.
     #[test]
@@ -859,6 +1030,9 @@ mod tests {
             .split('\0')
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
+            // `git ls-files '*Cargo.toml'` suffix-matches the BASENAME too, so
+            // the filter is what makes both sides one predicate.
+            .filter(|p| is_manifest(p))
             .collect();
         tracked.sort();
 
@@ -869,7 +1043,25 @@ mod tests {
             .collect();
         swept.sort();
 
-        assert_eq!(swept, tracked);
+        assert_eq!(
+            swept, tracked,
+            "walk and git index must enumerate under ONE predicate: exact basename Cargo.toml"
+        );
+    }
+
+    /// The walk takes a file named exactly `Cargo.toml`; the tracked side must
+    /// take the same, or the two enumerations disagree over a path git's glob
+    /// accepts and [`manifests`] never returns.
+    #[test]
+    fn the_tracked_filter_takes_only_exact_basenames() {
+        assert!(is_manifest(Path::new("crates/hylla-a/Cargo.toml")));
+        assert!(!is_manifest(Path::new("docs/example-Cargo.toml")));
+        assert!(!is_manifest(Path::new("Cargo.toml.bak")));
+    }
+
+    /// The walk's own predicate, named so the tracked side can reuse it.
+    fn is_manifest(path: &Path) -> bool {
+        path.file_name() == Some(std::ffi::OsStr::new("Cargo.toml"))
     }
 
     /// A sweep that read NOTHING is refused: a green line over zero manifests
