@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for EB-B5b",
   "objective": "Attack the classifier boundary with bodies carrying mixed codes and prose.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B5b",

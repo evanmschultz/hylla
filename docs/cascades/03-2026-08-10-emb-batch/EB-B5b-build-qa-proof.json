@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for EB-B5b",
   "objective": "Verify the aggregate classifier keys on the typed code and the prose marker is gone or locked.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B5b"
