@@ -104,6 +104,11 @@
       "ts": "2026-09-04T16:16:24Z",
       "author": "orchestrator",
       "body": "PLANNER DEFECT, NOT A BUILD FAILURE: paths omitted migrate.rs, whose v11->v12 fixture at :2542 declares upstream_env_names [HYLLA_TEST_TOKEN_NAME]; HYLLA_ is hylla_config's reserved prefix, so the new screen refuses it and the settings suite is 169/170 with only that red. The screen itself is right and both falsifiers went RED (routes.rs:492 no-row assertion; :481 names-only assertion with the synthetic 68-byte placeholder). Work KEPT uncommitted until D25-R2f renames the fixture to a synthetic non-reserved name; the two land in one commit. OPEN DEVELOPER DECISION carried to HANDOFF: with EnvVarName::parse applied whole, a route can no longer declare a HYLLA_-prefixed upstream env name (e.g. HYLLA_DATA_DIR for a spawned agent); skipping the ReservedPrefix arm would refuse LESS than the mandated mechanism, so the stricter screen ships and the consequence is declared. Guard (b): residual declared and LOCKED (zero_width_padded_agent_type_persists_as_an_unresolvable_key) because a Unicode category table is a dependency a builder may not add and a wider rule would compile a vocabulary of declaration spellings. RISKY: Opus fallback declared, Sol pass owed."
+    },
+    {
+      "ts": "2026-09-04T16:28:22Z",
+      "author": "orchestrator",
+      "body": "BOTH LENSES SUPPORTED at bb1a83c4 (proof 0 MAJOR; falsification OPUS FALLBACK on a RISKY unit, Sol pass OWED, 2 MAJOR 4 MINOR none refuting). The 'failed' status on this record is the builder's premature write-once outcome over the migrate.rs paths under-cut, which D25-R2f closed in the same commit; node.py refuses to flip a terminal status, so successors are re-pointed to D25-R2g. MAJOR-1 (b): no ON-DISK byte lock -- the test uses open_in_memory (routes.rs:276) and an API-level is_empty (:492-495), the exact form tests/secret_on_disk.rs:11-15 declares insufficient; HYLLA.md section 1 requires a permanent never-ignored on-disk CI lock for every refusal. MAJOR-2 (b): the source() chain is sampled at one hop (:477) against a whole-chain claim (:450-451, error.rs:255-258). Successor D25-R2h owns both. Sol pass owed after 2026-09-06 20:35."
     }
   ],
   "outcome": {

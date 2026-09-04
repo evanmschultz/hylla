@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R2",
   "objective": "Grade the agent_routes name-shape screen: refusal before any row, error names position and column only, the persisting control, both executed falsifiers, the never-ignored lock. RISKY: Opus fallback declared, Sol pass owed.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-R2"
@@ -31,5 +31,27 @@
   "target_id": "D25-R2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK LENS on a RISKY unit (Sol usage-limited); DL-140 cross-family lens NOT obtained, Sol pass OWED. Refusal clause: no auto-mode/bypass shell-IO block arrived; ABSENT.",
+      "EXECUTED: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast = 170 run, 170 passed, 0 skipped, exit 0",
+      "ORACLE SURVIVES. Screen at routes.rs:73 precedes serialization :74-75 and execute :91-95; refusal carries no declared string BY CONSTRUCTION -- EnvVarNameRefusal is a fieldless Copy enum (hylla-config/src/providers.rs:85-95) so ALL FOUR arms are value-free, and ConfigError::InvalidProviderKeyEnvVar carries only declaration_label(providers.rs:204-212, replaced WHOLESALE with <undisclosed> outside the key domain) + reason; derived Debug on both (error.rs:11, hylla-config/src/lib.rs:68) renders nothing declared.",
+      "ATTACK 1 (all write paths) NOT REFUTED: routes_set is the ONLY production writer; agent_routes is CREATED at v12 (migrate.rs:402 DDL_V12) so there are NO v11 survivor rows to migrate; every raw INSERT into agent_routes (migrate.rs:2605, :2623, :2648) is inside #[cfg(test)] (module opens migrate.rs:936); SettingsDb::conn() is pub(crate) (lib.rs:133) so no cross-crate raw write exists.",
+      "ATTACK 2 (read side) NOT REFUTED: zero production readers -- every routes_get/routes_set/routes_list call site outside routes.rs is #[cfg(test)] (migrate.rs:2542+, harness.rs:932, devserver.rs:1467/:1508/:1552); devserver exposes NO /routes endpoint. decode_string_array (routes.rs:247-267) renders column+agent_type only, locked with a positive control by corrupt_array_column_never_renders_a_stored_element (routes.rs:535-575).",
+      "ATTACK 4 (position) NOT REFUTED: 0-based via enumerate (routes.rs:175); test pins position:1 on the SECOND element (routes.rs:463-475) so it is not index-0-trivial; error.rs has no other positional variant, so no InvalidRouteKey inconsistency exists.",
+      "GUARD (c) SURVIVES, EXECUTED: rg '#\\[ignore' crates/hylla-settings/ finds only prose mentions (tests/secret_on_disk.rs:4,:17, tests/argv_on_disk.rs:13), zero attributes; nextest -p hylla-settings -E 'test(routes)' --run-ignored ignored-only = 0 tests run, 170 skipped.",
+      "GUARD (a) SURVIVES-with-MINOR: routes.rs:49-57 is anchored (names reject_non_name_env_names AND routes_set_refuses_an_env_name_that_is_not_a_variable_name, both exist) and declares the residual at :57.",
+      "GUARD (b) SURVIVES: zero_width_padded_agent_type_persists_as_an_unresolvable_key (routes.rs:512-529) locks the DECLARED residual in the load-bearing direction -- routes_set(&sample(padded)).expect() at :516-518 goes RED the moment check_route_key widens to Cf; error.rs:235-243 declares it and names the test.",
+      "MAJOR-1 (oracle lock strength): the refusal has NO on-disk byte lock. open_seeded uses SettingsDb::open_in_memory (routes.rs:276) and the no-row claim is API-level routes_list().items.is_empty() (routes.rs:492-495). This crate's own bar for the SAME HYLLA.md section-1 clause is a file-backed 4-artifact byte scan -- tests/secret_on_disk.rs:11-15 states verbatim that an in-memory test writes ZERO bytes and cannot grep settings.db/-wal/-shm/-journal, and tests/argv_on_disk.rs is its argv sibling. COUNTEREXAMPLE that keeps the oracle GREEN: move reject_non_name_env_names after execute_with_lock_retry AND delete the row in the error arm -- routes_list is empty, the assertion passes, and the pasted element has been written into the db file, surviving in WAL/freelist/overflow residue. Owed: a routes_env_on_disk.rs sibling.",
+      "MAJOR-2 (oracle lock strength): the source() chain is sampled at ONE hop. routes.rs:477 does err.source().expect(...) and renders that single link, while routes.rs:450-451 and error.rs:255-258 both claim the property holds through the source chain. Repo precedent, HYLLA.md section 10 hylla-runtime: a depth-2 nested source rendering the scope value PASSED a non-walking guard, which is why admission.rs walks Error::source() to exhaustion (rendered_chain). COUNTEREXAMPLE: add #[source] to ConfigError::InvalidProviderKeyEnvVar carrying an error that renders the declared name -- the leak assertion at routes.rs:480-483 never sees it and stays GREEN.",
+      "MINOR-1 (a): routes.rs:52-53 states the unqualified universal 'so a pasted VALUE never reaches the column'; it is FALSE as quoted and is walked back only at :57 (RESIDUAL: a SHORT name-shaped paste still passes). Adjacent qualification, so the guard is met, but the sentence does not survive being quoted alone.",
+      "MINOR-2 (doc drift, three statements of one rule): error.rs:250-259 restates the secrets semantics and does NOT declare the MAX_SEGMENT_LEN residual that routes.rs:57 AND hylla-config/src/providers.rs:155-159 both declare. False-guarantee class: a reader of the error variant learns the write 'is refused' with no residual.",
+      "MINOR-3 (scope, not a defect of this droplet): the screen is a MECHANISM with no shipped call path -- zero production consumers of routes_set, so DL-164 protection on agent_routes is prospective until D25-N2d lands assembly.",
+      "MINOR-4 (record): D25-R2 carries verdict=supported with status=failed, whose stated sole blocker (migrate.rs:2542 HYLLA_TEST_TOKEN_NAME) LANDED in the same commit bb1a83c4 as D25-R2f; the crate is 170/170 green at HEAD. OWED NON-WRITABLE FIELD EDIT for the orchestrator: D25-R2 status -> complete once R2f is graded.",
+      "MUTATION CLAUSES TRACED, NOT EXECUTED (persona is read-only). F1 (screen after execute_with_lock_retry): row inserts then Err returns, routes_list non-empty, routes.rs:492-495 fires -- valid. F2 (rejected element interpolated into #[error]): requires ADDING a field to InvalidRouteEnvName (today it carries none), reported panic text 'element 1 (SK7QP...)' is consistent with that; routes.rs:480-483 fires -- valid, and it mutates code rather than loosening a test.",
+      "SECTION 8: clean on the new bytes -- no dates, no was-X-now-Y, no round/finding narrative; the single DL-188 citation (routes.rs:3) matches crate norm (trust.rs carries 20); every public item has rustdoc with # Errors; typed variants throughout, no let _ =, no unwrap on a fallible path in the diff."
+    ],
+    "ts": "2026-09-04T17:05:00Z"
+  }
 }

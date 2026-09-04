@@ -1,0 +1,41 @@
+{
+  "id": "D25-R2h",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the route env-name refusal carries an on-disk byte lock and a whole-chain render lock",
+  "objective": "SUCCESSOR TO D25-R2 (falsification MAJOR-1, MAJOR-2). crates/hylla-settings/tests/secret_on_disk.rs (or a sibling file in that directory) and crates/hylla-settings/src/routes.rs tests. (1) ORACLE, RED-FIRST: mirror tests/secret_on_disk.rs for the agent_routes path -- open a REAL on-disk settings.db, attempt routes_set with a synthetic 68-byte placeholder in upstream_env_names, then scan the file bytes (and any -journal/-wal sidecar; journal_mode is delete, assert it) for the placeholder: zero occurrences; the same scan after a passing route write finds the NAME. MUTANT (executed, restored): move reject_non_name_env_names after the insert -> the byte scan RED by name. Never #[ignore]. (2) the render lock walks source() to exhaustion (loop until None) over Display, alternate Display, Debug, alternate Debug at EVERY hop, mirroring the rendered_chain helper the crate or hylla-runtime already has (rg rendered_chain), asserting the placeholder absent at each. Section 8. Suites: settings count grows, none removed; fmt; clippy.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R2g"
+  ],
+  "paths": [
+    "crates/hylla-settings/tests/secret_on_disk.rs",
+    "crates/hylla-settings/src/routes.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: the on-disk byte scan finds zero occurrences of the placeholder after a refused route write and finds the NAME after an accepted one; MUTANT (executed, restored): screen after insert -> the scan RED by name. REFUTING OBSERVATION: the mutant green, or a scan over an in-memory handle.",
+    "GUARDS: the render lock walks source() to None with all four renderings at every hop; rg -n '#\\[ignore' over the two files exits 1; count grows, none removed; journal_mode asserted delete; fmt and clippy clean. REFUTING OBSERVATION: a one-hop sample, an ignored test, or a removed test."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 70,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings --no-fail-fast; the mutant; --run-ignored ignored-only zero; clippy -p hylla-settings; fmt. SERIALIZER: settings mutator; after the cli lenses; before D25-R1m."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

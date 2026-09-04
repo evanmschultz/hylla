@@ -1,0 +1,35 @@
+{
+  "id": "D25-R2h-build-qa-falsification",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build falsification for D25-R2h",
+  "objective": "Grade the on-disk byte lock (real file, sidecars, journal mode) and the exhaustive source-chain render lock.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R2h"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "D25-R2h's acceptance is met. REFUTING OBSERVATION: a lock over an in-memory handle, an unscanned sidecar, or a chain sampled short of None."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R2h",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
