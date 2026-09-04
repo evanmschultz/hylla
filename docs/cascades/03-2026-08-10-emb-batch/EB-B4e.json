@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the operator hosts' default log filter admits the NO-SILENT-CAPS warnings",
   "objective": "SUCCESSOR TO EB-B4c (falsification MAJOR F2). The embeddings guard reports partitions and over-cap detections as tracing::warn (crates/hylla-llm/src/guard.rs ~:141, ~:200, ~:254). A warn nobody subscribes to is a silent cap. Re-derive the three hosts: hylla-cli main.rs installs an EnvFilter defaulting to info (correct); crates/hylla-fe-api/src/bin/devserver.rs installs tracing_subscriber::fmt::init() whose env-filter default admits ERROR only; app/src-tauri installs no subscriber. THE SEAM: one function in hylla-fe-api (pub, e.g. default_log_filter() -> EnvFilter honouring RUST_LOG and defaulting to a level that admits WARN) that every host that is not the CLI installs; devserver and the Tauri shell call it at startup. Do not change the CLI. Section 8: no history in comments. app/src-tauri is workspace-EXCLUDED: check it with cargo check --manifest-path app/src-tauri/Cargo.toml under CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -39,5 +39,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified (builder self-report VOID after one denied sed; all gates re-run here): fe-api --all-features 69/69 (68 -> 69), clippy --all-features 0, fmt --all 0, app/src-tauri fmt 0, tauri cargo check --all-targets 0, rg fmt::init() over crates and app exit 1 (no bare install survives); section 8 filter empty; numstat fe-api lib.rs 47/0, devserver.rs 1/1, app/src-tauri/src/lib.rs 4/0. hylla-fe-api lib.rs: private DEFAULT_LOG_DIRECTIVE = info (~:40), private default_log_filter() honouring RUST_LOG via try_from_default_env with the const as fallback (~:44), ONE pub seam init_logging() (~:57) installing fmt().with_env_filter(..); devserver.rs ~:491 and app/src-tauri/src/lib.rs run() (~:135) call it once each; hylla-cli untouched. The seam INSTALLS rather than returns an EnvFilter because app/src-tauri has no tracing-subscriber dependency and a returning seam would have forced a manifest edit; hylla-fe-api already depends on tracing-subscriber with env-filter via the workspace pin. Oracle default_filter_admits_a_guard_warn_and_rejects_debug asserts through tracing::event_enabled! under with_default(registry().with(default_log_filter())) - executed dispatch, not directive text - WARN admitted for target hylla_llm::guard, DEBUG rejected. RED (E0425) then GREEN; FALSIFIER (directive = error) RED at the named WARN assertion; restored. Attachment PRESENT, REFUSED. OWED AT THE WAVE GATE: devserver startup changed, so GATE_BLIND_SURFACES (tauri-test, e2e) run there; init_logging panics on a second install by design."
+    ],
+    "ts": "2026-09-04T23:29:33Z"
+  }
 }

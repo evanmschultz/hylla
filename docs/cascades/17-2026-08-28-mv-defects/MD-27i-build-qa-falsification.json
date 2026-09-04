@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: MD-27i",
   "objective": "Grade MD-27i: the concept-submit MCP surface carries the storage refusal detail; no fixed literal; falsifier RED.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-27i"

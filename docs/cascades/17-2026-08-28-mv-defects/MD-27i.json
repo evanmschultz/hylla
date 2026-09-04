@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the concept-submit MCP surface carries the storage refusal detail instead of a fixed literal",
   "objective": "SUCCESSOR from MD-27e's falsification BLOCKING-1 (surface drop, the MD-27f class on a second surface). crates/hylla-mcp/src/tools/concepts.rs ~:235-240: the SubmitConceptsError::Storage arm of submit_error_data renders rmcp ErrorData::internal_error with the FIXED literal 'concept submission failed' and data None; the message binding at ~:202 is dropped on that arm, so an agent receives the constant and nothing of the storage refusal (remedy text, CAS drift detail, lock exhaustion) - a silent cap on the operator surface (HYLLA.md section 1). ~:1456-1465 test-locks the discard. THE SEAM: that arm carries the rendered StorageError in the wire message (or a structured data field naming it) so 'To proceed:' and the refusal detail reach the agent; the existing test is rewritten to assert the detail is present, never to assert the literal. Re-derive every line number. WHY only in comments.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ORACLE MET, orchestrator re-verified (mcp 496/496, 495 -> 496; clippy 0; fmt 0; workspace check 0; numstat 73/7 concepts.rs; section 8 filter empty). submit_error_data's SubmitConceptsError::Storage arm (~:242) now renders the storage error onto the wire message with code INTERNAL_ERROR (WHY ~:235-241); the three opaque corruption variants keep the fixed literal in their own arm (~:246-250), byte-identical behaviour. Oracle storage_refusal_detail_reaches_the_wire_verbatim (~:1470): a Storage error whose rendered text carries To proceed: plus the ConceptSubmit remedy reaches the wire verbatim; control Backend(io) reaches the wire as 'storage backend error: ...'; helper reads message-or-data so the field is not pinned. The old literal-locking test keeps the literal only for the two corruption variants. RED before (got 'concept submission failed'), GREEN after; FALSIFIER (fixed literal + data None restored) RED; restored. SECRETS GUARD: the refusal text is machine-built from a stored node-id column, an i64 and compiled ClobberRemedy Display literals (apply.rs ~:726-743, ~:694-708); the broader StorageError Display set renders ids, scopes, snapshots, hashes; the one opaque carrier is Backend (driver errors) and declared api-key values are resolved at spawn time in hylla-runtime and never reach storage - no env VALUE path found. Attachment PRESENT, REFUSED; no denied calls."
+    ],
+    "ts": "2026-09-04T23:29:33Z"
+  }
 }
