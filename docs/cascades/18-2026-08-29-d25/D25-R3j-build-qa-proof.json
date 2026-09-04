@@ -1,0 +1,33 @@
+{
+  "id": "D25-R3j-build-qa-proof",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: D25-R3j",
+  "objective": "Grade D25-R3j: an open loaded base is refused by a typed variant naming the path; the sealed set is locked at five; falsifier RED; workspace check clean.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R3j"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R3j",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

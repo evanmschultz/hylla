@@ -1,0 +1,41 @@
+{
+  "id": "D25-R3j",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "an open base policy is refused by name, never installed as the ceiling",
+  "objective": "SUCCESSOR TO D25-R3i (kept work), from its falsification MAJOR-2 and MAJOR-1. load_base_policy (crates/hylla-runtime/src/routes.rs ~:112) returns Ok for a zero-byte, comment-only, or default-presence-less projection because lagom-config lowers such a document to Presence::Keep with an empty tools map (lagom's own test empty_document_is_passthrough), i.e. Policy::passthrough() - an OPEN ceiling - while the docstring at ~:110-111 says a malformed projection is NEVER an empty Policy. A truncated or half-written projection degrades the authority boundary silently, which HYLLA.md section 1 forbids. THE SEAM: load_base_policy refuses any loaded base whose default_presence is not the sealed one with a typed RuntimeError variant carrying the PATH, and the docstring says so. Also lock the ceiling SET: the oracle test gains assert_eq!(policy.tools.len(), 5) so a widening of packaging/lagom/enrichment.toml is visible (MAJOR-1). Adding a RuntimeError variant touches crates/hylla-runtime/src/lib.rs; run the workspace check. Re-derive every line number.",
+  "status": "in_progress",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-runtime/src/routes.rs",
+    "crates/hylla-runtime/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "ORACLE: a named test writes a zero-byte projection to a temp path and asserts load_base_policy returns Err(RuntimeError::<new variant> { path, .. }) with the path equal, and the rendered text names the path and the word open or unsealed; a control arm loads packaging/lagom/enrichment.toml and still yields the sealed ceiling. FALSIFIER, RUN AND OBSERVE RED: remove the refusal (return the loaded Policy unconditionally); the zero-byte arm reads Ok(passthrough). Restore.",
+    "GUARDS: the existing R3i oracle gains assert_eq!(policy.tools.len(), 5) and stays green; the docstring at ~:110-111 states the refusal (a default of Keep is refused by name, so a truncated projection cannot become the ceiling) with no history; a comment-only projection and a projection omitting default-presence are covered by the same test as additional arms or by the zero-byte arm with a stated reason; runtime suite grows by one; clippy, fmt clean; cargo check --workspace --all-targets --all-features clean."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 20,
+    "test_loc": 40,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime --no-fail-fast (48 -> 49); cargo clippy -p hylla-runtime --all-targets -- -D warnings; cargo fmt --all -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. FALSIFIER: drop the default_presence refusal; zero-byte arm RED. SERIALIZER: hylla-runtime (hylla-cli depends on it; no cli suite meanwhile); after D25-R3i's twins (both terminal)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
