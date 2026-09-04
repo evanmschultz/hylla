@@ -6,14 +6,15 @@
   "kind": "build",
   "lens": null,
   "title": "The pattern table ranges the whitespace gap, covers a non-page receiver, and guards the g flag",
-  "objective": "SUCCESSOR TO ECR-44 (split; falsification MAJOR-1/2, MINOR-1/2). app/tests/e2e/console-errors.spec.ts ONLY. (1) Add CAUGHT rows: a deeply indented wrap (newline + at least six spaces before the channel, the indent of a registration inside test.describe/test) and a non-page receiver (context.on(channel, handler)); (2) MINOR-2: guard the g flag -- assert LISTENER_REGISTRATION.global is true in the table test with a docstring saying why (without g the exec loop in registrationsOutsideCollectors never advances lastIndex and hangs on the first real violation); (3) bound the drift sentence (~:52-54): 'a claim or a miss that diverges from the pattern ON THOSE FIXTURES goes red' -- no unbounded guarantee; (4) declare in the table test's docstring that the expect loop names the FIRST failing row only; (5) delete 'context' from :43-44's caught list or keep it now that a row exists. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
+  "objective": "SUCCESSOR TO ECR-44 (split; falsification MAJOR-1/2, MINOR-1/2) AND carrier for ECR-45-build-qa-falsification MAJOR-1. app/tests/e2e/console-errors.spec.ts and app/tests/e2e/console-collectors.ts (docstrings). (1) Add CAUGHT rows: a deeply indented wrap (newline + at least six spaces before the channel, the indent of a registration inside test.describe/test) and a non-page receiver (context.on(channel, handler)); (2) guard the g flag -- assert LISTENER_REGISTRATION.global is true in the table test with a docstring saying why (without g the exec loop in registrationsOutsideCollectors never advances lastIndex and hangs on the first real violation); (3) bound the drift sentence (~:52-54): 'a claim or a miss that diverges from the pattern ON THOSE FIXTURES goes red'; (4) declare in the table test's docstring that the expect loop names the FIRST failing row only; (5) delete 'context' from the caught list or keep it now that a row exists; (6) ECR-45 carry-over: the withSource control provokes console.error from page.evaluate, whose location().url is empty (eval frame, no sourceURL), so it asserts the '<console>' FALLBACK branch -- state that truth at console-errors.spec.ts ~:245-246 and console-collectors.ts ~:30-33 (the url-truthy branch has NO control here; its only oracle is settings-models.spec.ts:550's subtractive filter); if you can provoke a console.error from a script with a real url cheaply (page.addScriptTag({ url }) served by Vite, or a route-served script), add that as a second sourced control asserting the url prefix -- report which. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
     "ECR-45"
   ],
   "paths": [
-    "app/tests/e2e/console-errors.spec.ts"
+    "app/tests/e2e/console-errors.spec.ts",
+    "app/tests/e2e/console-collectors.ts"
   ],
   "crates": [],
   "acceptance": [
@@ -28,7 +29,7 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "env -C app pnpm check-types; env -C app pnpm lint; env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts (three projects; both mutants then restore). SERIALIZER: Playwright slot; after ECR-45 (same file)."
+    "env -C app pnpm check-types; env -C app pnpm lint; env -C app pnpm exec playwright test tests/e2e/console-errors.spec.ts (three projects; both mutants then restore) -- EVERY mutant run's output is written to the session scratchpad and promoted to docs/evidence/ECR46_*.txt by the orchestrator (ECR-45's mutant run had no retained artifact). SERIALIZER: Playwright slot (devserver compiles fe-api -> hylla-settings); after D25-R1c's twins and ECR-45 (same file)."
   ],
   "unknowns": [],
   "seams": [],

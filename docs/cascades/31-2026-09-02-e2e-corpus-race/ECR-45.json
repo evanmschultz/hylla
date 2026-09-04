@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T06:18:58Z",
+      "author": "orchestrator",
+      "body": "BOTH LENSES SUPPORTED -> CLOSED (proof self-recorded -- conduct note; content verified: 11/4/0 executed twice on :4952). Falsification MAJOR-1 (the control exercises the '<console>' fallback, not the url branch, and the docstrings imply otherwise) and MAJOR-2 (mutant capture not retained) are folded into ECR-46's objective and validation plan (same file, already next in the chain)."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [
