@@ -141,6 +141,11 @@
       "ts": "2026-09-04T22:48:20Z",
       "author": "orchestrator",
       "body": "CARRIED from T0-D2-e3c's proof lens (evict_inventory.rs, re-derive): (1) the intra-doc link at ~:185 targets pub(crate) classify::is_surface_owned and emits a new rustdoc warning - link it as plain code or make the predicate pub(crate)-documented in a way rustdoc accepts; (2) the guard docstring at ~:655-659 claims a ranging refusal while the test enumerates four literals - either state the enumeration or add a property arm. Both are one-line fixes to take when this droplet wires vanished_paths into the pipeline; also inherit e3b/e3c declared residuals: no producer for the build-surface half of still_seen, both arms drain HEAD band-blind, and the caller chooses EvictionScope::WholeArtifact only for relative-root ingests."
+    },
+    {
+      "ts": "2026-09-04T22:49:05Z",
+      "author": "orchestrator",
+      "body": "ADDED from T0-D2-e3c's falsification (REFUTED on prose, work kept; third prose round on this file so these ride here as declared residuals): MAJOR 1 - evict_inventory.rs ~:178-179 says 'a subtree root that restricts nothing is refused' but the predicate is syntactic (no Normal component); Subtree(<the ingest root itself>) restricts nothing and is admitted, returning the artifact-wide list. That is CORRECT behaviour for an absolute-root ingest whose scope is the whole tree, so the docstring must say: a root naming NO path component is refused; a root naming the whole ingested tree is the caller's explicit scope, equivalent to WholeArtifact for that artifact. MAJOR 2 - the ~:185 intra-doc link to pub(crate) is_surface_owned emits private_intra_doc_links; an external caller cannot call it, so the still_seen rule must name what a caller CAN call (the walker's yielded set) and link the predicates as plain code. Both land in this droplet with the wiring."
     }
   ],
   "outcome": null
