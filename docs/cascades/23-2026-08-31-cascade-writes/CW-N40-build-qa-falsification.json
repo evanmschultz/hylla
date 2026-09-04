@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for CW-N40",
   "objective": "Grade CW-N40: the preamble is keyed on kind, preamble drift is a staleness trigger, _regen_const counts every binding spelling, and the fixture twins make each defect red by name (derive the mutants; the builder executed them).",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "CW-N40"

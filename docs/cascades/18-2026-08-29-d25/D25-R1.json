@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The agent_routes table exists and a crash mid-migration never loses a route row",
   "objective": "DL-188 ruled a user-declared agent_routes surface in settings.db keyed by agent_type. rg over hylla-settings for AgentRoute, base_policy, pin_tools, bind_gdd_identity and extra_seed_files returns ZERO, so it is unbuilt in full. This droplet adds the migration past crates/hylla-settings/src/migrate.rs:34 SCHEMA_VERSION 11 using exactly the column set D25-R0 fixed, and holds it to the DL-179 crash-safety bar. It stores rows and reads them back; the LOWERING into hylla_harness AgentRoute is D25-R3 and the secret refusal is D25-R2.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "D25-R0",
@@ -81,5 +81,11 @@
       "body": "BUILDER REPORTED BLOCKED (DL-242), correctly: the all-or-nothing half of clause 1 was inert -- a route row is ONE INSERT of nine scalar columns per D25-R0, so FALSIFIER 1 (drop the wrapper) left no reachable state. PLANNER DEFECT, MINE. RULING (B): clause 1 re-cut to the survivor read plus a single-row read-back on reopen; FALSIFIER 1 retired; atomicity under a rival writer stays with D25-R1b. Option (A) -- a whole-set declaration write (routes_replace_all) that would make an abort injectable -- is a DESIGN question about the declaration surface (DL-188 says type-checked on load, fail-loud on a missing field, and does not fix the write shape); recorded here for the developer, not taken by the orchestrator. lib.rs ~:153 assert_eq!(v, 11) added to the plan as an in-scope twin of the constant. Re-dispatched."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat lib.rs 4/1, migrate.rs 304/12, routes.rs NEW 341 lines; orchestrator re-ran nextest -p hylla-settings 161 passed 0 skipped exit 0 (153 -> 161, +5 routes + 3 migrate) and cargo fmt -p hylla-settings --check exit 0; hunk headers over migrate.rs confirm DDL_V1..V11 (old :60-374) untouched -- the only nearby hunk is -375,0 +377,38, a pure insertion after DDL_V11. DDL_V12: agent_routes with exactly the nine D25-R0 columns (agent_type TEXT PRIMARY KEY NOT NULL, kind, profile_name REFERENCES harness_profiles(name), model, base_policy_ref, upstream_command, upstream_args CHECK json_valid, upstream_env_names CHECK json_valid, updated_at); arm 11 -> execute_batch(DDL_V12), CREATE IF NOT EXISTS, idempotent; SCHEMA_VERSION 12; lib.rs :46 twin assert bumped and agent_routes added to its table list. Oracle test v11_file_migrates_to_v12_survivors_and_route_survive_a_reopen; guards agent_routes_refuses_an_absent_or_null_agent_type and agent_routes_columns_are_exactly_the_ruled_nine (PRAGMA table_info equality + exact-name absence of the FORK fields). FALSIFIER 2 EXECUTED: DDL_V12 additionally dropping and recreating harness_profiles -> the survivor assertion RED by name (migrate.rs:2469 pre-existing harness_profiles row lost), seven sibling tests green, reverted byte-identical, full suite 161/161. MEASURED: libsql enforces foreign keys by default (SqliteFailure 787 on the first run), so the oracle reads survivors on the migrating handle first, then writes the route, then re-reads on the fresh connection -- the precondition-collateral hazard avoided by design. -E test(migrate) 35/35; -E test(routes) 7/7; clippy 0; no SettingsError variant added so the workspace --all-features check was not owed; no crate outside hylla-settings reads SCHEMA_VERSION (rg). RISKY: Sol lens not obtainable (usage-limited); Opus fallback twins dispatched and declared; a Sol pass is owed on this node when Sol returns. Attachment PRESENT (headed, MCP-instructions block) and REFUSED; one stray sed -n appended to an rg was denied and re-run clean."
+    ],
+    "ts": "2026-09-04T05:25:12Z"
+  }
 }

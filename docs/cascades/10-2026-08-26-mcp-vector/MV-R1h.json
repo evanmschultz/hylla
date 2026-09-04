@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Each features array on a line resolves its own section",
   "objective": "SUCCESSOR TO MV-R1g (split; see MV-R1g-build-qa-falsification's evidence). xtask/src/test_doubles_guard.rs ONLY. (1) feature_values pools every array's elements into one list and reports only the LAST array's nested path (nested.clear() ~:461), so a line with arrays under two dependency kinds is misattributed: dependencies-then-dev is SILENT (false negative), dev-then-dependencies is FLAGGED (false positive, new). Make the scan return, per array, its elements together with the brace path captured when THAT array opened, and have scan_manifest resolve the section per array; a headered [dev-dependencies] table with a value-nested dependencies component must not print a self-contradictory label -- decide which component wins (the innermost dependency-kind component along the key path) and state it in the docstring with its test. (2) Delete the universal at ~:462-463 ('the outermost brace repeats the key dotted_key already returns'); state the specific case or nothing. (3) MINOR-2: a dependency literally NAMED dev-dependencies under dependencies is silent -- either resolve by the outermost dependency-kind component (fixing it) or declare it in the module doc's limits with a test asserting the silence by name. (4) The dev-negative test's docstring must not claim the walk classifies 'as precisely as a header does' unless a mutant shows it. Every universal names its site in-sentence; no history. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1g"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat xtask/src/test_doubles_guard.rs 179/53 only; orchestrator re-ran nextest -p xtask 89 passed 0 skipped exit 0 (85 -> 89) and fmt --all --check exit 0. Shipped: feature_values returns Vec<FeatureArray> (per-array brace path captured at open; a carried-open array reports nested None and takes the caller's open_key); scan_manifest resolves the section per array, at most one violation per line; the skip(1) universal deleted with the full brace stack carried; kind_of -> kind_at returning the INNERMOST dependency-kind component along header.parts ++ key, production_section printing the header's raw spelling only when the deciding index lies inside the header, else [kind] -- verdict and label agree (flags_a_dependencies_component_nested_under_a_dev_header); MINOR-2 declared in the module doc's limits list and locked by does_not_flag_a_dependency_named_for_the_dev_table; the dev-negative docstring says what a mutant shows. Builder-executed ORACLE: pooled-elements-against-last-array mutant -> 89 run 87 passed, RED by name flags_only_the_production_array_of_two_kinds_on_one_line and does_not_flag_a_dev_array_beside_a_production_array_on_one_line, total unchanged, restored byte-identical. Name set: none removed, 4 added. Guard 29 exit 0; clippy 0. Attachment PRESENT (headed, MCP-instructions block) and REFUSED."
+    ],
+    "ts": "2026-09-04T05:26:46Z"
+  }
 }

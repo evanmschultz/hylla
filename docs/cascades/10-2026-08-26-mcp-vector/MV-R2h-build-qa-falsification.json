@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for MV-R2h",
   "objective": "Grade MV-R2h's three wording edits against MV-B4-e2's bytes; execute every command string; clauses 1/4/5 unchanged.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R2h"

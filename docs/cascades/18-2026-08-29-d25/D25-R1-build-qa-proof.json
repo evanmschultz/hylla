@@ -1,0 +1,35 @@
+{
+  "id": "D25-R1-build-qa-proof",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build proof for D25-R1",
+  "objective": "Grade D25-R1 (RISKY) against its re-cut acceptance: the reopen oracle over survivors and the route row, the frozen-DDL diff instrument, agent_type NOT NULL no default, exact nine-column set with every FORK field absent; FALSIFIER 2 derived. Sol owns the falsification when available; the Opus fallback run is declared.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "D25-R1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "D25-R1's acceptance is met by the shipped bytes. REFUTING OBSERVATION: a survivor lost across the migration, a route column not read back, a hunk inside DDL_V1..V11, an absent-key row accepted, or a tenth column."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-R1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

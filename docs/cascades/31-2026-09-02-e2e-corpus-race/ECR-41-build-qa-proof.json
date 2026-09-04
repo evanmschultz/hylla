@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for ECR-41",
   "objective": "Grade ECR-41's shipped bytes: the ranging lock must fail by name on a planted private collector, every universal in the two files must name it, and the widening falsifier must have been executed with a consumer going RED.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-41"
@@ -31,5 +31,11 @@
   "target_id": "ECR-41",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED 0 BLOCKING 1 MAJOR 3 MINOR 2 INFO. Attachment ABSENT. Executed on the live devserver: check-types 0; test:e2e exit 1 -- 170 passed / 72 skipped / 1 failed (mobile 53/28/0, tablet 55/26/0, desktop 62/18/1) vs 171/72/0. The failure settings-harness.spec.ts:204 at :228 (harness row not visible after page.reload; the pre-reload sibling :222 passed) -- file untouched by a17c380d; isolation re-run 3 passed exit 0; the builder's own run recorded 171/72/0 on the same commit -- intermittent under three concurrent projects on the shared per-run e2e-settings.db, routed to ECR-36's evidence (second settings-harness contention flake this wave). ORACLE: LISTENER_REGISTRATION :41-42 five verbs x both channels, receiver-agnostic; typescriptFilesUnder :45-56 recursive; own source cannot match; independent rg sweep over app/tests and app/src finds exactly console-collectors.ts:40/:48; ECR41_PLANT_RED.txt names smoke.spec.ts:96 in all three projects; smoke.spec.ts restore byte-identical. GUARD 2 anchored at console-collectors.ts:5-7/:9-13/:28-29/:69-72 and console-errors.spec.ts:16-18/:20-22/:44; MINOR-1 :14-16 'consumer assertions are all toHaveLength(0)' unanchored (true at HEAD by a 62-binding enumeration, SUSPECTED-exhaustive); MINOR-2 :33 'the one module allowed' unanchored in-sentence. GUARD 3: widening 21 failed / 13 passed / 14 skipped across all three repointed specs, restore 34/14; merged control asserts both markers against one array (toContain element equality); rename-only confirmed. INFO-1 the lock is line- and literal-scoped (a registration wrapped across lines or with a variable event name evades it); INFO-2 .ts only, dir flat. Sizing telemetry: test_loc +124/-26 vs 25, ~9 new module symbols vs 1."
+    ],
+    "ts": "2026-09-04T05:21:46Z"
+  }
 }
