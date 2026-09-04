@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for MV-R1j",
   "objective": "Grade MV-R1j: manifest (i) flagged, (iii) silent, the innermost mutant reddens the three named tests, the false bound sentence gone, Cargo acceptance executed, guard green on the workspace.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-R1j"

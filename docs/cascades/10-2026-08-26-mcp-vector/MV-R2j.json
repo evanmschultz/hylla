@@ -1,0 +1,47 @@
+{
+  "id": "MV-R2j",
+  "cascade": "10-2026-08-26-mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "MV-B4-e2 clause 2's by-form words are checked against hunk bytes, not trusted",
+  "objective": "SUCCESSOR TO MV-R2i (split). RECORDS ONLY, APPLIED BY THE ORCHESTRATOR via scratchpad recut_e2.py (three anchored string replacements inside acceptance[1], clauses 1/3/4/5 untouched, numstat 1/1): (A) 'THE WORDS ARE CHECKED, NOT TRUSTED: the grader re-runs git diff -U0 <appended SHA> -- <the six paths> and reads each hunk against its enumerated form, so an entry whose words do not describe the hunk bytes (a body emptied and described as tightened, for one) REFUTES'; counts demoted to 'telemetry, never the veto'; (B) the 65-body escape now requires 'an appended commit SHA, attributed by the same rg-index rule and checked against its hunk bytes exactly as the members leg requires'; (C) 'at this grading (c047e6dc)'. Also MV-R2i acceptance[0] anchored to git show c047e6dc. This node exists so the orchestrator's own record edit receives both lenses (HYLLA.md 5: orchestrator doc output is not self-certifying).",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "MV-R2i"
+  ],
+  "paths": [
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json",
+    "docs/cascades/10-2026-08-26-mcp-vector/MV-R2i.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: MV-R2i-build-qa-falsification's MAJOR counterexample (gut pipeline.rs:2638 to {}, commit G, append G with the by-form line 'tightened the assertion, +0/-37') is REFUTED by the new clause 2 text: the byte check names the false words. The lens re-walks every disjunct with the counterexample. REFUTING OBSERVATION: the counterexample still passing every leg.",
+    "GUARD, may only say NO: the landing commit's numstat for MV-B4-e2.json is 1 1 with the single hunk @@ -36 +36 @@; the three phrases present (rg -F 'THE WORDS ARE CHECKED, NOT TRUSTED', 'checked against its hunk bytes exactly as the members leg requires', 'at this grading (c047e6dc)'); every clause-2 command still executes exit 0; MV-R2i acceptance[0] names c047e6dc. REFUTING OBSERVATION: a second hunk, a missing phrase, a command error."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "git show --numstat and -U0 on the landing commit; the rg -F phrases; re-execute clause 2's commands. SERIALIZER: none."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Applied by the orchestrator via recut_e2.py: anchors unique, numstat MV-B4-e2.json 1/1 and MV-R2i.json 1/1 in the working tree; rg -F 'THE WORDS ARE CHECKED, NOT TRUSTED' = 1. Landing commit deferred while the tree is rustfmt-dirty from MV-R1j's in-flight xtask WIP. Lenses grade the repair; the orchestrator's own evidence is not self-certifying."
+    ],
+    "ts": "2026-09-04T05:53:50Z"
+  }
+}

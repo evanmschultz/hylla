@@ -17,7 +17,7 @@
   ],
   "crates": [],
   "acceptance": [
-    "ORACLE: git diff --numstat HEAD -- docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json = 1 1 and the -U0 hunk is @@ -36 +36 @@ (clause 2 only); the appended-commit accountability sentence, the ranged totality sentence, the deleted membership conclusion and the surviving-body sentence are each present or absent as the objective says (rg each phrase). REFUTING OBSERVATION: a second hunk, a missing sentence, or the membership conclusion surviving.",
+    "ORACLE: git show --numstat c047e6dc -- docs/cascades/10-2026-08-26-mcp-vector/MV-B4-e2.json = 1 1 and git show -U0 c047e6dc on that path has the single hunk @@ -36 +36 @@ (clause 2 only); the appended-commit accountability sentence, the ranged totality sentence, the deleted membership conclusion and the surviving-body sentence are each present or absent as the objective says (rg each phrase). REFUTING OBSERVATION: a second hunk, a missing sentence, or the membership conclusion surviving.",
     "GUARD, may only say NO: python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/10-2026-08-26-mcp-vector produces no NEW acceptance-derived FAIL line for MV-B4-e2 beyond the pre-existing 'src/pipeline.rs:2614' relative-path line (the count of lines naming MV-B4-e2 moves with this node's own twins and is not the oracle); every command string in clause 2 still executes exit 0 at HEAD (the lens re-runs them). REFUTING OBSERVATION: a new acceptance-derived FAIL or a command error."
   ],
   "context_blocks": [],
@@ -40,6 +40,11 @@
       "ts": "2026-09-04T05:44:08Z",
       "author": "orchestrator",
       "body": "acceptance[1] re-cut: the pinned '(37)' was stale by construction (this node's own twins raise the count). Checkable form is 'no NEW acceptance-derived FAIL for MV-B4-e2'."
+    },
+    {
+      "ts": "2026-09-04T05:52:18Z",
+      "author": "orchestrator",
+      "body": "SPLIT: proof SUPPORTED, falsification REFUTED (the by-form words had no checker). Work KEPT. TENTH round on clause 2 -- the orchestrator applied the repair directly (recut_e2.py, three anchored replacements, no retyping): (A) THE WORDS ARE CHECKED, NOT TRUSTED -- the grader re-runs git diff -U0 <appended SHA> over the six paths and reads each hunk against its enumerated form; a false form REFUTES; counts are telemetry beside the words, never the veto; (B) the 65 escape now requires an appended SHA, rg attribution and the same byte check; (C) 'at this grading' bound to c047e6dc. acceptance[0] of this node anchored to git show c047e6dc. The repaired clause is graded by MV-B4-e2's rerun twins, not by a further MV-R2 droplet."
     }
   ],
   "outcome": {

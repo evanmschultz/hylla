@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for CW-N41",
   "objective": "Grade CW-N41: the nested-rebinding case is refused and reddens alone under the .body mutant; the two false quantifiers are gone; misses declared.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N41"
@@ -31,5 +31,15 @@
   "target_id": "CW-N41",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED. OPUS FALLBACK LENS (Sol unavailable); node risky:false. auto_mode shell-I/O attachment ABSENT (persona holds no Edit/Write, so the documented toolset gate cannot deliver it). 0 BLOCKING, 1 MAJOR, 2 MINOR. EXECUTED: python3 -B .claude/skills/cascade/node_test.py -> 129/129 passed, EXIT=0, incl. the new label '_regen_const REFUSES a rebinding nested below the top level, naming the count'. GUARD re-derived: rg -n 'on most live|216 live' .claude/skills/cascade exits 1; regen_twins.py diff touches only :71-84 (CLI :25-27 and the success line :107 unchanged); node_test.py diff adds labels only, none removed.",
+      "ORACLE DISCRIMINATES (derived from bytes; python3 is gated for this persona so the mutant could not be re-executed). Under the reverted .body reader, node_test.py:1625-1641 answers only for statement nodes, so 7 of the 10 NESTED_REBINDINGS tails (:1928) go UNSEEN: under-an-if, with-target (withitem is a CHILD of With), walrus, import-as (alias is a CHILD of Import), global-plus-assignment, comprehension-target (the Assign targets walk reaches only Name '_'), except-as (ExceptHandler is a CHILD of Try). For/def/class survive as top-level statements. So the case reddens and does so alone. Over-counting is pinned from the other side: regen_const_refuses_a_twice_bound_literal:1909 requires the clean module to read exactly 1 hit while PROOF appears as a Load at regen_twins.py:46, so a Name-counting reader fails there.",
+      "MAJOR-1 UNDECLARED MISS, node_test.py:1622-1623. The miss list reads as exhaustive ('NOT SEEN, named as misses: a match capture pattern; a parameter name; del; a name rebound through globals(), setattr or an exec'd string') and omits two spellings that rebind at module level and reach none of the isinstance arms at :1625-1641. (a) PEP 695 type alias: appending 'type PROOF = str' to regen_twins.py binds a TypeAliasType to PROOF at module scope; ast.TypeAlias matches no arm, so _regen_const counts 1, the sole binding is still the plain :33 Assign, and every fixture prefix assertion grades against a literal the module no longer holds -- suite green, reader and runtime disagreeing, which is exactly the drift the guard exists to refuse. (b) star import: ast.alias for 'from m import *' has name '*', so :1636 compares '*' to the target name and never matches. Fix: add ast.TypeAlias (name is an ast.Name) and name star-import in the miss list, or name both as misses.",
+      "MINOR-1 THE OR-IDIOM IS HALF-APPLIED, regen_twins.py:81-88. The new comment declares a null objective 'a real record shape' and guards the TWIN side at :84, while the TARGET side stays unguarded: t['objective'] at :80 is a raw KeyError if absent, and at :88 obj.endswith(t['objective']) with a null target objective raises TypeError: endswith first arg must be str -- naming neither the twin nor the field, which is the failure the comment cites as its own reason. Same arm, non-string shape: a list objective is truthy, so :84 passes it through and :88 raises a raw AttributeError; the comment scopes only to null.",
+      "MINOR-2 over-count arms not named: an AnnAssign with no value ('PROOF: str') binds nothing at runtime yet counts at :1628, and vars()[name] is not listed beside globals()/setattr at :1623. Both sit in the declared errs-toward-refusal direction, so they cost a false refusal an author reads, never a silent miss. NOT FINDINGS, checked: class-body assignment IS counted via ast.walk (declared under SCOPE IS NOT MODELLED); nested/starred tuple targets counted via the targets walk at :1626-1627; match capture and parameter names ARE declared; getattr(stmt,'lineno','?') at :1669 prints '?' only for withitem and comprehension, exactly the two shapes the :1665-1666 comment names; the count regex 'binds PROOF (\\\\d+) times' at :1958 matches the not-1 branch message :1658-1659 verbatim and the not-plain branch is unreachable for these tails since the module already binds PROOF once at :33; the N/M placeholders cannot self-trip _PAIR_TOTAL (:1531) because both alternations require \\\\d+, and 'step 2 of the 6' does match while '125 tests out of 126' does not, so both declared classes are accurate."
+    ],
+    "ts": "2026-09-04T06:05:00Z"
+  }
 }

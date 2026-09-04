@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The outermost dependency-kind component decides, so a kind-named dependency key under [dependencies] is flagged",
   "objective": "SUCCESSOR TO MV-R1i (both lenses SUPPORTED; falsification MAJOR-1 = a real escape). xtask/src/test_doubles_guard.rs ONLY. PRODUCTION RULE CHANGE: kind_at (~:346-358, re-derive) currently returns the INNERMOST dependency-kind component along header.parts ++ key; change it to the OUTERMOST (first) kind-named component -- the header's kind when the header names one, else the first kind-named key in the value path -- because a component BELOW a kind position is a dependency NAME, and Cargo lets a dependency be named dev-dependencies or dependencies (with a package rename supplying the crate). OBSERVABLE SET the tests must lock, by manifest: FLAGGED [dependencies]: (i) [dependencies] + dev-dependencies = { package = \"x\", path = \"../x\", features = [\"test-doubles\"] } (the escape; new test flags_a_kind_named_dependency_key_under_the_production_table); (ii) [dependencies] + dev-dependencies = { features = [\"test-doubles\"] } (R1h's does_not_flag_a_dependency_named_for_the_dev_table FLIPS to flags_...; rename and invert). SILENT: (iii) [dev-dependencies] + dependencies = { package = \"x\", path = \"../x\", features = [\"test-doubles\"] } (a dev edge; R1h's flags_a_dependencies_component_nested_under_a_dev_header FLIPS to does_not_flag_...; rename and invert); (iv) all existing dev-header and dev-value-nested silences stay. UNCHANGED: every other existing test. Module-doc limits list: delete the 'neither shape is a writable Cargo dependency spec' sentence and the mirror bullet; state the rule (outermost kind decides; a component below a kind is a name) and name the two flipped tests. Cargo-acceptance leg of the escape: EXECUTE it -- create a throwaway crate under /private/tmp/hylla-gate/scratch-mv-r1j with a [dependencies] entry dev-dependencies = { package = \"serde\", version = \"1\" } and run cargo metadata --no-deps --offline there (or --format-version 1 with network if offline fails); paste the first line proving Cargo accepts the alias; delete the scratch dir after. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-R1i"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat xtask/src/test_doubles_guard.rs 56/38 only; orchestrator re-ran nextest -p xtask 93 passed exit 0 (92 -> 93), guard 29 exit 0 on the real workspace, fmt --all --check 0; scratch crate dir removed (ls: no such file). RULE: kind_at (:348-365) returns the OUTERMOST kind-named component (.rev() dropped); production_section body unchanged (at < header_len still means the header's kind won) so label and verdict agree. FLIPS -- THREE, the planner's (iii) conflated two mirror tests (name of one, manifest of the other; both dev-headed, both necessarily silent under the outermost rule -- accepted as a transcription slip, not a fork): does_not_flag_a_dependency_named_for_the_dev_table -> flags_... (manifest ii); flags_a_dependencies_component_nested_under_a_dev_header -> does_not_flag_...; flags_a_dependency_named_for_the_production_table -> does_not_flag_... (manifest iii). NEW flags_a_kind_named_dependency_key_under_the_production_table (manifest i: len 1, line 2, [dependencies], check(...).is_err()). Builder-executed MUTANT (kind_at back to innermost): 93 run 89 passed, RED by name the new test + the three flips, total unchanged; restored. CARGO ACCEPTANCE EXECUTED: cargo metadata --offline on a scratch crate returned deps [{name: serde, kind: null, rename: dev-dependencies, ...}] -- the alias is a normal production dependency; MV-R1i-falsification MAJOR-1 confirmed by execution. Module-doc: 'writable Cargo dependency spec' sentence gone (rg exit 1); every listed limit names an existing test (4). Hunks: @@ -18,12 +18,14 module doc; -297,3 +299,5 production_section doc; -344,2 +348,4 and -353 +358,0 kind_at; -1210.. -1257 the flips and the new test. Attachment PRESENT (headed, MCP-instructions block) and REFUSED."
+    ],
+    "ts": "2026-09-04T05:54:20Z"
+  }
 }

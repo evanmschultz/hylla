@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build proof for D25-A2l",
   "objective": "Grade D25-A2l by RANGING: enumerate every admit-behaviour comment line in the four paths and check each names its arm or is gone; coordinates resolve; comment-only; count unchanged.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-A2l"

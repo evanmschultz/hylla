@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T05:52:18Z",
+      "author": "orchestrator",
+      "body": "BOTH LENSES SUPPORTED -> CLOSED. Falsification (self-recorded by the lens despite the brief -- conduct note, content accepted: 129/129 executed, .body mutant and TypeAlias counterexample DERIVED because python3 -c is off the QA allowlist) reports 1 MAJOR 2 MINOR; proof reports 3 MINOR (mechanism wording at :1578, unlocked or-idiom, PEP 695 alias omitted). No successor minted: the guard's stated scope ('what _regen_binds reaches and no others') already declares the residue; the or-idiom lock is below droplet grain."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

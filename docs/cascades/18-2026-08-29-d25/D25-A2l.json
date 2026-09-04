@@ -7,7 +7,7 @@
   "lens": null,
   "title": "every admit-behaviour sentence in the audit and workflow prose names its arm or is deleted",
   "objective": "SUCCESSOR TO D25-A2k (both lenses SUPPORTED; falsification MAJOR-1/2, MINOR-1/2/3, byte-verified). DELETE-OR-QUALIFY ONLY, no new claim. Paths: crates/hylla-audit/src/{model.rs,migrate.rs,lib.rs}, crates/hylla-workflow/src/lineage.rs. (1) Enumerate with rg -n 'admit' crates/hylla-audit/src crates/hylla-workflow/src/lineage.rs every comment line describing what admit does (compares / decides / reads / EQUALITY / MEMBERSHIP / before reading). For EACH: either it already names the arm the statement holds on (Unique for the three-column EQUALITY + ancestry MEMBERSHIP; Absent refuses without a row; Ambiguous reads workflow_run_ids from the rows and refuses), or qualify it by inserting 'on the Unique arm' / 'on the Absent arm' as the only added words, or delete the sentence. Known sites (re-derive): model.rs ~:203, ~:225-227 (delete 'before reading a column'), ~:243; migrate.rs ~:334; lib.rs ~:780 (delete 'before its first spawn'), ~:857-859, ~:2514. (2) Coordinate drift: mint_root_admission is at crates/hylla-runtime/src/admission.rs:56 (re-derive with rg -n 'pub fn mint_root_admission'); fix the ranges at migrate.rs ~:150, model.rs ~:224, lineage.rs ~:50 to the true span or delete the coordinate and keep the symbol. (3) Nothing else changes. Report every line you touched with before/after. Report the auto_mode shell-I/O attachment PRESENT/ABSENT and that it was refused.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-A2k"
@@ -53,5 +53,11 @@
       "body": "DISPATCHED: MV-R6's twins landed, so no cli suite compiles workflow/audit now; ECR-43's devserver compiles fe-api, which does not depend on workflow or audit."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Builder audited against bytes: numstat over hylla-audit/hylla-workflow names only model.rs, migrate.rs, lib.rs, lineage.rs; non-comment changed-line filter empty; orchestrator re-ran the phrase rg (exit 1). Enumeration table of every rg 'admit' comment hit recorded in the builder report: model.rs:202-207 already names the arms (untouched); model.rs:225-227 'before reading a column' deleted and arms named ('refuses on its Absent and Ambiguous arms and decides its Unique arm on ...'); model.rs:242-244, migrate.rs:333-334, lib.rs:857-859, lib.rs:2514-2516 qualified 'on the Unique arm'; lib.rs:780 'before its first spawn' deleted; lineage.rs:5/:36 and lib.rs:796 are not admit() claims (untouched); coordinates admission.rs:65-83/:65-66 -> :56-83 at migrate.rs:150, model.rs:224, lineage.rs:50 (pub fn mint_root_admission :56, closes :83). Arm semantics re-derived at admission.rs: Unique :239-271 equality + membership :259-262; Absent :272; Ambiguous :273-275 destructures workflow_run_ids from the rows. Only added words: 'on the Unique arm' x4, the arm-naming replacement, corrected coordinates, reflow. Builder: nextest -p hylla-workflow -p hylla-audit 251 passed 1 skipped; clippy 0; fmt 0. CARRY-OVER for the lens to rule: crates/hylla-audit/src/error.rs:159 'an admit-time comparison against it is vacuous' -- same class, outside paths, unedited. Attachment PRESENT (headed, MCP-instructions block) and REFUSED. COMMIT DEFERRED: the tree is rustfmt-dirty from MV-R1j's in-flight xtask WIP (commit guard denied), so the code diff is graded from the working tree."
+    ],
+    "ts": "2026-09-04T05:52:18Z"
+  }
 }
