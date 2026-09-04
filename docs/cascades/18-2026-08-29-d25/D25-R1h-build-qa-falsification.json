@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for D25-R1h",
   "objective": "Grade the four prose closes against bytes and the RFC/pragma facts they cite.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "D25-R1h"
