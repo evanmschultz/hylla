@@ -1,0 +1,39 @@
+{
+  "id": "MD-27o-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "MD-27o build proof: the real-producer test reaches the adapter refusal and reads its remedy",
+  "objective": "Grade MD-27o (enrich.rs 81/3, HEAD commit test(mcp): lock the submit remedy against the real working-band producer; builder self-report void after one denied call - re-derive everything). Verify the test drives LibsqlStorage::open_in_memory through run_submit_summary to reject_working_frontier in apply.rs (trace the route by Read), that the asserted remedy string is byte-equal to the ClobberRemedy::EnrichmentSubmit Display body plus the producer marker in apply.rs, that hylla_error is asserted retryable, that the hand-built fixture test is kept, and that the restated docstring (~:192-196) matches apply.rs ~:735-739 and ~:762-766 interpolations. ANALYTIC: a producer marker rename makes the new test red and the hand-built test green. 497 -> 498; storage-libsql untouched at HEAD; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-mcp --no-fail-fast 498 passed; the named test selected and passed; clippy, fmt -p clean; section-8 zero hits."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 3,
+    "test_loc": 81,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; git show HEAD -- crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27o",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

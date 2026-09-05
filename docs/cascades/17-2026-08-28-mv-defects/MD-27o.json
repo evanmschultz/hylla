@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the submit route is locked against the real working-band producer",
   "objective": "RE-CUT of MD-27n (failed: byte-false premise; mcp depends on the storage PORT in production and on the adapter only as a dev-dependency). Scope crates/hylla-mcp/src/tools/enrich.rs ONLY. (1) MD-27f falsification MAJOR-1: the mcp oracle (~:1465-1473) hand-builds the adapter detail, so a producer marker rename in apply.rs makes remedy_tail (~:204-205) return None and the wire carries the fixed sentence alone under a GREEN gate. THE SEAM: ONE test driving the REAL adapter - LibsqlStorage::open_in_memory (in use at ~:858 and ~:1529 with node/edge fixture helpers ~:864-908 incl. node_at(.., band)) - to a working-band CasDrift on hylla_submit_summary via the tool-layer route (submit_handler_rejection ~:789 in run_submit_summary), asserting the rejected outcome error contains the EnrichmentSubmit remedy prose the adapter actually emitted (reachable arms apply.rs ~:2646/:2702/:2739 via reject_working_clobber ~:726 and reject_working_frontier ~:754). (2) MAJOR-2 docstring ~:192-194: the two marker-bearing producer shapes interpolate a kind label and an i64 band snapshot (apply.rs ~:735-739) or an i64 edge start (~:762-766) - no id, no fingerprint; restate. No manifest edit; no shared const (MD-27p owns that). WHY only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (test(mcp): lock the submit remedy against the real working-band producer), enrich.rs only, 81/3; storage-libsql diff empty at landing and no 'Next step:' residue. BUILDER SELF-REPORT VOID (one denied call: a sed -n in an rg pipeline, re-issued without sed); every gate below re-run by the orchestrator. New test working_band_refusal_carries_the_real_adapters_remedy_tail (~:1526): LibsqlStorage::open_in_memory + ensure_schema; one apply seeding parent (code.File) and child (code.Function, enrichment Enriched so the containment gate passes) at committed(1); a working-band contains edge opened via advance_working_set(EdgeOpen at working(1,1)) so the CAS frontier scan (apply.rs ~:2699-2706, CasIntent::EnrichmentSubmit) hits reject_working_frontier (~:754, detail ~:762-766); route through run_submit_summary -> submit_summary -> apply_cas -> submit_handler_rejection; asserts the error contains the producer s own marker plus the ClobberRemedy::EnrichmentSubmit Display body byte-for-byte and hylla_error retryable. FALSIFIER executed: both producer format strings temporarily changed to Next step: -> the real-producer test FAILS at ~:1586 with payload 'submission not applied: retry this item with fresh enrichment context' (the fixed sentence alone - the acceptance s refuting observation) while the hand-built fixture test PASSES (the MD-27f MAJOR-1 blind spot demonstrated); apply.rs restored with Edit. MAJOR-2 docstring restated (~:192-196): the marker-bearing producers interpolate a kind label with the clobbered working row s i64 band snapshot, or the working contains edge s i64 start - no id, no fingerprint. Orchestrator re-ran: nextest -p hylla-mcp 498 passed 0 skipped (497 -> 498, none removed); clippy clean; fmt -p clean; section-8 filter exit 1; rg Next step: apply.rs exit 1. Attachment PRESENT and refused per builder. MD-27p (shared const in the port crate) unblocked; sole cargo user when it runs."
+    ],
+    "ts": "2026-09-05T03:43:03Z"
+  }
 }

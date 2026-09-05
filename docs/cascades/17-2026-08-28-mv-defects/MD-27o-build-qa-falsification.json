@@ -1,0 +1,39 @@
+{
+  "id": "MD-27o-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "MD-27o build falsification: does the real-producer test still model an assumed contract",
+  "objective": "Attack MD-27o. Hunt: (a) does the new test s remedy needle come from apply.rs bytes or is it a second hand-copied literal (if the ClobberRemedy prose changes, does the test follow or silently diverge - which is the point of MD-27p); (b) is the frontier arm the only marker-bearing arm reachable, and is the target arm (~:2646) still uncovered by a real-producer test; (c) could the test pass for the wrong reason (the fixed sentence plus a remedy from the hand-built path; a substring match on a shorter needle); (d) the docstring interpolation claims vs every CasDrift detail producer in apply.rs; (e) MINOR-2 from the MD-27f proof (absence loop samples head substrings) - is it still the only guard against the head leaking; (f) section 8. OPUS FALLBACK LENS first line.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "REFUTED only on a constructible producer change the test cannot see that the record claims it locks, or a byte-false docstring claim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 3,
+    "test_loc": 81,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E test(working_band_refusal_carries_the_real_adapters_remedy_tail); read-only"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27o",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
