@@ -504,6 +504,39 @@ mod logging_tests {
         });
     }
 
+    /// The desktop's REAL ordering: `app/src-tauri` installs this seam BEFORE
+    /// `tauri-plugin-log` registers, so `log` is free when `Leave` runs. The
+    /// sibling above pre-claims `log`, the inverse ordering, so it cannot see a
+    /// `Leave` arm that started claiming `log` itself — such an arm keeps the
+    /// suite green and panics the desktop at plugin setup.
+    #[test]
+    fn the_tauri_seam_leaves_a_free_log_logger_unclaimed() {
+        in_its_own_process(|run| {
+            init_logging_with(None, LogBridge::Leave, LogSink::Stdout)
+                .expect("the body runs in its own process, so the global slot is free here");
+
+            assert!(
+                tracing::subscriber::set_global_default(tracing_subscriber::registry()).is_err(),
+                "the dispatcher slot is still free, so this call installed nothing and an untouched `log` would say nothing about the bridge"
+            );
+
+            log::set_boxed_logger(Box::new(NoopLogger)).expect(
+                "the Leave bridge took `log`, which tauri-plugin-log owns: its setup returns Err and Tauri turns that into a startup panic",
+            );
+
+            // Positive control: `Ok` above is not what this call always answers.
+            // `Capture` cannot be the control in this process — it claims the
+            // dispatcher slot the install already holds — so the discriminating
+            // difference is a `log` logger that is taken.
+            assert!(
+                log::set_boxed_logger(Box::new(NoopLogger)).is_err(),
+                "`log` accepts a second logger, so the claim above passes whether or not the bridge took it"
+            );
+
+            run.finished();
+        });
+    }
+
     /// The `log`-taken exit of `try_init`: the dispatcher slot was free, so the
     /// DECLARED filter is installed and only the bridge is refused.
     ///
