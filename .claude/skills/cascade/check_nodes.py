@@ -1360,8 +1360,10 @@ def _prose_claim(text: str, i: int, j: int) -> str | None:
     digits — the leading capital counts, which is why `NonZeroU32` and `AtomicU64` are names. Two
     shapes fall outside it and stay silent: a token whose every capital run is capitals-and-digits,
     `AF7`, `E4C0`, `MV3`, `FE3B`, `HTTP2`, `G12`, and `fpsP95` whose lower-case head run is no
-    capital run at all; and a token carrying two ADJACENT capitals, which `crates/` and `app/src`
-    are full of — `ToolUIPart`, `NotAGitRepo`, `encodeURIComponent`, `WebGL2`. The rule catches
+    capital run at all; and a token carrying two ADJACENT capitals PAST ITS HEAD, which `crates/` and
+    `app/src` are full of — `ToolUIPart`, `NotAGitRepo`, `encodeURIComponent`, `WebGL2`. A LEADING
+    pair is not adjacency here: the head run is allowed to be empty and the second capital opens a run
+    of its own, so `BTreeMap` and `IPv4` are names. The rule catches
     drift where a record writes a CODE-SHAPED name next to a line number; it says nothing else,
     and silence certifies nothing.
 
@@ -1411,7 +1413,11 @@ def rule_prose_ref_matches_its_claim(nid, n):
             # Nothing names a window there, so a name beside one draws no claim advisory. Reading
             # `50-10` as `10-50` would invent a window the author did not write, and the resolution
             # rule sees only what overruns EOF. An overrun is its finding, and one cause is one
-            # line. `rule_collect_unanchored_citations` still LISTS both: unjudged, not invisible.
+            # line. Skipped HERE is not listed everywhere else: `rule_collect_unanchored_citations`
+            # reaches both shapes only on a `build` or `plan` record that is not `failed`, and only
+            # where no context_block already covers the cited line — `_covers` widens every block
+            # span by `_ANCHOR_SLACK` and a whole-file block covers everything, so a `:0` is
+            # discharged by any span starting that near the top. Off those records, invisible.
             if start < 1 or last < start or last > info:
                 continue
             claim = _prose_claim(text, m.start(), tail.end() if tail else m.end())
