@@ -37,12 +37,37 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T00:20:00Z",
+      "author": "orchestrator",
+      "body": "EB-B4r VERDICT: proof SUPPORTED (no findings), falsification REFUTED (MAJOR-1 reorder survives because the objective told the builder NOT to bind the info slot at :377 on a false premise - last-wins makes 'info,warn' global WARN, so info is false and the assertion was available; MAJOR-2 no three-directive input exists). The false premise is the orchestrator's. NON-WRITABLE CORRECTION to this outcome: the executed Ord path is StaticDirective::cmp (directive.rs:195-219), not Directive::cmp :300-328; conclusion unchanged. Successor EB-B4s carries the three assertions. PLANNER RULING: EB-B4s is the last round on the trim oracle (EB-B4p/q/r/s); the impostor space is unbounded and further impostors are declared residuals on EB-B4, not droplets."
+    }
+  ],
   "outcome": {
     "verdict": "landed",
     "evidence": [
       "LANDED (test(fe-api): a declared RUST_LOG directive that is not last still reaches the parser), crates/hylla-fe-api/src/lib.rs logging_tests only, 24/0, zero production or docstring change. ONE test a_declared_directive_that_is_not_last_still_reaches_the_parser (~:433-456): 'hylla_llm::guard=warn,hylla_ingest=debug' and ' hylla_llm::guard=warn , hylla_ingest=debug' each Ok, not blank, guard_admits == (false, true, false); premise byte-verified - Ord for Directive (directive.rs:300-328) compares target length first (:308-312), 16 vs 12, so both directives survive DirectiveSet::add. FALSIFIERS executed: take-LAST (join replaced by .last()) -> exactly the new test RED at :451 with left (false,false,false); take-FIRST (.next()) -> exactly the separator test RED (control: the suite discriminates both directions); both restored. Orchestrator re-ran: nextest -p hylla-fe-api --all-features 76 passed 0 skipped (75 -> 76); clippy clean; fmt -p clean; section-8 filter exit 1; numstat scope lib.rs only; audit zero denied calls. Attachment PRESENT and refused per builder."
     ],
     "ts": "2026-09-04T23:30:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T23:45:00Z",
+      "by": "EB-B4r-build-qa-proof",
+      "basis": "Re-derived from git show --stat dfbab20f: 24 insertions, 0 deletions, crates/hylla-fe-api/src/lib.rs only, every added line inside mod logging_tests (cfg(test) at lib.rs:192; added span :433-456). Planner stated test_loc 20; actual 24 (+4, the three-line docstring plus a blank). Zero production or docstring change outside the test module.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 24,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 20,
+          "measured": 24
+        }
+      }
+    }
+  ]
 }

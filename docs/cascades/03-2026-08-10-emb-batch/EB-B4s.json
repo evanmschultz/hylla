@@ -1,0 +1,42 @@
+{
+  "id": "EB-B4s",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the trim oracle binds every slot, sees three directives and one capital",
+  "objective": "SUCCESSOR TO EB-B4r falsification MAJOR-1, MAJOR-2, MINOR-1, MINOR-2 - the LAST round on the trim oracle. Test-only, crates/hylla-fe-api/src/lib.rs logging_tests. Three assertions: (1) at the 'info, warn' case (~:375-379) bind the info slot and assert !info - two target-less level directives compare Equal under StaticDirective::cmp (directive.rs ~:195-219) and DirectiveSet::add (~:95) REPLACES, so the last wins and 'info,warn' is global WARN; this reddens reverse/sort, dedupe-keep-first and keep-equals-plus-first-bare-level in one line; (2) extend the not-last test's array (~:439-442) with a three-directive input 'hylla_llm::guard=warn,hylla_ingest=debug,hylla_mcp=trace' asserting (false, true, false) - reddens keep-first-and-last; (3) one uppercase input 'Hylla_LLM::guard=WARN' asserting Ok and that a lowercased target is NOT what the parser sees: assert guard_admits for 'hylla_llm::guard=WARN' is (false,true,false) (level case-insensitive, verify from_str at tracing-core metadata.rs) AND that 'HYLLA_LLM::guard=warn' yields (false,false,false) (target case-sensitive, so lowercasing everything would turn the second into a match) - derive the exact pair that reddens a to_lowercase impostor and stays green at HEAD. Section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4r"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE, executed three times, each restored with Edit and pasted: reverse the trimmed segments before the join -> exactly the 'info, warn' info assertion reddens; keep only the first and last segments -> exactly the three-directive case reddens; lowercase the joined string -> exactly the uppercase case reddens. REFUTING OBSERVATION: any of the three mutations leaving the suite green.",
+    "GUARD, may only say NO: 76 to 77 or 78, none removed; take-last and take-first still redden their named tests; clippy, fmt -p clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 30,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check. SERIALIZER: fe-api mutated, sole editor of lib.rs, ahead of EB-B4m."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -13,7 +13,8 @@
     "EB-B4l",
     "EB-B4p",
     "EB-B4q",
-    "EB-B4r"
+    "EB-B4r",
+    "EB-B4s"
   ],
   "paths": [
     "crates/hylla-fe-api/src/lib.rs",
