@@ -1,0 +1,39 @@
+{
+  "id": "MD-27s-build-qa-proof",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "MD-27s build proof: the clobber refusal path is locked via the reachable child arm",
+  "objective": "Grade db53b196 (enrich.rs test module only, 103/3) against MD-27s acceptance: the clobber-path test rides reject_working_clobber via the CHILD arm apply.rs ~:2739, asserts over the whole SubmitSummaryOutput, derives its needle from the adapter's mint; the target arm ~:2646 is declared unreachable from the enrich surface - verify that claim at the bytes; falsifier RED re-derived analytically; 498 to 499; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-mcp --no-fail-fast 499 passed; clippy, fmt -p clean; test-only diff; every clause verified at db53b196 with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 103,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check; git show db53b196"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27s",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

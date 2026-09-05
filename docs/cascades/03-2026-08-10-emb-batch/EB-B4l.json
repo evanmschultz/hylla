@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a declaration that yields zero directives takes the blank arm",
   "objective": "SUCCESSOR TO EB-B4h falsification BLOCKING-1, RE-EXECUTED by the orchestrator: RUST_LOG=, ran the devserver at 76c60bcc for 20 seconds with ZERO bytes on stdout and stderr - no bind line, no WARN - because crates/hylla-fe-api/src/lib.rs:98 (re-derive) classifies blank by trim().is_empty() while EnvFilter::try_new (tracing-subscriber 0.3.23 builder.rs:168-179) splits on commas, discards empty segments and returns Ok with ZERO directives and no default, dropping every event including the hylla_llm::guard WARN this seam exists to keep visible. RUST_LOG=' , ' by contrast fails with Directive(invalid filter directive). THE SEAM, one rule stated once: default_log_filter_from classifies a declaration as blank when NO comma-separated segment is non-blank after trimming - the same split the parser applies - so ',' and ',,' and ' , ' all take the blank arm (compiled default plus the after-install WARN) and the classification cannot diverge from the parser silently. The docstring at ~:84-90 states that rule and NAMES the class it does not catch: a syntactically valid directive naming a target nothing emits (RUST_LOG=garbage, also re-executed: 20 seconds, zero output) installs a drop-everything filter, is the operator's declaration, and is enforced as declared. Production change is the predicate only; fe-api only; WHY-only comments, section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [

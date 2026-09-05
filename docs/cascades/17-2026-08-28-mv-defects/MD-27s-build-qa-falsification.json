@@ -1,0 +1,39 @@
+{
+  "id": "MD-27s-build-qa-falsification",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "MD-27s build falsification: is the target arm truly unreachable and does the child-arm test ride the clobber producer",
+  "objective": "Refute db53b196: is the unreachability of apply.rs ~:2646 from the enrich surface true (trace every route: the context builder refusal, validate_enrichment_submit_batch WorkingBandApply, handlers/submit.rs expected_version_start), or is there a reachable route the builder missed; does the child-arm test actually go through reject_working_clobber rather than a different refusal that happens to carry the tail; does the frontier producer stay silent for a reason that survives a fixture change; does the widened whole-response scan lose anything; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Analytic mutation table; every reachability claim traced at the bytes; verdict SUPPORTED or REFUTED with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 103,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(working_clobber_refusal_carries_the_real_adapters_remedy_tail)' only."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27s",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

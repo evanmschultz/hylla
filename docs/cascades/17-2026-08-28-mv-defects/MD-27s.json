@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the clobber refusal path is locked against the real producer",
   "objective": "SUCCESSOR TO MD-27q falsification MAJOR-2, crates/hylla-mcp/src/tools/enrich.rs only (blocked_by MD-27r: same file). The enrichment submit route reaches reject_working_clobber (apply.rs ~:726-743, interpolating a static kind label plus the open_start band snapshot) twice (apply.rs ~:2646 target open row; the second site per the MD-27q falsification record), yet no real-producer test provokes it - only the hand-built fixture models that head. THE SEAM: one more real-producer arm (or test) that seeds the TARGET node with a working-band open row so the CAS gate refuses through reject_working_clobber, asserting the EnrichmentSubmit remedy tail present, the retryable tag, and (over the serialized DTO, as MD-27r) the kind label phrase and the seeded band snapshot absent. If the target-arm state cannot be reached from the enrich.rs helpers (a working ceiling making the payload itself working-band, per the MD-27o builder s note), STOP and report BLOCKED naming the obstacle. Test-only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-27r"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "landed",
+    "evidence": [
+      "LANDED (test(mcp): lock the clobber refusal path against the real producer), enrich.rs test module only, 103/3; storage-libsql diff empty. TARGET ARM UNREACHABLE, measured by the builder's executed probe: with the parent advanced into the working band the submit surface refuses earlier with 'enrichment context is unavailable for this node' (context builder, before any CAS), and validate_enrichment_submit_batch (apply.rs ~:1230-1237) raises WorkingBandApply on a working-band payload start anyway, so apply.rs ~:2646 has no route from the enrich surface and stays defence-in-depth. The CHILD arm (apply.rs ~:2739, kind 'enrichment submit CAS child') IS reachable and carries the same head shape and marker, so the oracle is served there: new test working_clobber_refusal_carries_the_real_adapters_remedy_tail (~:1615-1713) opens LibsqlStorage in memory, applies parent + enriched child + a COMMITTED contains edge (so the frontier producer cannot fire), advance_working on the child (locator-less anchor, region hash = content fingerprint), pins advanced.new_snapshot == Snapshot::working(1,1), then asserts over serde_json::to_string(&out) (WHOLE SubmitSummaryOutput) the remedy tail present, starts_with SUBMISSION_RETRYABLE_REFUSAL, hylla_error retryable, and ABSENT 'would close a LIVE GDD working open row', 'enrichment submit CAS' and the seeded snapshot derived from the adapter's own mint. MD-27r falsification MINOR-1 folded: the MD-27r test now serializes &out (~:1602-1605). FALSIFIER executed: marker literal at apply.rs:738 renamed -> new test RED at :1690 while the MD-27r frontier test stayed GREEN under the same mutation (discriminates reject_working_clobber from reject_working_frontier); restored, storage-libsql diff empty. Orchestrator re-ran: nextest -p hylla-mcp 499 passed 0 skipped (498 -> 499); clippy clean; fmt -p clean; section-8 filter exit 1; numstat scope enrich.rs only; audit: one rg -A call errored (no denied call). Attachment PRESENT and refused per builder. RESIDUAL: apply.rs ~:2646 (target arm) is unreachable from the enrich surface and has no real-producer lock; declared, not minted."
+    ],
+    "ts": "2026-09-04T18:05:00Z"
+  }
 }
