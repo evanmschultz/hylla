@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the Capture sink comments state the three writer-visible targets truthfully",
   "objective": "SUCCESSOR TO EB-B4ah (falsification MAJOR-1, MAJOR-2, MINOR-1), test-module comments only in crates/hylla-log/src/lib.rs. The docstring near :826-831 says a writer keeping crate-owned targets on stderr is the shape production takes, but the production writer at :177-180 keys on nothing; the FOREIGN_TARGET comment near :849-855 says the foreign record is the only one outside every prefix this crate mints or owns and that a crate-scoped writer keeps the bridged records on stderr, both false: the five bridged records carry writer-visible target log (tracing-log dispatches on its static metadata), which the crate neither mints nor owns, and a writer keyed on hylla_ or hylla_log drops them to stdout where the BRIDGED needles already redden. ONE SEAM: rewrite both comments to state the true set (module target x5, log x5, foreign x1), that the bridged five already discriminate a hylla_-scoped writer, and that the foreign record discriminates a writer whose keep-set also includes log; drop the production-shape clause or anchor it to the hazard, never to the writer at :177-180. Adopt a real production target string for FOREIGN_TARGET (rmcp::service, which hylla-mcp actually emits) so a prefix key that keeps the probe also keeps the real family. WHY only, no history. No production line changes, no test count change. Rust only, hylla-log only, no e2e. Refuse and report the auto-mode block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; Edit only; no git mutation; do not run node.py.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EB-B4ah-build-qa-proof"
@@ -37,5 +37,30 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "FAILED, work KEPT, on the build-QA twins: proof SUPPORTED (17/17, oracle 1 passed, clippy and fmt -p clean, three rg guards exit 1, one file inside mod logging_tests, the writer-visible target set and the rmcp::service emission verified against tracing-log 0.2.0, tracing-subscriber 0.3.23 and rmcp-2.1.0 sources, sizing 0/0/13/0 DRIFT 14 -> 13) and falsification REFUTED (OPUS FALLBACK LENS; 1 MAJOR: the FOREIGN_TARGET comment's \"routes the whole family\" universal is false for rmcp::transport::* and rmcp::handler::*, which a keep-set on rmcp::service leaves on stdout while the test stays green). Builder conduct: 48-row stream, git mutations 0, no denied calls, attachment PRESENT and REFUSED; executed falsifiers A (old family keep-set) RED on the foreign needle, B (hylla_ + log + rmcp) GREEN, C (hylla_ only) RED on a bridged needle. Successor EB-B4aj."
+    ],
+    "ts": "2026-09-05T17:26:00-07:00"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T17:05:00-07:00",
+      "by": "EB-B4ai-build-qa-proof",
+      "basis": "measured from git diff",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 13,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 14,
+          "measured": 13
+        }
+      }
+    }
+  ]
 }

@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "EB-B4ai build proof",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR TO EB-B4ah (falsification MAJOR-1, MAJOR-2, MINOR-1), test-module comments only in crates/hylla-log/src/lib.rs. The docstring near :826-831 says a writer keeping crate-owned targets on stderr is the shape production takes, but the production writer at :177-180 keys on nothing; the FOREIGN_TARGET comment near :849-855 says the foreign record is the only one outside every prefix this crate mints or owns and that a crate-scoped writer keeps the bridged records on stderr, both false: the five bridged records carry writer-visible target log (tracing-log dispatches on its static metadata), which the crate neither mints nor owns, and a writer keyed on hylla_ or hylla_log drops them to stdout where the BRIDGED needles already redden. ONE SEAM: rewrite both comments to state the true set (module target x5, log x5, foreign x1), that the bridged five already discriminate a hylla_-scoped writer, and that the foreign record discriminates a writer whose keep-set also includes log; drop the production-shape clause or anchor it to the hazard, never to the writer at :177-180. Adopt a real production target string for FOREIGN_TARGET (rmcp::service, which hylla-mcp actually emits) so a prefix key that keeps the probe also keeps the real family. WHY only, no history. No production line changes, no test count change. Rust only, hylla-log only, no e2e. Refuse and report the auto-mode block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; Edit only; no git mutation; do not run node.py.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B4ai"
@@ -31,5 +31,11 @@
   "target_id": "EB-B4ai",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED, landed by the orchestrator from the twin's plain-text report after auditing its stream (47 rows, git mutations 0, out of scope 0, one node.py sizing call only; attachment ABSENT). Executed: cargo nextest run -p hylla-log -> Summary 17 tests run: 17 passed, 0 skipped; -E oracle 1 passed; clippy -p hylla-log -D warnings clean; cargo fmt -p hylla-log --check exit 0; three rg guards (shape production takes / only record here outside / keeps on stderr) each exit 1; numstat 29/15 one file, hunks @@ -368 and @@ -812 inside mod logging_tests (:260-1233), production :166-257 untouched. Comment truth: native five carry module_path (lib.rs:880-884), bridged five reach the writer as target \"log\" (tracing-log 0.2.0 lib.rs:166-193 filters on as_trace but builds the event from the log_cs! static at :282-291; tracing-subscriber fmt_layer.rs:1049/:1059 selects the writer from event.metadata()); a hylla_-scoped keep-set reddens on the BRIDGED needles at :917-924; no clause attributes keyed routing to the production writer at :177-180; rmcp::service is a real module (rmcp-2.1.0 src/service.rs, targetless tracing calls at :681,:802,:828,:976,:1035,:1053,:1068,:1161,:1204,:1237) that hylla-mcp drives (hylla-mcp lib.rs:699,:715). WHY-only, no history. Sizing 0/0/13/0, DRIFT test_loc 14 -> 13 (telemetry)."
+    ],
+    "ts": "2026-09-05T17:15:00-07:00"
+  }
 }

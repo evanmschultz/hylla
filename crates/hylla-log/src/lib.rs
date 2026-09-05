@@ -368,16 +368,27 @@ mod logging_tests {
     /// trace-everything filter answers, and denial is also what an install of
     /// nothing answers. Shared rather than restated per test because a restated
     /// pair drifts to one half. `context` is what the caller observed this claim
-    /// against, so a failure carries the evidence the caller already holds.
+    /// against, so a failure carries the evidence the caller already holds. The
+    /// denial ranges over every level because a filter admitting the sibling at
+    /// any one of them is already wider than the declaration, and a level-keyed
+    /// widening hides from a sample taken at one point of the range.
     fn the_installed_filter_is_the_minted_declaration(minted: &Minted, context: &str) {
         assert!(
             installed_admits(&minted.target, tracing::Level::TRACE),
             "the installed filter denies the target this run declared, so it is a filter built from something other than the declaration: {context}"
         );
-        assert!(
-            !installed_admits(&minted.sibling, tracing::Level::INFO),
-            "the installed filter admits a target the declaration never named, so it is wider than the declaration and the admission above holds whatever was installed: {context}"
-        );
+        for level in [
+            tracing::Level::ERROR,
+            tracing::Level::WARN,
+            tracing::Level::INFO,
+            tracing::Level::DEBUG,
+            tracing::Level::TRACE,
+        ] {
+            assert!(
+                !installed_admits(&minted.sibling, level),
+                "the installed filter admits at {level} a target the declaration never named, so it is wider than the declaration and the admission above holds whatever was installed: {context}"
+            );
+        }
     }
 
     /// The child's half of [`in_its_own_process`].
@@ -812,10 +823,14 @@ mod logging_tests {
     /// The claim ranges over LEVEL, over SOURCE and over TARGET, because a
     /// writer is handed each record's metadata and may key on any of them: each
     /// source emits at every level, so a split at either end of the range has
-    /// nowhere to hide, and one record carries a target this crate does not
-    /// own, so a writer keyed on a `hylla_log` prefix — which routes every
-    /// other record in this suite correctly — reddens here. The install is
-    /// DECLARED, so a writer chosen from `declared.is_some()` is visible too.
+    /// nowhere to hide. Three targets reach the writer: this module's compiled
+    /// one on five records, `log` on the five bridged ones (tracing-log
+    /// dispatches them on its own static metadata, so a `MakeWriter` never sees
+    /// the emitting module), and a foreign one on the last. A writer scoped to
+    /// `hylla_` therefore already reddens on the bridged five; the foreign
+    /// record is what reddens a writer whose keep-set also spells `log`. The
+    /// install is DECLARED, so a writer chosen from `declared.is_some()` is
+    /// visible too.
     #[test]
     fn the_capture_bridge_on_the_stderr_sink_writes_no_record_to_stdout() {
         // One needle per (source, level): a single needle cannot tell a writer
@@ -833,12 +848,11 @@ mod logging_tests {
         const BRIDGED_DEBUG: &str = "capture-log-debug";
         const BRIDGED_TRACE: &str = "capture-log-trace";
 
-        // A target this crate does not own, standing in for the `hylla_mcp` and
-        // `rmcp` records the CLI's stdout carries in production: every record a
-        // test in this module emits carries this module's compiled target, so a
-        // writer keyed on a `hylla_log` target prefix routes the whole suite
-        // correctly and the protocol stream still takes every foreign record.
-        const FOREIGN_TARGET: &str = "hylla_probe_foreign_host";
+        // A real target the CLI's stdout carries in production, so a prefix key
+        // that keeps this probe on stderr keeps the `rmcp::service` subtree with
+        // it. The sibling rmcp modules (`rmcp::transport`, `rmcp::handler`) emit
+        // no record here, so their routing is outside what this probe decides.
+        const FOREIGN_TARGET: &str = "rmcp::service";
         const FOREIGN_NEEDLE: &str = "capture-foreign-warn";
 
         in_its_own_process_checking(

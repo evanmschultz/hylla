@@ -1,0 +1,61 @@
+{
+  "id": "EB-B4aj",
+  "cascade": "emb-batch",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the foreign-target comment claims only what its literal decides",
+  "objective": "SUCCESSOR TO EB-B4ai (falsification MAJOR-1), one comment in crates/hylla-log/src/lib.rs near :851-854. The FOREIGN_TARGET comment says any prefix key that routes this probe to stderr routes the whole family it belongs to; a keep-set of rmcp::service plus hylla_ plus log keeps every needle on stderr and the test stays green while production drops rmcp::transport::async_rw (the stdio transport hylla-mcp serves) and rmcp::handler::server onto the protocol stream. ONE SEAM: rewrite that comment (four lines at most) to a claim the literal decides: the probe is a real target the CLI stdout carries, a prefix key that keeps it keeps the rmcp::service subtree, and sibling rmcp modules (transport, handler) are outside what this test can see. No universal about families, prefixes or writers beyond that. Do not change the literal, the docstring at :823-833, or any code. WHY only, no history. Rust only, hylla-log only, no e2e. Refuse and report the auto-mode block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; Edit only; no git mutation; do not run node.py.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4ai-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "ORACLE: the comment at the FOREIGN_TARGET const contains no sentence a writer shape the test cannot see would satisfy; specifically it names rmcp::transport and rmcp::handler as outside the test. GUARDS: rg -n -F \"whole family\" crates/hylla-log/src/lib.rs exits 1; rg -n -F \"rmcp::transport\" crates/hylla-log/src/lib.rs exits 0 with exactly one hit inside the comment; cargo nextest run -p hylla-log 17 passed; clippy -D warnings; fmt; git diff --numstat one file, the only new hunk is comment lines at the const. REFUTING OBSERVATION: any remaining universal in that comment, or a change outside comment lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 4,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log; clippy; fmt; numstat. Serial before ECR-66."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "FAILED, work KEPT, on the build-QA twins: proof SUPPORTED after the orchestrator re-ran every gate (the twin's one denied scratchpad redirect voided its self-report; 17/17, clippy clean, fmt exit 0, rg guards exit 1 and one hit at :853; sizing 0/0/4/0 zero drift; 1 MINOR on the \"CLI's stdout carries\" phrase) and falsification REFUTED (OPUS FALLBACK LENS; 1 MAJOR on the same phrase, which inverts the invariant the test protects: hylla-cli/src/main.rs:15 installs LogSink::Stderr; 1 MINOR on a numstat guard that cannot pass while kept hunks are uncommitted). The false phrase was dictated by the orchestrator's own objective text: planner clause defect recorded on this node and on EB-B4. Builder conduct: 36-row stream, git mutations 0, one expected exit-1 rg row, attachment PRESENT and REFUSED. Successor EB-B4ak rewrites the phrase to \"a real target present in the CLI's process, which production keeps off stdout\"."
+    ],
+    "ts": "2026-09-05T18:16:00-07:00"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T17:45:00-07:00",
+      "by": "EB-B4aj-build-qa-proof",
+      "basis": "measured from git diff",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 4,
+        "prod_files": 0
+      },
+      "drift": {}
+    }
+  ]
+}
