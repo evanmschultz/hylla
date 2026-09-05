@@ -71,6 +71,31 @@
           "measured": 156
         }
       }
+    },
+    {
+      "ts": "2026-09-05T12:40:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show 6f1d78d9 -- crates/hylla-mcp/src/tools/skill.rs: 176 added / 57 removed, 7 blank added. prod hunks @@-377 (4 non-blank: 3 doc + const CHECK_READ_CAVEAT_PREFIX) and @@-795 (15 non-blank: 11 comment + 4 code) = 19; code-only prod = 5 (const, 2 gate lines, 2 format lines). prod_symbols 1 = the new const. test non-blank added = 150 (check_band_fixture extraction, run_pairing_at, the new oracle, caveats_check_read). One prod file.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 19,
+        "test_loc": 150,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 8,
+          "measured": 19
+        },
+        "test_loc": {
+          "recorded": 60,
+          "measured": 150
+        }
+      }
     }
   ]
 }

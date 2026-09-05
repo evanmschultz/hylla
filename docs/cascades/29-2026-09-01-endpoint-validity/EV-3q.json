@@ -52,6 +52,11 @@
       "ts": "2026-09-05T10:00:00Z",
       "author": "orchestrator",
       "body": "FOLDED from the EV-3o proof MINOR-1 and MINOR-2 (add docs/DEFERRED.md to paths at dispatch): (1) docs/DEFERRED.md ~:161 why_deferred says the wrapper 'overrides every node/edge read' - after EV-3q the true sentence is that the view answers every content read at the pin or refuses it; reword to match the landed policy. (2) skill.rs ~:1813-1816 mentions_head docstring names the two prior spellings as history; reword to the WHY (a caveat is prose, so the lock is spelling-insensitive). Both are one-line prose edits riding with the same-file seam."
+    },
+    {
+      "ts": "2026-09-05T13:10:00Z",
+      "author": "orchestrator",
+      "body": "FOLDED from the EV-3r falsification (same file, guard lines and two prose lines): (1) MINOR-1 - the working-pin test asserts the FULL caveat sentence literal (head clause 'checks resolve rows whose window contains the pin' through the tail), so rewording CHECK_READ_CAVEAT_PREFIX reddens; today only the tail at ~:2217-2220 is literal and the lock follows the const. (2) MINOR-2 - the check_band_fixture docstring ~:2003-2007 and the oracle reason string ~:2145 attribute the committed-pin silence to band exclusion, while at committed(1) window ordering alone excludes the overlay at 1_000_001 (the band clause is isolated at ~:1500-1503 above the overlay's start); reword both to say the pin's seq decides the caveat and the read's window ordering excludes the overlay here. (3) NIT-2 - once this droplet lands, rename CommittedOnlyReads to what it is (a view pinned at the caller's snapshot, e.g. PinnedReads) ONLY if the rename stays inside skill.rs; if it reaches hylla-storage traits.rs/error.rs docstrings, leave the name and record it as the declared residual already on EV-3i."
     }
   ],
   "outcome": null
