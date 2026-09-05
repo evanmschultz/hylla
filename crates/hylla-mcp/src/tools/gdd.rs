@@ -1837,7 +1837,7 @@ impl HyllaServer {
     /// caller-initiated counterpart of `hylla_gdd_commit`.
     #[tool(
         name = "hylla_gdd_abandon",
-        description = "Discards a GDD edit session: restores session-touched worktree paths to committed HEAD (session-created files deleted) then deletes the working-band rows, atomically per leg. Refuses (drift) if a touched path's live bytes diverged from the session hash unless force:true; graph abandon runs LAST so a restore failure never strands a wiped band."
+        description = "Discards a GDD edit session: restores session-touched worktree paths to committed HEAD (session-created files deleted) then deletes the working-band rows, atomically per leg. Graph abandon runs LAST so a restore failure never strands a wiped band. WARNING: this DESTROYS the session's uncommitted edits, and it refuses (drift) when a touched path's live bytes match neither the hash the session recorded for it nor committed HEAD. Pass force:true only to discard that divergence too."
     )]
     async fn hylla_gdd_abandon_tool(
         &self,

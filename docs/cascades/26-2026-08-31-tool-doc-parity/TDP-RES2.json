@@ -1,0 +1,51 @@
+{
+  "id": "TDP-RES2",
+  "cascade": "tool-doc-parity",
+  "parent": "TDP",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the gdd_abandon hazard sentence says what the gate actually refuses",
+  "objective": "SUCCESSOR OF TDP-RES (FAILED, WORK KEPT). The marked hazard sentence on hylla_gdd_abandon overstates the refusal: verify_abandon_undisturbed in crates/hylla-mcp/src/tools/gdd.rs (docstring around :4696-4712, RE-DERIVE) PASSES an Upsert path whose live bytes already equal committed HEAD and a Remove path present with HEAD bytes, and refuses only when live bytes match NEITHER the working-row hash NOR HEAD; it is also a point-in-time intra-process check. The wire text currently promises a refusal whenever live bytes diverged from the session hash, which is FALSE for a path an external writer reverted to HEAD. Rewrite the drift clause byte-identically at BOTH marker sites (gdd.rs description around :1840, registry.rs summary around :387) to the form the acceptance quotes, restate the WARNING_MARKER docstring criterion so it characterizes the corpus it gates (the DESTROYS half is ungated, the drift half IS gated at gdd.rs around :4629), and remove or scope the untested universal about unmarked hazard descriptions. Touch NO test, NO production logic, NO marker_carrying code and NOT the lib.rs sentinel. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "TDP-RES"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/gdd.rs",
+    "crates/hylla-mcp/src/registry.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE (the sentence is TRUE of the code, and the parity lock still holds): the marked span reads, byte-identically in the crates/hylla-mcp/src/tools/gdd.rs description (around :1840) and the crates/hylla-mcp/src/registry.rs summary (around :387), \"WARNING: this DESTROYS the session's uncommitted edits, and it refuses (drift) when a touched path's live bytes match neither the session hash nor committed HEAD. Pass force:true only to discard that divergence too.\" \u2014 and the builder CITES BY NAME two EXISTING tests in crates/hylla-mcp/src/tools/gdd.rs, one that exercises verify_abandon_undisturbed PASSING a path whose live bytes equal committed HEAD and one that exercises the Drift refusal on a path matching neither, so each half of the sentence has an executed witness; if either witness does not exist the builder reports which is ABSENT (a new test is a second oracle and is minted as a sibling by the orchestrator, never written here). The named parity test the_marked_routed_surface_is_exactly_ingest_and_gdd_abandon_and_is_in_parity stays GREEN. EXECUTED FALSIFIER (paste, then restore): change one word of the description at gdd.rs only -> the parity test RED on the violation map. GUARDS: the WARNING_MARKER docstring (registry.rs around :467-470) no longer says the hazard is one \"nothing in the code gates\"; it states the criterion as a hazard whose CONSEQUENCE the code does not undo (rg -n -F \"nothing in the code gates\" crates/hylla-mcp/src/registry.rs exits 1). The universal \"no routed description meets it unmarked\" is either deleted or scoped to the enumeration the sibling test performs (rg -n -i -F \"no routed description\" crates/hylla-mcp/src/registry.rs exits 1, or every remaining hit names the test that enumerates). No test edited; marker_carrying, WARNING_MARKER visibility and the lib.rs SOURCES sentinel untouched; -p hylla-mcp 515 green; clippy; fmt; cargo doc -p hylla-mcp --no-deps emits no new warning citing the touched docstrings. REFUTING OBSERVATION: the two sites differ by one byte; the sentence still promises a refusal on a HEAD-equal path; a count sentence or a record id in a docstring."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 0,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E test(the_marked_routed_surface_is_exactly_ingest_and_gdd_abandon_and_is_in_parity)",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp (515 green; baseline re-derived BEFORE the edit)",
+    "FALSIFIER, MUST RUN AND GO RED, production text never the test: change one word inside the description at the gdd.rs marker site only; the parity test REDS on the violation map; restore and confirm green",
+    "GUARDS: rg -n -F \"nothing in the code gates\" crates/hylla-mcp/src/registry.rs exits 1; rg -n -i -F \"no routed description\" crates/hylla-mcp/src/registry.rs exits 1 or every remaining hit names the enumerating test; the two marker spans byte-identical; cargo clippy -p hylla-mcp --all-targets --all-features -- -D warnings; cargo fmt --all -- --check; cargo doc -p hylla-mcp --no-deps with no new warning at the touched lines"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT, on the build-QA twins: proof SUPPORTED with 2 MINOR/INFO (515/515, the sentence true of every arm of verify_abandon_undisturbed, both witnesses real, docstring-only edit on a test item, sentinel correct at registry.rs:342) and falsification REFUTED (OPUS FALLBACK LENS; 1 MAJOR: the three rewritten docstrings claim the routed surface is checked against WARNING_MARKER's criterion by the parity test, but tool_doc_parity skips every unmarked description at registry.rs:538-540, so no test observes unmarked hazard prose, a false guarantee the ORCHESTRATOR's objective dictated by pointing at \"the enumeration the sibling test performs\"; 4 MINOR on the sentence's vocabulary: absence on the Remove arm, NotFound versus Drift on an externally deleted path, \"session hash\" a coinage for the working row's file_raw_hash, \"committed HEAD\" resolved fresh at abandon time). The lenses converge on the repaired MAJOR from TDP-RES (a HEAD-equal path is no longer promised a refusal) and diverge only on the docstring universals. Builder conduct: clean stream, attachment PRESENT and REFUSED. Successor TDP-RES3: narrow the three universals to exactly what the test asserts (which descriptions carry the marker, never whether an unmarked one should), restate WARNING_MARKER's criterion as irrecoverable loss or code execution so that promotion tools (hylla_gdd_commit, hylla_shadow_merge) are not false positives, and name the working row's recorded file hash in the wire sentence at both sites."
+    ],
+    "ts": "2026-09-05T14:57:10Z"
+  }
+}

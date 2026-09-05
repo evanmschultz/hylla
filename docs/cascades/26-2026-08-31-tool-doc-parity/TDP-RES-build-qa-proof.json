@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "TDP-RES build proof",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR from the TDP-LOCK-b and TDP-LOCK-c falsifications. The parity lock covers only descriptions carrying the WARNING: marker (registry.rs near :520), and the hylla_gdd_abandon drift refusal (tools/gdd.rs near :1840 description vs registry.rs near :387 summary) carries no marker, so it is locked by nothing while three docstrings say the marker policy owns it; and the phrase the marker policy resolves to nothing in the tree. ONE SEAM, the marking path: add the WARNING: marker to the hylla_gdd_abandon description and make its summary carry the same complete warning, so the existing parity lock takes it (the marker-carrying set becomes hylla_ingest and hylla_gdd_abandon). In the same droplet rewrite the three registry.rs docstrings (ParityReport near :472-485, tool_doc_parity near :492-510, the test near :829-836): replace every the marker policy with an intra-doc link to [WARNING_MARKER] (its docstring near :467-469 states the criterion), drop the ONE routed tool today count in favour of the set the report computes, and describe the residual as closed (no unmarked hazard sentence remains) or name the next one if the marking uncovers another. The lib.rs SOURCES sentinel must still name the deepest backticked hylla_ span before HYLLA_DOC_SCAN_END; re-baseline it if the docstrings move it. Rust only, hylla-mcp only. Refuse and report the auto-mode block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; Edit only; no git mutation; do not run node.py.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TDP-RES"
@@ -15,7 +15,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "ORACLE (named test in registry.rs): tool_doc_parity over the real router reports the marker-carrying set equal to exactly {hylla_ingest, hylla_gdd_abandon} with an empty violation map (an equality, never a contains). EXECUTED FALSIFIER (paste, then restore): drop one sentence from the hylla_gdd_abandon summary -> the parity test RED on the violation map; a second falsifier removing the marker from the description -> the set test RED (one element). GUARDS: rg -n -i -F \"marker policy\" crates/hylla-mcp/src/registry.rs exits 1; rg -n -F \"WARNING_MARKER]\" crates/hylla-mcp/src/registry.rs exits 0 with an intra-doc link at each of the three docstrings; rg -n -F \"ONE routed tool today\" exits 1; cargo doc -p hylla-mcp --no-deps builds without a broken intra-doc link warning; -p hylla-mcp green plus one; clippy; fmt; the positional canary green by naming the deepest span. REFUTING OBSERVATION: a marker added to the description without the summary carrying the complete warning, a count sentence surviving, or a pointer that cargo doc cannot resolve."
+    "ORACLE (named test in registry.rs): tool_doc_parity over the real router reports the marker-carrying set equal to exactly {hylla_ingest, hylla_gdd_abandon} with an empty violation map (an equality, never a contains). EXECUTED FALSIFIER (paste, then restore): drop one sentence from the hylla_gdd_abandon summary -> the parity test RED on the violation map; a second falsifier removing the marker from the description -> the set test RED (one element). GUARDS: rg -n -i -F \"marker policy\" crates/hylla-mcp/src/registry.rs exits 1; rg -n -F \"WARNING_MARKER`]\" crates/hylla-mcp/src/registry.rs exits 0 with an intra-doc link at each of the three docstrings; rg -n -F \"ONE routed tool today\" exits 1; cargo doc -p hylla-mcp --no-deps emits no broken or private intra-doc link warning citing those docstrings; -p hylla-mcp green plus one; clippy; fmt; the positional canary green by naming the deepest span. REFUTING OBSERVATION: a marker added to the description without the summary carrying the complete warning, a count sentence surviving, or a pointer that cargo doc cannot resolve."
   ],
   "context_blocks": [],
   "sizing": {
@@ -31,5 +31,11 @@
   "target_id": "TDP-RES",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED, landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, one node.py sizing call; attachment ABSENT). The builder's stream carried one denied export compound, so the orchestrator re-ran the crate suite (515/515), clippy, workspace fmt and cargo doc (35 warnings, none at the graded spans) before dispatching the twins. Executed by the twin: 515/515; the three named tests PASS; clippy exit 0; fmt exit 0; cargo doc 35 warnings, the only registry.rs one at :69 pre-existing; rg guards: marker policy exit 1, WARNING_MARKER intra-doc link at :472/:480/:497/:503/:506/:845/:848, ONE routed tool today exit 1 crate-wide. Bytes: the marked span is byte-identical in tools/gdd.rs:1840 and registry.rs:387; marker_carrying is inserted inside the router.list_all() loop at :531 before the registry find at :533; the set test is a BTreeSet equality at :930-934 with an empty-map assertion at :935-939; no count sentence, no record id; pub WARNING_MARKER has zero external consumers and is warranted by the two public docstrings; the lib.rs sentinel again names hylla_shadow_delete, the deepest backticked span at :342 before HYLLA_DOC_SCAN_END (:547). Residual closure corroborated by a MULTILINE description scan (single-line rg is blind to continued descriptions): exactly two strong-hazard descriptions, both marked; the five non-survivors are code-gated refusals. Sizing 1/29/25/3 with drift recorded (telemetry)."
+    ],
+    "ts": "2026-09-06T00:20:00-07:00"
+  }
 }

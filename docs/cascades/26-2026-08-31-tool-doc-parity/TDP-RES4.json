@@ -1,0 +1,48 @@
+{
+  "id": "TDP-RES4",
+  "cascade": "tool-doc-parity",
+  "parent": "TDP",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the marker criterion rests the ingest example on the ruling and admits undecided candidates",
+  "objective": "SUCCESSOR OF TDP-RES3 (FAILED, work KEPT; falsification MAJOR-1 and MAJOR-2). PROSE ONLY, ONE DOCSTRING: the WARNING_MARKER docstring in crates/hylla-mcp/src/registry.rs (near :467-475, RE-DERIVE). It currently says ingest runs language servers over the ingested source; at HEAD no ingest leg spawns anything (rg for Command::new, process::Command and tokio::process over crates/hylla-ingest/src and crates/hylla-mcp/src exits 1), and the hylla_ingest wire warning (registry.rs near :447) makes the same claim prospectively because the MVP ruling (DL-250) makes the warning the entire control for an ingestion that assumes trusted input and whose language-server leg is required. Rewrite the docstring so the ingest example rests on that ruling, keep abandon as the irrecoverable-loss example, and add one plain sentence that other tools whose legs can lose content (a delete over bytes not in committed HEAD; an unversioned settings overwrite) carry no marker today and that whether they should is undecided, so the marked set is never read as the complete hazard set. Name the ruling as a ruling, never as a dated history entry; no DL number as narrative. Touch nothing else: not the wire spans, not the three narrowed docstrings, not lib.rs, no test. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "TDP-RES3"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/registry.rs",
+    "crates/hylla-mcp/src/tools/gdd.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE (the criterion docstring is true of HEAD and of the ruling): the WARNING_MARKER docstring in crates/hylla-mcp/src/registry.rs (the /// block immediately above pub const WARNING_MARKER, RE-DERIVE its line range) no longer states that ingest runs language servers or executes code today: rg -n -i -F \"runs language servers\" crates/hylla-mcp/src/registry.rs may hit ONLY the hylla_ingest wire span near :447 (the ruling-mandated warning, which the droplet may not touch), never a line inside that docstring's range; the docstring says instead that the ingest marker exists because the MVP ruling makes the warning the entire control for an ingestion that assumes trusted input, and that abandon is marked because it destroys uncommitted edits irrecoverably; and it states plainly that other tools whose legs can lose content (a delete over bytes not in committed HEAD; an unversioned settings overwrite) carry no marker today and that whether they should is undecided, so no reader takes the marked set as the complete hazard set. The named parity test the_marked_routed_surface_is_exactly_ingest_and_gdd_abandon_and_is_in_parity stays GREEN. EXECUTED FALSIFIER (paste, then restore): one-word change in the gdd.rs description only -> the parity test RED on the violation map. GUARDS: the wire spans untouched and byte-identical at both sites; no test, no logic, no lib.rs, no new backticked hylla_ wire token below registry.rs:342; -p hylla-mcp 515 green; clippy; fmt; cargo doc no new warning at touched lines; WHY-only prose, no dates, no DL number as narrative (the ruling is named as a ruling), no record ids. REFUTING OBSERVATION: a docstring sentence asserting shipped code execution during ingest, or a sentence implying the two marked tools are the only loss-or-execution hazards."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 8,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E test(the_marked_routed_surface_is_exactly_ingest_and_gdd_abandon_and_is_in_parity) + test(every_wire_name_in_the_registry_and_error_prose_names_a_registry_entry); full -p hylla-mcp 515; falsifier (one word in the gdd.rs description) RED then restored GREEN; rg -n -i -F \"runs language servers\" crates/hylla-mcp/src/registry.rs hits only the wire span near :447 and no line inside the WARNING_MARKER docstring; cargo clippy -p hylla-mcp --all-targets --all-features -- -D warnings; cargo fmt --all -- --check; cargo doc -p hylla-mcp --no-deps"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT, on the build-QA twins: proof SUPPORTED (515/515, no execution claim, ingest marker rests on the ruling, undecided-candidates sentence present, no logic or test change, falsifier discriminating by reading) and falsification REFUTED (OPUS FALLBACK LENS; 1 MAJOR: registry.rs:471-473 claims the caller who clears the drift gate is exactly the caller who cannot recover the edits, false because a HEAD-equal retry clears the gate losing nothing and force skips the gate and is the one who discards; 3 MINOR: commit's successful path replaces a staged v2 on a session path, the candidates sentence names only the delete leg, and the twin's own regenerated acceptance carried the superseded unsatisfiable guard). The lenses converge on every other sentence being true of HEAD and of the ruling. Builder conduct: one denied awk pipeline, so the orchestrator re-ran the suite, clippy, fmt and the guards; attachment PRESENT and REFUSED. DISPOSITION BY RULE, NOT ANOTHER ROUND: five successive prose-truth refutations on one docstring (TDP-RES, RES2, RES3, RES4 plus TDP-LOCK-b/c before them) are a planner defect class, dictated sentences graded by lenses who read the code more carefully than the planner wrote; the one-sentence repair and the two MINORs are folded into TDP-MARK as a guard, TDP-MARK is unblocked from this failed record, and the residual is declared on TDP: the WARNING_MARKER docstring's abandon sentence overstates the gate until TDP-MARK lands."
+    ],
+    "ts": "2026-09-05T15:23:03Z"
+  }
+}

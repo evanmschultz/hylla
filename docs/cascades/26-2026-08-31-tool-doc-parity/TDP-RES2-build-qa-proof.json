@@ -1,0 +1,68 @@
+{
+  "id": "TDP-RES2-build-qa-proof",
+  "cascade": "tool-doc-parity",
+  "parent": "TDP",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "TDP-RES2 build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF TDP-RES (FAILED, WORK KEPT). The marked hazard sentence on hylla_gdd_abandon overstates the refusal: verify_abandon_undisturbed in crates/hylla-mcp/src/tools/gdd.rs (docstring around :4696-4712, RE-DERIVE) PASSES an Upsert path whose live bytes already equal committed HEAD and a Remove path present with HEAD bytes, and refuses only when live bytes match NEITHER the working-row hash NOR HEAD; it is also a point-in-time intra-process check. The wire text currently promises a refusal whenever live bytes diverged from the session hash, which is FALSE for a path an external writer reverted to HEAD. Rewrite the drift clause byte-identically at BOTH marker sites (gdd.rs description around :1840, registry.rs summary around :387) to the form the acceptance quotes, restate the WARNING_MARKER docstring criterion so it characterizes the corpus it gates (the DESTROYS half is ungated, the drift half IS gated at gdd.rs around :4629), and remove or scope the untested universal about unmarked hazard descriptions. Touch NO test, NO production logic, NO marker_carrying code and NOT the lib.rs sentinel. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "TDP-RES2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (the sentence is TRUE of the code, and the parity lock still holds): the marked span reads, byte-identically in the crates/hylla-mcp/src/tools/gdd.rs description (around :1840) and the crates/hylla-mcp/src/registry.rs summary (around :387), \"WARNING: this DESTROYS the session's uncommitted edits, and it refuses (drift) when a touched path's live bytes match neither the session hash nor committed HEAD. Pass force:true only to discard that divergence too.\" \u2014 and the builder CITES BY NAME two EXISTING tests in crates/hylla-mcp/src/tools/gdd.rs, one that exercises verify_abandon_undisturbed PASSING a path whose live bytes equal committed HEAD and one that exercises the Drift refusal on a path matching neither, so each half of the sentence has an executed witness; if either witness does not exist the builder reports which is ABSENT (a new test is a second oracle and is minted as a sibling by the orchestrator, never written here). The named parity test the_marked_routed_surface_is_exactly_ingest_and_gdd_abandon_and_is_in_parity stays GREEN. EXECUTED FALSIFIER (paste, then restore): change one word of the description at gdd.rs only -> the parity test RED on the violation map. GUARDS: the WARNING_MARKER docstring (registry.rs around :467-470) no longer says the hazard is one \"nothing in the code gates\"; it states the criterion as a hazard whose CONSEQUENCE the code does not undo (rg -n -F \"nothing in the code gates\" crates/hylla-mcp/src/registry.rs exits 1). The universal \"no routed description meets it unmarked\" is either deleted or scoped to the enumeration the sibling test performs (rg -n -i -F \"no routed description\" crates/hylla-mcp/src/registry.rs exits 1, or every remaining hit names the test that enumerates). No test edited; marker_carrying, WARNING_MARKER visibility and the lib.rs SOURCES sentinel untouched; -p hylla-mcp 515 green; clippy; fmt; cargo doc -p hylla-mcp --no-deps emits no new warning citing the touched docstrings. REFUTING OBSERVATION: the two sites differ by one byte; the sentence still promises a refusal on a HEAD-equal path; a count sentence or a record id in a docstring."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TDP-RES2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 2 MINOR/INFO), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, one sizing call, one refused cd re-issued without it; attachment ABSENT). Orchestrator-executed gates after the builder's stream (one disclosed intermediate red on the SOURCES sentinel, fixed inside the builder's paths): -p hylla-mcp 515/515, clippy clean, fmt clean, marked span byte-identical at registry.rs:387 and gdd.rs:1840 by rg. Twin bytes: verify_abandon_undisturbed (gdd.rs:4716, body :4776-4809) PASSES on the working-row hash (:4784), else on abandon_live_matches_head (:4789, helper :5593-5602), else surfaces the original error; Remove PASSES absent or present-with-HEAD-bytes, else Drift (:4804); the sentence is true of every arm. Witnesses exist and exercise the claimed halves: tools_gdd_abandon_resumes_after_a_crash_between_restore_and_band_wipe (:6635, HEAD-equal pass without force at :6661-6668) and tools_gdd_abandon_refuses_drifted_path_unless_forced (:6574, neither-hash Drift at :6601-6604, force escape :6613-6625). WARNING_MARKER docstring (:467-473) states the consequence-not-undone criterion and admits the gated drift half; universals scoped at :480-487, :509-516, :854-860 to the enumerating test; the :854-860 change is docstring-only on a test item (INFO, no body or assertion). lib.rs sentinel is TDP-RES kept work; deepest span re-derived at registry.rs:342; every_wire_name_in_the_registry_and_error_prose_names_a_registry_entry PASS. cargo doc 36 pre-existing warnings, none at the touched spans. Falsifier verified discriminating by reading tool_doc_parity :546-548 and the two empty-map assertions. MINOR (planner-dictated wording): \"refuses (drift)\" names one error kind while an absent Upsert path surfaces NotFound (:4788-4790) and a read error surfaces Git (:4797-4799); the substantive claim holds. Sizing 0/28/7/2 with drift recorded (telemetry)."
+    ],
+    "ts": "2026-09-05T14:53:32Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T16:05:00Z",
+      "by": "TDP-RES2-build-qa-proof",
+      "basis": "measured from git diff -- crates/hylla-mcp/src/{registry.rs,tools/gdd.rs}; the registry.rs diff MIXES the kept TDP-RES work (BTreeSet import, pub on WARNING_MARKER, marker_carrying field, the new enumerating test, the lib.rs sentinel re-baseline) with TDP-RES2. RES2-attributed: 2 wire-text lines (gdd.rs:1840 description, registry.rs:387 summary) + 26 prod-region docstring lines rewritten across WARNING_MARKER (:467-473), ParityReport (:480-492) and tool_doc_parity (:509-516); 7 test-module docstring lines at :854-860 (prose only, no body or assertion touched). Combined diff for reference: registry.rs +66/-23, gdd.rs +1/-1, lib.rs +1/-1.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 28,
+        "test_loc": 7,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 28
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 7
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 2
+        }
+      }
+    }
+  ]
+}

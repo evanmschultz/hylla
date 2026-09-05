@@ -7,7 +7,7 @@
   "lens": null,
   "title": "unmarked hazard prose is ruled marked or declared out of the lock",
   "objective": "SUCCESSOR from the TDP-LOCK-b and TDP-LOCK-c falsifications. The parity lock covers only descriptions carrying the WARNING: marker (registry.rs near :520), and the hylla_gdd_abandon drift refusal (tools/gdd.rs near :1840 description vs registry.rs near :387 summary) carries no marker, so it is locked by nothing while three docstrings say the marker policy owns it; and the phrase the marker policy resolves to nothing in the tree. ONE SEAM, the marking path: add the WARNING: marker to the hylla_gdd_abandon description and make its summary carry the same complete warning, so the existing parity lock takes it (the marker-carrying set becomes hylla_ingest and hylla_gdd_abandon). In the same droplet rewrite the three registry.rs docstrings (ParityReport near :472-485, tool_doc_parity near :492-510, the test near :829-836): replace every the marker policy with an intra-doc link to [WARNING_MARKER] (its docstring near :467-469 states the criterion), drop the ONE routed tool today count in favour of the set the report computes, and describe the residual as closed (no unmarked hazard sentence remains) or name the next one if the marking uncovers another. The lib.rs SOURCES sentinel must still name the deepest backticked hylla_ span before HYLLA_DOC_SCAN_END; re-baseline it if the docstrings move it. Rust only, hylla-mcp only. Refuse and report the auto-mode block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; Edit only; no git mutation; do not run node.py.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "TDP-LOCK-c-build-qa-proof"
@@ -21,7 +21,7 @@
     "hylla-mcp"
   ],
   "acceptance": [
-    "ORACLE (named test in registry.rs): tool_doc_parity over the real router reports the marker-carrying set equal to exactly {hylla_ingest, hylla_gdd_abandon} with an empty violation map (an equality, never a contains). EXECUTED FALSIFIER (paste, then restore): drop one sentence from the hylla_gdd_abandon summary -> the parity test RED on the violation map; a second falsifier removing the marker from the description -> the set test RED (one element). GUARDS: rg -n -i -F \"marker policy\" crates/hylla-mcp/src/registry.rs exits 1; rg -n -F \"WARNING_MARKER]\" crates/hylla-mcp/src/registry.rs exits 0 with an intra-doc link at each of the three docstrings; rg -n -F \"ONE routed tool today\" exits 1; cargo doc -p hylla-mcp --no-deps builds without a broken intra-doc link warning; -p hylla-mcp green plus one; clippy; fmt; the positional canary green by naming the deepest span. REFUTING OBSERVATION: a marker added to the description without the summary carrying the complete warning, a count sentence surviving, or a pointer that cargo doc cannot resolve."
+    "ORACLE (named test in registry.rs): tool_doc_parity over the real router reports the marker-carrying set equal to exactly {hylla_ingest, hylla_gdd_abandon} with an empty violation map (an equality, never a contains). EXECUTED FALSIFIER (paste, then restore): drop one sentence from the hylla_gdd_abandon summary -> the parity test RED on the violation map; a second falsifier removing the marker from the description -> the set test RED (one element). GUARDS: rg -n -i -F \"marker policy\" crates/hylla-mcp/src/registry.rs exits 1; rg -n -F \"WARNING_MARKER`]\" crates/hylla-mcp/src/registry.rs exits 0 with an intra-doc link at each of the three docstrings; rg -n -F \"ONE routed tool today\" exits 1; cargo doc -p hylla-mcp --no-deps emits no broken or private intra-doc link warning citing those docstrings; -p hylla-mcp green plus one; clippy; fmt; the positional canary green by naming the deepest span. REFUTING OBSERVATION: a marker added to the description without the summary carrying the complete warning, a count sentence surviving, or a pointer that cargo doc cannot resolve."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,5 +39,42 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT, on the build-QA twins: proof SUPPORTED (515/515, marked span byte-identical at gdd.rs:1840 and registry.rs:387, marker_carrying computed inside router.list_all(), set test a BTreeSet equality, sentinel re-baselined to hylla_shadow_delete at the deepest span :342, sizing 1/29/25/3 with drift) and falsification REFUTED (OPUS FALLBACK LENS; 1 MAJOR: the drift clause overstates the gate, since verify_abandon_undisturbed at gdd.rs:4704-4712 PASSES a path already at committed HEAD, so \"diverged from the session hash\" promises a refusal the code does not make; 4 MINOR: WARNING_MARKER's \"nothing in the code gates\" criterion now mismatches the gated drift half, the three-docstring universal about unmarked hazards has no test, pub on a zero-consumer const, canary reach fell to ~62%). Both lenses executed the suite and guards; they converge on the marker mechanism and diverge only on the sentence's truth. Builder conduct: one denied export compound (self-report void; the orchestrator re-ran suite, clippy, fmt, cargo doc), attachment PRESENT and REFUSED. Successor TDP-RES2: rewrite the drift clause at both sites to \"match neither the session hash nor committed HEAD\" and restate WARNING_MARKER's criterion as a hazard whose consequence the code does not undo; TDP-MARK re-scoped to the injected-route control arm over marker_carrying (its accept arm is already green at two elements)."
+    ],
+    "ts": "2026-09-05T14:36:33Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T00:00:00Z",
+      "by": "TDP-RES-build-qa-proof",
+      "basis": "measured from git diff",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 29,
+        "test_loc": 25,
+        "prod_files": 3
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 6,
+          "measured": 29
+        },
+        "test_loc": {
+          "recorded": 20,
+          "measured": 25
+        },
+        "prod_files": {
+          "recorded": 2,
+          "measured": 3
+        }
+      }
+    }
+  ]
 }

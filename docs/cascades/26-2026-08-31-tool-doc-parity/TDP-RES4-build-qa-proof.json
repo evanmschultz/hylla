@@ -1,0 +1,68 @@
+{
+  "id": "TDP-RES4-build-qa-proof",
+  "cascade": "tool-doc-parity",
+  "parent": "TDP",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "TDP-RES4 build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF TDP-RES3 (FAILED, work KEPT; falsification MAJOR-1 and MAJOR-2). PROSE ONLY, ONE DOCSTRING: the WARNING_MARKER docstring in crates/hylla-mcp/src/registry.rs (near :467-475, RE-DERIVE). It currently says ingest runs language servers over the ingested source; at HEAD no ingest leg spawns anything (rg for Command::new, process::Command and tokio::process over crates/hylla-ingest/src and crates/hylla-mcp/src exits 1), and the hylla_ingest wire warning (registry.rs near :447) makes the same claim prospectively because the MVP ruling (DL-250) makes the warning the entire control for an ingestion that assumes trusted input and whose language-server leg is required. Rewrite the docstring so the ingest example rests on that ruling, keep abandon as the irrecoverable-loss example, and add one plain sentence that other tools whose legs can lose content (a delete over bytes not in committed HEAD; an unversioned settings overwrite) carry no marker today and that whether they should is undecided, so the marked set is never read as the complete hazard set. Name the ruling as a ruling, never as a dated history entry; no DL number as narrative. Touch nothing else: not the wire spans, not the three narrowed docstrings, not lib.rs, no test. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "TDP-RES4"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (the criterion docstring is true of HEAD and of the ruling): the WARNING_MARKER docstring in crates/hylla-mcp/src/registry.rs (near :467-475, RE-DERIVE) no longer states that ingest runs language servers or executes code today (rg -n -i -F \"runs language servers\" crates/hylla-mcp/src/registry.rs exits 1; rg -n -i \"execut\" over that docstring's line range shows only the ruling-based sentence); it says instead that the ingest marker exists because the MVP ruling makes the warning the entire control for an ingestion that assumes trusted input and whose language-server leg is required, and that abandon is marked because it destroys uncommitted edits irrecoverably; and it states plainly that other tools whose legs can lose content (a delete over bytes not in committed HEAD; an unversioned settings overwrite) carry no marker today and that whether they should is undecided, so no reader takes the marked set as the complete hazard set. The named parity test the_marked_routed_surface_is_exactly_ingest_and_gdd_abandon_and_is_in_parity stays GREEN. EXECUTED FALSIFIER (paste, then restore): one-word change in the gdd.rs description only -> the parity test RED on the violation map. GUARDS: the wire spans untouched and byte-identical at both sites; no test, no logic, no lib.rs, no new backticked hylla_ wire token below registry.rs:342; -p hylla-mcp 515 green; clippy; fmt; cargo doc no new warning at touched lines; WHY-only prose, no dates, no DL number as narrative (the ruling is named as a ruling, not as a history entry), no record ids. REFUTING OBSERVATION: a sentence asserting shipped code execution during ingest, or a sentence implying the two marked tools are the only loss-or-execution hazards."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TDP-RES4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 0 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, one sizing call, one denied scratchpad redirect abandoned; attachment ABSENT). Orchestrator-executed after the builder's stream (one denied awk pipeline): 515/515, clippy, fmt, the wire span byte-identical at both sites, the \"runs language servers\" guard hitting only the wire span at :447. Twin bytes: the docstring at registry.rs:467-482 makes no present-tense execution claim, rests the ingest marker on the trust ruling (:473-476), keeps abandon as the loss example (:471-473), and carries the undecided-candidates sentence (:479-482); the absence of process spawning re-derived (rg exit 1); no test, logic or lib.rs change attributable to this droplet (the whole delta is +7 lines in the docstring block; attribution SUSPECTED over one cumulative uncommitted diff); no new backticked hylla_ token below :342; no narrative; the falsifier discriminating by reading :948-962. Precision note: the two sites are byte-identical from WARNING: onward, not across the whole sentence (the summary and description differ before the span), which is what the parity oracle requires. cargo doc 35 pre-existing warnings, none at touched lines. Sizing cumulative 0/50/27/2 (telemetry)."
+    ],
+    "ts": "2026-09-05T15:20:06Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T22:20:00Z",
+      "by": "opus-qa-proof",
+      "basis": "Re-derived from git diff HEAD over the node paths registry.rs and tools/gdd.rs; TDP-RES/RES2/RES3/RES4 share ONE uncommitted diff so these are CUMULATIVE and cannot be split by git. registry.rs +76/-23: the two test-region hunks add 27 (mod tests docstring -4/+8, new set test +19), leaving 49 non-test; gdd.rs +1 (description string). prod_loc 49+1=50, prod_files 2, test_loc 27. prod_symbols 0: RES4 is prose only, and ParityReport::marker_carrying plus the pub on WARNING_MARKER are earlier-droplet work. Planner recorded 0/8/0/1 for RES4 alone; drift is against the cumulative diff, telemetry per DL-241, never a veto.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 50,
+        "test_loc": 27,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 50
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 27
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 2
+        }
+      }
+    }
+  ]
+}

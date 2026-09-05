@@ -15,7 +15,7 @@
 //! by the `no_legacy_debrief_aliases` test below (a `#[cfg(test)]` item, so it
 //! cannot be an intra-doc link target).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The AUTHORITY class of a tool — which lagom-pinned authority domain it acts
 /// in, and therefore which per-spawn pin dimensions its future enforcing
@@ -384,7 +384,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_gdd_abandon",
-        summary: "Discards a GDD edit session: restores session-touched worktree paths to committed HEAD (session-created files deleted) then deletes the working-band rows. Drift-refuses an externally-edited path unless force; graph abandon runs last so a restore failure never strands a wiped band.",
+        summary: "Discards a GDD edit session: restores session-touched worktree paths to committed HEAD (session-created files deleted) then deletes the working-band rows. Graph abandon runs last so a restore failure never strands a wiped band. WARNING: this DESTROYS the session's uncommitted edits, and it refuses (drift) when a touched path's live bytes match neither the hash the session recorded for it nor committed HEAD. Pass force:true only to discard that divergence too.",
         category: ToolCategory::Gdd,
         mutating: true,
         authority: AuthorityClass::WgS,
@@ -465,28 +465,49 @@ pub fn find(wire_name: &str) -> Option<&'static ToolSpec> {
 }
 
 /// Opens the span of a wire description that is a SAFETY CONTROL rather than a
-/// convenience — the caller-facing half of a hazard nothing in the code gates,
-/// so it has to reach the point of use intact.
-const WARNING_MARKER: &str = "WARNING:";
+/// convenience — prose the caller must still be holding when the call goes out,
+/// so the span has to reach the point of use intact.
+///
+/// Two things put a span here. A leg that LOSES irrecoverably: GDD abandon
+/// destroys the session's uncommitted edits, and a caller who CLEARS the gate is
+/// exactly the caller who cannot get them back. And a leg the trust ruling
+/// leaves ungated: ingestion assumes its input is trusted and builds no
+/// machinery to establish that, so the warning IS the entire control and the
+/// ruling mandates it at the point of use. A tool that only ADDS a version sits
+/// outside both — the addition is permanent, but nothing is lost.
+///
+/// The marked set is NOT the hazard set. Other legs can lose content — a delete
+/// reaching bytes that are in no committed HEAD, an unversioned settings
+/// overwrite — and none of them carries the marker, nor is it decided whether
+/// they should.
+pub const WARNING_MARKER: &str = "WARNING:";
 
 /// The routed tools whose DESCRIPTION carries the [`WARNING_MARKER`] and whose
 /// catalogue summary drops part of that warning, each mapped to the span that
 /// went missing.
 ///
-/// The marker gates the population, so this covers ONE routed tool today,
-/// `hylla_ingest`. A hazard sentence written without the marker — such as
-/// `hylla_gdd_abandon`'s drift refusal, worded one way in its `tools::gdd`
-/// description and another in its summary here — is invisible to this report
-/// and outside this lock; which hazard prose MUST carry a marker is the
-/// marker policy's question, never this type's.
+/// The marker gates the population, so the covered set is exactly the routed
+/// descriptions carrying it — the set the report itself computes, never a count
+/// written here. A hazard sentence written without the marker is invisible to
+/// this report, and NO test checks the routed surface against
+/// [`WARNING_MARKER`]'s criterion: the enumeration
+/// `the_marked_routed_surface_is_exactly_ingest_and_gdd_abandon_and_is_in_parity`
+/// pins WHICH descriptions carry the marker, never whether an unmarked one
+/// should.
 ///
-/// Empty is the only healthy value: the summary is what the generated
-/// agent-facing docs render, so a warning that survives on the wire and not in
-/// the catalogue is a control that stops reaching half its readers.
+/// An empty [`Self::missing_warning`] is the only healthy value: the summary is
+/// what the generated agent-facing docs render, so a warning that survives on
+/// the wire and not in the catalogue is a control that stops reaching half its
+/// readers.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ParityReport {
     /// Wire name -> the complete warning span its summary fails to carry.
     pub missing_warning: BTreeMap<String, String>,
+    /// The wire names whose enumerated description carried the marker — the
+    /// population that was actually examined. Reported because an empty
+    /// [`Self::missing_warning`] alone cannot distinguish a surface in parity
+    /// from a rule that matched nothing at all.
+    pub marker_carrying: BTreeSet<String>,
 }
 
 /// Reports each routed tool whose description carries the [`WARNING_MARKER`]
@@ -494,10 +515,14 @@ pub struct ParityReport {
 ///
 /// The marker is the population gate, not a formatting detail: a routed tool
 /// carrying no description at all is passed over, as is one whose description
-/// lacks the marker, so the set examined here is ONE routed tool today,
-/// `hylla_ingest`. Unmarked hazard prose — `hylla_gdd_abandon`'s drift refusal
-/// is the live case — is NOT locked by this function; deciding which prose must
-/// carry a marker belongs to the marker policy.
+/// lacks the marker, so the set examined here is exactly the routed
+/// descriptions carrying [`WARNING_MARKER`] — the set this report computes and
+/// reports, never a list written down anywhere. Unmarked hazard prose is NOT
+/// locked here, nor anywhere else: the criterion for carrying the marker is
+/// stated on [`WARNING_MARKER`] itself, and no test checks the routed surface
+/// against it — the sibling enumeration
+/// `the_marked_routed_surface_is_exactly_ingest_and_gdd_abandon_and_is_in_parity`
+/// pins WHICH descriptions carry the marker and stops there.
 ///
 /// Takes the ROUTER rather than a tool list because the enumeration stage is
 /// where coverage is lost: a check fed an already-enumerated set cannot observe
@@ -513,6 +538,7 @@ pub fn tool_doc_parity(
     registry: &[ToolSpec],
 ) -> ParityReport {
     let mut missing_warning = BTreeMap::new();
+    let mut marker_carrying = BTreeSet::new();
 
     for tool in router.list_all() {
         let Some(description) = tool.description.as_deref() else {
@@ -521,6 +547,7 @@ pub fn tool_doc_parity(
         let Some(marker_at) = description.find(WARNING_MARKER) else {
             continue;
         };
+        marker_carrying.insert(tool.name.to_string());
         let warning = description[marker_at..].trim();
         let Some(spec) = registry.iter().find(|s| s.wire_name == tool.name.as_ref()) else {
             continue;
@@ -530,7 +557,10 @@ pub fn tool_doc_parity(
         }
     }
 
-    ParityReport { missing_warning }
+    ParityReport {
+        missing_warning,
+        marker_carrying,
+    }
 }
 
 // HYLLA_DOC_SCAN_END — lib.rs checks this file's wire-name prose against the
@@ -830,10 +860,14 @@ mod tests {
     /// warning COMPLETE into its catalogue summary, and a marker-carrying tool
     /// the check has never seen must be judged the moment it is routed.
     ///
-    /// The marker gates the population, so the accept arm examines ONE routed
-    /// tool today, `hylla_ingest`; an unmarked hazard sentence such as
-    /// `hylla_gdd_abandon`'s drift refusal is outside this lock and belongs to
-    /// the marker policy.
+    /// The marker gates the population, so the accept arm examines exactly the
+    /// routed descriptions carrying [`WARNING_MARKER`] — the set the report
+    /// computes, pinned by name in its sibling test rather than counted here.
+    /// Unmarked hazard prose is outside this lock and outside every other one:
+    /// no test checks the routed surface against [`WARNING_MARKER`]'s
+    /// criterion, and the sibling
+    /// [`the_marked_routed_surface_is_exactly_ingest_and_gdd_abandon_and_is_in_parity`]
+    /// pins only WHICH descriptions carry the marker.
     ///
     /// EXTRACTION RULE: find the warning marker IN THE DESCRIPTION, take
     /// everything from it to the end of the description, and require the
@@ -905,6 +939,25 @@ mod tests {
                 .map(String::as_str),
             Some(SYNTHETIC_WARNING),
             "the reported span must be the COMPLETE warning, not the marked sentence alone"
+        );
+    }
+
+    /// Names the marked surface itself, because an empty violation map is also
+    /// what a rule matching NOTHING produces: the population is asserted whole,
+    /// so losing the marker from a description reds here instead of passing.
+    #[test]
+    fn the_marked_routed_surface_is_exactly_ingest_and_gdd_abandon_and_is_in_parity() {
+        let report = tool_doc_parity(&crate::HyllaServer::combined_tool_router(), REGISTRY);
+
+        assert_eq!(
+            report.marker_carrying,
+            BTreeSet::from(["hylla_gdd_abandon".to_string(), "hylla_ingest".to_string()]),
+            "the routed descriptions carrying the marker are not the hazards this lock covers"
+        );
+        assert_eq!(
+            report.missing_warning,
+            BTreeMap::new(),
+            "a marked warning is missing from its registry summary"
         );
     }
 }
