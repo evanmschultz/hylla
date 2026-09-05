@@ -225,10 +225,13 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// The policy is ENUMERATED, never universal: `GraphCheck::run` receives the
 /// whole `&dyn Storage`, so a method a summary sentence quietly omits answers at
 /// HEAD — or writes — inside a committed-pinned result, and no test of today's
-/// checks can see it. EVERY [`Storage`] method is named below, each checkable
-/// against the impl; a method absent from every set is an unaudited door. No set
-/// carries a count: a number here is a second claim that drifts silently from
-/// the trait it describes, which the guard below instead RANGES over.
+/// checks can see it. The guard below machine-checks ONE set: the trait's
+/// methods MINUS this impl's overrides must equal the INHERITED classification
+/// table, so a default arriving unclassified from the foreign crate REDS it.
+/// The PINNED, REFUSED and VERBATIM lists are prose the guard does not read —
+/// they describe what the impl below overrides, checkable only by eye against
+/// it. No set carries a count: a number here is a second claim that drifts
+/// silently from the trait it describes.
 ///
 /// PINNED — `nodes`, `edges`, `nodes_page`, `edges_page` and `search`
 /// overwrite the query's `snapshot`; `get_node` and `graph_head` carry no query
@@ -241,7 +244,7 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// `record_snapshot_version`), because a read-only view that writes is the one
 /// thing its callers may not have to check for; plus `working_band_state` and
 /// `reconcile_working_band`, whose trait DEFAULTS fabricate the truthful answer
-/// of a bandless adapter over an inner store that backs the band. `vector` (1)
+/// of a bandless adapter over an inner store that backs the band. `vector`
 /// answers `None` for the same reason: `VectorIndex::top_k` takes no snapshot
 /// and reads HEAD by its own contract, which is exactly the pairing the MCP
 /// search boundary refuses — a view must not permit what the boundary rejects.
@@ -269,7 +272,8 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// This set is the one whose safety lives in a FOREIGN crate: a default flipped
 /// to a fabricating `Ok` — the shape overridden above for the two band reads —
 /// or a NEW default arriving with no classification would open a door with no
-/// edit to this file. `the_inherited_defaults_all_refuse_through_the_view`
+/// edit to this file.
+/// `the_inherited_defaults_are_classified_and_refuse_or_pin_through_the_view`
 /// therefore RANGES over the trait's method set instead of counting it.
 struct CommittedOnlyReads<'a>(&'a dyn Storage, hylla_model::SnapshotPredicate);
 
@@ -2126,7 +2130,7 @@ mod tests {
     /// methods, the impl's bytes supply the overrides, and the difference must
     /// equal [`INHERITED_DEFAULTS`].
     #[tokio::test]
-    async fn the_inherited_defaults_all_refuse_through_the_view() {
+    async fn the_inherited_defaults_are_classified_and_refuse_or_pin_through_the_view() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         // The BANDED fixture, not an empty store: the projection assertion below

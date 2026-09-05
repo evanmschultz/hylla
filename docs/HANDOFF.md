@@ -33,25 +33,36 @@
 >   HTTP) · `4542c694` (`TG-F1` complete: the gate suite's fixtures live in a tempdir) ·
 >   `5ab3d72b` (`ECR-71` failed-kept: every refused `ingest_start` logged once at the boundary;
 >   the branch field was unasserted).
->   **UNCOMMITTED, twin-graded, failed-with-work-kept chains still converging (re-derive with
->   `git status --short`):** `hylla-mcp` parity marker on `hylla_gdd_abandon` (`TDP-RES` →
->   `RES2` → `RES3` → `RES4` in flight; each refutation was a PROSE truth defect, the last two
->   planner-dictated: the drift sentence overstated the gate, then the docstrings pointed at a test
->   that checks nothing unmarked, then the criterion's ingest example claimed shipped code
->   execution; `TDP-MARK` now owns the policy for two unmarked loss candidates, `hylla_graph_edit`
->   delete legs and `hylla_settings_model_set`) · `hylla-fe-api` caller-fault 400s (`ECR-72` →
->   `73` → `74` in flight: NotADirectory/InvalidFilename join the arm, FilesystemLoop stays 500
->   because `io_error_more` is unstable on the pinned stable toolchain; the boundary-log test counts
->   WARN-or-ERROR lines and asserts the branch token; `ECR-74` locks InvalidFilename with an
->   over-long component) · `hylla-search` endpoint scan (`EV-3b` failed-kept: the recogniser keys
->   on a one-char `:` lookahead, walks one level, exempts `mod.rs` by name, and its test-module
->   blanking breaks on a second attribute — `EV-3w` repairs all four and records the trial table;
->   `EV-3v` COMPLETE: `god_nodes` decides endpoint presence through `endpoint::open_node_labels`,
->   one drain, but `open_node_ids` now allocates labels it discards — `EV-3g` owns the id-only
->   read) · `D25-SPECCITE` failed-kept (41 numeric SPEC cites → stable `INV`/`DES` ids in 19
->   files; the record's oracle was workspace-wide while its paths were 19 files — 50 survivor
->   files and five wrong-target cites are `D25-SPECCITE2`; the single-digit `SPEC §n.n` class,
->   567 sites, is a declared residual).
+>   **LANDED AFTER THAT, UNPUSHED, twin-graded (re-derive with `git log --oneline -8`):**
+>   `ab37255d` (`ECR-72`/`73` failed-kept, `ECR-74` COMPLETE: NotADirectory and InvalidFilename
+>   join the 400 arm, FilesystemLoop and an interior-NUL InvalidInput stay 500 by name because
+>   `io_error_more` is unstable on the pinned stable toolchain; the boundary-log test counts
+>   WARN-or-ERROR lines and asserts the branch as a token; InvalidFilename is locked by a 300-byte
+>   component test) · `f3c78ea5` (`EV-3v` COMPLETE: `god_nodes` decides endpoint presence through
+>   `endpoint::open_node_labels`; `EV-3b` failed-kept: its scan is committed and green but the
+>   recogniser keys on a one-char `:` lookahead, walks one level, exempts `mod.rs` by name, and
+>   its test-module blanking breaks on a second attribute — `EV-3w` in flight repairs all four
+>   and records the executed trial table) · `60eb4bea` (`D25-SPECCITE` failed-kept: 41 numeric
+>   SPEC cites → stable `INV`/`DES` ids in 19 files; the record's oracle was workspace-wide while
+>   its paths were 19 files, so 50 survivor files and five wrong-target cites are
+>   `D25-SPECCITE2`; the single-digit `SPEC §n.n` class, 567 sites, is a declared residual) ·
+>   `769f7373` (`TDP-RES`..`RES4` all failed-kept: `hylla_gdd_abandon` carries the parity marker
+>   and the set test pins `{hylla_ingest, hylla_gdd_abandon}`, but five successive prose-truth
+>   refutations on one docstring ended with the orchestrator folding the last sentence into
+>   `TDP-MARK` — AND every TDP seal is a failed record, so `TDP-MARK` may not build until a seal
+>   rerun passes or the developer rules; see the `TDP` root comments) · `1fce3c32` (`EV-3g`
+>   COMPLETE: `Storage::node_ids` is a defaulted id projection, libsql overrides it with a
+>   `SELECT node_id` under the row read's own predicates, the shared contract suite asserts the
+>   two reads agree at HEAD and both pins, `open_node_ids` allocates no payload) ·
+>   `78d1b00a` (`EV-3x` COMPLETE: a `cfg(test)` statement recorder proves the libsql override is
+>   what dispatches through the trait; deleting the override reds only that test) · `4870edad`
+>   + `ca059506` (`EV-3w`/`EV-3z` failed-kept, scan green: two-colon helper detection, recursive
+>   walk, `mod.rs` scanned, attributed and visibility-qualified test modules blanked, twenty-nine
+>   executed trial rows on the records; `EV-3z2` in flight adds unit tests over string inputs so
+>   the blanker's call site cannot be deleted green, and corrects the `edges_page` sentence) ·
+>   `7f50c310` (`EV-3y` failed-kept: `CommittedOnlyReads`' guard now derives the inherited set
+>   from an `include_str!` scan of the trait and the impl block, so a new defaulted method reds
+>   it; `EV-3y2` in flight deletes one surviving count and renames the guard truthfully).
 >   **Shipped, all twin-graded — five of the seven settings/e2e units landed `failed`-with-work-kept
 >   under the refuting-twin rule (`ECR-58`, `ECR-60`, `ECR-61`, `ECR-62`, `ECR-63`), each refutation
 >   owned by a successor:** `crates/hylla-log` is the ONE process-wide log seam

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the committed-only view prose claims only what its guard checks, and the guard is named truly",
   "objective": "SUCCESSOR OF EV-3y (FAILED, work KEPT; falsification MAJOR-1, MAJOR-2; proof MINOR-1). PROSE AND TEST NAME ONLY in crates/hylla-mcp/src/tools/skill.rs: (1) the CommittedOnlyReads docstring (~:228-275, RE-DERIVE) still carries the count `vector` (1) at ~:244 under the new sentence forbidding counts; delete it. (2) ~:228 claims EVERY Storage method is named below and an absent one is an unaudited door, but the guard machine-checks only the INHERITED set (trait minus overridden equals the table); narrow the sentence to that, and say the pinned, refused and verbatim lists are prose the guard does not read. (3) The guard the_inherited_defaults_all_refuse_through_the_view (~:2129) is named for a universal the impl contradicts (node_ids answers Ok through the pin); rename it to a true name, keeping every assertion and expected tag byte-identical, and update every reference in crates (the -E filters in records are not in scope). No production change. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-3y"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "COMPLETE",
+    "evidence": [
+      "COMPLETE on both build-QA twins SUPPORTED: proof (0 findings) and falsification (OPUS FALLBACK LENS; 2 MINOR declared as residuals: spelled counts at skill.rs:255, :261, :273, :2126, and no assertion forcing a PinnedByProjection entry to be exercised). The lenses converge: the parenthesised count is gone, the docstring claims exactly the one set the guard machine-checks, the guard is renamed truthfully with every assertion, tag and helper byte-identical, traits.rs byte-identical to HEAD, and the falsifier (a defaulted trait method) reds the guard with no skill.rs edit. Orchestrator-executed: 515/515, clippy, fmt, old name absent from crates. Builder conduct: clean stream, attachment PRESENT and REFUSED. This closes the EV-3g to EV-3y2 chain on the committed-only view; the residuals are prose counts and a coverage nicety in the fail-safe direction."
+    ],
+    "ts": "2026-09-05T16:56:49Z"
+  }
 }
