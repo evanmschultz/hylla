@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a carrier payload is read past a non-leading paren and the option terminator",
   "objective": "SUCCESSOR OF CW-N29j (FAILED, work KEPT at 92a119f1, which closed the executed leading-paren bypass). Two SUSPECTED escapes on the mechanism arm, byte-derived by the falsifier and not yet executed (its persona cannot run carriers): (1) the eval branch of _carrier_payload in .claude/hooks/subagent_gate.py reads a paren-wrapped body only when the paren is the FIRST word; a later paren still ends the word list, so eval \"true;\" \"(cp a HYLLA.md)\" is predicted ALLOW while bash runs the subshell. (2) The shell branch returns the word after -c verbatim, so bash -c -- \"cp a HYLLA.md\" judges the double dash itself while bash consumes it as the option terminator and runs the next argument; the eval branch already skips the terminator, the shell branch does not; composes with the paren shape. EXECUTE BOTH FIRST against the unchanged hook (scratchpad probe, python3 -B file) and paste the verdicts; then close them so the existing recursion judges the body. Also: the carrier docstring states the opening-paren rule without the first-word qualifier that makes it true (qualify or delete); the git twin rows carry no cause label (add a DENY-GIT token pinned to the git reason text); an env-prefix row X=1 bash -c \"(cp a HYLLA.md)\"; the here-string payload shape named as a residual with WHY or locked. Hook lane: builds ALONE. WHY only; section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "CW-SEAL"

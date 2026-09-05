@@ -836,7 +836,32 @@ CASES = [
      'bash -c "(rg -c x HYLLA.md)"', BUILD, "ALLOW"),
     # The git arm rides the same recursion, so the same shape hid a commit.
     ("a paren-led payload hiding git commit",
-     'bash -c "(git commit -m x)"', BUILD, "DENY"),
+     'bash -c "(git commit -m x)"', BUILD, "DENY-GIT"),
+    # --- the SAME extraction, one word further along. A paren that is not the
+    # FIRST word still opens the subshell bash runs, and the eval word list
+    # ended at it: both spellings measured ALLOWING against the real hook.
+    ("a paren-led eval payload behind a leading word — MEASURED",
+     'eval "true;" "(cp a HYLLA.md)"', BUILD, "DENY-MECHANISM"),
+    ("its git twin behind a leading word — MEASURED",
+     'eval "true;" "(git commit -m x)"', BUILD, "DENY-GIT"),
+    # --- the option terminator, which the shell consumes and the extractor
+    # judged: the payload read was `--` itself. Also measured ALLOWING.
+    ("a payload behind the option terminator — MEASURED",
+     'bash -c -- "cp a HYLLA.md"', BUILD, "DENY-MECHANISM"),
+    ("the terminator composed with the paren shape",
+     'bash -c -- "(cp a HYLLA.md)"', BUILD, "DENY-MECHANISM"),
+    ("its git twin behind the terminator", 'sh -c -- "(git commit -m x)"',
+     BUILD, "DENY-GIT"),
+    # The guards, which may only say NO: an inert payload behind either shape
+    # keeps running, so the fix reads the body and is not a shape blocklist.
+    ("a reading payload behind a leading word — GREEN/GREEN control",
+     'eval "true;" "(rg -c x HYLLA.md)"', BUILD, "ALLOW"),
+    ("a reading payload behind the terminator — GREEN/GREEN control",
+     'bash -c -- "rg -c x HYLLA.md"', BUILD, "ALLOW"),
+    # An env assignment before the carrier is skipped by the effective-command
+    # index, so the carrier is still found. Verified by bytes, never by a row.
+    ("a paren-led payload behind an env prefix",
+     'X=1 bash -c "(cp a HYLLA.md)"', BUILD, "DENY-MECHANISM"),
     # Nested spellings of the same shape. Each reaches the recursion through a
     # different opener, and the recursion re-asks the whole string.
     ("a doubled paren-led payload", 'bash -c "( (cp a HYLLA.md) )"', BUILD,
@@ -2320,6 +2345,14 @@ for label, cmd, at, expected in CASES:
         # reaching a persona that holds Edit/Write would name docs/cascades
         # to an actor with no business there, and would satisfy a bare DENY.
         ok = got == "DENY" and "MECHANISM is the boundary" in reason
+    elif expected == "DENY-GIT":
+        # The git twins ride the SAME extraction as the mechanism twins, so a
+        # bare DENY on them is satisfied by the mechanism reason firing on an
+        # unrelated word — the one thing that would hide the git rule never
+        # reaching the payload at all. The unparseable-segment arm quotes the
+        # read-only rule too, so the pin is the sentence only the subcommand
+        # decision emits.
+        ok = got == "DENY" and "is orchestrator-only (CLAUDE.md hard rule)" in reason
     elif expected == "DENY-RECORD":
         # A bypass closed by the OUT-OF-SCOPE rule would deny with the wrong
         # reason and send the agent hunting a path bug it does not have, so

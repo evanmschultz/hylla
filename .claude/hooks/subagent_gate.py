@@ -449,25 +449,47 @@ def _carrier_payload(tokens, i: int):
 
     A closing paren ends the word list for the parser, so it ends it here. An
     OPENING one does not: it opens a subshell whose body is the payload, so
-    that body is read out rather than treated as the end of the list.
+    that body is read out rather than treated as the end of the list — at ANY
+    word position, because a paren-led word after a leading one is still the
+    subshell the shell runs, and reading only the first left the rest unjudged.
+
+    RESIDUAL, executed and open: a here-string payload — `bash` with a
+    three-angle redirection — reaches no arm here. This reads a FLAG to find
+    the payload, and a here-string carries none: the body is a redirection, and
+    a redirection into a shell is a READ, so the write arms see nothing to
+    name. Closing it means extracting a payload from the redirection instead of
+    from a flag, which is a different seam.
     """
     name = os.path.basename(tokens[i])
     args = tokens[i + 1:]
     if name in SHELL_CMDS:
         for k, a in enumerate(args):
             if a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
-                if k + 1 >= len(args):
+                j = k + 1
+                # Measured: `bash -c -- "cmd"` runs `cmd`, exactly ONE
+                # terminator consumed — a doubled one makes the second the
+                # payload. Reading the terminator itself named `--` as the
+                # command and hid the one that runs.
+                if j < len(args) and args[j] == "--":
+                    j += 1
+                if j >= len(args):
                     return None
-                if args[k + 1] == "(":
-                    return _paren_body(args, k + 1)
-                return args[k + 1]
+                if args[j] == "(":
+                    return _paren_body(args, j)
+                return args[j]
         return None
     if name not in EVAL_CMDS:
         return None
-    if args and args[0] == "(":
-        return _paren_body(args, 0)
     words = []
-    for a in args:
+    for k, a in enumerate(args):
+        if a == "(":
+            body = _paren_body(args, k)
+            if body:
+                # Kept beside the words already collected: eval joins every
+                # word and re-parses, so a command standing BEFORE the subshell
+                # still runs and dropping it would trade one hole for another.
+                words.append(body)
+            break
         if a in CMD_POS_PUNCT:
             break
         words.append(a)
