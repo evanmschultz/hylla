@@ -4,6 +4,7 @@ pub mod settings_cmds;
 pub mod trust;
 
 use modules::{agent, fs, git, history, lsp, net, pty, secrets, shell, theme, workspace};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 #[cfg(target_os = "macos")]
@@ -113,6 +114,27 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     Ok(())
 }
 
+/// Beside the settings db, so the operator finds it where the rest of Hylla's
+/// state lives.
+const LOG_REFUSAL_FILE: &str = "log-refusal.txt";
+
+/// Puts a log refusal somewhere a windowless launch can still read it.
+///
+/// `main.rs` sets `windows_subsystem = "windows"` and the release profile sets
+/// `panic = "abort"`, so a bundled launch has no console and a panic leaves an
+/// OS crash report instead of the operator's own typo. A native dialog is not
+/// available: every dialog plugin needs an `AppHandle`, which exists only after
+/// `Builder::run`, and this app carries no dialog plugin.
+///
+/// Returns the file written so the caller can name it on stderr.
+fn deliver_log_refusal(rendered: &str, data_root: &Path) -> std::io::Result<PathBuf> {
+    // A fresh install has no data root yet.
+    std::fs::create_dir_all(data_root)?;
+    let path = data_root.join(LOG_REFUSAL_FILE);
+    std::fs::write(&path, rendered)?;
+    Ok(path)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(windows)]
@@ -133,10 +155,28 @@ pub fn run() {
     // `tauri_plugin_log` below is a `log` backend, not a `tracing` subscriber:
     // without this the graph backend's events reach `NoSubscriber` and vanish.
     // It keeps `log`; contesting it makes plugin setup fail and Tauri panic.
-    // Not `expect`: it renders `Debug`, which hides the refusal's own text.
-    hylla_fe_api::init_logging(hylla_fe_api::LogBridge::Leave).unwrap_or_else(|e| {
-        panic!("logging must install before anything can report a silent cap: {e}")
-    });
+    // Not a panic: `panic = "abort"` under a windowless subsystem leaves the
+    // operator a crash report and no text. The declaration is refused, never
+    // replaced by a compiled filter.
+    if let Err(refusal) = hylla_fe_api::init_logging(hylla_fe_api::LogBridge::Leave) {
+        let rendered = refusal.to_string();
+        // `resolve_data_dirs` reads only `data_dir` + `storage.db_path`, so the
+        // env layer is the whole path authority this early — nothing else has
+        // been opened yet.
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(hylla_config::Layer::from_env());
+        let delivered = hylla_config::resolve_data_dirs(&cascade, None)
+            .map_err(|why| why.to_string())
+            .and_then(|dirs| {
+                deliver_log_refusal(&rendered, dirs.root.path.as_std_path())
+                    .map_err(|why| why.to_string())
+            });
+        match delivered {
+            Ok(path) => eprintln!("{rendered}\nrefusal written to {}", path.display()),
+            Err(why) => eprintln!("{rendered}\nno durable copy written: {why}"),
+        }
+        std::process::exit(1);
+    }
 
     let cli_dir = parse_launch_dir();
     workspace::init_launch_cwd(cli_dir.as_deref());
@@ -321,4 +361,39 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod log_refusal_tests {
+    use super::*;
+
+    /// `run` renders the refusal and exits; with no console the file is the only
+    /// thing left to read, so it must carry the whole `Display` verbatim.
+    #[test]
+    fn a_refused_log_declaration_lands_in_the_data_root_verbatim() {
+        let base = tempfile::tempdir().expect("a temp dir");
+        let root = base.path().join("io.hylla.app-dev");
+        // Padded, quoted and newline-carrying: a truncating or re-rendering
+        // writer would lose exactly the characters the operator cannot see.
+        let rendered =
+            "RUST_LOG=\" hylla_llm::guard=offf ,\\n\" is not a valid tracing filter: probe";
+
+        assert!(
+            !root.exists(),
+            "the data root already holds state, so a file found after the call could predate it"
+        );
+
+        let written = deliver_log_refusal(rendered, &root).expect("the refusal is written");
+
+        assert_eq!(
+            written,
+            root.join(LOG_REFUSAL_FILE),
+            "the returned path is not the file written, so the stderr line names the wrong place"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&written).expect("the refusal file is readable"),
+            rendered,
+            "the file does not carry the refusal verbatim, so the operator cannot see what was refused"
+        );
+    }
 }

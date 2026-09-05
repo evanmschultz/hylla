@@ -188,8 +188,13 @@ fn init_logging_with(declared: Option<&str>, bridge: LogBridge) -> Result<(), Lo
 /// and nothing here forecloses it.
 ///
 /// RESIDUAL: no writer is selected, so a bundled `.app` launched without a
-/// terminal formats these records to a stdout no user reads. Routing the
-/// desktop host to a durable target is not fixed here.
+/// terminal formats installed RECORDS to a stdout no user reads. Routing them
+/// to a durable target is not fixed here.
+///
+/// The REFUSAL is delivered: `app/src-tauri`'s `run` writes this error's
+/// `Display` to a file under the hylla-config-resolved data root, names that
+/// file on stderr, and exits non-zero. Not a dialog — a dialog plugin needs an
+/// `AppHandle` that exists only after `Builder::run`, and the app carries none.
 pub fn init_logging(bridge: LogBridge) -> Result<(), LogInitError> {
     init_logging_with(hylla_config::resolve_log_directive()?.as_deref(), bridge)
 }
