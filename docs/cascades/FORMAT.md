@@ -319,7 +319,7 @@ contains it:
 
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:608",
+      "ref": ".claude/skills/cascade/check_nodes.py:1025",
       "anchor_state": "existing",
       "anchor_text": "CB_REF = re.compile",
       "label": "the structured-ref pattern"
@@ -349,3 +349,29 @@ their anchor being enforced.
 The value is matched literally against the file's own bytes, so it is subject to the same quoting rule
 as any other example: keep a `<path>:<line>` out of it, or the checker validates your example as a
 reference.
+
+## Prose citations — the name you write beside a line number
+
+`objective` and `acceptance` have no `anchor_text` field to compare against, so a citation there is
+checked for existence and bounds and nothing else. Measured against real bytes across two cascades,
+roughly 85% of prose citations no longer point at what they claim, and most of those sit in prose.
+
+So the checker reads the name you write NEXT TO the citation. Write `fn foo at x.rs:12`, or
+`x.rs:12 foo`, or put the name in backticks, and on a record that can still dispatch the checker
+asserts lines 12 of `x.rs` contain `foo` — reporting an **ADVISORY**, never a FAIL, when they do
+not. A range is a reading window: `x.rs:12-40` is satisfied by the name appearing anywhere inside it.
+A QUALIFIED name is matched on its tail as well, because a record writes `Type::method()` where the
+file declares the method bare, and a literal compare there accuses a correct citation.
+
+**What it CANNOT catch, and the silence is not a certificate.** A citation with no name beside it
+(`x.rs:12 bounds-checks every ref`) carries no claim to compare and is never advised. Neither is a
+name in the SENTENCE next door, a name spelled only in English words, an ALL-CAPS name, or a claim
+about what the lines MEAN rather than which bytes they hold. An English word beside a citation is
+not treated as a name, or the rule would accuse every sentence in the corpus.
+
+**Not double-reported.** A citation that does not resolve, or that points past EOF, is the existence
+rule's finding and this one stays quiet — one cause, one line. That is also why a synthetic fixture
+literal quoted as INPUT is safe here: a path that does not exist is a missing path, never a drifted
+anchor. `validation_plan` and `comments[]` are out of scope; the latter is the append-only audit
+trail, where a withdrawn claim is supposed to stay as it was written. A `complete` or `failed`
+record is out of scope too, for the reason the `anchor_text` advisory gives.

@@ -1040,6 +1040,17 @@ def _bare(s: str) -> str:
     return s.strip().strip(_INVISIBLE).strip()
 
 
+def _shown(s: str) -> str:
+    """-> <s> rendered for a message, capped on the display budget and SAYING it was capped.
+
+    A silent cut reads as the whole value, so its author re-derives against a string the record
+    does not carry. `repr` because a ref with a stray space or a control character is otherwise
+    indistinguishable from a clean one in the line that reports it.
+    """
+    return (repr(s) if len(s) <= _REF_SHOWN
+            else f"{s[:_REF_SHOWN]!r}+{len(s) - _REF_SHOWN} more chars")
+
+
 def _anchor_miss(name: str, start: int, last: int, want: str) -> str | None:
     """-> what lines <start>-<last> of <name> ACTUALLY say | None when <want> is in them.
 
@@ -1199,11 +1210,150 @@ def rule_existing_line_ref_is_anchored(nid, n):
         m = CB_REF.match(ref.strip())
         if m is None or m.group(2) is None:
             continue
+        # Says only what THIS rule knows. Resolution and bounds are decided by the rule above and
+        # this one returns before either, so claiming them here would report one cause on two
+        # lines and assert a second thing on a ref that may satisfy neither.
         advisories.append(
-            f"{nid}: context_block cites '{ref[:_REF_SHOWN]}' with NO anchor_text — the lines "
-            f"resolve and sit in range while nothing checks they still say what the record read. "
+            f"{nid}: context_block cites {_shown(ref)} with NO anchor_text — nothing checks the "
+            f"cited lines still say what the record read when it cited them. "
             f"Add a short distinctive substring of those lines as `anchor_text`")
 sweep(rule_existing_line_ref_is_anchored, sort=True)
+
+# A PROSE CITATION IS BOUNDS-CHECKED AND NEVER MEANING-CHECKED, AND THAT IS WHERE THE DRIFT LIVES.
+# Measured against real bytes across two cascades: roughly 194 of 227 file:line citations no longer
+# point at what they claim, and about 170 of those sit in prose, invisible to a green run. These
+# records are ACTED ON WITHOUT RE-DERIVATION, so a false citation is worse than a missing one — it
+# sends a builder somewhere WITH CONFIDENCE, and eight of the drifted names no longer exist at all.
+#
+# ADVISORY, exit code untouched, on the precedent at the head of this file. ~85% of prose citations
+# have drifted, so a FAIL would red every cascade at once and block every seal, and a rule that reds
+# everything stops being read.
+#
+# SCOPED TO objective AND acceptance — the pair that BINDS EXECUTION, and the same pair the
+# resolution rule reads. `validation_plan` names commands rather than cited code, and `comments[]`
+# is the append-only audit trail whose withdrawn claims are SUPPOSED to stay wrong; neither is in
+# scope. SCOPED TO DISPATCHABLE RECORDS for the reason the anchor advisory is: a complete or failed
+# node sends nobody anywhere.
+#
+# RESOLUTION AND BOUNDS REMAIN THE RESOLUTION RULE'S BUSINESS, and a ref failing either is skipped
+# here — one cause must not produce two lines. That is also what keeps a deliberately synthetic
+# fixture literal quiet: a path that does not exist is a missing path, never a drifted anchor.
+_RANGE_TAIL = re.compile(r"-(\d+)")
+# A clause boundary. Without it the search reaches into the sentence next door and binds a name the
+# author never put beside this citation, which is a false accusation rather than a missed one.
+_SENTENCE = re.compile(r"[.;!?](?=\s)|\n")
+# A backticked run, or a bare identifier with an optional `::` path and call parens.
+_WORD = re.compile(r"`([^`\n]+)`|([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z0-9_]+)*(?:\(\))?)")
+# Words that JOIN a name to its citation and assert nothing themselves, so the scan steps over them.
+_JOINERS = {"at", "in", "on", "of", "the", "a", "an", "and", "is", "are", "to", "from", "see",
+            "line", "lines", "per", "its", "it", "this", "that", "these", "those", "which"}
+# A declaration keyword makes the next word a NAME however plain it reads: `fn foo` claims `foo`.
+_DECL = {"fn", "def", "struct", "enum", "trait", "impl", "mod", "const", "static", "type",
+         "class", "let", "macro"}
+_JOINER_HOPS = 3
+
+
+def _named_token(seg: str, backwards: bool) -> str | None:
+    """-> the nearest CODE NAME in <seg> | None when the nearest words are ordinary prose.
+
+    An English word is not a claim. The name must LOOK like code — backticked, introduced by a
+    declaration keyword, or carrying `_`, `::`, `()` or interior camel case — or a citation
+    followed by 'claiming a symbol' would assert that its lines say 'claiming'. ALL-CAPS is
+    excluded on the same ground: these records shout for emphasis constantly.
+
+    The first non-joiner word DECIDES. Scanning past a word that fails the test would reach a
+    name from a different clause of the same sentence.
+    """
+    toks = list(_WORD.finditer(seg))
+    hops = 0
+    for k in (range(len(toks) - 1, -1, -1) if backwards else range(len(toks))):
+        quoted, bare = toks[k].group(1), toks[k].group(2)
+        if quoted is not None:
+            return quoted
+        if bare.lower() in _JOINERS:
+            hops += 1
+            if hops > _JOINER_HOPS:
+                return None
+            continue
+        prev = toks[k - 1].group(2) if k else None
+        body = bare[:-2] if bare.endswith("()") else bare
+        if ((prev or "").lower() in _DECL or bare.endswith("()")
+                or "_" in body or "::" in body
+                or (any(c.isupper() for c in body[1:]) and any(c.islower() for c in body))):
+            return bare
+        return None
+    return None
+
+
+def _prose_claim(text: str, i: int, j: int) -> str | None:
+    """-> the name the SAME sentence puts beside the citation spanning <i>:<j> | None.
+
+    WHAT THIS RULE CANNOT CATCH, stated because a coverage claim wider than the mechanism stops
+    the search for the drift it misses. A citation with NO name beside it — `bounds-checks the
+    refs` following a path, the commonest shape in these records — carries no extractable claim
+    and is NEVER advised. Neither is a name the author put in an adjacent SENTENCE, a name
+    spelled only in English words, an ALL-CAPS name, or a claim about what the lines MEAN rather
+    than which bytes they contain. The rule catches drift where a record writes a symbol next to
+    a line number; it says nothing about the rest, and silence here certifies nothing.
+
+    LEFT ADJACENCY WINS, because `fn foo at x.rs:12` is the shape authors write; the right side
+    is the fallback for `x.rs:12 foo`. A citation wrapped in backticks has no left neighbour: the
+    opening backtick belongs to the citation, not to a name.
+    """
+    if i == 0 or text[i - 1] != "`":
+        seg = text[:i]
+        cut = max((mm.end() for mm in _SENTENCE.finditer(seg)), default=0)
+        left = _named_token(seg[cut:], backwards=True)
+        if left is not None:
+            return left
+    rest = text[j + 1:] if text[j:j + 1] == "`" else text[j:]
+    stop = _SENTENCE.search(rest)
+    return _named_token(rest[:stop.start()] if stop else rest, backwards=False)
+
+
+def rule_prose_ref_matches_its_claim(nid, n):
+    if n.get("status") in ("complete", "failed"):
+        return
+    prose = [("objective", n.get("objective") or "")]
+    prose += [("acceptance", a) for a in (n.get("acceptance") or []) if isinstance(a, str)]
+    seen = set()
+    for field, text in prose:
+        for m in PROSE_REF.finditer(text):
+            if not _token_head(text, m.start()) or not _token_tail(text, m.end()):
+                continue
+            name, start = m.group(1), int(m.group(2))
+            status, info = _resolve(name)
+            if status != "ok" or not isinstance(info, int):
+                continue
+            # PROSE_REF stops at the first line number, so the `-M` of a range is re-derived here
+            # or a `:40-60` citation would be judged on line 40 alone.
+            tail = _RANGE_TAIL.match(text, m.end())
+            if tail is not None and not _token_tail(text, tail.end()):
+                tail = None
+            last = int(tail.group(1)) if tail else start
+            if start < 1 or last < start or last > info:
+                continue
+            claim = _prose_claim(text, m.start(), tail.end() if tail else m.end())
+            if claim is None:
+                continue
+            got = _anchor_miss(name, start, last, claim)
+            # A QUALIFIED NAME IS THE SAME NAME. `Type::method()` is how a record refers to a
+            # method the file declares bare, so a literal compare accuses a correct citation —
+            # measured on real records. Retrying the tail can only ACCEPT more, never accuse.
+            if got is not None and "::" in claim:
+                got = _anchor_miss(name, start, last, claim.rsplit("::", 1)[-1])
+            if got is None:
+                continue
+            ref = f"{name}:{start}" + (f"-{last}" if last != start else "")
+            # One sentence may cite the same lines for the same name twice; the drift is one fact.
+            if (field, ref, claim) in seen:
+                continue
+            seen.add((field, ref, claim))
+            advisories.append(
+                f"{nid}: {field} cites {_shown(ref)} beside {_shown(claim)}, but those lines say "
+                f"{got!r} — the citation resolves and sits in range while the name written next "
+                f"to it is not in the bytes. RE-DERIVE the line, or correct the name")
+sweep(rule_prose_ref_matches_its_claim, sort=True)
 
 # A CITATION NOTHING ANCHORS IS A POINTER NOBODY RE-DERIVES. Every rule above validates
 # anchor_state INSIDE context_blocks, so a record whose blocks are EMPTY has nothing to validate

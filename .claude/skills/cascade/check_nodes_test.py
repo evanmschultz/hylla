@@ -413,6 +413,23 @@ def generated_field_shapes():
     return ok
 
 
+CHECKER = ".claude/skills/cascade/check_nodes.py"
+# ONE SENTENCE, ONE VARIABLE. The name it writes sits on line 12 of the checker and not on line
+# 10, so the advised and the silent case differ in the citation and in nothing else — a pair whose
+# two halves differ in wording as well proves only that something changed.
+DRIFTED = ("the schema list PLANNER_FIELDS at " + CHECKER +
+           ":{} names the planner fields.")
+
+
+def drifted(name, lines):
+    """Cite the checker at <lines> claiming a name that lives on line 12, anchored whole-file.
+
+    Anchored because an unanchored resolvable citation is its own RED, which would decide the
+    verdict for a case about MEANING.
+    """
+    return cited(name, DRIFTED.format(lines), CHECKER)
+
+
 # Class tags: RB/GA = RED before this rule set, GREEN after. GG = GREEN/GREEN
 # control, unaffected by it. Untagged cases below are GG controls.
 RESULTS = [
@@ -855,6 +872,62 @@ RESULTS = [
                     anchor("PC-B2.json", ".claude/skills/cascade/check_nodes.py:100")(d)),
          absent="with NO anchor_text"),
 
+    # --- THE PROSE ADVISORY: a citation that resolves and sits in range while the name written
+    # beside it is not in those bytes. GREEN in every direction, same reason as the anchor
+    # advisory. The pair below is the whole oracle: identical sentence, one line apart. ---
+    case("[SE-B28] a prose citation whose lines do NOT carry the name beside it is ADVISED",
+         "GREEN", drifted("PC-B2.json", 10),
+         needle=[f"ADVISORY: PC-B2: acceptance cites '{CHECKER}:10' beside 'PLANNER_FIELDS'",
+                 "RESULT: GREEN"]),
+    case("[SE-B28] the same sentence citing the line that DOES carry it stays SILENT", "GREEN",
+         drifted("PC-B2.json", 12), absent="beside 'PLANNER_FIELDS'"),
+    # A range is a reading window: the name may sit anywhere inside it, so a range that misses it
+    # and a range that spans it must part company here too.
+    case("[SE-B28] a RANGE that excludes the name is advised on the whole range", "GREEN",
+         drifted("PC-B2.json", "9-11"),
+         needle=f"acceptance cites '{CHECKER}:9-11' beside 'PLANNER_FIELDS'"),
+    case("[SE-B28] a RANGE that spans the name stays SILENT", "GREEN",
+         drifted("PC-B2.json", "10-12"), absent="beside 'PLANNER_FIELDS'"),
+    # A record refers to a method by its qualified name where the file declares it bare, so a
+    # literal compare accuses a correct citation. The RED beside it proves the retry only
+    # accepts more: a qualified name whose tail is absent is still advised.
+    case("[SE-B28] GUARD a QUALIFIED name is matched on its tail", "GREEN",
+         cited("PC-B2.json",
+               "the schema list Schema::PLANNER_FIELDS at " + CHECKER +
+               ":12 names the planner fields.", CHECKER),
+         absent="the name written next"),
+    case("[SE-B28] a qualified name whose TAIL is absent is still advised", "GREEN",
+         cited("PC-B2.json",
+               "the schema list Schema::PLANNER_FIELDS at " + CHECKER +
+               ":10 names the planner fields.", CHECKER),
+         needle="beside 'Schema::PLANNER_FIELDS'"),
+    # WHAT THE RULE CANNOT CATCH, locked so the honesty of the claim is mechanical: an ordinary
+    # English word beside a citation is not a name, and a rule that treated it as one would
+    # accuse every sentence in the corpus.
+    case("[SE-B28] GUARD a citation with no extractable name is NOT advised", "GREEN",
+         cited("PC-B2.json",
+               "the checker at " + CHECKER + ":10 bounds-checks every ref it can parse.",
+               CHECKER),
+         absent="the name written next"),
+    # Existence belongs to the resolution rule, and one cause must not produce two lines. A
+    # fixture literal quoted as INPUT is a path that does not exist, never a drifted anchor.
+    case("[SE-B28] GUARD a synthetic nonexistent path is not advised by THIS rule", "RED",
+         prose("PC-B2.json", "fn ghost at crates/hylla-nope/src/ghost.rs:12 is a fixture input."),
+         needle="NO SUCH FILE", absent="the name written next"),
+    case("[SE-B28] GUARD an out-of-bounds citation is reported ONCE, by the bounds rule", "RED",
+         drifted("PC-B2.json", 999999),
+         needle="stale prose anchor", absent="the name written next"),
+    # A finished node dispatches nobody, so its citations are historical record — the same scope
+    # ruling the anchor advisory carries, and RED beside GREEN so the guard is not read off a
+    # verdict that happens to agree.
+    case("[SE-B28] GUARD a FAILED record is not advised", "GREEN",
+         lambda d: (edit(d, "PC-B2.json", lambda n: n.__setitem__("status", "failed")),
+                    drifted("PC-B2.json", 10)(d)),
+         absent="the name written next"),
+    case("[SE-B28] GUARD a COMPLETE record is not advised", "RED",
+         lambda d: (complete("PC-B2.json")(d), drifted("PC-B2.json", 10)(d)),
+         absent="the name written next"),
+
     # --- carried residuals of the anchor_text comparison itself ---
     # The message must name the bytes the run SEARCHED FOR. Naming the raw field sends the author
     # to re-derive against a string that was never compared.
@@ -867,14 +940,14 @@ RESULTS = [
     case("[SE-B27a] an over-long empty anchor_text is truncated in its own message", "RED",
          anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1", " " * 300),
          needle="EMPTY anchor_text", absent=" " * 161),
-    # str.strip() knows nothing about zero-width code points, so a needle made only of those
-    # measured as present bytes and certified whatever range it was pointed at.
+    # str.strip() knows nothing about zero-width code points, so a needle made only of those is
+    # present bytes to the comparison and certifies whatever range it is pointed at.
     case("[SE-B27a] an anchor_text of only zero-width code points is EMPTY, not a match", "RED",
          anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1",
                 "​﻿⁠"),
          needle="EMPTY anchor_text"),
-    # A ref carrying an interior newline matched the structured pattern NOWHERE, so existence,
-    # bounds, emptiness and the comparison every one of them skipped it in silence.
+    # A ref carrying an interior newline matches the structured pattern NOWHERE, so existence,
+    # bounds, emptiness and the comparison each skip it in silence unless something reports it.
     case("[SE-B27a] a ref with an interior newline is REPORTED, never skipped", "RED",
          anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1\nand more:2",
                 "#!/usr/bin/env python3"),
