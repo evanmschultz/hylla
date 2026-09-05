@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "EV-3x build falsification",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR ROUTED FROM EV-3g falsification MAJOR-1 (EV-3g complete). Storage::node_ids (crates/hylla-storage/src/traits.rs ~:2239) carries a default that hydrates full rows through nodes() and projects ids; LibsqlStorage overrides it (crates/hylla-storage-libsql/src/lib.rs ~:1302) forwarding to the inherent id-only read (reads.rs ~:329, node_ids_sql ~:800). Deleting the override keeps every test green: the contract suite compares node_ids to nodes, which the default satisfies by construction, and the SQL guard (reads.rs ~:1085) exercises the inherent fn. Nothing observable distinguishes the shipped projection from silent full-row hydration on shortest_path and concept_group. Add ONE test that observes the statement issued when node_ids is called THROUGH THE TRAIT on the real adapter and asserts the projection is the id column, using an instrument the crate already has or one added behind cfg(test) only. No production behavior change. Serial after EV-3g; runs its own crate suite only. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-3x"
@@ -31,5 +31,38 @@
   "target_id": "EV-3x",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "EXECUTED CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql = 423 passed 0 skipped exit 0; -E test node_ids_through_the_trait_projects_only_the_id_column = 1 passed",
+      "DISCRIMINATION PROVEN FROM BYTES. hylla-storage/src/traits.rs:2251-2255 default maps self.nodes; libsql lib.rs:1293-1298 forwards to inherent nodes reads.rs:315-318 -> row_stream over nodes_sql reads.rs:813-816, so the recorded statement becomes SELECT NODE_COLUMNS and reads.rs:1188-1194 assert_eq on NODE_ID_COLUMN goes RED once the override at lib.rs:1300-1307 is deleted. The dyn Storage binding reads.rs:1180 makes the inherent fn unreachable, so no shadowing keeps it green.",
+      "CONTRACT SUITE BLIND BY CONSTRUCTION. hylla-test-support/src/contract.rs:4993 :4997 :5042 assert node_ids equals the row read ids, which the default satisfies; sibling guard reads.rs:1113-1140 calls node_ids_sql directly and is override-independent.",
+      "NO VACUOUS PASS. The instrument carries its own positive control: an empty slot fails assert_eq issued.len 1 at reads.rs:1183 LOUD before the parse. Slot drained at reads.rs:1176 so store and apply residue cannot satisfy it. row_stream reads.rs:418-428 issues exactly one statement per drain, empty result set included.",
+      "NO PRODUCTION BYTE. Only change in a production fn is the cfg test statement plus braces at reads.rs:421-427; non-test compile is the unchanged conn.query expression. node_ids_sql reads.rs:828-835 untouched, id SQL byte-identical. Instrument absent from integration-test builds and every downstream crate.",
+      "PARSE SOUND BOTH WAYS. strip_prefix SELECT plus split_once FROM over const column lists; NODE_COLUMNS reads.rs:41-43 holds no FROM and no subquery, split_once is leftmost, unparseable input panics on expect rather than passing.",
+      "MINOR-1 reads.rs:444-447 docstring premise false for this crate: four multi_thread tests exist at mapping.rs:633 :674 and artifact.rs:444 :488, so the flavor claim is not general. Conclusion still holds via one process per test under nextest and one thread per test under libtest. A future multi_thread flavor on this test would fail LOUD at the len assertion, never vacuously.",
+      "OBSERVATION not a defect here: recorder sees only row_stream; get_node reads.rs:69, nodes_page :351, edges_page :386, aggregate :297 call conn.query directly and are invisible. Both bodies under comparison route through row_stream, so the oracle is complete for this claim only.",
+      "NOT EXECUTED declared: workspace all-features check and clippy. Clippy barred for this persona; the workspace check is confounded by uncommitted sibling WIP in crates/hylla-search. No mutation; falsifier argued from bytes."
+    ],
+    "ts": "2026-09-05T16:00:20Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T16:00:20Z",
+      "by": "cas_rs_qa_falsification",
+      "basis": "re-derived from git diff crates/hylla-storage-libsql/src/reads.rs (+84 -1): 24 lines cfg(test) instrument (thread_local ISSUED_STATEMENTS :441-450, record_issued_statement :453-455, take_issued_statements :459-462) + 55 lines new test with docstring :1142-1196 + 4 net lines in row_stream :421-427 that are 2 braces around an unchanged expression plus 2 cfg(test)-gated statements, so prod_loc 0 and prod_symbols 0; planned test_loc 40 vs measured 83, reported not refuted per DL-241",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 83,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 0,
+          "measured": 83
+        }
+      }
+    }
+  ]
 }

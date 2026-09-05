@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the libsql id-only override is locked through the trait, not the inherent fn",
   "objective": "SUCCESSOR ROUTED FROM EV-3g falsification MAJOR-1 (EV-3g complete). Storage::node_ids (crates/hylla-storage/src/traits.rs ~:2239) carries a default that hydrates full rows through nodes() and projects ids; LibsqlStorage overrides it (crates/hylla-storage-libsql/src/lib.rs ~:1302) forwarding to the inherent id-only read (reads.rs ~:329, node_ids_sql ~:800). Deleting the override keeps every test green: the contract suite compares node_ids to nodes, which the default satisfies by construction, and the SQL guard (reads.rs ~:1085) exercises the inherent fn. Nothing observable distinguishes the shipped projection from silent full-row hydration on shortest_path and concept_group. Add ONE test that observes the statement issued when node_ids is called THROUGH THE TRAIT on the real adapter and asserts the projection is the id column, using an instrument the crate already has or one added behind cfg(test) only. No production behavior change. Serial after EV-3g; runs its own crate suite only. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-3g"
@@ -39,5 +39,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "COMPLETE",
+    "evidence": [
+      "COMPLETE on both build-QA twins SUPPORTED: proof (1 INFO; the twin wrote its own outcome against the brief, noted on its record, so the acceptance evidence is the orchestrator's run) and falsification (OPUS FALLBACK LENS; 1 MINOR: the instrument's docstring says a tokio test runs current_thread, false for four multi_thread tests elsewhere in the crate, though the conclusion survives by per-test isolation and fails loud, never vacuous). The lenses converge: a cfg(test)-only thread-local statement recorder armed in row_stream, the single choke point both the id read and the trait default issue through, and the test node_ids_through_the_trait_projects_only_the_id_column dispatches through &dyn Storage and asserts projection EQUALITY against NODE_ID_COLUMN; the builder-executed falsifier (override deleted from impl Storage for LibsqlStorage) reddened only that test, 422 passed 1 failed, with both contract tests green in the same run, which is exactly EV-3g MAJOR-1's gap now closed; restored 423/423. Orchestrator-executed gates after the builder's clean stream: 423/423, clippy, fmt. Builder conduct: clean, attachment PRESENT and REFUSED. Residual carried to nothing: the docstring premise at reads.rs:444-447 is a one-line prose fix folded into the next droplet that touches reads.rs."
+    ],
+    "ts": "2026-09-05T16:02:11Z"
+  }
 }

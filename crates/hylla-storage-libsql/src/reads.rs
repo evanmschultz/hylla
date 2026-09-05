@@ -419,7 +419,11 @@ fn row_stream<T>(
         RowStreamState::Pending { conn, sql, params },
         move |state| async move {
             let mut rows = match state {
-                RowStreamState::Pending { conn, sql, params } => conn.query(&sql, params).await?,
+                RowStreamState::Pending { conn, sql, params } => {
+                    #[cfg(test)]
+                    record_issued_statement(&sql);
+                    conn.query(&sql, params).await?
+                }
                 RowStreamState::Started(rows) => rows,
             };
             match rows.next().await? {
@@ -431,6 +435,30 @@ fn row_stream<T>(
             }
         },
     )
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Statements [`row_stream`] issued on this thread, oldest first.
+    ///
+    /// Thread-local, not a process global: a `#[tokio::test]` runs a
+    /// `current_thread` runtime, so the stream is polled on the thread that
+    /// armed the slot and a concurrently-running sibling test cannot land a
+    /// statement in it.
+    static ISSUED_STATEMENTS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn record_issued_statement(sql: &str) {
+    ISSUED_STATEMENTS.with(|s| s.borrow_mut().push(sql.to_string()));
+}
+
+/// Drains the recorder, so a caller observes only the statements its own
+/// read issued.
+#[cfg(test)]
+fn take_issued_statements() -> Vec<String> {
+    ISSUED_STATEMENTS.with(|s| std::mem::take(&mut *s.borrow_mut()))
 }
 
 /// Internal state for [`row_stream`]'s `try_unfold`: the query has either
@@ -1108,6 +1136,61 @@ mod tests {
             format!("{id_params:?}"),
             format!("{row_params:?}"),
             "the id read must bind the row read's params verbatim"
+        );
+    }
+
+    /// The id-only projection must survive TRAIT DISPATCH, not merely exist as
+    /// an inherent fn. [`hylla_storage::Storage::node_ids`] ships a default that
+    /// hydrates whole rows through `nodes` and throws the payload away, and that
+    /// default answers with the same id set — so every contract assertion, and
+    /// the sibling `node_ids_sql` guard above, stay green if this adapter's
+    /// override is deleted. Only the statement the database was actually asked
+    /// to run distinguishes the two bodies, so the oracle is the recorded
+    /// statement, reached through `&dyn Storage`.
+    #[tokio::test]
+    async fn node_ids_through_the_trait_projects_only_the_id_column() {
+        let storage = store().await;
+        let artifact = artifact();
+        apply(
+            &storage,
+            make_changeset(
+                Scope::Artifact(artifact.clone()),
+                make_many_nodes(&artifact, 3, 1),
+            ),
+        )
+        .await;
+
+        let q = NodeQuery {
+            scope: Some(Scope::Artifact(artifact)),
+            ..Default::default()
+        };
+
+        // Discard everything `apply` and `store` issued: the assertion is about
+        // the read below and nothing else.
+        let _ = take_issued_statements();
+
+        let by_trait: &dyn hylla_storage::Storage = &storage;
+        let ids = by_trait
+            .node_ids(q)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .expect("id drain");
+        assert_eq!(ids.len(), 3, "the read must reach real rows");
+
+        let issued = take_issued_statements();
+        assert_eq!(issued.len(), 1, "one read, one statement");
+        let projection = issued[0]
+            .strip_prefix("SELECT ")
+            .and_then(|s| s.split_once(" FROM "))
+            .expect("a SELECT over one table")
+            .0;
+        // Equality, never a substring: `NODE_COLUMNS` CONTAINS `node_id`, so a
+        // containment check would pass on the hydrating default.
+        assert_eq!(
+            projection, NODE_ID_COLUMN,
+            "trait-dispatched node_ids must project the id column, not {NODE_COLUMNS}"
         );
     }
 
