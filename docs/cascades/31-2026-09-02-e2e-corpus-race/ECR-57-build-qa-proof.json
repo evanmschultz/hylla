@@ -1,0 +1,45 @@
+{
+  "id": "ECR-57-build-qa-proof",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "ECR-57 build proof: a failed list read surfaces the backend status",
+  "objective": "Is the ECR-57 claim SUPPORTED at 9c499a52? You hold the Playwright slot: run env -C app pnpm exec playwright test tests/e2e/settings-harness.spec.ts against the live devserver (no redirect - read the output as returned) and confirm the new test green on all three projects with no test removed (12 passed); re-derive that the list arm rejects with the same string shape as the upsert and delete arms, that the route matches the exact URL the mock fetches, that the route-hit guard is asserted, that the alert assertions cover role, data-tone, status, marker and the absence of rows.map, that app/src is untouched, and that numstat shows one file; tsc exit 0. Do not run node.py; re-derive sizing by hand from git show --numstat 9c499a52.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "ECR-57"
+  ],
+  "paths": [
+    "app/tests/e2e/settings-harness.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "SUPPORTED only if the twin executed the spec on all three projects and re-derived every ECR-57 acceptance clause at the bytes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "playwright test tests/e2e/settings-harness.spec.ts (unredirected); tsc; git show --numstat."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-57",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 2 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, out of scope 0, no node.py; attachment ABSENT). EXECUTED at 9c499a52 against the live devserver: settings-harness.spec.ts 12 passed (4 tests x 3 projects), the new test green on mobile, tablet and desktop. Re-derived: the list arm rejects with the same string shape as the upsert and delete arms (spec ~:76 vs ~:89 and ~:106); the route pattern and the mock fetch are the same expression over BACKEND with no query; CORS header on the fulfilled response is required because the devserver stamps CORS natively; times:1 is safe because app/src/settings/main.tsx mounts without StrictMode so exactly one /harness read fires; the routeHits guard is asserted; the chain thrown string -> tauriInvoke keeps a string cause -> HyllaClientError(tauri) -> harnessList rejects before rows.map -> setLoadError is re-derived at transport.ts ~:280-285, client.ts ~:393-395, HarnessSection.tsx ~:135-137; a healthy list renders no alert so the assertions cannot pass on the happy path; app/src untouched; numstat 50/2 one file; tsc 0. Falsifier direction re-derived statically (persona holds no mutation): bare .json() yields the rows.map TypeError text and loses 500 and the marker, which the builder executed and pasted (3 failed on toContainText 500). MINOR-1: ECR-57 carried status complete with outcome null at grading time - orchestrator status defect, recorded on ECR-57. MINOR-2: sizing re-derived 0/0/50/0 versus planner 30 test lines; telemetry."
+    ],
+    "ts": "2026-09-05T13:05:00Z"
+  }
+}

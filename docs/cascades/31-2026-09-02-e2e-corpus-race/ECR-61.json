@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the workflow event page read rides the shared retry budget",
   "objective": "SUCCESSOR TO ECR-58 (falsification MAJOR-2). crates/hylla-settings/src/event_log.rs events_after (~:113, re-derive) is a LIST read that inlines the limit-probe/drain because its bound params occupy ?1 and it cannot reuse util::list_drained; it issues bare self.conn().query at two sites (~:145 and ~:161) so a rival commit on settings.db surfaces as SettingsError::Backend, mapped to 500 by devserver.rs (~:442) and to a plain Err by app/src-tauri settings_cmds.rs (~:388). ONE SEAM: both query sites in events_after route the statement issue plus its FIRST step through retry.rs query_cursor_with_lock_retry (landed by ECR-58 at c6ac2381) and drain from the returned first row exactly as util::list_drained now does, exhausting to LockRetryExhausted; the docstring sentence about not reusing the helper stays true and says why the budget shape is reused instead. Do not change the wire shape, the probe semantics or any other read. Rust only; runs in a Playwright-free window (no e2e run may compile the devserver while this edits hylla-settings); blocked by ECR-60 because both edit hylla-settings and run its suite. Refuse and report the auto-mode shell-I/O block if it arrives (report its absence too). No sed/awk/python3 -c in any spelling; edits via Edit only; no git mutation.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-60"

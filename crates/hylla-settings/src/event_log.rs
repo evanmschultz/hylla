@@ -22,7 +22,7 @@ use std::future::Future;
 use libsql::{Row, Value};
 use serde_json::Value as Json;
 
-use crate::retry::execute_with_lock_retry;
+use crate::retry::{execute_with_lock_retry, query_cursor_with_lock_retry};
 use crate::util::Listing;
 use crate::{SettingsDb, SettingsError};
 
@@ -107,15 +107,44 @@ impl SettingsDb {
     /// The extra bound params rule out reusing the shared `list_drained` helper
     /// (which reserves `?1` for its own limit probe), so the drain + `limit + 1`
     /// truncation probe are inlined here with the same no-silent-cap semantics.
+    /// What is NOT re-invented is the budget: the statement and its first step
+    /// ride [`query_cursor_with_lock_retry`], the same executor that helper uses,
+    /// because a rival's EXCLUSIVE lock refuses this READ with the busy/locked
+    /// family too — and a lock that clears must reach a caller as an exhausted
+    /// budget, never as [`SettingsError::Backend`], the variant every transport
+    /// above answers as a server fault.
     ///
     /// # Errors
-    /// Reconstruction or driver failures.
+    /// [`SettingsError::LockRetryExhausted`] when contention outlasts the budget,
+    /// reconstruction, or driver failures.
     pub async fn events_after(
         &self,
         after: Option<&str>,
         run_id: Option<&str>,
         limit: Option<usize>,
     ) -> Result<Listing<EventRow>, SettingsError> {
+        self.events_after_with_retry_observer(after, run_id, limit, |_| std::future::ready(()))
+            .await
+    }
+
+    /// [`SettingsDb::events_after`] with the executor's retry decisions made
+    /// observable.
+    ///
+    /// The observer is the only way to ORDER a rival's release against the
+    /// budget: a release timed off the wall clock cannot distinguish a read that
+    /// met the lock and recovered from one that answered before the lock ever
+    /// landed. Production keeps the no-op — the plumbing adds no behaviour.
+    async fn events_after_with_retry_observer<OnRetry, RetryFuture>(
+        &self,
+        after: Option<&str>,
+        run_id: Option<&str>,
+        limit: Option<usize>,
+        on_retry: OnRetry,
+    ) -> Result<Listing<EventRow>, SettingsError>
+    where
+        OnRetry: FnMut(u32) -> RetryFuture,
+        RetryFuture: Future<Output = ()>,
+    {
         let mut sql = String::from(
             "SELECT id, ts_ms, scope, run_id, workflow, step_key, name, payload \
              FROM workflow_events",
@@ -142,14 +171,22 @@ impl SettingsDb {
                 let probe = n.saturating_add(1);
                 params.push(Value::Integer(probe as i64));
                 sql.push_str(&format!(" LIMIT ?{}", params.len()));
-                let mut rows = self.conn().query(&sql, params).await?;
+                // Cloned per attempt: the executor re-issues the same statement,
+                // so the bound values must outlive a single call.
+                let (mut rows, first) = query_cursor_with_lock_retry(
+                    || self.conn().query(&sql, params.clone()),
+                    on_retry,
+                )
+                .await?;
                 let mut items = Vec::with_capacity(n);
                 let mut count = 0usize;
-                while let Some(row) = rows.next().await? {
+                let mut next = first;
+                while let Some(row) = next {
                     count += 1;
                     if count <= n {
                         items.push(row_to_event(&row)?);
                     }
+                    next = rows.next().await?;
                 }
                 Ok(Listing {
                     items,
@@ -158,10 +195,16 @@ impl SettingsDb {
             }
             // No limit: drain the whole cursor; truncation is impossible.
             None => {
-                let mut rows = self.conn().query(&sql, params).await?;
+                let (mut rows, first) = query_cursor_with_lock_retry(
+                    || self.conn().query(&sql, params.clone()),
+                    on_retry,
+                )
+                .await?;
                 let mut items = Vec::new();
-                while let Some(row) = rows.next().await? {
+                let mut next = first;
+                while let Some(row) = next {
                     items.push(row_to_event(&row)?);
+                    next = rows.next().await?;
                 }
                 Ok(Listing {
                     items,
@@ -205,9 +248,29 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    use crate::retry::LOCK_RETRY_MAX_ATTEMPTS;
     use crate::retry::contention::{
-        hold_write_lock_forever, open_contending_pair, release_write_lock,
+        hold_exclusive_lock_forever, hold_write_lock_forever, open_contending_pair,
+        release_write_lock,
     };
+
+    /// Both [`SettingsDb::events_after`] arms: the limit probe makes them
+    /// DIFFERENT statements, so evidence for one says nothing about the other.
+    const LIMITS: [Option<usize>; 2] = [None, Some(1)];
+
+    /// Gives the read something to return, so a page of rows is distinguishable
+    /// from the empty set a refused statement would also produce.
+    async fn seed_two(holder: &SettingsDb) {
+        for id in ["a", "b"] {
+            holder
+                .event_append(&row(id, "r", "step_started"))
+                .await
+                .expect("seed");
+        }
+    }
 
     /// A contended `event_append` lands its row only BECAUSE it retried; the log
     /// is append-only, so a dropped lock error is a lost event.
@@ -244,6 +307,107 @@ mod tests {
             .await
             .expect("read back");
         assert_eq!(log.items.len(), 1);
+    }
+
+    /// A REAL lock clearing INSIDE the budget yields the page — the arm a
+    /// classifier that never recovered would still fail.
+    ///
+    /// The rival is released from INSIDE `on_retry`, so the observed retry count
+    /// is the oracle: a returned page alone is satisfied by a read that answered
+    /// before the lock ever landed, which is exactly what an unbudgeted read
+    /// would also produce whenever it won that race. Ordering the release by the
+    /// budget removes the race instead of hoping to lose it.
+    ///
+    /// Driven at the crate-private observer seam because the observer stops
+    /// there; the sibling exhaustion test holds the PUBLIC surface to the budget.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn events_after_returns_its_page_once_a_real_lock_clears_inside_the_budget() {
+        for limit in LIMITS {
+            let (_dir, holder, contender) = open_contending_pair().await;
+            seed_two(&holder).await;
+            hold_exclusive_lock_forever(&holder).await;
+
+            let retries = Cell::new(0_u32);
+            let listing = tokio::time::timeout(
+                Duration::from_secs(5),
+                contender.events_after_with_retry_observer(None, None, limit, |attempt| {
+                    retries.set(retries.get() + 1);
+                    let holder = &holder;
+                    // Only the FIRST: a second COMMIT on a connection whose
+                    // transaction already closed is not a lock error, so the
+                    // helper would panic and hide the count asserted below.
+                    async move {
+                        if attempt == 1 {
+                            release_write_lock(holder).await;
+                        }
+                    }
+                }),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{limit:?}: the contended read must not hang"))
+            .unwrap_or_else(|error| {
+                panic!("{limit:?}: a lock clearing inside the budget must answer, got {error:?}")
+            });
+
+            assert!(
+                retries.get() >= 1,
+                "{limit:?}: the read answered without ever meeting the lock"
+            );
+            let ids: Vec<_> = listing.items.iter().map(|e| e.id.as_str()).collect();
+            match limit {
+                None => {
+                    assert_eq!(ids, ["a", "b"], "{limit:?}: the whole drained log");
+                    assert!(!listing.truncated);
+                }
+                Some(n) => {
+                    assert_eq!(ids, ["a"], "{limit:?}: the honored limit, in id order");
+                    assert_eq!(listing.items.len(), n);
+                    assert!(listing.truncated, "{limit:?}: cut rows must be reported");
+                }
+            }
+        }
+    }
+
+    /// A rival's EXCLUSIVE lock outlasting the budget must reach an
+    /// [`SettingsDb::events_after`] caller as the typed exhausted budget.
+    ///
+    /// [`SettingsError::Backend`] is reserved for server faults and the
+    /// transports above map it that way — the devserver answers 500 — so a lock
+    /// that merely clears would be reported as a broken settings database.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn events_after_exhausts_the_shared_cap_under_a_held_exclusive_lock() {
+        for limit in LIMITS {
+            let (_dir, holder, contender) = open_contending_pair().await;
+            seed_two(&holder).await;
+            hold_exclusive_lock_forever(&holder).await;
+
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(5),
+                contender.events_after(None, None, limit),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{limit:?}: the contended read must not hang"));
+
+            match outcome {
+                Err(SettingsError::LockRetryExhausted {
+                    attempts,
+                    primary_code,
+                }) => {
+                    assert_eq!(
+                        attempts, LOCK_RETRY_MAX_ATTEMPTS,
+                        "{limit:?}: the shared cap"
+                    );
+                    assert!(
+                        matches!(primary_code, 5 | 6),
+                        "{limit:?}: exhaustion must report the busy/locked family, got {primary_code}"
+                    );
+                }
+                Err(other) => panic!("{limit:?}: expected LockRetryExhausted, got {other:?}"),
+                Ok(listing) => panic!(
+                    "{limit:?}: expected LockRetryExhausted, got {listing:?} out of a locked database"
+                ),
+            }
+        }
     }
 
     fn row(id: &str, run: &str, name: &str) -> EventRow {

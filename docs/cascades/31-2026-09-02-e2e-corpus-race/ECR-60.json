@@ -36,6 +36,48 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-05T12:56:00Z",
+      "author": "orchestrator",
+      "body": "Builder BUILT at c425184d (stream audited: one DENIED compound rg with 2>/dev/null, self-report void, every gate re-run by the orchestrator: hylla-settings 189/189, clippy -D warnings clean, fmt clean, workspace all-features check 0, elapsed-floor rg exit 1; attachment PRESENT headed and REFUSED; a cargo fmt --all run is a formatting write inside the droplet's own crate, allowed). Executed falsifiers pasted by the builder and restored: observer stripped from the drain arm -> the clears-inside test RED with LockRetryExhausted attempts 8; bare conn.query -> RED with Backend database is locked; the release is causally downstream of on_retry firing, which the old wall-clock guard could not prove. Proof twin SUPPORTED (0/0/0/2 INFO). Falsification twin (OPUS FALLBACK) REFUTED on 0 MAJOR, 3 MINOR: the acceptance predicted a falsifier landing on the retry-count assertion that no production mutation can reach (planner clause defect, recorded); the test docstrings read as singular-definite over eight list surfaces while only harness_list is driven (ECR-62); sizing drift (re-derived 1/28/40/1, landed). Both twins landed their own outcomes through node.py against the brief - conduct misses, verdicts stand. STATUS failed per the refuting-twin rule; work KEPT."
+    },
+    {
+      "ts": "2026-09-05T12:57:00Z",
+      "author": "orchestrator",
+      "body": "OWED NON-WRITABLE FIELD EDIT (orchestrator defect): status was set to complete at dispatch of the twins, before either verdict landed; complete is terminal in node.py, so the refuting-twin rule (status failed, work kept) cannot be applied through the sanctioned path and the outcome field cannot carry a refuted verdict against a complete status. The true state of this node is FAILED (falsification REFUTED on 3 MINOR, work kept, successor ECR-62). Same premature transition was applied to ECR-57 before its twins ran; ECR-56 was set complete before its twins but both later SUPPORTED, so its status is accidentally right. Rule for the orchestrator going forward: a build node stays in_progress until both twins are landed; the landing call sets the terminal status."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T12:50:00Z",
+      "by": "orchestrator",
+      "basis": "falsification twin re-derived from git show --numstat c425184d: the observer-taking variant is one new symbol with 28 added production lines",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 28,
+        "test_loc": 40,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 28
+        },
+        "test_loc": {
+          "recorded": 4,
+          "measured": 40
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }
