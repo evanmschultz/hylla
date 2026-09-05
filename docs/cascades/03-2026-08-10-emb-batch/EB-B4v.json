@@ -44,5 +44,57 @@
       "body": "LANDED by the orchestrator after re-running every gate (audit digest errors 0, git mutations 0, out of scope 0, no python3/sed in the audit; attachment PRESENT bare-headed in the first tool result's MCP-instructions envelope and REFUSED). RE-RUN: cargo test -p hylla-fe-api --all-features --lib 55 passed 0 failed (the starting RED was 53 passed 2 failed); nextest 79/79; clippy -D warnings clean; fmt -p clean; tauri cargo check clean; cargo xtask env-guard clean (the new var_os is under cfg(test), exempt by design); numstat exactly lib.rs 131/46, tests only, zero production change; section-8 filter exit 1. HELPER in_its_own_process (~:256) with marker const ~:241: derives the test path from std::any::type_name of the closure (strip the closure suffix and crate prefix, both panicking on a format change), child branch runs the body under HYLLA_FE_API_LOG_TEST_CHILD, parent spawns current_exe with --exact <name> --nocapture and asserts success AND a printed sentinel 'entered <name>' in child stdout - the silent-skip guard, because a libtest filter matching nothing exits 0; both falsifier outputs show the sentinel firing. Applied to the three global-slot tests (~:298 tauri install-over-claimed, ~:321 log-taken refusal, ~:366 dispatcher-taken refusal); with_default users are thread-local and untouched; expect strings now state the enforced property. F1+F5: log-taken asserts the log-bridge-refused wording and log 0.4.33's SET_LOGGER_ERROR literal (lib.rs:462-463); dispatcher-taken asserts the nothing-installed wording and tracing-core's MESSAGE (dispatcher.rs:368). F3: declared hylla_llm::guard=trace, TRACE enabled for that target, hylla_other denied at INFO - kills EnvFilter::new(warn), target=warn, with_max_level(WARN) and a global trace stand-in; the DEBUG-denied assertion reworded to what it observes. FALSIFIERS executed RED with output pasted: (a) single-exit payload reddens BOTH text assertions (the brief predicted only the dispatcher one); (b) hardcoded warn reddens the TRACE discriminator at ~:353. Graph carries zero nodes for mod logging_tests."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T09:20:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show --numstat d7c87be4: lib.rs 131/46, and both hunk headers (@@ -237,22 +237,76 and @@ -265,55 +319,86) fall inside #[cfg(test)] mod logging_tests, which opens at lib.rs:225 - so zero production lines changed. Planner stated prod_loc 10 / test_loc 60 / prod_files 1; actual is prod_loc 0 / test_loc 131 / prod_files 0. Telemetry only, not a finding (DL-241). One new test-only symbol, in_its_own_process (lib.rs:256), plus the OWN_PROCESS const (lib.rs:241); neither is production, so prod_symbols stays 0.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 131,
+        "prod_files": 0
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 10,
+          "measured": 0
+        },
+        "test_loc": {
+          "recorded": 60,
+          "measured": 131
+        },
+        "prod_files": {
+          "recorded": 1,
+          "measured": 0
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T09:30:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show d7c87be4 --numstat: crates/hylla-fe-api/src/lib.rs 131/46, both hunks (@@ -237,22 +237,76 @@ and @@ -265,55 +319,86 @@) wholly inside mod logging_tests, which opens at lib.rs:224 under #[cfg(test)]; zero production lines changed",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 131,
+        "prod_files": 0
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 10,
+          "measured": 0
+        },
+        "test_loc": {
+          "recorded": 60,
+          "measured": 131
+        },
+        "prod_files": {
+          "recorded": 1,
+          "measured": 0
+        }
+      }
+    }
+  ]
 }

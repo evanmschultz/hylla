@@ -1,0 +1,45 @@
+{
+  "id": "EV-3o-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-3o build proof: the caveat is true, owned once, and locked spelling-insensitively",
+  "objective": "Grade the EV-3o commit (git log -1 -- crates/hylla-mcp/src/tools/skill.rs; four files: skill.rs, hylla-skill/src/lib.rs, hylla-checks/src/graphcheck.rs, docs/DEFERRED.md) against EV-3o acceptance and the landing comment. Re-run nextest -p hylla-mcp -p hylla-skill -p hylla-checks (557), clippy for those, fmt. Byte-verify: hylla-skill mints no read-point unknown; hylla-mcp gates the caveat on the resolved predicate (working At) not the pin spelling; the caveat text; the five locks now spelling-insensitive; the oracle asserts findings non-empty before asserting no head mention; the positive control in the working-pin arm asserts the residual IS emitted; graphcheck.rs docstring; the AF13 row's claims are true at HEAD (the wrapper covers every node/edge read - note EV-3q still owes vector/graph_head/apply). Re-derive the falsifier analytically. Section 8 over the four files (and note the mentions_head docstring history sentence already folded into EV-3q). Sizing via node.py sizing --by build-qa-proof on EV-3o. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EV-3o"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs",
+    "crates/hylla-skill/src/lib.rs",
+    "crates/hylla-checks/src/graphcheck.rs",
+    "docs/DEFERRED.md"
+  ],
+  "crates": [
+    "hylla-mcp",
+    "hylla-skill"
+  ],
+  "acceptance": [
+    "Every EV-3o acceptance clause byte-verified or refuted with file:line at the target commit; gates re-run verbatim; verdict token first line."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -p hylla-skill -p hylla-checks --no-fail-fast; cargo clippy -p hylla-mcp -p hylla-skill -p hylla-checks --all-targets -- -D warnings; cargo fmt -p hylla-mcp -p hylla-skill -p hylla-checks -- --check"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3o",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,45 @@
+{
+  "id": "EV-3o-build-qa-falsification",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EV-3o build falsification: is the new caveat true on every pin and is any false caveat left",
+  "objective": "OPUS FALLBACK LENS (Sol usage-limited; EV-3o not RISKY). Attack the EV-3o commit (four files). Hunt: (1) the caveat gate matches!(bounded.at, At(s) if s.is_working()) - enumerate every SnapshotPredicate shape bounded.at can take (At committed, At working, HEAD-collapsed @LATEST, release: and git_hash: resolutions, AtOrBefore if reachable) and state for each whether the caveat fires and whether it is TRUE there; a legacy raw Snapshot::new(1) pin is is_working() true - does the caveat fire on a legacy pin and is it true there; (2) the text 'every working row at or below the pin' against reads.rs for a working At (no band clause) - exactly true, or over/under; (3) mentions_head lowercases and searches head - can a legitimate unknowns entry containing the word head (e.g. graph_head, HEAD as a git ref in a pin string) make the oracle fail or, worse, make a lock vacuous; (4) the positive control in the working-pin arm - discriminating (drop the caveat emission: which assertion reddens); (5) any remaining unknowns string in either crate that describes the read point falsely; (6) the AF13 row's claims at HEAD given EV-3q is not yet built (vector, graph_head, apply still verbatim on the view) - is the row over-claiming today; (7) graphcheck.rs sentence truth. Mutation table analytic. Sizing via node.py sizing --by build-qa-falsification on EV-3o. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EV-3o"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs",
+    "crates/hylla-skill/src/lib.rs",
+    "crates/hylla-checks/src/graphcheck.rs",
+    "docs/DEFERRED.md"
+  ],
+  "crates": [
+    "hylla-mcp",
+    "hylla-skill"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; the predicate-shape table; each finding with file:line re-derived at the target commit and a concrete refuting observation; mutation table."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -p hylla-skill -p hylla-checks --no-fail-fast (once, baseline); everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3o",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
