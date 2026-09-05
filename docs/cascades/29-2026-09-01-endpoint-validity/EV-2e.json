@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the sweep guard names its enforced owners and its doc stops promising what the walk cannot",
   "objective": "SUCCESSOR TO EV-2d (complete, both twins supported), from its falsification MAJOR-1, MAJOR-2, MINOR-1..4 in crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs (re-derive). (1) MAJOR-2: the enforcement floor (~:607-612) asserts a COUNT >= 4 while the guarantee is a SET; assert that owners_enforced CONTAINS each of apply, apply_cas, apply_ingest_candidate and promote_working by name (keep the count floor as a second line). (2) MAJOR-1: the doc sentence (~:56-57) claiming the by_name homonym widening 'can only make the guard more permissive, never redden a clean tree' is false (closers are computed over the same widened reach, and tx.execute( links every owner to any crate fn named execute); restate it as a two-sided limit. (3) Declare the whitespace-around-'=' evader ('version_end=?1', 'version_start=?1, kind=?2') in the exclusions list, or normalise '=' spacing in normalise() and say which. (4) Doc taxonomy: say working_residue_purge covers only the % spelling and that promote.rs's interval residue delete scores as a committed close (conservative); say the exempting shape is ANY further assignment in the SET list, not specifically content. (5) accounts_for_embedding_windows: require the column boundary (version_end followed by space or '=') and declare the parameterised-NULL reopen as an exclusion. Test-only; WHY only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (test(storage-libsql): assert the sweep guard's enforced owners by name), 82/21 tests/sweep_wiring_coverage.rs only; git diff --numstat -- src empty. Set assertion: owners_enforced CONTAINS apply, apply_cas, apply_ingest_candidate, promote_working (matched as last token), replacing the count-only floor as the acceptance observable (count floor retained as a guard). by_name doc restated two-sided (widening reaches both owners and closers). '='-spacing evader DECLARED residual (normalise collapses but cannot insert; zero HEAD instances). Taxonomy doc fixes (positive-control doc names all four carve-out predicates; exempting shape doc says ANY further assignment). accounts_for_embedding_windows requires a column boundary (version_end_x no longer admitted). Builder pasted oracle RED with promote_working exempted: set assertion red while count floor stayed green (the EV-2d MAJOR-2 masking scenario reproduced), then falsifiers 1 and 2 RED. Orchestrator re-ran: nextest -p hylla-storage-libsql --no-fail-fast 421 passed 0 skipped; clippy --all-targets -D warnings clean; fmt -p clean; section-8 filter exit 1; audit toon zero denied calls, zero python3 -B -c, zero sed/tee/perl. Attachment PRESENT and refused per builder; not visible in audit by construction."
+    ],
+    "ts": "2026-09-05T02:07:22Z"
+  }
 }

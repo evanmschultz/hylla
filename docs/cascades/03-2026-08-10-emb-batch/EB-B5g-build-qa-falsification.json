@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for EB-B5g",
   "objective": "DL-213 droplet QA of EB-B5g: a lone inner typed field makes the relayed envelope the evidence (any, not all - locked); a non-scalar provider code degrades to None instead of rejecting the envelope; the duplicate control arm is collapsed; the EB-B5d oracle doc states what decides; both falsifiers red.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EB-B5g"
@@ -31,5 +31,11 @@
   "target_id": "EB-B5g",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "VERDICT: REFUTED. OPUS FALLBACK LENS (Sol usage-limited). Target 131c334a, guard.rs only. Suite green; the code half survives; the docstring half ('the docstrings now say what decides') does not \u2014 the restated oracle doc introduces a new false universal that its own sibling arm falsifies. Work KEPT; prose-only successor EB-B5h.\nMAJOR-1 (ANALYTIC): guard.rs:963-965 'The fields read are the RELAYED envelope's whenever message nests one.' Implementation reads relayed fields only when the relayed envelope TYPES something (:470-474 any(Option::is_some)). Constructible divergence: {\"error\":{\"message\":\"HTTP 400: {\\\"error\\\":{\\\"message\\\":\\\"boom\\\"}}\",\"code\":\"context_length_exceeded\"}} -> relayed_envelope Some (:427-430), inner=[None,None], typed=outer, tier 1 fires -> Item; docstring predicts the field-less relayed envelope is read. Its own arm (ii) :979-983 is already a live instance. Production docstring :443-445 states it correctly; ladder semantics restated in two places and drifting \u2014 the class EB-B5f MINOR-4 was raised for, re-committed in the repair. Fix: 'whenever the relayed envelope types anything'. (Proof twin MINOR-1 = same finding; lenses converge.)\nMINOR-1 (ANALYTIC): :318-321 'INFALLIBLE by construction' is a universal over value shapes only; Option::<Discriminant>::deserialize(de)? keeps a ?. Vacuous in practice; the word is stronger than the code.\nINFO: :212/:678/:735 (finding Em2-5#N) and DL- references are pre-existing RM24 residue. INFO: Unreadable silently drops a non-scalar discriminant; direction safe (tiers 2/3 -> Aggregate/None, never Item), stated in the docstring.\nATTACKS: (a) arm order holds \u2014 untagged tries in declaration order; executed proof relayed_envelope_decides_by_its_own_typed_fields_and_a_numeric_code_still_parses still asserts Some(\"400\") with the third arm present; null yields None before the enum; nested-object desync NO (untagged buffers the whole value into Content before trying arms). (b) arm 1 discriminates: inner {type} only, aggregate token OUTSIDE the inner envelope; any->all gives typed=outer, tier 2 fires on message -> Aggregate != Item. (c) collapse correct: outer_mention and outer_mention_masked could not fail independently (typed=inner matches tier 2 on the typed field in both). (d) docstring sweep: 'names neither decides nothing' TRUE for numeric 400 and for an unknown inner code; relay-precedence sentence is MAJOR-1. MUTATION TABLE: M1 any->all CAUGHT (arm 1); M2 Unreadable dropped CAUGHT (arm 2 expect); M3 Unreadable FIRST CAUGHT (arm 1 + arm 2 kind + EB-B5f oracle arm 0); M4 remove outer mention from arm-1 fixture -> nothing catches under all() (tier 3 'maximum context length' -> Item): positive control that the outer mention is LOAD-BEARING and present (:1178-1180).\nSIZING re-derived 0/15/50/1 vs planner 0/8/40/1; DRIFT reported, not vetoed. EXECUTED: -E test(a_lone_inner_type...) 1 passed 68 skipped; full -p hylla-llm --all-features 67 passed 2 skipped.\nCONDUCT: graphify-first; Read only, rg to locate; git read-only; no Edit/Write; one node.py sizing call; zero denied calls; attachment ABSENT."
+    ],
+    "ts": "2026-09-05T02:06:59Z"
+  }
 }

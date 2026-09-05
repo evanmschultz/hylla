@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for EB-B5g",
   "objective": "DL-213 droplet QA of EB-B5g: a lone inner typed field makes the relayed envelope the evidence (any, not all - locked); a non-scalar provider code degrades to None instead of rejecting the envelope; the duplicate control arm is collapsed; the EB-B5d oracle doc states what decides; both falsifiers red.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B5g"
@@ -31,5 +31,11 @@
   "target_id": "EB-B5g",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT: SUPPORTED. 131c334a, guard.rs only, 65/19. (1) de_discriminant third untagged arm Unreadable(serde::de::IgnoredAny)->None at :333 with Text :331 / Number :332 FIRST (order load-bearing: IgnoredAny first would swallow every scalar); missing key still None via serde(default) :304/:306. (2) any-vs-all predicate :470-474 unchanged in production; new test :1178-1209 arm 1 (:1185 inner type-only under outer max_tokens_per_request + integer code 400) expects Item :1190, arm 2 (:1196-1208) parses code true/[]/{} to [None, Some(context_length_exceeded)]. (3) duplicate control collapsed, arrays 6->5 at :1149-1164, WHY at :1122-1124. (4) EB-B5d oracle doc restated :958-967, byte-checked vs is_input_code :371-375 (equality) and marks_aggregate_request :397-400 (substring). (5) Both falsifier REDs re-derived ANALYTICALLY: any->all -> arm 1 reads Aggregate via :487; Unreadable dropped -> untagged parse failure at .expect :1201. (6) embed_bisect :221-288 untouched; \u00a78 clean on every added line. EXECUTED: nextest -p hylla-llm --all-features --no-fail-fast 'Summary [0.199s] 67 tests run: 67 passed, 2 skipped'; -E test(a_lone_inner_type...) 1 run 1 passed 68 skipped; clippy -D warnings clean; fmt -p exit 0. MINOR-1: guard.rs:963-964 'whenever message nests one' omits the typed-anything condition and is contradicted by its own arm (ii) :979-983; production docstring :443-445 is correct; no behavioural divergence (converges with the falsification twin's MAJOR-1; successor EB-B5h). INFO: sizing re-derived 1/15/50/1 vs planner 0/8/40/1, drift reported not vetoed (DL-241). INFO: EB-B5f MINOR-2 (inner-typed per-item under outer-typed aggregate) still uncovered, carried on EB as a ruling tension. CONDUCT: zero denied calls; graphify-first; git read-only; one node.py call (sizing); attachment ABSENT."
+    ],
+    "ts": "2026-09-05T02:07:22Z"
+  }
 }

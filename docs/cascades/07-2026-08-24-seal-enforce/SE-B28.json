@@ -62,5 +62,36 @@
       "LANDED (feat(cascade): advise a prose citation whose named symbol is not on the cited lines): check_nodes.py +152/-2 rule_prose_ref_matches_its_claim (~:1314, swept ~:1356) appends to advisories only, scoped status not in (complete, failed), fields objective and acceptance only, skips any ref the resolution rule owns so one cause never produces two lines; _prose_claim (~:1288) / _named_token (~:1256): backticked token, decl-keyword name, or a code-shaped identifier adjacent to the citation within the sentence; a citation with no extractable name is NEVER advised and the docstring states that as what it cannot catch; a Type::method() claim is retried on its tail after a measured false-positive class (TDP-MARK/TDP-SKIP, 506 -> 436 accusations). Carried MINORs taken: anchor advisory reworded (~:1202-1208), _shown (~:1043) prints refs with repr and MARKS truncation, test past-tense narrative rewritten, FORMAT.md:322 re-derived 608 -> 1025, new FORMAT.md section on prose citations. Declared untouched: the ~:1027-1029 comment placement, the non-recursive ~:87 glob (deferred/ etc. walked by no rule), the zero-width denylist; adjacent drift noted (FORMAT.md:293 lists unknowns as validated, the rule reads objective+acceptance only). Builder self-report VOID after two denied calls (a gated rg; a sleep chain), so the orchestrator re-ran: check_nodes_test.py 200/200 (189 before); per-directory exit vector at HEAD through a subprocess harness identical to the builder's before/after table (1 everywhere except 02 and 04 = 0); section-8 filter exit 1. Builder-executed falsifier on scratch fixtures (REPO repointed), ten directions, zero crashes: drifted ADVISED, matching silent, no-claim silent, synthetic path silent, complete/failed silent, range-miss ADVISED, backtick right positive and negative, adjacent-sentence silent. Advisories 1554 -> 1991 across 32 dirs (436 attributed; heaviest 14-temporal-proof 89, 18-d25 62, 19-embed-split 56, 03-emb-batch 54, 28-prompt-templates 47). Attachment PRESENT and refused."
     ],
     "ts": "2026-09-05T01:56:21Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T02:03:28Z",
+      "by": "SE-B28-build-qa-proof",
+      "basis": "re-derived from bf7f5143 numstat: check_nodes.py +152/-2 and FORMAT.md +27/-1 are prod (179), check_nodes_test.py +77/-4 is test; symbols _shown, _RANGE_TAIL, _SENTENCE, _WORD, _JOINERS, _DECL, _JOINER_HOPS, _named_token, _prose_claim, rule_prose_ref_matches_its_claim",
+      "derived": {
+        "prod_symbols": 10,
+        "prod_loc": 179,
+        "test_loc": 77,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 10
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 179
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 77
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 2
+        }
+      }
+    }
+  ]
 }
