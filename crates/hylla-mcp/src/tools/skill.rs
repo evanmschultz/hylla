@@ -794,20 +794,24 @@ impl HyllaServer {
         )
         .await?;
 
-        // Temporal-mismatch caveat (S4 seal carryover): a composed check-pack
-        // reads the HEAD-committed graph (`CommittedOnlyReads`), IGNORING the
-        // call's `version_pin` — only the bounded graph PULL honors the pin.
-        // On a PINNED run (`version_pin != @LATEST`) that composes checks, the
-        // findings can name nodes minted AFTER the pinned snapshot. Surface it
-        // in `unknowns` so a consuming agent sees the gap, never comment-only
-        // (pin-aware check reads = deferred AF13). Absent on unpinned/HEAD runs
-        // (no mismatch) and on pure pulls (no check findings).
+        // The check pack reads at the SAME pin the pull does, so a pinned run
+        // needs no caveat — except at a WORKING pin, where the read has no band
+        // clause below the pin and the checks therefore see that session's
+        // in-flight overlay. A consumer reading a finding as a statement about
+        // committed content would be wrong there, so say it (NO SILENT CAPS).
+        // This describes what the read YIELDS; it pins no policy a declaration
+        // could vary. Gated on the RESOLVED read point, not the pin's spelling:
+        // `snapshot:`, `release:` and `git_hash:` all reach the same predicate.
         let mut unknowns = result.unknowns;
-        if params.version_pin != "@LATEST" && !skill_def.checks.is_empty() {
+        let working_pin = matches!(
+            bounded.at,
+            hylla_model::SnapshotPredicate::At(s) if s.is_working()
+        );
+        if working_pin && !skill_def.checks.is_empty() {
             unknowns.push(format!(
-                "check findings are read from the HEAD-committed graph regardless of \
-                 version_pin={}; the temporal pin applies to the graph pull only \
-                 (pin-aware check reads: deferred, AF13)",
+                "checks resolve every working row at or below the pin \
+                 (version_pin={}) — the check pack reads at this call's pin, so an \
+                 in-flight edit is part of what it saw",
                 params.version_pin
             ));
         }
@@ -1800,11 +1804,73 @@ mod tests {
         assert_eq!(loc.start_line, Some(3));
         // The pull still happened alongside the checks.
         assert_eq!(out.group.nodes, vec![func.core.id.to_string()]);
-        // A pinned run with checks discloses the S3a HEAD-evaluation caveat
-        // (NO SILENT CAPS honesty), never conflating it with the pinned group.
         assert!(
-            out.unknowns.iter().any(|u| u.contains("COMMITTED HEAD")),
-            "a pinned check-pack run must disclose the committed-HEAD-evaluation caveat"
+            !mentions_head(&out),
+            "the checks answered AT this committed pin, so nothing may caveat a HEAD read: {:?}",
+            out.unknowns
+        );
+    }
+
+    /// Every unknown mentioning `head` in ANY casing — the two shipped spellings
+    /// were `HEAD-committed` and `COMMITTED HEAD`, so a substring assertion on
+    /// either passes while the other is live.
+    fn mentions_head(out: &SkillRunOutput) -> bool {
+        out.unknowns
+            .iter()
+            .any(|u| u.to_ascii_lowercase().contains("head"))
+    }
+
+    /// ORACLE: a check-pack run at a COMMITTED pin reads at that pin, so it may
+    /// caveat no HEAD read at all — in any casing, and whether or not the pin
+    /// happens to be the newest band.
+    #[tokio::test]
+    async fn check_pack_at_a_committed_pin_caveats_no_head_read() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let func = tier2_node(&artifact, "open_reader", "code.function_item", "a.rs", 2);
+        let acquire = tier2_node(
+            &artifact,
+            "File_open",
+            "code.ResourceAcquisition",
+            "a.rs",
+            3,
+        );
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![func.clone(), acquire.clone()],
+                edges: vec![contains_edge(&artifact, &func, &acquire)],
+            })
+            .await
+            .expect("apply");
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let out = server
+            .run_skill_run(SkillRunParams {
+                skill_name: "audit-resource-pairing".into(),
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                version_pin: format!("snapshot:{}", Snapshot::committed(1).unwrap().value()),
+                version_range: None,
+                seeds: vec![func.core.id.to_string()],
+            })
+            .await
+            .expect("committed-pinned skill run");
+
+        // The pack really ran here, so the absence below is a silent caveat, not
+        // a silently empty run.
+        assert!(
+            !out.findings.is_empty(),
+            "the check pack must have produced findings for the absence to mean anything"
+        );
+        assert!(
+            !mentions_head(&out),
+            "a committed-pinned check-pack run may not caveat a HEAD read: {:?}",
+            out.unknowns
         );
     }
 
@@ -2026,6 +2092,22 @@ mod tests {
              working read has no band clause, so it excludes nothing below the pin: {:?}",
             in_session.findings
         );
+        // The caveat's positive control: the ONE residual is emitted exactly
+        // where the overlay is visible, so its absence at a committed pin is a
+        // decision rather than dead code.
+        assert!(
+            in_session
+                .unknowns
+                .iter()
+                .any(|u| u.contains("checks resolve every working row at or below the pin")),
+            "a working-pinned check run must disclose that it resolved the overlay: {:?}",
+            in_session.unknowns
+        );
+        assert!(
+            !mentions_head(&committed),
+            "the committed arm reads at its pin, so it caveats no HEAD read: {:?}",
+            committed.unknowns
+        );
     }
 
     /// §1.1.26 GENERATED TOOL DOCS: the live `#[tool]` description an agent's
@@ -2069,8 +2151,9 @@ mod tests {
             .expect("skill run");
         assert!(out.findings.is_empty(), "no checks => empty findings ([])");
         assert!(
-            !out.unknowns.iter().any(|u| u.contains("COMMITTED HEAD")),
-            "no checks => no committed-HEAD-evaluation caveat"
+            out.unknowns.is_empty(),
+            "no checks => no check-read caveat of any spelling: {:?}",
+            out.unknowns
         );
     }
 
@@ -2447,19 +2530,15 @@ version = "1.0.0"
             ci.reasons
         );
 
-        // S4 carryover: this run is PINNED (snapshot:1) AND composes checks, so
-        // the temporal-mismatch caveat (check findings read HEAD, not the pin)
-        // is surfaced in unknowns — not comment-only.
+        // This run is PINNED (committed band 1) AND composes checks, and the
+        // checks answered at that pin — so there is no read point to caveat.
         assert!(
-            out.unknowns
-                .iter()
-                .any(|u| u.contains("HEAD-committed") && u.contains("version_pin")),
-            "pinned+checks run discloses the check/pull temporal mismatch: {:?}",
+            !mentions_head(&out),
+            "a committed-pinned check run over an ingested corpus caveats no HEAD read: {:?}",
             out.unknowns
         );
 
-        // The SAME skill run UNPINNED (@LATEST) carries NO such caveat — there
-        // is no pin/HEAD mismatch to disclose.
+        // The SAME skill run at @LATEST likewise resolves to a committed pin.
         let unpinned = server
             .run_skill_run(SkillRunParams {
                 skill_name: "trace-dependencies".into(),
@@ -2472,11 +2551,8 @@ version = "1.0.0"
             .await
             .expect("unpinned skill run");
         assert!(
-            !unpinned
-                .unknowns
-                .iter()
-                .any(|u| u.contains("HEAD-committed")),
-            "unpinned run must NOT carry the pin-mismatch caveat: {:?}",
+            !mentions_head(&unpinned),
+            "an @LATEST run caveats no HEAD read either: {:?}",
             unpinned.unknowns
         );
     }

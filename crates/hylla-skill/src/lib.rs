@@ -248,11 +248,11 @@ pub async fn run_skill<S: GraphSource>(
 /// are token-bounded at [`MAX_SKILL_FINDINGS`]; hitting the cap truncates and is
 /// REPORTED in `unknowns` (NO SILENT CAPS).
 ///
-/// Honesty caveat surfaced as an unknown: the S3a checks read the CURRENT
-/// COMMITTED HEAD graph (the concrete `Tier2CheckRegistry` excludes working-band
-/// GDD rows), so when the pull is snapshot-pinned (`at.is_some()`) the findings
-/// are not snapshot-bounded like the group is — reported explicitly rather than
-/// silently conflated. Threading the pin into the checks is a deferred unit.
+/// This function pushes NO unknown about the temporal point the checks read at:
+/// `checks` is any [`CheckRegistry`], and only the registry's own crate knows
+/// which store it hands each check. A caveat minted here would be a compiled
+/// claim about a foreign implementation — false for one registry the moment it
+/// is true for another. The registry's crate owns that disclosure.
 ///
 /// # Errors
 /// See [`SkillError`]'s variants ([`SkillError::Check`] for a check failure).
@@ -319,16 +319,6 @@ pub async fn run_skill_with_checks<S: GraphSource, R: CheckRegistry>(
             unrun.join(", ")
         ));
     }
-    if at.is_some() && !skill_def.checks.is_empty() {
-        unknowns.push(
-            "checks evaluated at the COMMITTED HEAD graph state (working-band GDD rows \
-             excluded), not at the pinned snapshot — the tier-2 pairing checks are \
-             snapshot-unaware (S3a), so findings may reflect a later committed snapshot than \
-             the pinned group; threading the pin into the checks is a deferred unit"
-                .to_string(),
-        );
-    }
-
     let suggested_next = suggest_next(&group);
 
     Ok(SkillResult {
@@ -922,7 +912,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pinned_run_with_checks_reports_head_evaluation_caveat() {
+    async fn pinned_run_with_checks_mints_no_read_point_caveat() {
         let (storage, artifact) = seeded_store().await;
         let mut scopes = ScopeRegistry::new();
         scopes.register("primary", Scope::Artifact(artifact.clone()));
@@ -942,9 +932,11 @@ mod tests {
         )
         .await
         .expect("run");
-        assert!(
-            result.unknowns.iter().any(|u| u.contains("COMMITTED HEAD")),
-            "a pinned run with checks must disclose the committed-HEAD-evaluation caveat"
+        assert_eq!(
+            result.unknowns,
+            Vec::<String>::new(),
+            "this generic engine cannot know a foreign registry's read point, so a pinned run \
+             with checks carries no caveat about one — the registry's crate owns that"
         );
     }
 

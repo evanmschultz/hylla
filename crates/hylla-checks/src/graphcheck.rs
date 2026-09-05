@@ -45,7 +45,8 @@ pub trait GraphCheck: Send + Sync {
     /// A one-line human-readable description of what this check flags.
     fn doc(&self) -> &str;
 
-    /// Reads `artifact`'s current graph state through `store` and returns
+    /// Reads `artifact` through `store` at whatever point `store` answers at —
+    /// a pinned view answers at its caller's pin — and returns
     /// every [`Finding`] this check judges. Never mutates storage, never
     /// invokes an external process (§1.1.14) — a check that needs external
     /// tool output ingests it as SARIF via [`crate::sarif_ingest`] instead of
