@@ -1,0 +1,39 @@
+{
+  "id": "EB-B4l-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4l build falsification: can a declaration still parse to zero directives past the predicate",
+  "objective": "Refute b29d5272: enumerate every input EnvFilter::try_new (tracing-subscriber 0.3.23 builder.rs:168-179 and filter/env/directive.rs parse) turns into Ok with ZERO directives or a filter that drops the hylla_llm::guard WARN without an Err, and check whether declaration_is_blank classifies it blank; attack the docstring's not-caught universal; the thread-local test shape; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Analytic mutation table; every input class traced at the pinned parser bytes; verdict SUPPORTED or REFUTED with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features -E 'test(only_separators)' only."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4l",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

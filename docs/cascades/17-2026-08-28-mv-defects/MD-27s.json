@@ -44,5 +44,41 @@
       "LANDED (test(mcp): lock the clobber refusal path against the real producer), enrich.rs test module only, 103/3; storage-libsql diff empty. TARGET ARM UNREACHABLE, measured by the builder's executed probe: with the parent advanced into the working band the submit surface refuses earlier with 'enrichment context is unavailable for this node' (context builder, before any CAS), and validate_enrichment_submit_batch (apply.rs ~:1230-1237) raises WorkingBandApply on a working-band payload start anyway, so apply.rs ~:2646 has no route from the enrich surface and stays defence-in-depth. The CHILD arm (apply.rs ~:2739, kind 'enrichment submit CAS child') IS reachable and carries the same head shape and marker, so the oracle is served there: new test working_clobber_refusal_carries_the_real_adapters_remedy_tail (~:1615-1713) opens LibsqlStorage in memory, applies parent + enriched child + a COMMITTED contains edge (so the frontier producer cannot fire), advance_working on the child (locator-less anchor, region hash = content fingerprint), pins advanced.new_snapshot == Snapshot::working(1,1), then asserts over serde_json::to_string(&out) (WHOLE SubmitSummaryOutput) the remedy tail present, starts_with SUBMISSION_RETRYABLE_REFUSAL, hylla_error retryable, and ABSENT 'would close a LIVE GDD working open row', 'enrichment submit CAS' and the seeded snapshot derived from the adapter's own mint. MD-27r falsification MINOR-1 folded: the MD-27r test now serializes &out (~:1602-1605). FALSIFIER executed: marker literal at apply.rs:738 renamed -> new test RED at :1690 while the MD-27r frontier test stayed GREEN under the same mutation (discriminates reject_working_clobber from reject_working_frontier); restored, storage-libsql diff empty. Orchestrator re-ran: nextest -p hylla-mcp 499 passed 0 skipped (498 -> 499); clippy clean; fmt -p clean; section-8 filter exit 1; numstat scope enrich.rs only; audit: one rg -A call errored (no denied call). Attachment PRESENT and refused per builder. RESIDUAL: apply.rs ~:2646 (target arm) is unreachable from the enrich surface and has no real-producer lock; declared, not minted."
     ],
     "ts": "2026-09-04T18:05:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T22:10:00Z",
+      "by": "MD-27s-build-qa-proof",
+      "basis": "proof twin re-derivation of db53b196: 103 insertions / 3 deletions, single file crates/hylla-mcp/src/tools/enrich.rs, every changed line inside mod tests (opens enrich.rs:853; hunk at 1596) so prod diff is empty; recorded 0/0/60/0, DRIFT test_loc 60 to 103, reported never a veto (DL-241)",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 103,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 60,
+          "measured": 103
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T08:10:00Z",
+      "by": "MD-27s-build-qa-falsification",
+      "basis": "re-derived from git show db53b196 --numstat: 103 insertions / 3 deletions, crates/hylla-mcp/src/tools/enrich.rs only, every changed line inside mod tests (opens at enrich.rs:853); production diff empty. Recorded 0/0/60/0 -> 0/0/103/0. REPORTED, never a veto (DL-241).",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 103,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 60,
+          "measured": 103
+        }
+      }
+    }
+  ]
 }

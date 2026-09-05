@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a declaration that yields zero directives takes the blank arm",
   "objective": "SUCCESSOR TO EB-B4h falsification BLOCKING-1, RE-EXECUTED by the orchestrator: RUST_LOG=, ran the devserver at 76c60bcc for 20 seconds with ZERO bytes on stdout and stderr - no bind line, no WARN - because crates/hylla-fe-api/src/lib.rs:98 (re-derive) classifies blank by trim().is_empty() while EnvFilter::try_new (tracing-subscriber 0.3.23 builder.rs:168-179) splits on commas, discards empty segments and returns Ok with ZERO directives and no default, dropping every event including the hylla_llm::guard WARN this seam exists to keep visible. RUST_LOG=' , ' by contrast fails with Directive(invalid filter directive). THE SEAM, one rule stated once: default_log_filter_from classifies a declaration as blank when NO comma-separated segment is non-blank after trimming - the same split the parser applies - so ',' and ',,' and ' , ' all take the blank arm (compiled default plus the after-install WARN) and the classification cannot diverge from the parser silently. The docstring at ~:84-90 states that rule and NAMES the class it does not catch: a syntactically valid directive naming a target nothing emits (RUST_LOG=garbage, also re-executed: 20 seconds, zero output) installs a drop-everything filter, is the operator's declaration, and is enforced as declared. Production change is the predicate only; fe-api only; WHY-only comments, section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,6 +36,18 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-04T18:42:00Z",
+      "author": "orchestrator",
+      "body": "EXECUTED RE-PROBE by the orchestrator after landing b29d5272 (devserver rebuilt from HEAD, scratchpad eb_b4h_probe2.py, port 4978, PID kill, 20s bound): RUST_LOG=',' now prints WARN hylla_fe_api: RUST_LOG is set but blank; using the compiled default, then INFO devserver: hylla-fe-api devserver listening addr=127.0.0.1:4978 (before this droplet: zero bytes). RUST_LOG=' , ' now the same two lines (before: exit 1, Directive error). RUST_LOG=garbage still runs with zero bytes on both streams - the declared not-caught class (a valid directive for a target nothing emits), enforced as declared per the docstring. BLOCKING-1 of the EB-B4h falsification is CLOSED by execution; MAJOR-5's semantic class is DECLARED, not fixed."
+    }
+  ],
+  "outcome": {
+    "verdict": "landed",
+    "evidence": [
+      "LANDED (fix(fe-api): treat a separator-only RUST_LOG as blank instead of a silent drop-all filter), crates/hylla-fe-api/src/lib.rs only, 61/5. New predicate declaration_is_blank (~:84-94): a declaration is blank when no comma-separated segment is non-blank after trimming - the same split EnvFilter::try_new applies (tracing-subscriber 0.3.23 builder.rs:168-179, verified at the registry bytes: :170 early-returns only on an empty string, :173-177 drops EMPTY segments only, so ' , ' previously reached Directive::parse and was the observed Err while ',' parsed to zero directives). default_log_filter_from (~:116) uses it; docstring (~:96-108) states the rule as WHY and names the class NOT caught: a valid directive for a target nothing emits (RUST_LOG=garbage) is the operator's declaration, enforced as declared. Tests: whitespace coverage added to the blank test (~:248-253); ONE new test a_declaration_of_only_separators_falls_back_like_an_empty_one (~:275-304) drives ',' ',,' ' , ' asserting declared_blank and WARN admitted for hylla_llm::guard under thread-local with_default; Some('info') stays non-blank; Some('hylla_llm::guard=offf') stays Err. FALSIFIER executed: predicate reverted to trim().is_empty() -> the new test RED at :281 on ',', 71 passed 1 failed; restored. Orchestrator re-ran: nextest -p hylla-fe-api --all-features 72 passed 0 skipped (71 -> 72); clippy clean; fmt -p clean; section-8 filter exit 1; numstat scope lib.rs only; audit zero denied calls, workspace check by builder clean. Attachment PRESENT and refused per builder. Executed re-probe by the orchestrator after landing recorded as a comment."
+    ],
+    "ts": "2026-09-04T18:40:00Z"
+  }
 }

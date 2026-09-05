@@ -1,0 +1,39 @@
+{
+  "id": "EB-B4l-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4l build proof: separator-only declarations take the blank arm",
+  "objective": "Grade b29d5272 (lib.rs 61/5) against EB-B4l acceptance: declaration_is_blank predicate mirrors the parser split, the new test drives ',' ',,' ' , ' asserting declared_blank and the WARN admitted, whitespace and empty still blank, invalid still Err, info still non-blank, the docstring names the not-caught class; falsifier RED re-derived analytically; 71 to 72; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-fe-api --all-features 72 passed; clippy, fmt -p clean; cargo check --workspace --all-targets --all-features clean; every clause verified at b29d5272 with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check; git show b29d5272"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4l",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
