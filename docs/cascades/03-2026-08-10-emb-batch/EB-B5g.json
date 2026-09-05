@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the inner-typed predicate is locked, a non-scalar code degrades to None, and the relay docstrings say what decides",
   "objective": "SUCCESSOR TO EB-B5f (complete, both twins supported), from its falsification MAJOR-1, MINOR-1, MINOR-3, MINOR-4 in crates/hylla-llm/src/guard.rs (re-derive). (1) LOCK the any-vs-all predicate at ~:460 (typed = inner iff ANY inner field is Some): add an oracle arm whose inner envelope carries ONLY type = context_length_exceeded (no code) under outer bytes that mention the aggregate token -> Item; under an all() mutation it reads Aggregate. (2) de_discriminant (~:317-334) is fallible for a boolean/array/object code, which fails the whole envelope - the failure the docstring says it prevents; make it infallible (a third untagged arm consuming serde IgnoredAny -> None) and add an arm: code: true still parses with code None. (3) Collapse the duplicate control arms (outer mention vs masked, ~:1114-1125) into one, or make them differ. (4) Fix the EB-B5d oracle doc (~:948-954): a typed field decides only when it EQUALS a known code or carries the aggregate token, and the inner envelope's fields take precedence; name the relay. Test-plus-one-helper; WHY only; section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [

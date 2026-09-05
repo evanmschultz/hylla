@@ -60,6 +60,23 @@
           "measured": 12
         }
       }
+    },
+    {
+      "ts": "2026-09-05T01:50:17Z",
+      "by": "MD-27l-build-qa-falsification",
+      "basis": "git show d21ba42a --numstat = 12/3 one file; of 12 added lines 8 are rustdoc, leaving 4 code lines (the or-pattern arm head); no new symbol, no test",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 4,
+        "test_loc": 0,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 6,
+          "measured": 4
+        }
+      }
     }
   ]
 }

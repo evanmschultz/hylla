@@ -1,0 +1,39 @@
+{
+  "id": "MD-27m",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the concept-submit compile-guarantee docstring names exactly the enums it covers",
+  "objective": "SUCCESSOR TO MD-27l (kept work), from its falsification MAJOR-1 and MINOR-2: crates/hylla-mcp/src/tools/concepts.rs storage_source docstring (~:206-211, re-derive) claims MintError, ConceptSenseRefError, ConceptSenseIdError, ConceptSenseMatchError are reached only through the opaque arm and would be capped silently; MintError is consumed by the TYPED Mint arm (~:265) and ConceptSenseIdError by the typed SenseId arm (~:266), whose message renders the transparent inner Display - a storage field there ships to the wire MIS-TAGGED as a caller fault, not capped. Rewrite to: only ConceptSenseRefError and ConceptSenseMatchError are opaque-arm-only and capped; MintError and ConceptSenseIdError would render their text as a caller fault instead; and for ResolveSenseError the compile stop is single-site (storage_source), so a new caller-fault Resolve variant lands on the opaque literal once the classifier is updated - announced, not prevented. Prose-only; no code change; WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/concepts.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE (prose): the docstring's every universal is byte-true against the arms at ~:256-309 and the four enums' reachability (rg each enum name under crates/hylla-concept/src); the builder pastes the arm table proving each claim. GUARDS: no code line changes (git diff --numstat shows only doc-comment lines); mcp suite 497 green; clippy, fmt clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; cargo clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check. SERIALIZER: concepts.rs after MD-27f (same crate, different file - run serially with it)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

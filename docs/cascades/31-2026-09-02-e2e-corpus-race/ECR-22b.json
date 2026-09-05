@@ -41,5 +41,24 @@
       "LANDED (test(e2e): read every scale gate term from one browser observation), 34/17 app/tests/e2e/graph-scale.spec.ts only, app/src byte-clean. Gate region ~:1102-1149: ONE page.evaluate returns {summaryText, hudText, ready, nodeCount}; all four count terms and both readiness signals derive from it; the :1091 settled wait and :1082 seam wait stay; readiness failure is a finding() with FINDING_PREFIX naming readiness (seam and summary) outside the try; rg shows no read primitive between the evaluate and the gate (next is :1190 inside hudCount, no longer called by the gate; hudCount kept for three other callers via a shared parseCountLine). Falsifier EXECUTED by the builder via a temporary top-level test against the default seed: seam.ready is an accessor (GraphCanvas.tsx ~:618 get ready(), configurable), shadowed with Object.defineProperty after the settled wait released -> RED 'renderer readiness gate unavailable ... seam=false, summary=... renderer: ready' (the non-monotonic flip ECR-22 could not construct); control with value true -> 1 passed; temporary test removed. Docstrings rewritten (parseSummary ~:260, gate comment ~:1128, hudCount split) with the 'again' narrative gone. Builder self-report VOID after one denied awk pipe, so the orchestrator re-ran: tsc --noEmit -p tsconfig.e2e.json exit 0; playwright graph.spec + graph-data.spec 16 passed / 20 skipped (47.2s); ports 4952/1420 free afterwards; section-8 filter exit 1. graph-scale.spec.ts's own describe remains CONSTRUCTION-PROVEN plus tier-executed; dogfood execution owed. Attachment PRESENT and refused."
     ],
     "ts": "2026-09-05T01:21:49Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T01:50:40Z",
+      "by": "ECR-22b-build-qa-proof",
+      "basis": "re-derived from git show daf461f2 --numstat: 34 added / 17 deleted, app/tests/e2e/graph-scale.spec.ts only; zero production files",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 34,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 30,
+          "measured": 34
+        }
+      }
+    }
+  ]
 }
