@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4ae-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4ae build falsification: can a Capture record still reach stdout unseen",
+  "objective": "Attack the EB-B4ae commit (git log -1 -- crates/hylla-log/src/lib.rs). Hunt: (1) the oracle's presence controls: could the rendered records reach stderr through a path other than the installed writer (e.g. the harness sentinels, a panic message, the log crate's own fallback) so presence passes while the writer is wrong; (2) the bridged log record: is it proven to travel through the tracing writer, or could log::warn! reach stderr via a different logger; (3) which production writer/bridge mutations survive (Capture arm writing to a file or socket; a second fmt layer on stdout only for log records; stdout only at levels the test does not emit); (4) the declared-directive guard: is the minted directive really what the filter admits (could installed_admits pass under the compiled default), and does the guard discriminate a Leave arm that claims log only when the declaration parses to a NON-default level; (5) the after-install set_boxed_logger failing: is that proof Capture took log, or could the tracing install alone make it fail; (6) child isolation and sentinels as before. Mutation table analytic with a RED/GREEN prediction each. Sizing via node.py sizing --by build-qa-falsification on EB-B4ae. Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4ae"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; each finding with file:line and a concrete refuting observation; mutation table."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log --no-fail-fast (once); everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4ae",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

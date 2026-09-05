@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4ae-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4ae build proof: does the Capture-on-stderr lock and the declared-directive Leave guard hold",
+  "objective": "Verify the EB-B4ae commit (git log -1 -- crates/hylla-log/src/lib.rs; read the LANDED comment and the folded-guards comment). Re-run the validation_plan verbatim (hylla-log 17). Verify the ORACLE: child installs Capture on Stderr with both slots free, emits a tracing record AND a log-crate record with the minted target, asserts set_boxed_logger fails after install, and the PARENT asserts both records on stderr (presence before absence) and neither on stdout. Verify the GUARD: Leave installed with Some(minted declaration) and log free, installed_admits proves the minted declaration is live (not an inherited RUST_LOG), then set_boxed_logger succeeds with the second-call control. Verify the docstring rename. Re-derive the falsifier analytically: writer selection moved inside the bridge match with a stdout Capture writer reddens the oracle at its first presence assertion while both Leave sink tests stay green; also re-derive that a Leave arm claiming log only under declared.is_some() now reddens the guard. Zero production lines (numstat, all hunks in the test module). Section-8. Sizing via node.py sizing --by build-qa-proof on EB-B4ae (planner 0/0/40/0). Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4ae"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "Verdict token first line; every claim with file:line re-derived; suite counts pasted verbatim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-log --all-targets -- -D warnings; cargo fmt -p hylla-log -- --check"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4ae",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
