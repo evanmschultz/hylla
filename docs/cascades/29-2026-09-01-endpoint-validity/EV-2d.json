@@ -66,6 +66,23 @@
           "measured": 110
         }
       }
+    },
+    {
+      "ts": "2026-09-05T01:47:15Z",
+      "by": "EV-2d-build-qa-falsification",
+      "basis": "git show --numstat e1470705: 110 added / 21 deleted, sweep_wiring_coverage.rs only, zero production bytes",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 110,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 40,
+          "measured": 110
+        }
+      }
     }
   ]
 }

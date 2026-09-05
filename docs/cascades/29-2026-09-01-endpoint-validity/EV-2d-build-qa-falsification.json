@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for EV-2d",
   "objective": "DL-213 droplet QA of EV-2d: the sweep-wiring guard's working-band discriminator now requires a payload rewrite (multi-column SET) so promote_working is ENFORCED (removing promote.rs sweep -> RED naming it), an enforcement floor >= 4 ranges over owners that reached the sweep check, the embeddings carve-out rejects the NULL reopen, eleven declared exclusions plus out-of-crate writers, the swept reach-based limit is declared; falsifiers 1 and 2 still red.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-2d"
@@ -31,5 +31,11 @@
   "target_id": "EV-2d",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT: SUPPORTED. OPUS FALLBACK LENS (Sol usage-limited). promote_working IS enforced at HEAD; the discriminator exempts only advance_working_set. No BLOCKING. Successor EV-2e (small, test-only) for the two MAJORs.\nEXECUTED: -E 'binary(sweep_wiring_coverage)' 2 selected 2 passed; full suite Summary [1.404s] 421 tests run: 421 passed, 0 skipped; fmt -p rc=0; only storage-libsql run.\n(a) normalise lowercases and collapses so a caps WHERE after a newline still splits; rg -i 'SET version_start' src -> advance.rs:803 (true), promote.rs:302 (false), promote.rs:396 (edges), vector.rs:3419/4538 (cfg(test), blanked); no working writer splits its edit. (b) execute_plan has one caller (advance.rs:1442 in advance_working_set) and no homonym. (d) promote_working carries two admitted closes of its own (promote.rs:344 UPDATE ... version_end; :365 DELETE FROM nodes interval form, not the % residue spelling), no node_embeddings literal; removing :386 leaves both floors green and fires the offender arm naming promote_working - the RED is the oracle, not a floor. (f) the control calls the SAME predicate fns (:521/:524/:529/:532).\nMAJOR-1 (ANALYTIC): doc :56-57 'by_name widening can only make the guard more permissive, never redden a clean tree' is byte-false against :559-568 where closers are computed over the same widened reach; the call extractor :398-409 records the ident before '(' so tx.execute( links every owner to any crate fn named execute; zero such fns at HEAD.\nMAJOR-2 (ANALYTIC): the enforcement floor :607-612 asserts a COUNT >= 4 while the acceptance names a SET; if promote_working were re-exempted and a fifth committed owner appeared, the count stays >= 4 and promote.rs:386 is unguarded under GREEN; assert owners_enforced CONTAINS promote_working (and the other three).\nMINOR-1: whitespace around '=' is not normalised (normalise collapses but cannot insert), so 'version_end=?1' is not an admitted close and 'version_start=?1, kind=?2' is not the exempting shape; zero HEAD instances; undeclared evader (2.9b). MINOR-2: working_residue_purge matches only the % spelling (reconcile.rs:371/:510); promote.rs:365 is a residue delete written as an interval and scores as a committed close (conservative) while doc :20-23 describes the carve-out generally. MINOR-3: doc :30-31/:40 says the exempting shape rewrites CONTENT but :475-483 triggers on ANY further assignment (a pure window rewrite 'version_start = ?1, version_end = ?2' would exempt a committed owner). MINOR-4: accounts_for_embedding_windows rejects the literal '= null' only; a parameterised reopen with NULL bound still counts as accounting, and the prefix admits 'version_end_x'; zero HEAD instances.\nINFO: the positive control is redundant with the floors in both directions; its doc says 'the two carve-out predicates' while admitted_close and working_residue_purge are carve-outs too (both floor-covered). Doc universals swept: 22/25 TRUE; nodes_fts never matches TRUE; single-column form TRUE; neither shape exists TRUE; accounting scoped TRUE; swept limit ACCURATE; three owner spellings zero-instance TRUE (every commit site pairs with a transaction_with_behavior in the same fn). Section 8 rc=1 zero hits. SIZING recorded 0/0/110/0.\nCONDUCT: zero denied calls; graphify-first; git read-only; no Edit/Write; one sizing call; attachment ABSENT."
+    ],
+    "ts": "2026-09-05T01:49:42Z"
+  }
 }

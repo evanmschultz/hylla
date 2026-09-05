@@ -1,0 +1,40 @@
+{
+  "id": "EV-2e",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the sweep guard names its enforced owners and its doc stops promising what the walk cannot",
+  "objective": "SUCCESSOR TO EV-2d (complete, both twins supported), from its falsification MAJOR-1, MAJOR-2, MINOR-1..4 in crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs (re-derive). (1) MAJOR-2: the enforcement floor (~:607-612) asserts a COUNT >= 4 while the guarantee is a SET; assert that owners_enforced CONTAINS each of apply, apply_cas, apply_ingest_candidate and promote_working by name (keep the count floor as a second line). (2) MAJOR-1: the doc sentence (~:56-57) claiming the by_name homonym widening 'can only make the guard more permissive, never redden a clean tree' is false (closers are computed over the same widened reach, and tx.execute( links every owner to any crate fn named execute); restate it as a two-sided limit. (3) Declare the whitespace-around-'=' evader ('version_end=?1', 'version_start=?1, kind=?2') in the exclusions list, or normalise '=' spacing in normalise() and say which. (4) Doc taxonomy: say working_residue_purge covers only the % spelling and that promote.rs's interval residue delete scores as a committed close (conservative); say the exempting shape is ANY further assignment in the SET list, not specifically content. (5) accounts_for_embedding_windows: require the column boundary (version_end followed by space or '=') and declare the parameterised-NULL reopen as an exclusion. Test-only; WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE, executed: with the promote.rs sweep temporarily removed AND a temporary fifth unswept-then-swept committed owner present (a temporary owner under src that closes and sweeps), the guard is RED naming promote_working - proving the set assertion does not mask behind the count. REFUTING OBSERVATION: green under that pair. Restore both.",
+    "GUARDS: EV-2c/EV-2d falsifiers still red (executed); every doc universal re-swept and true; 421 -> 421; clippy, fmt -p clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 30,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E 'binary(sweep_wiring_coverage)' and the full suite; cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings; cargo fmt -p hylla-storage-libsql -- --check. All temporary src edits reverted with Edit before reporting. SERIALIZER: storage-libsql src temporarily mutated; no search, ingest, mcp, fe-api, cli suites or Playwright meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
