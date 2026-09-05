@@ -531,9 +531,11 @@ impl FeApi for LiveFeApi {
     }
 
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, FeError> {
-        // Weighted rank (INV-117), identical to the MCP leg per INV-006: unweighted, a
-        // retracted node (veracity 0) MCP suppresses stays visible here, and
-        // retraction is a correctness feature the UI would silently defeat.
+        // Weighted rank (INV-117), identical to the MCP KEYWORD leg; MCP vector
+        // mode bypasses the blend entirely, so it is not the leg this matches.
+        // Unweighted, a retracted node (veracity 0) the keyword leg suppresses
+        // would stay visible here, and retraction is a correctness feature the
+        // UI would silently defeat.
         // Recency is measured from the query's OWN upper bound wherever it has
         // one: decaying a fixed historical read from live HEAD would re-rank it
         // every time anyone ingests. Lower-bounded and unpinned reads have no

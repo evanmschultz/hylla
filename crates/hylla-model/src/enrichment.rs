@@ -1,5 +1,5 @@
 //! Enrichment state — the 6 flat `enrichment_*` predicates every enriched
-//! node carries (SPEC §4.1.1, §6.3), plus the summary prose itself.
+//! node carries (DES-101), plus the summary prose itself.
 //!
 //! Modeled as flat scalar fields on a struct, NOT a JSON blob: the Go MVP's
 //! rejected `enrichment_metadata` JSON-blob predicate made these fields
@@ -8,16 +8,17 @@
 //! extended to "no opaque JSON blobs for queryable state" either). Concretely
 //! reversed in the libsql adapter: `status`, `review_due`, and `review_pass`
 //! are promoted out of the stored `enrichment_json` blob into real
-//! `nodes.enrichment_status`/`review_due`/`review_pass` columns (indexed on
-//! `enrichment_status`), so `WHERE enrichment_status = ?` filters at the
-//! storage layer instead of forcing a full-table blob deserialize. The blob
+//! `nodes.enrichment_status`/`review_due`/`review_pass` columns, so
+//! `WHERE enrichment_status = ?` filters at the storage layer instead of
+//! forcing a full-table blob deserialize. DES-101 designs every field Hylla
+//! schedules on as its OWN index; INV-217 records that `enrichment_status`
+//! is the only one that exists, so a `review_due` predicate still SCANS. The blob
 //! remains the lossless source of truth for the whole struct on read; the
 //! columns are a redundant, always-co-written query surface.
 //!
 //! `summary` carries the grounded prose text itself, beside the flat
-//! `enrichment_*` fields the per-node ready predicate reads directly —
-//! `summary` is prose Hylla never filters on, so it stays in the blob.
-//! Without it, `hylla_submit_summary` had
+//! `enrichment_*` fields. It is prose Hylla never filters on, so it stays in
+//! the blob rather than earning a column. Without it, `hylla_submit_summary` had
 //! nowhere to put the text an agent actually wrote, and
 //! `hylla_enrichment_context` could report only THAT a child was summarized,
 //! never WHAT it said — defeating the whole point of bottom-up grounding

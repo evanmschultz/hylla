@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "D25-SPECCITE3 build proof",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF D25-SPECCITE2 (FAILED, work KEPT; falsification BLOCKING-1 and MAJOR-2 were orchestrator prescriptions, MAJOR-3 an acceptance escape hatch). FIVE SITES. (1) crates/hylla-model/src/enrichment.rs near :18: SPEC.md:143-145 DES-101 DOES design the enrichment fields as flat individually indexed columns, and INV-217 (SPEC.md:139) says the only index shipped is enrichment_status; the current sentence says the per-node ready predicate reads the flat fields, which is false (crates/hylla-enrich/src/handlers/ready.rs ~:95 reads node.enrichment.is_some()). Cite DES-101 as the design and INV-217 for the shipped index; say nothing false about the ready predicate. (2) crates/hylla-fe-api/src/api.rs near :534 says the weighted rank is identical to the MCP leg per INV-006; hylla-mcp search.rs ~:513 calls vector_search directly and only ~:546 enters search_weighted, so say identical to the MCP KEYWORD leg and that MCP vector mode bypasses the blend; drop the INV-006 cite (its shared-read gate is owed). (3) xtask/src/env_guard.rs near :66: the anyhow::bail! message prints SPEC \u00a714.3 to an operator; change it to INV-010 and update any test asserting that text (same assertion shape). (4) crates/hylla-settings/src/harness.rs near :34: INV-204 does not state output_mode; cite it only for the argv contract or delete. (5) crates/hylla-config/src/pdf_gate.rs near :2: DES-171 holds the sandbox and pre-parse gate design, not caps through the cascade; cite INV-010. Comment-only except the bail string and its test. Runs ALONE. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-SPECCITE3"
@@ -31,5 +31,34 @@
   "target_id": "D25-SPECCITE3",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 1 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, one sizing call plus one refused outcome attempt, so the twin's executed tokens are void and the acceptance evidence is the orchestrator's run: oracle exit 1 with zero survivors, fmt clean, xtask 116/116, workspace check clean; attachment ABSENT). Twin bytes: enrichment.rs:13-15 splits DES-101 (SPEC.md:145, flat individually indexed columns) as design from INV-217 (SPEC.md:139, only enrichment_status indexed) as shipped, and the false ready-predicate clause is gone (ready.rs:95 reads node.enrichment.is_some()); api.rs:533-538 says identical to the MCP KEYWORD leg with vector mode bypassing the blend (search.rs:513 vector_search direct, :546 search_weighted), INV-006 gone, INV-117 retained; env_guard.rs:66 now says INV-010 and no test asserts the message text; harness.rs:33-34 drops INV-204 for output_mode and keeps the WHY; pdf_gate.rs:1-2 cites INV-010 for the cascade. MINOR-1: the builder also re-targeted enrichment.rs:2 from SPEC \u00a74.1.1, \u00a76.3 to DES-101, outside the named :18 site and inside the declared single-digit residual class; exact-subject (DES-101's six fields are the module's six flat fields), so it shrinks the residual rather than growing it. Sizing 0/17/0/5 (telemetry)."
+    ],
+    "ts": "2026-09-05T17:25:30Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T17:23:54Z",
+      "by": "qa-proof",
+      "basis": "re-derived from git diff --numstat of the uncommitted tree: 5 files, 17 insertions / 13 deletions, every changed line a comment except one anyhow bail string literal in xtask/src/env_guard.rs:66. No file under tests/ changed and no test asserts the bail text (rg -n -F 'std::env is read outside' xtask = 1 hit, the source line), so test_loc 0 against the record's 1. prod_loc 17 = insertions across the five prod files against the record's 8. DL-241: reported telemetry, never a veto.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 17,
+        "test_loc": 0,
+        "prod_files": 5
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 17
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 5
+        }
+      }
+    }
+  ]
 }

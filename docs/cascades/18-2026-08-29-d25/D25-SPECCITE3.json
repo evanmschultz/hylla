@@ -7,7 +7,7 @@
   "lens": null,
   "title": "five SPEC cites made true: enrichment design, fe-api rank equality, the env-guard message",
   "objective": "SUCCESSOR OF D25-SPECCITE2 (FAILED, work KEPT; falsification BLOCKING-1 and MAJOR-2 were orchestrator prescriptions, MAJOR-3 an acceptance escape hatch). FIVE SITES. (1) crates/hylla-model/src/enrichment.rs near :18: SPEC.md:143-145 DES-101 DOES design the enrichment fields as flat individually indexed columns, and INV-217 (SPEC.md:139) says the only index shipped is enrichment_status; the current sentence says the per-node ready predicate reads the flat fields, which is false (crates/hylla-enrich/src/handlers/ready.rs ~:95 reads node.enrichment.is_some()). Cite DES-101 as the design and INV-217 for the shipped index; say nothing false about the ready predicate. (2) crates/hylla-fe-api/src/api.rs near :534 says the weighted rank is identical to the MCP leg per INV-006; hylla-mcp search.rs ~:513 calls vector_search directly and only ~:546 enters search_weighted, so say identical to the MCP KEYWORD leg and that MCP vector mode bypasses the blend; drop the INV-006 cite (its shared-read gate is owed). (3) xtask/src/env_guard.rs near :66: the anyhow::bail! message prints SPEC \u00a714.3 to an operator; change it to INV-010 and update any test asserting that text (same assertion shape). (4) crates/hylla-settings/src/harness.rs near :34: INV-204 does not state output_mode; cite it only for the argv contract or delete. (5) crates/hylla-config/src/pdf_gate.rs near :2: DES-171 holds the sandbox and pre-parse gate design, not caps through the cascade; cite INV-010. Comment-only except the bail string and its test. Runs ALONE. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-SPECCITE2"
@@ -41,5 +41,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT (oracle at zero survivors over crates, app/src-tauri/src and xtask; five sites re-cited; the env-guard message names INV-010; fmt, xtask 116/116 and the workspace check clean), on the build-QA twins: proof SUPPORTED with 1 MINOR (the :2 scope excursion) and falsification REFUTED (OPUS FALLBACK LENS; 2 MAJOR: a builder-added \"no recompile\" guarantee over a closed OutputMode enum, and the orchestrator-prescribed \"identical to the MCP KEYWORD leg\" that ignores activation recording and scope filtering; 3 MINOR; 1 NIT). The lenses converge on every cite now resolving to the block that holds its contract and diverge on two sentences' truth. Third prose-truth round in this chain; the pattern is the planner dictating a sentence and the lens reading the code more carefully than the planner wrote. Builder conduct: clean stream, attachment PRESENT and REFUSED. Successor D25-SPECCITE4 dictates no wording: each of the three sentences must be true of the bytes it cites, graded by the lens against those bytes; it rides the next code wave (comment-only). Declared residuals: four SPEC \u00a714.3 cites in app/src TypeScript outside the oracle's scope; the single-digit class (re-derive the count); the DES-versus-shipped register."
+    ],
+    "ts": "2026-09-05T17:28:32Z"
+  }
 }

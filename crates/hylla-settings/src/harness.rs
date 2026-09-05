@@ -30,7 +30,8 @@ use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing};
 use crate::{SettingsDb, SettingsError};
 
-/// How a spawned harness parses its own stdout (INV-204's declared `output_mode`).
+/// How a spawned harness parses its own stdout — declared per profile, never
+/// inferred from the harness, so a new harness needs no recompile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputMode {
     /// One JSON document on stdout (e.g. claude `-p` json).

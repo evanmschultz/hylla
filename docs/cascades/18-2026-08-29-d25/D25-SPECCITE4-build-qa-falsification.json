@@ -1,0 +1,35 @@
+{
+  "id": "D25-SPECCITE4-build-qa-falsification",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "D25-SPECCITE4 build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR OF D25-SPECCITE3 (FAILED, work KEPT). THREE SENTENCES, comment-only, and this record dictates NO wording: the builder writes what is true of the cited bytes and the lens grades against those bytes. (1) crates/hylla-settings/src/harness.rs near :33-34 says a new harness needs no recompile for output_mode, but OutputMode (near :36-43) is a closed enum whose parse (near :56-65) rejects unknown modes as a corrupt row. (2) crates/hylla-fe-api/src/api.rs near :533-538 says the rank is identical to the MCP KEYWORD leg and that a retracted node would stay visible unweighted; the MCP keyword leg also scope-filters served hits (crates/hylla-mcp/src/tools/search.rs near :556-559) and records activation (near :575-578) while this leg does neither, and weighting suppresses a retracted node BY RANK (crates/hylla-search/src/rank.rs near :240; DL-245), never by removal. (3) crates/hylla-model/src/enrichment.rs near :2 presents DES-101, a design, as if shipped; the shipped asymmetry is stated near :13-15. Comment-only. Rides the next code wave. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-SPECCITE4"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (three sentences true of the bytes they describe; NO wording is prescribed here, the lens grades truth against the cited code): (1) crates/hylla-settings/src/harness.rs near :33-34, the docstring on output_mode, claims nothing about recompiles that OutputMode (a closed enum near :36-43 whose parse near :56-65 rejects unknown modes as a corrupt row) contradicts; it may say the mode is declared per profile and that the parser set is compiled today. (2) crates/hylla-fe-api/src/api.rs near :533-538 says what is actually shared with the MCP keyword leg (the weighted rank: same BlendWeights source, same search_weighted, same now derivation) and what is not (the MCP leg scope-filters served hits near search.rs:556-559 and records activation near :575-578; this leg does neither), and says a retracted node is suppressed BY RANK, never that weighting removes it from view. (3) crates/hylla-model/src/enrichment.rs near :2 does not present DES-101 as shipped behaviour: either qualify it as the design (the shipped index asymmetry is already stated near :13-15) or cite INV-217 there. GUARDS: comment-only diff on exactly these three files; the oracle over crates app/src-tauri/src xtask still exits 1; no new single-digit SPEC section cite on any added line; rg -n -F \"needs no recompile\" crates/hylla-settings/src/harness.rs exits 1; rg -n -F \"identical to the MCP\" crates/hylla-fe-api/src/api.rs exits 1; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features; WHY-only, no history. REFUTING OBSERVATION: any sentence at the three sites that a lens can contradict from the cited bytes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-SPECCITE4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

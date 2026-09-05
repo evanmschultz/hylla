@@ -63,7 +63,7 @@ pub fn check(workspace_root: &Path) -> Result<()> {
         eprintln!("  {}:{}: {}", v.file.display(), v.line, v.text.trim());
     }
     anyhow::bail!(
-        "std::env is read outside hylla-config (SPEC §14.3): route these through \
+        "std::env is read outside hylla-config (INV-010): route these through \
          hylla_config::Cascade instead, or move the call into a #[cfg(test)]/tests/ block"
     );
 }
