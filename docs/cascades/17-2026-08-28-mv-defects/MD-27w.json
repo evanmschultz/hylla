@@ -1,0 +1,42 @@
+{
+  "id": "MD-27w",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the clobber test prose names the frontier scope, both hidden states and the missing lock",
+  "objective": "SUCCESSOR TO MD-27t falsification MINOR-1, MINOR-2, MINOR-3, comments only in the crates/hylla-mcp/src/tools/enrich.rs test module (re-derive lines): (1) ~:1652-1653 'a working-band edge at ANY band' becomes an edge on the TARGET'S frontier at any band, because the frontier query filters from_id = the target (apply.rs ~:2696) and an edge elsewhere never refuses through that producer; (2) ~:1623-1628 names both states the same string hides - a row closed at a working end (WorkingBandApply, apply.rs ~:1234) and a pure working open row with no committed row (read_node_at NotFound, handlers/context.rs ~:203 -> enrich.rs ~:690-693); (3) ~:1632 replaces 'deleting it drops the guard' with the WHY: no test in the workspace reddens on that deletion (rg 'enrichment submit CAS' finds only the two labels and one absence needle). WHY-only, telegraphic, present tense; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MD-27t"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE, prose truth: each of the three sentences verifiable at the cited bytes at HEAD; non-comment diff empty. REFUTING OBSERVATION: any changed line that is not a comment, or a sentence a reader cannot verify.",
+    "GUARDS: 499 to 499; clippy, fmt -p clean; section-8 filter over added lines exit 1."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 8,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check. Prose-only, no falsifier; the lens verifies each sentence. SERIALIZER: mcp mutated - no mcp or cli suite reader meanwhile; before MD-27u (same file)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
