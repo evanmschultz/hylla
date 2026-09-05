@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the close recogniser header declares the quoting styles its walk does not track",
   "objective": "SUCCESSOR TO EV-2h (complete; falsification REFUTED on one byte-false header universal; work kept), PROSE-ONLY in crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs (re-derive every line; the EV-2h falsification record holds the table). The header (~:22-23) says the SET list ends at the top-level WHERE outside parentheses and OUTSIDE QUOTED TEXT; set_list (~:506-522) tracks the SINGLE quote only, while SQLite also accepts double-quoted, square-bracket and backtick identifiers (and double-quoted text by fallback), so UPDATE nodes SET \"a where b\" = ?1, version_end = ?2 WHERE ... is cut inside the quoted identifier and the close is silently unrecognised. Ruling: DECLARE, do not widen the parser - restate the universal to single-quoted text and add the three other quoting styles to the exclusions block as zero-instance (rg over src). Also declare there: a leading where with no preceding space cannot occur after normalise (MINOR-2), row-value SET (kind, version_end) = (?1, ?2) is not recognised (MINOR-3, zero instances), and reopens_window s comma arm is unreachable because admitted_close already split on commas (MINOR-5 - say it is defensive). No code tokens; section 8. After this droplet the EV-2 sweep-guard chain is CLOSED: further header findings are declared residuals on EV unless they name a silent miss with a live instance.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (docs(storage-libsql): declare the quoting styles the close recogniser does not track), sweep_wiring_coverage.rs only, 27/3, comment lines only (non-comment filter empty). Header universal (~:21-25) restated to SINGLE-QUOTED text, byte-true against set_list (~:525-541, the single quote is the only quote state). New exclusions: ~:120-128 the three untracked quoting styles (double-quoted, square-bracket, backtick identifiers) - a where inside any cuts the list early, silent direction, named rather than tracked, zero instances (rg: two escaped-quote hits in src are advance.rs:3662 expect_err and search.rs:406 FTS format!, neither an UPDATE nodes literal; bracket/backtick hits inside a 20-line window after every UPDATE nodes are all comments or vec! past the terminator); ~:130-137 a where at index 0 is UNREACHABLE (cut needs a leading space and the prefix strip consumed it) and row-value SET (kind, version_end) = (?1, ?2) is valid SQLite the comma split cannot read, zero instances (rg 'SET (' exit 1); reopens_window docstring (~:547-550) says only the empty arm is load-bearing, the comma and paren arms are defensive and no control distinguishes them. Orchestrator re-ran: nextest -p hylla-storage-libsql 421 passed 0 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls, zero shell-write spellings. Attachment PRESENT (context7 MCP-instructions block) and refused per builder. EV-2 sweep-guard chain CLOSED per the record: further header findings are declared residuals on EV unless they name a silent miss with a live instance."
+    ],
+    "ts": "2026-09-05T03:24:32Z"
+  }
 }

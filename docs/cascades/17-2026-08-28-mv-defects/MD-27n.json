@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the remedy marker is one shared constant and the submit route is locked against the real producer",
   "objective": "SUCCESSOR TO MD-27f (complete) from its falsification MAJOR-1 and MAJOR-2. The To proceed: marker is duplicated as a literal in crates/hylla-mcp/src/tools/enrich.rs (~:195) and crates/hylla-storage-libsql/src/apply.rs (~:738, ~:765) with no shared constant, and the mcp oracle (~:1465-1473) hand-builds the adapter detail, so renaming the producer marker makes remedy_tail return None and the wire carries the fixed sentence alone under a GREEN gate. THE SEAM: apply.rs exports the marker as a pub const (the ClobberRemedy prose already owns it) and enrich.rs imports it; the locking test drives the REAL producer - LibsqlStorage::open_in_memory (already used elsewhere in enrich.rs tests), a working-band row and a submit that drifts - and asserts the remedy tail on the wire from the detail the adapter actually emitted. Also MAJOR-2: restate the enrich.rs docstring (~:192-194) to what the two marker-bearing producer shapes interpolate before the marker (a kind label and an i64 band snapshot), not id or fingerprint. blocked_by EV-2g: storage-libsql src mutated (a pub const), serial with the storage-libsql lane. WHY only; section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-2g"

@@ -1,0 +1,39 @@
+{
+  "id": "EV-2i-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-2i build proof: the header and exclusions are byte-true against the predicates",
+  "objective": "Grade EV-2i (prose-only, sweep_wiring_coverage.rs 27/3, HEAD commit docs(storage-libsql): declare the quoting styles the close recogniser does not track). Verify every restated or added universal against set_list, reopens_window and admitted_close bytes; re-run the zero-instance rg evidence for the three quoting styles and row-value SET; comment-only diff; 421 green; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-storage-libsql --no-fail-fast 421 passed; sweep binary 2 passed; clippy, fmt -p clean; comment-only diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 27,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast; git show HEAD -- crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-2i",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
