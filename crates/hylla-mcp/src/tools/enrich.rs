@@ -1454,8 +1454,9 @@ mod tests {
 
     /// A working-band refusal is retryable only AFTER the session promotes, so
     /// the adapter's remedy must reach the agent or the retry never terminates.
-    /// The detail's head still may not: it interpolates the drifted anchor's id
-    /// and fingerprint.
+    /// The detail's head still may not: it interpolates the working row's i64
+    /// band snapshot, and the id it drifted on lives in the separate `CasDrift`
+    /// id field — never in the prose.
     #[test]
     fn cas_drift_submit_mapper_carries_the_remedy_tail_and_no_store_detail() {
         let artifact = artifact();
@@ -1590,6 +1591,17 @@ mod tests {
             ),
             "{error}"
         );
+        // The HEAD is the producer's own, for THIS run: only the tail is
+        // scope-safe, so a widened carry would hand the agent a working-band
+        // snapshot it has no authority over. A fixture cannot guard this — it
+        // only ever sees a head it wrote itself.
+        let seeded = Snapshot::working(1, 1).unwrap().value().to_string();
+        assert!(
+            !error.contains("the grounding frontier is mid-edit"),
+            "{error}"
+        );
+        assert!(!error.contains(&seeded), "{error}");
+        assert!(error.starts_with(SUBMISSION_RETRYABLE_REFUSAL), "{error}");
         assert_eq!(out.outcomes[0].hylla_error.as_deref(), Some("retryable"));
     }
 
