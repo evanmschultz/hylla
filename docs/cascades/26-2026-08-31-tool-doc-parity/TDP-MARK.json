@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "TDP-LOCK",
-    "TDP-SEAL4"
+    "TDP-SEAL4",
+    "TDP-RES"
   ],
   "paths": [
     "crates/hylla-mcp/src/registry.rs",

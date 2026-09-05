@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "TDP-LOCK-c build proof",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR TO TDP-LOCK-b (falsification MAJOR-1, MINOR-1, MINOR-2). crates/hylla-mcp/src/registry.rs docstrings only (near :472-485, :492-509, :828-835; re-derive). Three sentences say the unmarked residual is owned by the marker policy (cascade TDP-MARK); the record id is process narrative HYLLA.md \u00a78 bans in shipped rustdoc and the named node does not own that ruling. ONE SEAM: rewrite those sentences to say the unmarked residual (hylla_gdd_abandon drift refusal) is outside this lock and is decided by the marker policy, without any cascade or node id; also state at :495 that a routed tool with no description is passed over as well as one without the marker (tool_doc_parity has three continues: no description, no marker, unresolved name). Keep the ONE routed tool today, hylla_ingest sentence. Doc-comment lines only; the lib.rs positional sentinel must stay valid (do not remove a backticked name; if the deepest span moves, say so and stop). Refuse and report the auto-mode block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; Edit only; no git mutation; do not run node.py.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TDP-LOCK-c"
@@ -31,5 +31,11 @@
   "target_id": "TDP-LOCK-c",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED, landed by the orchestrator. The twin's stream (41 rows, git mutations 0, one node.py sizing call, attachment ABSENT) carried ONE DENIED redirect into the scratchpad (brief defect on the orchestrator: the persona may write only under docs/cascades), so its self-report is void and the orchestrator re-ran every gate: cargo nextest run -p hylla-mcp --no-fail-fast -> Summary 514 tests run: 514 passed, 0 skipped; clippy -p hylla-mcp --all-targets --all-features -D warnings zero diagnostics; cargo fmt -p hylla-mcp --check exit 0; rg -F 'TDP-' registry.rs exit 1; rg -F 'no description' hit at :496 inside the tool_doc_parity docstring; the comment-only filter on registry.rs prints nothing. Twin byte findings adopted after re-derivation: three sites de-idded (:481, :500, :836); the three continues at :518-527 are now all documented; the three docstrings still name the marker-carrying set (one tool, hylla_ingest) and the unmarked residual; the last backticked hylla_ span before HYLLA_DOC_SCAN_END (:536) is hylla_gdd_abandon at :498 matching lib.rs SOURCES; WHY-only, no record id, no history. Sizing 0/0/8/1, DRIFT test_loc 6 -> 8 (telemetry)."
+    ],
+    "ts": "2026-09-05T23:00:00-07:00"
+  }
 }

@@ -478,7 +478,7 @@ const WARNING_MARKER: &str = "WARNING:";
 /// `hylla_gdd_abandon`'s drift refusal, worded one way in its `tools::gdd`
 /// description and another in its summary here — is invisible to this report
 /// and outside this lock; which hazard prose MUST carry a marker is the
-/// marker policy's question (cascade TDP-MARK), never this type's.
+/// marker policy's question, never this type's.
 ///
 /// Empty is the only healthy value: the summary is what the generated
 /// agent-facing docs render, so a warning that survives on the wire and not in
@@ -492,11 +492,12 @@ pub struct ParityReport {
 /// Reports each routed tool whose description carries the [`WARNING_MARKER`]
 /// and whose registry summary fails to carry that warning COMPLETE.
 ///
-/// The marker is the population gate, not a formatting detail: a description
-/// without it is passed over, so the set examined here is ONE routed tool
-/// today, `hylla_ingest`. Unmarked hazard prose — `hylla_gdd_abandon`'s drift
-/// refusal is the live case — is NOT locked by this function; deciding which
-/// prose must carry a marker belongs to the marker policy (cascade TDP-MARK).
+/// The marker is the population gate, not a formatting detail: a routed tool
+/// carrying no description at all is passed over, as is one whose description
+/// lacks the marker, so the set examined here is ONE routed tool today,
+/// `hylla_ingest`. Unmarked hazard prose — `hylla_gdd_abandon`'s drift refusal
+/// is the live case — is NOT locked by this function; deciding which prose must
+/// carry a marker belongs to the marker policy.
 ///
 /// Takes the ROUTER rather than a tool list because the enumeration stage is
 /// where coverage is lost: a check fed an already-enumerated set cannot observe
@@ -832,7 +833,7 @@ mod tests {
     /// The marker gates the population, so the accept arm examines ONE routed
     /// tool today, `hylla_ingest`; an unmarked hazard sentence such as
     /// `hylla_gdd_abandon`'s drift refusal is outside this lock and belongs to
-    /// the marker policy (cascade TDP-MARK).
+    /// the marker policy.
     ///
     /// EXTRACTION RULE: find the warning marker IN THE DESCRIPTION, take
     /// everything from it to the end of the description, and require the

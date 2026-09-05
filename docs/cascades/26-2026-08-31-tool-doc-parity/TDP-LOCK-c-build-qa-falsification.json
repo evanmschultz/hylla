@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "TDP-LOCK-c build falsification",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR TO TDP-LOCK-b (falsification MAJOR-1, MINOR-1, MINOR-2). crates/hylla-mcp/src/registry.rs docstrings only (near :472-485, :492-509, :828-835; re-derive). Three sentences say the unmarked residual is owned by the marker policy (cascade TDP-MARK); the record id is process narrative HYLLA.md \u00a78 bans in shipped rustdoc and the named node does not own that ruling. ONE SEAM: rewrite those sentences to say the unmarked residual (hylla_gdd_abandon drift refusal) is outside this lock and is decided by the marker policy, without any cascade or node id; also state at :495 that a routed tool with no description is passed over as well as one without the marker (tool_doc_parity has three continues: no description, no marker, unresolved name). Keep the ONE routed tool today, hylla_ingest sentence. Doc-comment lines only; the lib.rs positional sentinel must stay valid (do not remove a backticked name; if the deepest span moves, say so and stop). Refuse and report the auto-mode block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; Edit only; no git mutation; do not run node.py.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "TDP-LOCK-c"
@@ -31,5 +31,11 @@
   "target_id": "TDP-LOCK-c",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited; TDP-LOCK-c not RISKY). VERDICT REFUTED (0 BLOCKING, 2 MAJOR, 3 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, no node.py; attachment ABSENT). MAJOR-1 (byte-verified by the orchestrator: rg -i 'marker policy' outside docs/cascades hits only the three sentences themselves at registry.rs:481, :500, :836): \"the marker policy\" resolves to nothing in the tree, a false-guarantee pointer that stops the reader's search; the resolvable pointer already exists, WARNING_MARKER's own docstring at :467-469 states the criterion, and an intra-doc link [`WARNING_MARKER`] is machine-checked by cargo doc. MAJOR-2: \"ONE routed tool today, hylla_ingest\" (:476-477, :497-498, :833-834) is true at HEAD and scheduled to go false by TDP-RES's preferred marking path, with no clause obliging the update; TDP-MARK's accept arm (one-element set) reds on the same path. Both are orchestrator planning defects (the replacement wording was mine; the successor ordering was mine). SURVIVED: record ids gone (rg -F 'TDP-' exit 1); the no-description continue is real (rmcp Tool.description is Option<Cow<str>>, the macro yields None for an undocumented #[tool] fn); the sentinel is valid (:498 deepest, canary and parity test 2/2 executed); no history introduced; 514/514; comment-only diff. MINOR-1: the :518 no-description continue is unlocked by any test. MINOR-2 (carried): lib.rs:2800-2801 \"deepest\" wording. MINOR-3 (carried): the test docstring's count is held by no assertion. DISPOSITION: TDP-LOCK-c FAILED with work KEPT; both MAJORs fold into TDP-RES (which owns these docstrings and the marking), whose objective and acceptance are widened; TDP-MARK is re-ordered behind TDP-RES with its set equality re-derived at build time."
+    ],
+    "ts": "2026-09-05T23:10:00-07:00"
+  }
 }
