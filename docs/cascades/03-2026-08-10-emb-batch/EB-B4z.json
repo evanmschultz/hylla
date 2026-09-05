@@ -48,5 +48,41 @@
       "body": "LANDED by the orchestrator after re-running every gate (builder stream: 42 rows, zero ERR, git mutations 0, out of scope 0, no node.py, no python3 -c in any spelling; attachment PRESENT headed and REFUSED). RE-RUN: nextest -p hylla-log -p hylla-cli 158/158 (1 pre-existing env-gated skip; 14 + 144, unchanged); clippy -D warnings clean; cargo fmt --all --check clean; rg -n init_tracing crates/ app/ exit 1; numstat serve.rs 3/2, hylla-log lib.rs 4/3, every added line matches ^//! (docstring-only, zero code change). AS LANDED: serve.rs module docstring says main.rs installs hylla-log's seam with LogSink::Stderr BEFORE parsing the CLI so no argument can route there with records aimed at stdout; hylla-log crate docstring drops the false three-item enumeration (Cargo.toml declares four normal deps, thiserror load-bearing for the derive) and states the property - every dep is one each host already carries, so the leaf pulls in no external crate a host does not already link, with the WHY. Section-8 filter over added lines exit 1. Twins minted; the verdict is theirs."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T13:05:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show 07b02643 --numstat: 3+/2- serve.rs, 4+/3- hylla-log/lib.rs = 7 added lines, all matching ^//! (docstring-only, zero code, zero test); planner recorded prod_loc 4 counting net rather than added lines",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 7,
+        "test_loc": 0,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 4,
+          "measured": 7
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T12:05:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show --numstat 07b02643: serve.rs 3/2, hylla-log lib.rs 4/3 = 7 added lines, all matching ^//! (docstring-only), net +2. zero symbols added or removed, zero test lines. planner stated prod_loc 4; drift is reported telemetry only (DL-241).",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 7,
+        "test_loc": 0,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 4,
+          "measured": 7
+        }
+      }
+    }
+  ]
 }

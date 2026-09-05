@@ -1,0 +1,45 @@
+{
+  "id": "EB-B4aa",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the log-seam docstrings state the measured dependency fact and the real stdout guarantee",
+  "objective": "SUCCESSOR TO the EB-B4z falsification MAJOR-1 and MINOR-1 (docstring-only, zero code change). (1) crates/hylla-log/src/lib.rs crate docstring (~:6-9, re-derive): the sentence claiming every dep is one each host already carries is FALSE for tracing-subscriber - cargo tree -e normal -i tracing-subscriber --workspace shows hylla-log as its sole reverse dependency, reached by hylla-cli and hylla-fe-api (and terax through fe-api) only through this crate. Replace with the measured fact: hylla-config, thiserror and tracing are already in every host's tree; tracing-subscriber enters the host graphs HERE and nowhere else, which is the point (one crate owns the subscriber). State no universal that nothing guards. (2) crates/hylla-cli/src/cmd/serve.rs module docstring (~:5-7): the guarantee is that the sink is a compiled constant taking no argument-derived value (LogSink::Stderr literal in main.rs), not merely install order; say that, and keep the order fact as the reason records emitted during parse also land on stderr. WHY-only, no history, no dates, no DL numbers. GUARD: every added line is a //! line; hylla-log suite unchanged; run cargo tree -e normal -i tracing-subscriber --workspace once and paste it as the evidence the sentence rests on.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4z-build-qa-proof",
+    "EB-B4z-build-qa-falsification",
+    "EB-B4z"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs",
+    "crates/hylla-cli/src/cmd/serve.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "ORACLE (doc-only): the hylla-log crate docstring names tracing-subscriber as entering the host graphs only through this crate and claims no host-already-carries universal; REFUTING OBSERVATION: any sentence in either docstring that cargo tree or rg contradicts.",
+    "GUARDS, may only say NO: added lines all //!; hylla-log 14 unchanged; clippy and fmt for hylla-log clean; cargo doc -p hylla-log --no-deps clean."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 0,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-log --all-targets -- -D warnings; cargo fmt -p hylla-log -p hylla-cli -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo doc -p hylla-log --no-deps; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo tree -e normal -i tracing-subscriber --workspace. SERIALIZER: docstring-only; validates against hylla-log alone (no hylla-mcp compile), so it may run beside EV-3u."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
