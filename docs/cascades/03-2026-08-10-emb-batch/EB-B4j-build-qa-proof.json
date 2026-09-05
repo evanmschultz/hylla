@@ -1,0 +1,35 @@
+{
+  "id": "EB-B4j-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build proof for EB-B4j",
+  "objective": "DL-213 droplet QA of EB-B4j: every env touch in hylla-config test code holds the crate lock; RestoreVar is the only mutator and restores on unwind; SAFETY comments state only what holds; the source-scan oracle reddens on an unlocked reader and on a second mutator; no production line changed.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4j"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "verdict on the target's own acceptance clauses, every line number re-derived at HEAD"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4j",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
