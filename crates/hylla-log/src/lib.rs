@@ -560,6 +560,13 @@ mod logging_tests {
                 installed_admits(&run.minted.target, tracing::Level::TRACE),
                 "the installed filter denies the target this run declared, so the declaration never reached the arm under test and `log` was never offered one"
             );
+            // The other half of that control: admission alone is also what a
+            // trace-everything filter answers, so a Leave arm rebuilt on one
+            // would satisfy the assertion above without the declaration.
+            assert!(
+                !installed_admits(&run.minted.sibling, tracing::Level::INFO),
+                "the installed filter admits a target the declaration never named, so it is wider than the declaration and the admission above holds whatever was installed"
+            );
 
             log::set_boxed_logger(Box::new(NoopLogger)).expect(
                 "the Leave bridge took `log` once a directive was declared, which tauri-plugin-log owns: its setup returns Err and Tauri turns that into a startup panic",
@@ -796,22 +803,55 @@ mod logging_tests {
     /// A `log` record is emitted beside the `tracing` one because `Capture`
     /// converts the first into the second: bridged records routed elsewhere
     /// damage the peer just as surely as the sink would.
+    ///
+    /// The claim ranges over LEVEL and over declaration state, so each source
+    /// emits above and below WARN and the install is DECLARED. A writer split
+    /// on level routes only the quieter record to the protocol stream, and a
+    /// writer chosen from `declared.is_some()` routes every record there only
+    /// when a directive is present — neither is visible to an oracle that
+    /// samples one level under no declaration.
     #[test]
     fn the_capture_bridge_on_the_stderr_sink_writes_no_record_to_stdout() {
+        // One needle per (source, level): a single needle cannot tell a writer
+        // that split on level from one that routed everything correctly.
+        const TRACING_WARN: &str = "capture-tracing-warn";
+        const TRACING_INFO: &str = "capture-tracing-info";
+        const BRIDGED_WARN: &str = "capture-log-warn";
+        const BRIDGED_INFO: &str = "capture-log-info";
+
         in_its_own_process_checking(
             |run| {
-                init_logging_with(None, LogBridge::Capture, LogSink::Stderr)
+                // The emitting module is declared beside the minted directive
+                // because a declaration naming only targets admits nothing else
+                // (tracing-subscriber 0.3.23 `filter/directive.rs:138-143`), so
+                // without it every record below is dropped before any writer
+                // sees it and its absence would read as a sink failure. The
+                // MINTED half is what proves the declaration reached the
+                // install; the compiled half only keeps the records alive.
+                let declared = format!("{},{}=trace", run.minted.declaration(), module_path!());
+                init_logging_with(Some(&declared), LogBridge::Capture, LogSink::Stderr)
                     .expect("the body runs in its own process, so both global slots are free here");
+
+                assert!(
+                    installed_admits(&run.minted.target, tracing::Level::TRACE),
+                    "the installed filter denies the target this run declared, so the records below say nothing about a writer chosen from the declaration"
+                );
+                assert!(
+                    !installed_admits(&run.minted.sibling, tracing::Level::INFO),
+                    "the installed filter admits a target the declaration never named, so it is wider than the declaration and the admission above holds whatever was installed"
+                );
 
                 // The minted target rides in the MESSAGE: a record's own target
                 // is a compiled literal, and a literal this crate could name is
                 // one an unrelated line of output could carry too.
-                tracing::warn!("tracing-record {}", run.minted.target);
-                log::warn!("log-record {}", run.minted.target);
+                tracing::warn!("{} {}", TRACING_WARN, run.minted.target);
+                tracing::info!("{} {}", TRACING_INFO, run.minted.target);
+                log::warn!("{} {}", BRIDGED_WARN, run.minted.target);
+                log::info!("{} {}", BRIDGED_INFO, run.minted.target);
 
                 // Positive control on the bridge: `Capture` must have TAKEN
-                // `log`, or the record above reached the sink by some route
-                // this bridge does not own and says nothing about it.
+                // `log`, or the records above reached the sink by some route
+                // this bridge does not own and say nothing about it.
                 assert!(
                     log::set_boxed_logger(Box::new(NoopLogger)).is_err(),
                     "`log` is still free after a Capture install, so the bridge never claimed it"
@@ -820,24 +860,17 @@ mod logging_tests {
                 run.finished();
             },
             |minted, out, err| {
-                let traced = format!("tracing-record {}", minted.target);
-                let bridged = format!("log-record {}", minted.target);
-                assert!(
-                    err.contains(&traced),
-                    "the tracing record reached neither stream, so the stdout assertion below holds whatever the sink did:\nstdout:\n{out}\nstderr:\n{err}"
-                );
-                assert!(
-                    err.contains(&bridged),
-                    "the bridged log record reached neither stream, so the stdout assertion below holds whatever the bridge did:\nstdout:\n{out}\nstderr:\n{err}"
-                );
-                assert!(
-                    !out.contains(&traced),
-                    "a record reached stdout under the bridge this host runs, where its MCP protocol stream lives:\nstdout:\n{out}"
-                );
-                assert!(
-                    !out.contains(&bridged),
-                    "a bridged log record reached stdout, where this host's MCP protocol stream lives:\nstdout:\n{out}"
-                );
+                for token in [TRACING_WARN, TRACING_INFO, BRIDGED_WARN, BRIDGED_INFO] {
+                    let needle = format!("{token} {}", minted.target);
+                    assert!(
+                        err.contains(&needle),
+                        "{needle} is absent from stderr, the stream this install named, so the stdout assertion below holds whatever the writer did:\nstdout:\n{out}\nstderr:\n{err}"
+                    );
+                    assert!(
+                        !out.contains(&needle),
+                        "{needle} reached stdout, where this host's MCP protocol stream lives:\nstdout:\n{out}"
+                    );
+                }
             },
         );
     }
