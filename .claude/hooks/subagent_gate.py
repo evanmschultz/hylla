@@ -1933,15 +1933,15 @@ def _paren_words(tokens):
     out of ordinary text would deny work the persona may do, which teaches
     route-around — but a GUARD that can only cost an exemption can.
 
-    QUOTING DOES NOT PROTECT A ONE-WORD GROUP. The caller gates on the SEGMENT,
-    and shlex has already dropped the quotes by the time the tokens arrive, so
-    inside a segment carrying an unquoted paren anywhere a quoted `(cp)` splits
-    exactly like a bare one and costs the exemption on inert text. That is the
-    CHEAP direction: a lost exemption costs a re-run, a missed mutation costs
-    the boundary.
-    A MULTI-word quoted group survives shlex as one token whose command name no
-    mutating word matches, so it is refused by the confined arm rather than
-    detected here.
+    QUOTING DOES NOT PROTECT A BARE MUTATING NAME. The caller gates on the
+    SEGMENT, and shlex has already dropped the quotes by the time the tokens
+    arrive, so inside a segment carrying an unquoted paren anywhere a quoted
+    `(cp)` splits exactly like a bare one and costs the exemption on inert text.
+    That is the CHEAP direction: a lost exemption costs a re-run, a missed
+    mutation costs the boundary.
+    WHITESPACE INSIDE THE GROUP defeats that: `(cp )` and `(cp a b)` survive
+    shlex as one token whose word carries the space, and no mutating name
+    carries one — so this guard sees nothing there.
     """
     return [p for t in tokens for p in re.split(r"([()])", t) if p]
 
@@ -1959,11 +1959,13 @@ def _string_mutates(command: str) -> bool:
     NOT a whole-string oracle, and the name must not be read as one. A CARRIER
     payload — `eval`, `bash -c`, `sh -c` — spells its mutation in an argument
     this guard can only read as inert text, and the exemption is already decided
-    by the time that payload runs. The ALLOWLIST is what stops those segments
-    on the CONFINED arm, which refuses a carrier by name; the MECHANISM arm
-    drops the allowlist, so there `command_verdict` recurses into the payload
-    instead. Reaching them from here would mean guessing at text no tokenizer
-    owns.
+    by the time that payload runs. The ALLOWLIST is what stops those segments on
+    the CONFINED arm: it refuses a command word that is neither on it nor one of
+    the pinned exempt runs, and no shell and no `eval` is either.
+    `command_verdict` also re-enters whatever payload it can read out of a
+    segment, but that recursion stands AFTER the confined refusal, so the
+    MECHANISM arm — which drops the allowlist — is what reaches it. Reaching
+    them from here would mean guessing at text no tokenizer owns.
 
     A SUBSTITUTION is the case that IS reachable, because its body is
     part of the string that runs, so it is asked the same question. The masked
