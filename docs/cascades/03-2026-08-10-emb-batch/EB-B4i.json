@@ -47,5 +47,57 @@
       "LANDED (fix(config): fail loud on a non-unicode RUST_LOG and share one env-test lock): lib.rs ConfigError::NonUtf8EnvVar { var } (~:412-424, renders the KEY only) and ONE crate-level cfg(test) ENV_MUTEX (~:434) with lock_env() (~:438); log_directive.rs resolve_log_directive -> Result<Option<String>, ConfigError> via var_os (~:31-41), RestoreRustLog captures/restores an OsString (~:51-70), module lock and the false SAFETY claim deleted, oracle a_non_unicode_rust_log_fails_loud_naming_the_key_and_never_the_bytes (~:113-141, cfg(unix)); layers.rs and cascade.rs module locks and their cross-binary claims deleted, tests call crate::lock_env(). Builder-pasted falsifier RED at :120 (Ok(None) on non-unicode). Orchestrator re-ran: nextest -p hylla-config 179 passed 0 skipped (178 before); env-guard clean; clippy -D warnings clean; fmt clean; cargo check --workspace --all-targets --all-features clean; section-8 filter exit 1; rg 'static ENV_MUTEX' = exactly one hit; numstat 5/12 cascade.rs, 8/21 layers.rs, 31/0 lib.rs, 77/23 log_directive.rs. Audit: zero denied calls (one Read of a non-existent error.rs). Attachment PRESENT and refused. NOTE the record's paths named error.rs, which does not exist - ConfigError lives in lib.rs."
     ],
     "ts": "2026-09-05T00:42:41Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T01:07:32Z",
+      "by": "EB-B4i-build-qa-proof",
+      "basis": "re-derived from git show 7df0018a --numstat (121+/56- over 4 files): prod = ConfigError::NonUtf8EnvVar variant + resolve_log_directive signature/body, 2 prod files (lib.rs, log_directive.rs); ENV_MUTEX/lock_env are cfg(test) support and counted as test; code-only lines, docs excluded",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 16,
+        "test_loc": 50,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 25,
+          "measured": 16
+        },
+        "test_loc": {
+          "recorded": 30,
+          "measured": 50
+        },
+        "prod_files": {
+          "recorded": 3,
+          "measured": 2
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T01:08:50Z",
+      "by": "EB-B4i-build-qa-falsification",
+      "basis": "re-derived from git show --numstat 7df0018a: 121 added over 4 files, but layers.rs/cascade.rs and 18 of lib.rs 31 are cfg(test); production = resolve_log_directive signature+body and ConfigError::NonUtf8EnvVar only",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 16,
+        "test_loc": 88,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 25,
+          "measured": 16
+        },
+        "test_loc": {
+          "recorded": 30,
+          "measured": 88
+        },
+        "prod_files": {
+          "recorded": 3,
+          "measured": 2
+        }
+      }
+    }
+  ]
 }
