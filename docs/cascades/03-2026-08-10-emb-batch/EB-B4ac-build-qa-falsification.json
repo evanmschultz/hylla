@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EB-B4ac build falsification: is any remaining clause locked by something that does not assert it",
   "objective": "Attack the EB-B4ac commit (git log -1 -- crates/hylla-log/src/lib.rs). Docstring-only; analytic plus cargo tree. For every clause in the crate docstring (~:1-22), try to construct a code change that falsifies the clause while the cited lock stays green. Hunt: (1) 'refuses both bridges by type' on a claimed dispatcher - do the two tests cover Capture and Leave respectively with a type-matched assertion; (2) 'the declared filter stays live' - what the log-logger test asserts about the filter; (3) 'the Leave bridge installs anyway' - is that ALL the clause claims now, and does the test assert exactly install success; (4) 'a record on the selected sink reaches no other stream' - do the sink tests cover both directions with presence controls, and is 'no other stream' wider than the two streams tested; (5) the two cargo tree clauses - what tree change falsifies each and whether anything notices; (6) the WHY sentence - does it smuggle a host or a universal; (7) any host token in un-backticked prose. Report plain text; NEVER outcome/comment/set. Sizing via node.py sizing --by build-qa-falsification on EB-B4ac. Report the auto-mode attachment refusal including its absence.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EB-B4ac"
@@ -37,5 +37,11 @@
   "target_id": "EB-B4ac",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited); EB-B4ac not RISKY. VERDICT REFUTED (0 BLOCKING, 2 MAJOR, 3 MINOR; the droplet's OWN oracle survives - four host tokens in ~:1-22, all inside backticked identifiers resolving to fns, none in prose, every added line //!), landed by the orchestrator from the twin's plain-text report after auditing its stream (zero ERR, git mutations 0, out of scope 0, one node.py sizing call, no outcome written, attachment ABSENT). MAJOR-1 (byte-verified by the orchestrator: both sink tests ~:670 and ~:699 pass LogBridge::Leave; no sink test passes Capture, which is what the CLI runs with Stderr): the clause 'a record on the selected sink reaches no other stream' is locked only for the Leave bridge - moving the writer match inside the bridge match and giving the Capture arm stdout keeps both sink tests green while the CLI corrupts its MCP stream; the single-writer property is held by a comment, not a lock. TEST GAP, not a docstring defect -> successor EB-B4ae (test-only). MAJOR-2 (scope): the host-behaviour prose class deleted from the crate docstring survives verbatim in the init_logging_to fn docstring ~:213-241 (desktop file write, devserver stderr and exit, CLI the same) with no lock; all true at HEAD; declared residual on EB-B4 (a host's behaviour is documented at the host's call site; the fn docstring may keep the refusal-delivery residual only). MINOR-1: the axum clause is existential and its WHY was deleted, leaving a bare fact under Placement (planner-mandated keep; residual). MINOR-2: the WHY sentence duplicates ~:215-216 in the same file. MINOR-3: 'measured not gate-enforced' is a repo claim with no lock, true today. SURVIVED: all four (bridge x slot) refusal cells locked with type matches and a minted-target filter check; the Leave-installs clause claims install success only and doubles as an install control; tracing-subscriber sole parent identical under --all-features. SIZING 0/19/0/1 recorded. DISPOSITION: MAJOR-1 -> EB-B4ae; MAJOR-2, MINOR-1, MINOR-2, MINOR-3 declared residuals on EB-B4; the crate docstring itself is NOT reopened - its oracle held. Work KEPT."
+    ],
+    "ts": "2026-09-05T17:55:00Z"
+  }
 }

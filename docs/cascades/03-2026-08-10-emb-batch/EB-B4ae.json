@@ -1,0 +1,42 @@
+{
+  "id": "EB-B4ae",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the Capture bridge on the stderr sink writes no record to stdout",
+  "objective": "SUCCESSOR TO the EB-B4ac falsification MAJOR-1 (test-only, crates/hylla-log/src/lib.rs test module). Both sink tests (~:667, ~:696, re-derive) install LogBridge::Leave; the CLI runs init_logging_to(Capture, Stderr), the one host whose stdout carries MCP JSON-RPC, and no test exercises a sink under Capture - moving the writer selection inside the bridge match with a stdout writer on the Capture arm keeps the suite green. THE SEAM: one named test through in_its_own_process_checking that installs init_logging_with(None, LogBridge::Capture, LogSink::Stderr) with the log logger FREE, emits BOTH a tracing record and a log-crate record (log::warn!) carrying the minted target in the message, and asserts in the PARENT that both records appear on stderr and neither on stdout. REFUTING OBSERVATION, executed once and restored: give the Capture arm its own stdout writer (or route the bridged log records to stdout) - the new test reddens while both existing Leave sink tests stay green (paste all three). Zero production change.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4ad"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "ORACLE: a named test installs Capture on the Stderr sink and asserts a tracing record AND a bridged log record both reach stderr and neither reaches stdout; REFUTING OBSERVATION: a Capture-arm stdout writer reddens it (executed, pasted, restored) while the two Leave sink tests stay green.",
+    "GUARDS, may only say NO: hylla-log suite grows by one, none removed; zero production lines changed; clippy and fmt clean."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 40,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-log --all-targets -- -D warnings; cargo fmt -p hylla-log -- --check. FALSIFIER, RUN AND OBSERVE RED, restore with Edit: a stdout writer on the Capture arm. SERIALIZER: hylla-log alone, after EB-B4ad and its twins (same file)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

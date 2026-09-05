@@ -50,5 +50,41 @@
       "body": "LANDED by the orchestrator after re-running every gate (builder stream: one ERR row = a git diff pipeline whose rg matched nothing; git mutations 0; out of scope 0; no node.py; no python3 in any spelling; one self-disclosed trailing-echo spelling on the fmt check, re-run here without it; attachment PRESENT bare-appended and REFUSED). RE-RUN: hylla-log 14/14 unchanged; fmt clean; every added line matches ^//! (numstat 19/22, one file, zero code change); orchestrator's own scan of docstring lines 1-22 for the host-token set with backticked test identifiers excluded returns nothing. AS LANDED: the paragraph keeps one WHY sentence naming no host, the refusal property stated as refusal on the slot THIS bridge needs citing the two dispatcher tests and the log-logger test, the Leave bridge cited only for installing over an already-claimed log logger, the sink property citing both sink tests, and the two cargo tree facts by command; deleted: the leaf/every-host sentence, the per-host argument clauses, the dev-edge clause, the RUST_LOG-vs-web-stack aside and the wider slot-already-taken sentence. Twins minted; the verdict is theirs."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T17:40:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show --numstat 44c3e7f4 (19 added / 22 deleted, one file): all 19 added lines match ^//! in the crate docstring lines 1-22, zero code lines, zero symbols. Planner stated prod_loc 12; drift +7 is docstring lines only, net file change is -3.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 19,
+        "test_loc": 0,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 19
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T17:30:00Z",
+      "by": "build-qa-falsification",
+      "basis": "git show 44c3e7f4 -- crates/hylla-log/src/lib.rs: 19 insertions 22 deletions, one file, every added line matches ^//!; zero symbols touched; planner estimate 12 -> measured 19",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 19,
+        "test_loc": 0,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 19
+        }
+      }
+    }
+  ]
 }

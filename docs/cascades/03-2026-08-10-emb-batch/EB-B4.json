@@ -141,6 +141,11 @@
       "ts": "2026-09-05T16:21:00Z",
       "author": "orchestrator",
       "body": "DECLARED RESIDUALS from the EB-B4ab twins: (1) TEST GAP, candidate droplet: the Leave arm has no test with the log logger FREE asserting it stays unclaimed after install - production (desktop) installs Leave before tauri-plugin-log registers, the existing tauri test pre-claims log (inverse ordering), so a Leave arm that claimed log would keep hylla-log green and panic the desktop at plugin setup; (2) no Rust oracle observes the CLI's or the desktop's seam ARGUMENTS (sink, bridge) - already declared on EB-B4o for the CLI; the desktop adds the same shape for LogBridge::Leave; (3) the fourth docstring round confirmed the pattern class 'a clause cites a lock that cannot observe it' - EB-B4ac deletes host-behaviour prose from the leaf crate's docstring instead of rewriting it."
+    },
+    {
+      "ts": "2026-09-05T17:56:00Z",
+      "author": "orchestrator",
+      "body": "DECLARED RESIDUALS from the EB-B4ac twins (proof SUPPORTED, falsification REFUTED on findings outside the paragraph; the crate docstring's own oracle held and it is not reopened): (1) the init_logging_to fn docstring ~:213-241 still describes what each HOST does with a refusal (desktop file write, devserver and CLI stderr plus exit) with no lock in this crate - true at HEAD, byte-checked against the three call sites; a host's behaviour belongs at the host's call site; candidate one-line trim, not owed by this chain; (2) the axum placement clause is existential (adding axum to hylla-log leaves it true) and its WHY was deleted; (3) the drift WHY appears twice in the file; (4) 'measured not gate-enforced' has no lock. The Capture-bridge sink gap (MAJOR-1) is owned by EB-B4ae, the free-log-logger Leave gap by EB-B4ad."
     }
   ],
   "outcome": {

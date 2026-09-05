@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the Leave bridge leaves a free log logger unclaimed",
   "objective": "SUCCESSOR TO the EB-B4ab falsification MAJOR-2 (test-only, crates/hylla-log/src/lib.rs test module). The desktop installs the seam with LogBridge::Leave BEFORE tauri-plugin-log registers, so production has the log logger FREE when Leave runs; the only Leave test with log involved (the_tauri_seam_installs_over_an_already_claimed_log_logger, re-derive) pre-claims log, the inverse ordering, so a Leave arm that started claiming log (e.g. a swallowed LogTracer::init) would keep the suite green and panic the desktop at plugin setup. THE SEAM: one named test, run through in_its_own_process (a global slot), that installs init_logging_with(None, LogBridge::Leave, LogSink::Stdout) with the log logger FREE and then asserts the log logger is STILL claimable afterwards (a subsequent claim_the_log_logger or log::set_boxed_logger succeeds), proving Leave left it alone; positive control: the same sequence with LogBridge::Capture must find log already claimed. REFUTING OBSERVATION, executed once and restored: add a swallowed log claim to the Leave arm - the new test reddens while the existing tauri test stays green (paste both). Zero production change.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B4ac"
