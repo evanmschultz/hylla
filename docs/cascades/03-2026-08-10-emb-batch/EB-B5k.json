@@ -42,5 +42,24 @@
       "LANDED (docs(llm): name the tier that decides each captured length-fault body), guard.rs only, 24/15, every changed line a /// or // line (non-doc filter empty). Six sites restated at re-derived lines: marks_aggregate_request PRODUCTION docstring (~:394-398) now says a field lookup decides the captured relay and the substring scan remains for bodies with no envelope or the code surviving only inside message text; ~:839-842 no longer says the captured body lands in the raw scan; ~:913-919 says these bytes cannot separate a typed read from a raw scan (the raw body carries the aggregate code either way) and points at arm (4) of relayed_envelope_decides_by_its_own_typed_fields_and_a_numeric_code_still_parses as the separating body; ~:484-486 chained unconditionally, read only where typed fields and message decide nothing; ~:318-321 names Option<Discriminant> inside de_discriminant as the null resolver, not the field type; ~:887-889 arm (a) moves shape AND value. Five ladder restatements (~:443-456, ~:879-884, ~:971-978, ~:1097-1103, ~:1186-1192) untouched and reported mutually consistent. Orchestrator re-ran: nextest -p hylla-llm --all-features 67 passed 2 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls, zero shell-write spellings. Attachment PRESENT (MCP-instructions envelope) and refused per builder."
     ],
     "ts": "2026-09-05T02:49:10Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T02:53:38Z",
+      "by": "EB-B5k-build-qa-proof",
+      "basis": "QA re-derivation of 50233eae: 24 added comment lines = 11 production rustdoc + 13 test-module; planner recorded 14",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 13,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 14,
+          "measured": 13
+        }
+      }
+    }
+  ]
 }
