@@ -1,0 +1,42 @@
+{
+  "id": "SE-B37",
+  "cascade": "SE",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the camel rule's prose names both silenced classes and its lookahead is locked",
+  "objective": "SUCCESSOR TO SE-B36 falsification MAJOR-1, MAJOR-2, MINOR-1, MINOR-2 and proof MINOR-1/2 - the LAST round on the prose-claim rule's universals. Four edits, re-derive every line: (1) the scope sentence at check_nodes.py ~:1355-1357 and FORMAT.md ~:381-384 states what the camel alternative leaves silent TRUTHFULLY: a token carrying none of underscore, :: or () in which some capital opens nothing - either every run is capitals-and-digits (AF7, E4C0, MV3, FE3B, HTTP2, G12) or two capitals are adjacent (ToolUIPart, NotAGitRepo, encodeURIComponent, WebGL2, measured in crates/ and app/src) - and NonZeroU32 and AtomicU64 are names because one run reaching a lower-case letter is enough (the head run included: fix FORMAT.md ~:361-363 'at least one capital run, the first included'); (2) check_nodes.py ~:1353-1355 states that the four alternatives are reached only AFTER the _NOT_A_NAME gate (whitespace, slash, lone colon), as FORMAT.md ~:378-379 already does; (3) ONE silence case on fpsP95 (head run lower-case, every capital run digits-only) asserting absent 'the name written next', which locks the lookahead's [A-Z] - deleting that class must redden it; (4) check_nodes.py ~:1401-1407 names x.py:0 beside the reversed range as the second shape no rule reports, and drops 'skipped by NO other rule' (rule_collect_unanchored_citations still lists the citation). WHY-only, present tense; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "SE-B36"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE, executed: with the lookahead's [A-Z] deleted (pure relaxation) the new fpsP95 case reddens and nothing else moves; restored with Edit; pasted. REFUTING OBSERVATION: the suite green under that deletion.",
+    "GUARD, may only say NO: 231 to 232, none removed; exit vector over 02, 04, 07, 18, 14 stays 0,0,1,1,1 (scratchpad subprocess harness); corpus needle over 32 dirs unchanged with every changed record named (expect none); the four prose edits byte-true against _code_shaped and _NOT_A_NAME; section-8 filter over added lines exit 1."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 12,
+    "test_loc": 6,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py; scratchpad exit-vector and corpus harnesses before and after. SERIALIZER: check_nodes.py is executed by the orchestrator's harnesses and any QA persona running the checker - builds alone with respect to those; node.py stays live."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -48,6 +48,11 @@
       "ts": "2026-09-04T22:26:00Z",
       "author": "orchestrator",
       "body": "Corpus re-measured by the orchestrator after landing 2de1d3ec (scratchpad wolfcount.py, subprocess harness over all 32 cascade dirs): 'the name written next' advisories 420 -> 420, matching the builder's per-record set-equality diff (zero records changed). The ANY rule restored the NonZeroU32-shaped names at no corpus cost because every such citation at HEAD is byte-correct."
+    },
+    {
+      "ts": "2026-09-04T23:40:00Z",
+      "author": "orchestrator",
+      "body": "SE-B36 VERDICT: proof SUPPORTED (2 MINOR doc), falsification REFUTED (MAJOR-1 the scope sentence is false for adjacent-capital tokens - ToolUIPart, NotAGitRepo, encodeURIComponent, WebGL2 measured; MAJOR-2 the lookahead's [A-Z] is locked by no case - every silence token carries zero lower-case letters). Work KEPT: the widening is monotone and the corpus cost is zero at HEAD, independently re-derived. NON-WRITABLE CORRECTION to this outcome: under the brief's * shape Default does NOT bind (no interior capital); SQLite, INSERTs and POSTs do. Successor SE-B37 carries the four owed edits (true scope sentence naming both silenced classes; the _NOT_A_NAME conjunction stated in check_nodes.py; a fpsP95 silence case locking the lookahead; x.py:0 named beside the reversed range or the sentence narrowed). PLANNER RULING: SE-B37 is the LAST round on the prose-claim rule's universals; after its twins the SE-B33..B37 chain CLOSES and any further finding on those sentences is a declared residual on SE."
     }
   ],
   "outcome": {
@@ -56,5 +61,24 @@
       "LANDED (feat(cascade): a camel token binds when any interior run reaches a lower-case letter), check_nodes.py 20/9, check_nodes_test.py 58/0, FORMAT.md 10/7. _CAMEL (check_nodes.py ~:1294): a leading lookahead requiring SOME capital run to reach a lower-case letter, conjoined with the well-formed-runs body [A-Za-z][a-z0-9]*(?:[A-Z][a-z0-9]+)+ - the + on the interior run is kept from HEAD deliberately (the brief's literal * shape would bind Default, SQLite, INSERTs and POSTs and redden the live SE-B33 proper-noun case). Result: AF7, E4C0, MV3, FE3B, HTTP2, G12 silent; NonZeroU32, AtomicU64, Utf8Error, xxHash64, RunDir, IngestOutput, AF7a, Foo2Bar bind. Universals restated with all FOUR disjuncts at check_nodes.py ~:1348-1358 and FORMAT.md:375-382 (HTTP::GET, AF7_MAX, AF7() stated as binding; silenced class = a token carrying none of the other three whose every capital run is capitals-and-digits, no id gloss; NonZeroU32 and AtomicU64 named as names); FORMAT.md:360-363 says past the first CHARACTER; the prose-side reversed-range silence declared beside the claim-rule skip (~:1401-1407, and it says an in-bounds reversed range is reported by NO rule, not that the bounds rule has it). Tests: 16 new [SE-B36] cases - 7 accept, 4 silence, 2 English controls (Default, INSERTs), 3 executing the restated universal. Builder's FALSIFIERS executed: (1) EVERY rule restored -> NonZeroU32 AND AtomicU64 cases RED (229/231; the brief predicted one, the same shape silences both); (2) interior trailing class narrowed to [a-z] -> 8 accept cases RED (223/231); restored 231/231. Builder's measurements (scratchpad harnesses measure.py/compare.py, before/after snapshots retained): suite 215 -> 231 none removed; exit vector 0,0,1,1,1 unchanged; corpus needle 420 -> 420 over 32 dirs with ZERO records changing advisory set (per-record set equality). Orchestrator re-ran: check_nodes_test.py 231/231; exit vector over the five dirs 0,0,1,1,1 via the subprocess harness; section-8 filter over added lines exit 1; audit zero denied calls; the corpus recount is running and lands as a comment. OBSERVATION recorded: fpsP95 stays silent (its only capital run reaches no letter); widgetHandlerV2 and MockLanguageModelV3 bind. Attachment PRESENT and refused per builder."
     ],
     "ts": "2026-09-04T22:10:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T23:05:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show --numstat 2de1d3ec: check_nodes.py +20/-9, check_nodes_test.py +58/-0, FORMAT.md +10/-7; one prod symbol changed (_CAMEL)",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 20,
+        "test_loc": 58,
+        "prod_files": 2
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 40,
+          "measured": 58
+        }
+      }
+    }
+  ]
 }
