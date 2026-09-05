@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "CW-N29h build proof",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: DECLARED RESIDUALS of CW-N29g (COMPLETE), comment-only, exact text from the lens. In .claude/hooks/subagent_gate.py: (1) the _string_mutates docstring names command substitution alone as the reachable body class while backticks and process substitution mask into the same body list; say all three. (2) The same docstring says the allowlist stops carrier segments; true on the confined arm only, the mechanism arm is stopped by payload recursion; qualify it. (3) The _paren_words docstring header QUOTING BUYS NOTHING HERE is false for a multi-word quoted group (shlex keeps it as one token and the confined arm refuses it rather than this helper detecting it); the lead becomes QUOTING DOES NOT PROTECT A ONE-WORD GROUP and one sentence names the multi-word case. No executable line changes. Hook lane: builds ALONE; every Edit leaves the hook importable. WHY only; section 8.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N29h"
@@ -31,5 +31,11 @@
   "target_id": "CW-N29h",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 0 MINOR, 2 INFO), landed by the orchestrator from the twin's plain-text report; attachment ABSENT; no denied calls. Executed alone: 696/696 and 21/21, matching the orchestrator's re-run. Re-derived at HEAD: the three masked body classes append to one bodies list which _string_mutates recurses over; the confined-tools check is the elif reachable only off the mechanism arm, no carrier is in the confined set so the confined arm refuses by name, and the payload recursion in command_verdict is the mechanism arm's only stop; shlex posix keeps a quoted multi-word paren group as one token whose basename is not a mutating word so it is refused as unconfined rather than detected; both hunks lie inside the two docstrings, +17/-8, zero executable lines. Sizing re-derived prod_loc 0 against the planner's 6 (comment lines counted as prod), telemetry. INFO-1: process substitution is spelled as its sigils, matching the neighbouring register. INFO-2: the payload recursion runs on both arms; \"instead\" reads correctly as the mechanism arm's stop."
+    ],
+    "ts": "2026-09-05T22:15:52Z"
+  }
 }

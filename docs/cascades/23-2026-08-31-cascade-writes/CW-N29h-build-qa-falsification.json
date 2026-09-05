@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "CW-N29h build falsification",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: DECLARED RESIDUALS of CW-N29g (COMPLETE), comment-only, exact text from the lens. In .claude/hooks/subagent_gate.py: (1) the _string_mutates docstring names command substitution alone as the reachable body class while backticks and process substitution mask into the same body list; say all three. (2) The same docstring says the allowlist stops carrier segments; true on the confined arm only, the mechanism arm is stopped by payload recursion; qualify it. (3) The _paren_words docstring header QUOTING BUYS NOTHING HERE is false for a multi-word quoted group (shlex keeps it as one token and the confined arm refuses it rather than this helper detecting it); the lead becomes QUOTING DOES NOT PROTECT A ONE-WORD GROUP and one sentence names the multi-word case. No executable line changes. Hook lane: builds ALONE; every Edit leaves the hook importable. WHY only; section 8.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "CW-N29h"
@@ -31,5 +31,11 @@
   "target_id": "CW-N29h",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited; CW-N29h not RISKY; same family as the builder). VERDICT REFUTED (0 BLOCKING, 1 MAJOR, 3 MINOR), landed by the orchestrator from the twin's plain-text report; attachment ABSENT; no denied calls. Executed alone: 696/696 and 21/21. Survived: the three masked body classes feed one list re-entered by the same recursion including nested cases, arithmetic enters through the dollar-paren arm as an inert body, procsub is masked only outside double quotes as bash does; the confined arm's carrier refusal is real because the shell and eval command sets are disjoint from the confined tool set; no executable line changed; no history narrative. MAJOR: the sentence claiming a multi-word quoted group \"is refused by the confined arm\" states a refusal that does not occur: for a confined persona, echo with a quoted multi-word paren group is ALLOWED (echo is a confined tool, the segment verdict deliberately does not paren-re-split, no write target), which is correct because quoted text does not run; the only route that executes it is a carrier, which the allowlist refuses and the mechanism arm recurses into. That sentence was DICTATED BY THE PLAN (the objective and acceptance clause 2 carried the lens's earlier text verbatim), so this is a planner defect, not a builder one. MINOR-1: the header ONE-WORD GROUP is a false universal; inner whitespace (\"(cp )\", \"( cp )\") survives as a token whose basename carries the space and matches no mutating word; only the space-free spelling costs the exemption. MINOR-2: \"refuses a carrier by name\" invites the denylist reading the module rejects twice; the refusal is allowlist non-membership. MINOR-3: the payload recursion is unconditional, not arm-gated; it is unreachable for a confined persona only because the confined refusal returns first. UNKNOWN routed out of scope: bash 5.3 function substitution (dollar-brace-space form) is not masked and its segment reads a command word no list names, so the mechanism arm may ALLOW it; unreachable on macOS bash 3.2 and under zsh; suspected, not probe-proven. Exact replacement text for all four sentences is on the lens's report and is carried as REFERENCE, not dictation, on the successor. DISPOSITION: CW-N29h FAILED, work KEPT and COMMITTED (no hole; every finding is prose truth); successor CW-N29i."
+    ],
+    "ts": "2026-09-05T22:15:52Z"
+  }
 }

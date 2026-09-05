@@ -1933,11 +1933,15 @@ def _paren_words(tokens):
     out of ordinary text would deny work the persona may do, which teaches
     route-around — but a GUARD that can only cost an exemption can.
 
-    QUOTING BUYS NOTHING HERE. The caller gates on the SEGMENT, and shlex has
-    already dropped the quotes by the time the tokens arrive, so inside a segment
-    carrying an unquoted paren anywhere a quoted `(cp)` splits exactly like a
-    bare one and costs the exemption on inert text. That is the CHEAP direction:
-    a lost exemption costs a re-run, a missed mutation costs the boundary.
+    QUOTING DOES NOT PROTECT A ONE-WORD GROUP. The caller gates on the SEGMENT,
+    and shlex has already dropped the quotes by the time the tokens arrive, so
+    inside a segment carrying an unquoted paren anywhere a quoted `(cp)` splits
+    exactly like a bare one and costs the exemption on inert text. That is the
+    CHEAP direction: a lost exemption costs a re-run, a missed mutation costs
+    the boundary.
+    A MULTI-word quoted group survives shlex as one token whose command name no
+    mutating word matches, so it is refused by the confined arm rather than
+    detected here.
     """
     return [p for t in tokens for p in re.split(r"([()])", t) if p]
 
@@ -1955,13 +1959,18 @@ def _string_mutates(command: str) -> bool:
     NOT a whole-string oracle, and the name must not be read as one. A CARRIER
     payload — `eval`, `bash -c`, `sh -c` — spells its mutation in an argument
     this guard can only read as inert text, and the exemption is already decided
-    by the time that payload runs. The ALLOWLIST is what stops those segments;
-    reaching them from here would mean guessing at text no tokenizer owns.
+    by the time that payload runs. The ALLOWLIST is what stops those segments
+    on the CONFINED arm, which refuses a carrier by name; the MECHANISM arm
+    drops the allowlist, so there `command_verdict` recurses into the payload
+    instead. Reaching them from here would mean guessing at text no tokenizer
+    owns.
 
-    A command SUBSTITUTION is the case that IS reachable, because its body is
+    A SUBSTITUTION is the case that IS reachable, because its body is
     part of the string that runs, so it is asked the same question. The masked
     text carries none of it — the body is erased from what the segment loop
     reads — so `suite $(cp a b)` had no mutation anywhere in view.
+    Backticks and `>(`/`<(` mask into the same body list, so all three are
+    asked it.
 
     FAIL CLOSED on anything unreadable: a segment no tokenizer resolves, and a
     command word with no nameable position — which is what a substitution

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the guard docstrings name every reachable body and the one-word quoting limit",
   "objective": "DECLARED RESIDUALS of CW-N29g (COMPLETE), comment-only, exact text from the lens. In .claude/hooks/subagent_gate.py: (1) the _string_mutates docstring names command substitution alone as the reachable body class while backticks and process substitution mask into the same body list; say all three. (2) The same docstring says the allowlist stops carrier segments; true on the confined arm only, the mechanism arm is stopped by payload recursion; qualify it. (3) The _paren_words docstring header QUOTING BUYS NOTHING HERE is false for a multi-word quoted group (shlex keeps it as one token and the confined arm refuses it rather than this helper detecting it); the lead becomes QUOTING DOES NOT PROTECT A ONE-WORD GROUP and one sentence names the multi-word case. No executable line changes. Hook lane: builds ALONE; every Edit leaves the hook importable. WHY only; section 8.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "CW-SEAL"
@@ -35,5 +35,47 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT and COMMITTED (three docstring edits, no executable line; 696/696 and 21/21 on the orchestrator's re-run), on the build-QA twins: proof SUPPORTED (2 INFO) and falsification REFUTED (OPUS FALLBACK LENS; 1 MAJOR, 3 MINOR, all prose truth). The MAJOR is a planner defect: this record dictated the lens's earlier sentence (\"refused by the confined arm rather than detected here\") as acceptance text, and the sentence is false for a confined persona, where a quoted multi-word paren group behind a confined command word is ALLOWED as inert text; the falsifier traced it. The three MINORs are universals the code does not hold (one-word group without the space-free qualifier; refusal \"by name\" where the mechanism is allowlist non-membership; payload recursion described as arm-gated while it is unconditional). Eighth round on this lane; the executable guard is settled since CW-N29f and every round since has been prose. Successor CW-N29i states TRUTH CONDITIONS only and carries the lens's replacement text as reference; the builder must trace each sentence before writing it and may delete any sentence it cannot make true. Builder conduct: no denied calls; attachment PRESENT and REFUSED. Routed UNKNOWN, not this lane: bash 5.3 function substitution is unmasked (suspected, unreachable on this host's shells); owed a CW droplet of its own."
+    ],
+    "ts": "2026-09-05T22:15:52Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T00:00:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git diff: 17 insertions / 8 deletions, all inside the _paren_words (1936-1944) and _string_mutates (1962-1973) docstrings; zero executable lines, so prod_loc 0 against the planner 6 which counted comment lines",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 6,
+          "measured": 0
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T22:14:07Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git diff --numstat: 17 added / 8 removed, all inside the _paren_words (1936-1944) and _string_mutates (1962-1973) docstrings; zero executable lines, zero symbols, zero test lines, one file. Record said prod_loc 6; telemetry only, no veto (DL-241).",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 17,
+        "test_loc": 0,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 6,
+          "measured": 17
+        }
+      }
+    }
+  ]
 }
