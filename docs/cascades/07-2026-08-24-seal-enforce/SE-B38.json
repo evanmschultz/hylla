@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the camel-case prose binds exactly what _CAMEL binds, and the collect-rule sentence says what it does",
   "objective": "SUCCESSOR TO the SE-B37 twins (proof MAJOR-1, falsification MAJOR-1 and MAJOR-2), the LAST round of the SE-B33..B37 prose chain by planner ruling. Three prose replacements, ZERO code or test changes. (1) docs/cascades/FORMAT.md ~:361-363 (re-derive) now binds Default: the sentence dropped the existence requirement for a capital past the first character. Replace with, verbatim from the lens: or spelled in interior camel case - at least one capital past the first CHARACTER, every such capital opening a run of at least one lower-case letter or digit, and at least one capital run, the first included, reaching a lower-case letter. (2) check_nodes.py ~:1363-1364 and FORMAT.md ~:384-385 say a token carrying two ADJACENT capitals stays silent; false at the head pair because the head run may be empty, so BTreeMap, IPv4, CPython BIND. Add the lens clause at both sites: a leading pair is not adjacency here, so BTreeMap and IPv4 are names (the four interior exemplars stay). (3) check_nodes.py ~:1409-1414 says rule_collect_unanchored_citations still LISTS both shapes, unjudged; false three ways - the collect rule returns at ~:1519 for every kind other than build/plan and for status failed, and _covers with _ANCHOR_SLACK covers line 0 from any span starting at or below line 5 or any whole-file ref. Restate to what is true: the two shapes are skipped here and are listed by the collect rule only on a build or plan record that is not failed and whose context blocks do not already cover the cited line; elsewhere they are invisible. Every sentence must be derivable from _CAMEL at ~:1294, _code_shaped ~:1310, and the collect rule ~:1509-1544 at HEAD; re-derive every line. WHY-only, present tense, section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -34,6 +34,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T04:30:00Z",
+      "author": "orchestrator",
+      "body": "LANDED by the orchestrator after re-running every check (audit digest errors 0, git mutations 0, out of scope 0, no python3 -c in any spelling; attachment PRESENT and REFUSED). RE-RUN: check_nodes_test.py 232/232; exit vector over 02,04,07 = 0,0,1 via the exitcodes harness; numstat exactly check_nodes.py 9/3 and FORMAT.md 10/6; section-8 filter exit 1; the check_nodes.py hunks are docstring lines (inside _prose_claim's triple-quoted docstring opening ~:1346) and # comment lines, zero executable change. ORACLE executed by the builder from a scratchpad file lifting the _CAMEL literal byte-for-byte (asserting exactly one such line exists) and re-run by the orchestrator: Default SILENT, BTreeMap BINDS, IPv4 BINDS, FooB SILENT, AtomicU64 BINDS, NonZeroU32 BINDS, ToolUIPart SILENT - 7/7 agree with the new prose. AS LANDED: FORMAT.md ~:361-364 requires at least one capital past the first character and names Default as English; check_nodes.py ~:1363-1366 and FORMAT.md ~:386-390 say two ADJACENT capitals PAST ITS HEAD stay silent while a leading pair is not adjacency because the head run may be empty (BTreeMap, IPv4 are names); check_nodes.py ~:1415-1420 says the two shapes are skipped here and reached by the collect rule only on a build or plan record not failed and not already covered by a context block (the :1521 early return, _covers ~:1477-1478 with _ANCHOR_SLACK 5 at ~:1460). The checker's own advisory on SE-B38 (validation_plan names no falsifier that must be RUN and go RED) is a planner-side property of a prose droplet, accepted. Per the SE-B37 ruling the SE-B33..B38 chain CLOSES after these twins whatever they find."
+    }
+  ],
   "outcome": null
 }

@@ -1,0 +1,38 @@
+{
+  "id": "SE-B38-build-qa-proof",
+  "cascade": "SE",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "SE-B38 build proof: the three prose replacements are true of the regex and the collect rule",
+  "objective": "Grade commit cccb51fd (check_nodes.py and FORMAT.md, prose only) against SE-B38 acceptance. Re-run check_nodes_test.py (232/232) and the checker over 02, 04, 07 (read RESULT tokens). Verify by bytes that FORMAT.md's camel sentence now requires a capital past the first character; that both adjacent-capital sites carry the leading-pair clause; that the collect-rule sentence matches the :1521 early return and _covers/_ANCHOR_SLACK. Re-run the builder's scratchpad oracle at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla-main/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/se_b38_camel_oracle.py with python3 -B (never -c) and confirm the seven predictions; add your own tokens (Foo99, Ab, Rust, encodeURIComponent, WebGL2, xxHash64) and state what each sentence predicts versus fullmatch. Confirm zero executable-line change in check_nodes.py. Section 8. Sizing via node.py sizing --by build-qa-proof on SE-B38. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Every SE-B38 acceptance clause byte-verified or refuted with file:line at cccb51fd; the oracle re-executed; verdict token first line."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py; python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/07-2026-08-24-seal-enforce"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B38",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

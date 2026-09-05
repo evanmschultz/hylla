@@ -1,0 +1,39 @@
+{
+  "id": "EB-B4n-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4n build proof: install order stated true, quoting and raw declaration locked",
+  "objective": "Grade commit c604ee19 (crates/hylla-fe-api/src/lib.rs only) against EB-B4n acceptance and its four folded comments. Re-run nextest -p hylla-fe-api --all-features (78, none added, two widened), clippy --all-features -D warnings, fmt -p, and CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets. Byte-verify every prose claim against the vendored tracing-subscriber 0.3.23 sources under ~/.cargo/registry (util.rs:61-77 order, builder.rs:175 empty-only filter, filter/directive.rs:414-424 no-declaration rendering) and against hylla-cli/src/main.rs (its own init). Verify the has_been_set assertion sits in the existing refusal test and the two folded assertions (padded raw declaration quoted with its whitespace; the quoted form not merely the substring) sit in the quoting test; analytically re-derive that the three recorded mutations redden exactly the assertions the builder reported. Verify the AlreadyInstalled payloads: Capture conditional wording is TRUE on both try_init failure paths (taken log logger; taken dispatcher slot) and Leave wording is true. Section 8 on added lines. Sizing via node.py sizing --by build-qa-proof on EB-B4n. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Every EB-B4n acceptance clause and folded comment byte-verified or refuted with file:line at c604ee19; gates re-run verbatim; verdict token first line."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; cargo clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4n",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

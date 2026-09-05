@@ -1,0 +1,39 @@
+{
+  "id": "EB-B4n-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4n build falsification: can a false sentence or an unguarded property survive",
+  "objective": "OPUS FALLBACK LENS (Sol usage-limited; EB-B4n not RISKY). Attack commit c604ee19 in crates/hylla-fe-api/src/lib.rs. Hunt: (1) every rewritten sentence for a claim a reader cannot verify or that is false at tracing-subscriber 0.3.23 (read the vendored util.rs, builder.rs, filter/env/directive.rs, filter/directive.rs under ~/.cargo/registry); especially the Capture payload's conditional - enumerate the try_init failure paths (dispatcher slot taken, log logger taken, both) and state for each what is installed afterwards and whether the sentence holds; (2) the has_been_set assertion - is it discriminating or does has_been_set already hold from an earlier test in the same process (tests share one process under nextest? no - nextest is one process per test; but the with-default scoped dispatcher and a prior set_global_default in the SAME test body must be checked); could the assertion pass while the order claim is false; (3) the padded-declaration assertion - does it lock the RAW value or would a construction that trims only the TRAILING blank segment still pass; craft the narrowest mutation that keeps both new assertions green while the declared value differs from what the operator typed; (4) the init_logging docstring's claim that only the devserver writes where an operator watches - verify against devserver.rs and app/src-tauri; (5) the unchanged residual paragraph vs EB-B4t's premise; (6) section 8 over every added line. Mutation table analytic (no Edit). Sizing via node.py sizing --by build-qa-falsification on EB-B4n. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; each finding with file:line re-derived at c604ee19 and a concrete refuting observation; mutation table names for each mutation which assertion reddens or that none does."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast (once, baseline); everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4n",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

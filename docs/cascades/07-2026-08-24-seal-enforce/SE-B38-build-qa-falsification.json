@@ -1,0 +1,38 @@
+{
+  "id": "SE-B38-build-qa-falsification",
+  "cascade": "SE",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "SE-B38 build falsification: does any token still split the prose from the regex",
+  "objective": "OPUS FALLBACK LENS (Sol usage-limited; SE-B38 not RISKY). Attack commit cccb51fd (check_nodes.py, FORMAT.md, prose only). This is the LAST round of the SE-B33..B38 chain by planner ruling: findings become declared residuals, so rank them by whether the user-facing FORMAT.md predicts a BIND the regex refuses or a SILENCE the regex binds. Hunt: (1) construct tokens over [A-Za-z0-9] whose prose prediction differs from _CAMEL.fullmatch - drive a scratchpad python3 -B file (never -c) over a generated population (every pattern of upper/lower/digit up to length 6) and report every disagreement with the sentence at fault; (2) the collect-rule sentence at ~:1415-1420 against the actual code paths at ~:1504-1544 including _covers and the kind/status return - any record class it still misdescribes; (3) whether the two-shape silence inventory now reads as exhaustive and which silent shapes it omits; (4) the six known residuals from SE-B37 - confirm each is still present and unrepaired (this is expected; say so). Mutation table analytic. Sizing via node.py sizing --by build-qa-falsification on SE-B38. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; the generated-population disagreement list (possibly empty) with the executed command; each finding with file:line at cccb51fd."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py (once); a scratchpad python3 -B enumeration file; everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B38",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
