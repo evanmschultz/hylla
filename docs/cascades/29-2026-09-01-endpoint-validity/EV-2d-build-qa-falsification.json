@@ -1,0 +1,35 @@
+{
+  "id": "EV-2d-build-qa-falsification",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build falsification for EV-2d",
+  "objective": "DL-213 droplet QA of EV-2d: the sweep-wiring guard's working-band discriminator now requires a payload rewrite (multi-column SET) so promote_working is ENFORCED (removing promote.rs sweep -> RED naming it), an enforcement floor >= 4 ranges over owners that reached the sweep check, the embeddings carve-out rejects the NULL reopen, eleven declared exclusions plus out-of-crate writers, the swept reach-based limit is declared; falsifiers 1 and 2 still red.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EV-2d"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "verdict on the target's own acceptance clauses, every line number re-derived at HEAD"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-2d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
