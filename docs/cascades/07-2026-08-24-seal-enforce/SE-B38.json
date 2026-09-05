@@ -41,5 +41,41 @@
       "body": "LANDED by the orchestrator after re-running every check (audit digest errors 0, git mutations 0, out of scope 0, no python3 -c in any spelling; attachment PRESENT and REFUSED). RE-RUN: check_nodes_test.py 232/232; exit vector over 02,04,07 = 0,0,1 via the exitcodes harness; numstat exactly check_nodes.py 9/3 and FORMAT.md 10/6; section-8 filter exit 1; the check_nodes.py hunks are docstring lines (inside _prose_claim's triple-quoted docstring opening ~:1346) and # comment lines, zero executable change. ORACLE executed by the builder from a scratchpad file lifting the _CAMEL literal byte-for-byte (asserting exactly one such line exists) and re-run by the orchestrator: Default SILENT, BTreeMap BINDS, IPv4 BINDS, FooB SILENT, AtomicU64 BINDS, NonZeroU32 BINDS, ToolUIPart SILENT - 7/7 agree with the new prose. AS LANDED: FORMAT.md ~:361-364 requires at least one capital past the first character and names Default as English; check_nodes.py ~:1363-1366 and FORMAT.md ~:386-390 say two ADJACENT capitals PAST ITS HEAD stay silent while a leading pair is not adjacency because the head run may be empty (BTreeMap, IPv4 are names); check_nodes.py ~:1415-1420 says the two shapes are skipped here and reached by the collect rule only on a build or plan record not failed and not already covered by a context block (the :1521 early return, _covers ~:1477-1478 with _ANCHOR_SLACK 5 at ~:1460). The checker's own advisory on SE-B38 (validation_plan names no falsifier that must be RUN and go RED) is a planner-side property of a prose droplet, accepted. Per the SE-B37 ruling the SE-B33..B38 chain CLOSES after these twins whatever they find."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T06:20:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show --numstat cccb51fd: check_nodes.py 9/3, FORMAT.md 10/6 = 19 added, 9 removed, net +10 across 2 files; zero test files touched (check_nodes_test.py absent from the diff, 232/232 unchanged); zero symbols added or changed - every added line is a docstring line inside _prose_claim (docstring opens :1345, closes :1373) or a # comment at :1416-1420, so prod_symbols is 0. Planner stated prod_loc 8 against my 19 added / 10 net; the gap is added-lines vs net-lines convention on a rewrap, not scope drift.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 19,
+        "test_loc": 0,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 8,
+          "measured": 19
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T07:00:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show --numstat at cccb51fd: check_nodes.py 9 added 3 removed, FORMAT.md 10 added 6 removed. prod_loc 19 counts ADDED prose lines only (28 if added plus removed, the SE-B37 convention); zero executable lines, zero symbols, zero tests. telemetry only, never a veto.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 19,
+        "test_loc": 0,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 8,
+          "measured": 19
+        }
+      }
+    }
+  ]
 }

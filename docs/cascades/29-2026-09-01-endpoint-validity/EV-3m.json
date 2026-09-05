@@ -41,6 +41,11 @@
       "ts": "2026-09-05T02:40:00Z",
       "author": "orchestrator",
       "body": "FOLDED from the EV-3h falsification F1: after e3fc5b7d the Rust-side band filter that blocked hylla_skill_run from returning another session's in-flight edges at a caller-pinned WORKING snapshot is gone (deliberately - storage owns the band rule), so the authority gate is now the ONLY barrier on that tool: authority.rs ~:63-68 parses snapshot:<i64> with no band validation, authority_gate.rs ~:176 passes it verbatim, ~:159 yields At(working(b,s)), and the AC4 ceiling at ~:147-155 applies only when a binding exists. EV-3m's acceptance gains a hylla_skill_run arm: an UNBOUND caller pinning a working-band snapshot is refused (or ceilinged to the committed band) by the same mechanism that covers hylla_read_node and the link tools, with a test driving hylla_skill_run at snapshot:1000001 against band_fixture's overlay and asserting the overlay endpoint never surfaces. The orchestrator rewrites the acceptance field when EV-3m dispatches."
+    },
+    {
+      "ts": "2026-09-05T05:40:00Z",
+      "author": "orchestrator",
+      "body": "FOLDED from the EV-3i falsification MINOR-3 and hunt 6, correcting the 2026-09-05 fold above: (a) the phrase 'refused (or ceilinged to the committed band)' is WITHDRAWN - ceilinging is the silent coercion this node's objective forbids; the arm is REFUSED, typed, naming the pin, never coerced. (b) the exposure at an unbound working At is not one session's overlay: reads.rs ~:685-690 applies the plain half-open window with NO band clause for a working At, so EVERY working row with version_start at or below the pin is visible, from any session. The hylla_skill_run arm's test therefore drives snapshot:1000001 against a fixture holding TWO sessions' working rows on the same identity and asserts neither surfaces and the refusal names the pin. Since 57d5325d the check pack consumes the same bounded.at as the pull, so refusing at the authority gate covers both surfaces with one barrier - the test asserts the check-pack findings are likewise absent."
     }
   ],
   "outcome": null

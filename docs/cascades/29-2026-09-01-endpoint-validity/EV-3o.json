@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "EV-3i-build-qa-proof",
-    "EV-3i-build-qa-falsification"
+    "EV-3i-build-qa-falsification",
+    "EV-3p"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/skill.rs",
@@ -40,6 +41,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T05:40:00Z",
+      "author": "orchestrator",
+      "body": "COORDINATES CORRECTED from the EV-3i falsification MAJOR-2 (re-derive all): the false caveat strings are skill.rs:755 (comment :745) and hylla-skill/src/lib.rs:324 (docstring :252); the LOCKS are skill.rs:1612 (asserts the COMMITTED HEAD caveat present), :1874 (asserts it absent), :2258 (HEAD-committed and version_pin present), :2280 (HEAD-committed absent), and hylla-skill/src/lib.rs:946 - five sites, not the two ranges the objective named. Also: lib.rs:322 gates on at.is_some() and run_skill_run always passes Some(bounded.at) (skill.rs ~:739), so the hylla-skill caveat fires on EVERY MCP skill run including @LATEST while skill.rs:753 gates on version_pin != @LATEST - the two crates disagree about when to warn; the successor makes them agree on the one true residual (a working pin sees working rows). FOLDED GUARD from MINOR-1: the test at ~:2276-2283 asserts no 'HEAD-committed' while the @LATEST run carries 'COMMITTED HEAD' - the new assertion must be spelling-insensitive (assert on the presence/absence of the ONE new caveat string, case-exact, and that no unknowns entry mentions HEAD in any casing). SERIALIZER: blocked_by EV-3p (same file skill.rs)."
+    }
+  ],
   "outcome": null
 }
