@@ -64,14 +64,59 @@ pub(crate) enum SkillToolError {
     },
 }
 
+/// The method a [`StorageError::ReadOnlyView`] refused, when that is what this
+/// skill run failed with.
+///
+/// Matched on the VARIANT at every hop the run can wrap it in — never on the
+/// rendered sentence, which `hylla_storage`'s own module doc renounces as a
+/// branch surface. The graph-source leg carries it typed
+/// ([`hylla_skill::SkillError`] is generic over `StorageError` here); a check
+/// leg boxes it behind `dyn Error` at [`hylla_skill::CheckRunError::Failed`],
+/// so that leg recovers it by TYPE — a downcast, still not a string.
+fn read_only_view_method(err: &SkillToolError) -> Option<&'static str> {
+    let storage = match err {
+        SkillToolError::Skill(hylla_skill::SkillError::Source(storage)) => storage,
+        SkillToolError::Skill(hylla_skill::SkillError::Check(
+            hylla_skill::CheckRunError::Failed { source, .. },
+        )) => {
+            // Two shapes reach here: a check that returns a bare `StorageError`,
+            // and the `GraphCheck` pack, which wraps it in `CheckError::Storage`.
+            let via_check = source
+                .downcast_ref::<hylla_checks::CheckError>()
+                .map(|hylla_checks::CheckError::Storage(storage)| storage);
+            source.downcast_ref::<StorageError>().or(via_check)?
+        }
+        _ => return None,
+    };
+    match storage {
+        StorageError::ReadOnlyView { method } => Some(method),
+        _ => None,
+    }
+}
+
 impl From<SkillToolError> for rmcp::ErrorData {
+    /// A pinned-view refusal is a POLICY refusal on a well-formed request, so
+    /// it reaches the wire tagged and as `invalid_params` — the client can act
+    /// on it (the read it asked for is not one this view answers), which
+    /// `internal_error` with `data: None` denies it, leaving the sentence as
+    /// the only branch surface. Same shape as the vector-mode refusal next
+    /// door and the [`crate::McpError`] variant tags.
     fn from(err: SkillToolError) -> Self {
         match err {
             // Reuse `ToolError`'s own precise mapping so an authority refusal
             // keeps its SPEC-named `hylla_error` tag (authority-missing /
             // artifact-out-of-scope / branch-mismatch), not a flat internal.
             SkillToolError::Authority(inner) => inner.into(),
-            other => rmcp::ErrorData::internal_error(other.to_string(), None),
+            other => match read_only_view_method(&other) {
+                Some(method) => rmcp::ErrorData::invalid_params(
+                    other.to_string(),
+                    Some(serde_json::json!({
+                        "hylla_error": "read-only-view",
+                        "refused_method": method,
+                    })),
+                ),
+                None => rmcp::ErrorData::internal_error(other.to_string(), None),
+            },
         }
     }
 }
@@ -146,31 +191,44 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// The policy is ENUMERATED, never universal: `GraphCheck::run` receives the
 /// whole `&dyn Storage`, so a method a summary sentence quietly omits answers at
 /// HEAD — or writes — inside a committed-pinned result, and no test of today's
-/// checks can see it. Each name below is checkable against the impl.
+/// checks can see it. All 37 [`Storage`] methods are named below, each checkable
+/// against the impl; a method absent from every set is an unaudited door.
 ///
-/// PINNED — `nodes`, `edges`, `nodes_page`, `edges_page` and `search` overwrite
-/// the query's `snapshot`; `get_node` and `graph_head` carry no query type and
-/// are answered by draining this view's own pinned streams.
+/// PINNED (7) — `nodes`, `edges`, `nodes_page`, `edges_page` and `search`
+/// overwrite the query's `snapshot`; `get_node` and `graph_head` carry no query
+/// type and are answered by draining this view's own pinned streams.
 ///
-/// REFUSED with [`StorageError::ReadOnlyView`] — every write door
+/// REFUSED with [`StorageError::ReadOnlyView`] (12) — every write door
 /// (`ensure_schema`, `upsert_artifact`, `delete_artifact`, `apply`, `apply_cas`,
 /// `apply_ingest_candidate`, `finalize_ingest_candidate`,
 /// `abandon_ingest_candidate`, `advance_artifact_latest_version`,
 /// `record_snapshot_version`), because a read-only view that writes is the one
 /// thing its callers may not have to check for; plus `working_band_state` and
 /// `reconcile_working_band`, whose trait DEFAULTS fabricate the truthful answer
-/// of a bandless adapter over an inner store that backs the band. The remaining
-/// working-band writes fail loud on their own defaults already. `vector` answers
-/// `None` for the same reason: `VectorIndex::top_k` takes no snapshot and reads
-/// HEAD by its own contract, which is exactly the pairing the MCP search
-/// boundary refuses — a view must not permit what the boundary rejects.
+/// of a bandless adapter over an inner store that backs the band. `vector` (1)
+/// answers `None` for the same reason: `VectorIndex::top_k` takes no snapshot
+/// and reads HEAD by its own contract, which is exactly the pairing the MCP
+/// search boundary refuses — a view must not permit what the boundary rejects.
 ///
-/// VERBATIM — `get_artifact`, `list_artifacts`, `ingest_checkpoint`,
+/// VERBATIM (6) — `get_artifact`, `list_artifacts`, `ingest_checkpoint`,
 /// `artifact_mutation_epoch` and `snapshot_versions` carry no node/edge row, so
 /// there is nothing to pin and a filtered answer would fabricate. `dep_drift`
 /// delegates as the ONE named residual: it takes no snapshot, so this view
 /// cannot pin it, and the shipped adapter returns an empty vec — the day it
 /// returns rows it belongs in the pinned or the refused set.
+///
+/// INHERITED fail-loud (11) — no override, because the trait DEFAULT already
+/// refuses and an override would only restate it. The two side stores
+/// `record_external_facts`, `list_external_facts`, `record_doi_binding` and
+/// `doi_bindings` ([`StorageError::ExternalFactsUnsupported`]) plus
+/// `record_activation` and `activations`
+/// ([`StorageError::ActivationUnsupported`]); the working-band writes
+/// `advance_working`, `advance_working_set`, `promote_working` and
+/// `abandon_working_band`, and the working-band READ `max_working_seq_in_band`
+/// ([`StorageError::WorkingAdvanceUnsupported`]). This set is the one that
+/// depends on a FOREIGN crate's default staying `Err`: a default flipped to a
+/// fabricating `Ok` — the shape overridden above for the two band reads — would
+/// silently open the door here, so a test asserts each of the eleven refuses.
 struct CommittedOnlyReads<'a>(&'a dyn Storage, hylla_model::SnapshotPredicate);
 
 #[async_trait]
@@ -1532,6 +1590,16 @@ mod tests {
         );
     }
 
+    /// Erases a door's success type so a whole set of them compares in ONE
+    /// loop: what is under test is the refusal, never the value the call would
+    /// have returned.
+    fn door<T>(
+        name: &'static str,
+        result: Result<T, StorageError>,
+    ) -> (&'static str, Result<(), StorageError>) {
+        (name, result.map(|_| ()))
+    }
+
     /// Every open node id in `scope` at HEAD — the RAW row set a read-only view
     /// must leave untouched.
     async fn open_node_ids(storage: &LibsqlStorage, scope: &Scope) -> Vec<String> {
@@ -1563,10 +1631,7 @@ mod tests {
     async fn committed_only_reads_refuses_every_write_and_pins_the_head_marker() {
         struct Observed {
             vector_is_none: bool,
-            apply: Result<ApplyReport, StorageError>,
-            apply_cas: Result<ApplyReport, StorageError>,
-            working_band_state: Result<Option<WorkingBandState>, StorageError>,
-            reconcile: Result<ReconcileReport, StorageError>,
+            doors: Vec<(&'static str, Result<(), StorageError>)>,
             head: Result<GraphHead, StorageError>,
         }
 
@@ -1604,12 +1669,90 @@ mod tests {
                         expected: hylla_storage::traits::InitializeContentExpected::Missing,
                     },
                 };
+                let meta = ArtifactMeta {
+                    display_name: "policy probe".into(),
+                    latest_version: Snapshot::committed(9).unwrap(),
+                };
+                let digest = hylla_storage::IngestDigest::new("ab".repeat(32))
+                    .expect("a canonical lower-hex sha256");
+                let mapping = SnapshotVersion {
+                    snapshot: Snapshot::committed(9).unwrap(),
+                    version: None,
+                    label: None,
+                    git_hash: None,
+                };
+                let candidate = Snapshot::committed(9).unwrap();
+
+                // EVERY door the trait opens onto a write, in one list: a view
+                // that refuses eleven of twelve is not a read-only view, and a
+                // door named nowhere is one no test of today's checks can see.
+                let doors = vec![
+                    door("ensure_schema", store.ensure_schema().await),
+                    door(
+                        "upsert_artifact",
+                        store.upsert_artifact(artifact, &meta).await,
+                    ),
+                    door("delete_artifact", store.delete_artifact(artifact).await),
+                    door(
+                        "apply_ingest_candidate",
+                        store
+                            .apply_ingest_candidate(IngestCandidateApply {
+                                artifact: artifact.clone(),
+                                expected_base: None,
+                                expected_mutation_epoch: 0,
+                                candidate,
+                                publication_mapping: None,
+                                request_digest: digest.clone(),
+                                write_digest: digest.clone(),
+                                changes: batch.clone(),
+                                embeddings: Vec::new(),
+                                payload_version: 1,
+                                receipt_seed: Vec::new(),
+                            })
+                            .await,
+                    ),
+                    door(
+                        "finalize_ingest_candidate",
+                        store
+                            .finalize_ingest_candidate(IngestFinalize {
+                                artifact: artifact.clone(),
+                                candidate,
+                                publication_mapping: None,
+                                request_digest: digest,
+                                payload_version: 1,
+                                result_receipt: Vec::new(),
+                            })
+                            .await,
+                    ),
+                    door(
+                        "abandon_ingest_candidate",
+                        store.abandon_ingest_candidate(artifact, candidate).await,
+                    ),
+                    door(
+                        "advance_artifact_latest_version",
+                        store
+                            .advance_artifact_latest_version(artifact, candidate)
+                            .await,
+                    ),
+                    door(
+                        "record_snapshot_version",
+                        store.record_snapshot_version(artifact, &mapping).await,
+                    ),
+                    door("apply", store.apply(batch.clone()).await),
+                    door("apply_cas", store.apply_cas(batch, expect).await),
+                    door(
+                        "working_band_state",
+                        store.working_band_state(artifact).await,
+                    ),
+                    door(
+                        "reconcile_working_band",
+                        store.reconcile_working_band(artifact, 1).await,
+                    ),
+                ];
+
                 let observed = Observed {
                     vector_is_none: store.vector().is_none(),
-                    apply: store.apply(batch.clone()).await,
-                    apply_cas: store.apply_cas(batch, expect).await,
-                    working_band_state: store.working_band_state(artifact).await,
-                    reconcile: store.reconcile_working_band(artifact, 1).await,
+                    doors,
                     head: store.graph_head(Some(self.scope.clone())).await,
                 };
                 // The guard is taken only after every await has resolved.
@@ -1672,6 +1815,7 @@ mod tests {
         );
 
         let before = open_node_ids(&storage, &scope).await;
+        let before_bookkeeping = artifact_and_mapping_rows(&storage, &artifact).await;
 
         let check = PolicyCheck {
             scope: scope.clone(),
@@ -1694,45 +1838,29 @@ mod tests {
             before,
             "a read-only view left the raw row set exactly as it found it"
         );
+        // An artifact upsert and a mapping write land NO node, so the id set
+        // above is blind to both — the doors this view opens widest.
+        assert_eq!(
+            artifact_and_mapping_rows(&storage, &artifact).await,
+            before_bookkeeping,
+            "a read-only view left the artifact and snapshot_versions rows as it found them"
+        );
 
         assert!(
             observed.vector_is_none,
             "top_k carries no snapshot, so a pinned view backs no vector index"
         );
-        assert!(
-            matches!(
-                observed.apply,
-                Err(StorageError::ReadOnlyView { method: "apply" })
-            ),
-            "apply must fail loud on a read-only view"
+        assert_eq!(
+            observed.doors.len(),
+            12,
+            "every write door the trait opens is under this loop"
         );
-        assert!(
-            matches!(
-                observed.apply_cas,
-                Err(StorageError::ReadOnlyView {
-                    method: "apply_cas"
-                })
-            ),
-            "apply_cas must fail loud on a read-only view"
-        );
-        assert!(
-            matches!(
-                observed.working_band_state,
-                Err(StorageError::ReadOnlyView {
-                    method: "working_band_state"
-                })
-            ),
-            "the trait default would fabricate `no live session` over a band-backing store"
-        );
-        assert!(
-            matches!(
-                observed.reconcile,
-                Err(StorageError::ReadOnlyView {
-                    method: "reconcile_working_band"
-                })
-            ),
-            "the trait default would fabricate an empty sweep over a band-backing store"
-        );
+        for (name, outcome) in &observed.doors {
+            assert!(
+                matches!(outcome, Err(StorageError::ReadOnlyView { method }) if method == name),
+                "`{name}` must fail loud with its OWN read-only refusal, got {outcome:?}"
+            );
+        }
 
         let head = observed.head.expect("the pinned head marker resolves");
         assert_eq!(
@@ -1767,6 +1895,343 @@ mod tests {
                 .contains(&probe.core.id.to_string()),
             "the probe row lands when the store is written directly"
         );
+
+        // Positive control on the WIDENED guard: the artifact and mapping rows
+        // are observables that MOVE when written directly, so the unchanged
+        // comparison above is the refusal and not a pair of inert reads.
+        storage
+            .upsert_artifact(
+                &artifact,
+                &ArtifactMeta {
+                    display_name: "policy probe".into(),
+                    latest_version: Snapshot::committed(9).unwrap(),
+                },
+            )
+            .await
+            .expect("the refused artifact upsert lands directly on the raw store");
+        storage
+            .record_snapshot_version(
+                &artifact,
+                &SnapshotVersion {
+                    snapshot: Snapshot::committed(9).unwrap(),
+                    version: None,
+                    label: None,
+                    git_hash: None,
+                },
+            )
+            .await
+            .expect("the refused mapping write lands directly on the raw store");
+        assert_ne!(
+            artifact_and_mapping_rows(&storage, &artifact).await,
+            before_bookkeeping,
+            "a direct write MOVES both bookkeeping row sets"
+        );
+    }
+
+    /// The RAW artifact rows and snapshot↔version rows a read-only view must
+    /// leave untouched. Separate from [`open_node_ids`] because an artifact
+    /// upsert and a mapping write land NO node row: the node id set cannot see
+    /// either, so a view forwarding those two doors would pass that guard.
+    async fn artifact_and_mapping_rows(
+        storage: &LibsqlStorage,
+        r: &ArtifactRef,
+    ) -> (Vec<String>, Vec<SnapshotVersion>) {
+        let mut artifacts: Vec<String> = storage
+            .list_artifacts()
+            .await
+            .expect("artifact rows")
+            .into_iter()
+            .map(|(r, m)| format!("{r:?}={}", m.latest_version.value()))
+            .collect();
+        artifacts.sort();
+        let mappings = storage.snapshot_versions(r).await.expect("mapping rows");
+        (artifacts, mappings)
+    }
+
+    /// The three fail-loud defaults the eleven INHERITED methods carry, named
+    /// so a wrong-but-still-`Err` default is a mismatch rather than a pass.
+    fn refusal_tag(err: &StorageError) -> &'static str {
+        match err {
+            StorageError::ExternalFactsUnsupported => "external-facts-unsupported",
+            StorageError::ActivationUnsupported => "activation-unsupported",
+            StorageError::WorkingAdvanceUnsupported => "working-advance-unsupported",
+            _ => "some other variant",
+        }
+    }
+
+    /// GUARD: the eleven [`Storage`] methods [`CommittedOnlyReads`] does NOT
+    /// override each still refuse, with the variant their own default names.
+    ///
+    /// This is the set whose safety lives in ANOTHER crate: the view is silent
+    /// about them precisely because the trait default is already `Err`. A
+    /// default flipped to a fabricating `Ok` — the shape overridden here for the
+    /// two band reads — would open eleven doors with no edit to this file, and
+    /// nothing else in the suite would see it.
+    #[tokio::test]
+    async fn the_inherited_defaults_all_refuse_through_the_view() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
+        let view = CommittedOnlyReads(&storage, pin);
+        let probe = node_at(&artifact, "inherited.rs", 1);
+        let doi = "10.5555/inherited";
+        let band = Snapshot::committed(1).unwrap();
+
+        let inherited = vec![
+            (
+                door(
+                    "record_external_facts",
+                    view.record_external_facts(&[]).await,
+                ),
+                "external-facts-unsupported",
+            ),
+            (
+                door("list_external_facts", view.list_external_facts(doi).await),
+                "external-facts-unsupported",
+            ),
+            (
+                door(
+                    "record_doi_binding",
+                    view.record_doi_binding(doi, &scope, &probe.core.id).await,
+                ),
+                "external-facts-unsupported",
+            ),
+            (
+                door("doi_bindings", view.doi_bindings(doi).await),
+                "external-facts-unsupported",
+            ),
+            (
+                door("record_activation", view.record_activation(&[], band).await),
+                "activation-unsupported",
+            ),
+            (
+                door("activations", view.activations(&[]).await),
+                "activation-unsupported",
+            ),
+            (
+                door(
+                    "advance_working",
+                    view.advance_working(hylla_storage::WorkingAdvance {
+                        node: probe.clone(),
+                        expected_snapshot: band,
+                        expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
+                    })
+                    .await,
+                ),
+                "working-advance-unsupported",
+            ),
+            (
+                door(
+                    "advance_working_set",
+                    view.advance_working_set(Vec::new()).await,
+                ),
+                "working-advance-unsupported",
+            ),
+            (
+                door(
+                    "max_working_seq_in_band",
+                    view.max_working_seq_in_band(&scope, &probe.core.id, 1)
+                        .await,
+                ),
+                "working-advance-unsupported",
+            ),
+            (
+                door(
+                    "promote_working",
+                    view.promote_working(hylla_storage::PromoteWorking {
+                        artifact: artifact.clone(),
+                        band: 1,
+                        version: None,
+                        label: None,
+                        git_hash: None,
+                    })
+                    .await,
+                ),
+                "working-advance-unsupported",
+            ),
+            (
+                door(
+                    "abandon_working_band",
+                    view.abandon_working_band(&artifact).await,
+                ),
+                "working-advance-unsupported",
+            ),
+        ];
+
+        assert_eq!(
+            inherited.len(),
+            11,
+            "every method the view leaves to the trait default is under this loop"
+        );
+        for ((name, outcome), expected) in &inherited {
+            let err = outcome
+                .as_ref()
+                .err()
+                .unwrap_or_else(|| panic!("`{name}` answered instead of refusing"));
+            assert_eq!(
+                refusal_tag(err),
+                *expected,
+                "`{name}` refused with the wrong variant: {err:?}"
+            );
+        }
+
+        // Control: the INNER store answers two of these, so the refusals above
+        // are the view inheriting a fail-loud default and not a store that
+        // cannot serve them at all.
+        storage
+            .activations(&[])
+            .await
+            .expect("the raw adapter answers activations");
+        storage
+            .max_working_seq_in_band(&scope, &probe.core.id, 1)
+            .await
+            .expect("the raw adapter answers max_working_seq_in_band");
+    }
+
+    /// ORACLE: a [`StorageError::ReadOnlyView`] raised inside a real skill run
+    /// reaches an MCP client as a TAGGED `invalid_params` naming the refused
+    /// method — never an untagged `internal_error`, whose only branch surface is
+    /// the sentence `hylla-storage`'s own module doc renounces.
+    ///
+    /// The variant is matched across the crate boundary, which is the lock an
+    /// in-crate test cannot supply: `#[non_exhaustive]` on the variant, or a
+    /// rename, breaks THIS arm.
+    #[tokio::test]
+    async fn a_read_only_view_refusal_reaches_the_wire_as_a_tagged_invalid_params() {
+        struct WriteAttempt {
+            scope: Scope,
+            probe: Node,
+        }
+
+        #[async_trait]
+        impl hylla_checks::GraphCheck for WriteAttempt {
+            fn name(&self) -> &str {
+                "test.write-attempt"
+            }
+
+            fn doc(&self) -> &str {
+                "applies a batch through whatever store it is handed"
+            }
+
+            async fn run(
+                &self,
+                store: &dyn Storage,
+                _artifact: &ArtifactRef,
+            ) -> Result<Vec<hylla_findings::Finding>, hylla_checks::CheckError> {
+                store
+                    .apply(ChangeSet {
+                        scope: self.scope.clone(),
+                        evict_file_paths: Vec::new(),
+                        nodes: vec![self.probe.clone()],
+                        edges: Vec::new(),
+                    })
+                    .await?;
+                Ok(Vec::new())
+            }
+        }
+
+        /// Mirrors `Tier2CheckRegistry::run_check`'s wrapping exactly — the
+        /// pinned view, then `Box::new(err)` into `CheckRunError::Failed` — so
+        /// the error this oracle maps is the shape the production registry
+        /// mints, not a hand-built one.
+        struct LocalRegistry<'a> {
+            store: &'a dyn Storage,
+            pin: hylla_model::SnapshotPredicate,
+            artifact: ArtifactRef,
+            check: WriteAttempt,
+        }
+
+        impl hylla_skill::CheckRegistry for LocalRegistry<'_> {
+            fn contains(&self, name: &str) -> bool {
+                name == "test.write-attempt"
+            }
+
+            async fn run_check(
+                &self,
+                name: &str,
+                _scope: &Scope,
+            ) -> Result<Vec<hylla_skill::Finding>, hylla_skill::CheckRunError> {
+                use hylla_checks::GraphCheck;
+
+                let committed = CommittedOnlyReads(self.store, self.pin);
+                self.check
+                    .run(&committed, &self.artifact)
+                    .await
+                    .map(|_| Vec::new())
+                    .map_err(|err| hylla_skill::CheckRunError::Failed {
+                        name: name.to_string(),
+                        source: Box::new(err),
+                    })
+            }
+        }
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let (storage, a, _b, _legacy, _later, _w, _working) = band_fixture(&artifact).await;
+        let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
+
+        let skill_def = hylla_skill::SkillDef::from_toml(
+            r#"
+            name = "test-write-attempt"
+            scope_key = "target"
+            edge_kinds = ["imports"]
+            bound = 50
+            checks = ["test.write-attempt"]
+            "#,
+        )
+        .expect("the test def parses");
+        let mut scopes = hylla_skill::ScopeRegistry::new();
+        scopes.register(skill_def.scope_key.clone(), scope.clone());
+
+        let source = StorageSource(&storage);
+        let registry = LocalRegistry {
+            store: &storage,
+            pin,
+            artifact: artifact.clone(),
+            check: WriteAttempt {
+                scope: scope.clone(),
+                probe: node_at(&artifact, "wire_probe.rs", 1),
+            },
+        };
+        let err: SkillToolError = hylla_skill::run_skill_with_checks(
+            &source,
+            &scopes,
+            &skill_def,
+            std::slice::from_ref(&a.core.id),
+            Some(pin),
+            &registry,
+        )
+        .await
+        .expect_err("the check's apply is refused by the pinned view")
+        .into();
+
+        let wire: rmcp::ErrorData = err.into();
+        assert_eq!(
+            wire.code,
+            rmcp::model::ErrorCode::INVALID_PARAMS,
+            "a policy refusal on a well-formed request is not a server fault: {wire:?}"
+        );
+        let payload = wire
+            .data
+            .expect("a read-only refusal carries branch data an MCP client can key on");
+        assert_eq!(payload["hylla_error"], "read-only-view", "{payload}");
+        assert_eq!(payload["refused_method"], "apply", "{payload}");
+
+        // Control: an unrelated skill failure keeps the untagged internal
+        // mapping, so `invalid_params` above is this variant's own answer and
+        // not what every skill error now gets.
+        let control: rmcp::ErrorData = SkillToolError::SkillNotFound {
+            name: "no-such-skill".into(),
+        }
+        .into();
+        assert_eq!(
+            control.code,
+            rmcp::model::ErrorCode::INTERNAL_ERROR,
+            "{control:?}"
+        );
+        assert!(control.data.is_none(), "{control:?}");
     }
 
     /// GUARD: `get_node` DRAINS its pinned stream, so two rows carrying one id at
@@ -1896,8 +2361,12 @@ mod tests {
             "two rows for one id at one pin identify no node, so first-wins is not an answer"
         );
 
-        // Positive control on the injector: ONE row resolves, so the refusal above
-        // is the duplicate and not a stream the view cannot read at all.
+        // Control on the injector: an id the doubled stream does NOT carry reads
+        // as the trait's documented MISS, so the refusal above is the duplicate
+        // and not a stream the view fails to read at all. It does not show that
+        // a single row RESOLVES — the `PagingCheck` point read in
+        // `committed_only_reads_pins_the_page_and_point_reads_a_check_can_take`
+        // does that, against the real adapter.
         let single = CommittedOnlyReads(&inner, pin);
         assert!(
             matches!(
@@ -2028,9 +2497,14 @@ mod tests {
             "the pinned edge page is non-empty and excludes the overlay: {through_view:?}"
         );
 
+        // A term the fixture nodes actually index: every one is named `<x>.rs`
+        // and `nodes_fts` tokenizes on the dot. `SearchQuery::default()`'s empty
+        // query matches NOTHING, which would make the equality below true of two
+        // empty sets and leave the pin untested.
         let query = |snapshot| SearchQuery {
             scope: Some(scope.clone()),
             snapshot,
+            query: "rs".into(),
             ..Default::default()
         };
         let hits = |page: Page<SearchHit>| {
@@ -2044,6 +2518,11 @@ mod tests {
                 .await
                 .expect("raw pinned search"),
         );
+        assert!(
+            !expected_hits.is_empty(),
+            "the pinned reference search must MATCH rows, or the equality below \
+             holds of two empty sets: {expected_hits:?}"
+        );
         let view_hits = hits(
             view.search(query(None))
                 .await
@@ -2052,6 +2531,14 @@ mod tests {
         assert_eq!(
             view_hits, expected_hits,
             "a search through the view equals the raw pinned search"
+        );
+        // Control on the pin itself: the SAME query at HEAD reaches the overlay,
+        // so the exclusion below is the view's snapshot override and not a term
+        // the overlay row never matched.
+        let head_hits = hits(storage.search(query(None)).await.expect("raw HEAD search"));
+        assert!(
+            head_hits.contains(&w.core.id.to_string()),
+            "the overlay IS reachable by this query at HEAD: {head_hits:?}"
         );
         assert!(
             !view_hits.contains(&w.core.id.to_string()),
