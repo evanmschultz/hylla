@@ -1,0 +1,40 @@
+{
+  "id": "ECR-59",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "PROBE: what closes every Vite HMR socket mid-run",
+  "objective": "PROBE, executed by cas_probe, read-only on source. MEASURED 2026-09-05 in a full e2e run (app/test-results/run-2026-09-05T11-15-38-263Z): five mobile-project tests failed at one instant about 33 s after the workers started; every one of their traces carries the browser console line [vite] server connection lost. Polling for restart... followed within 0.1 to 0.7 s by a reconnect and a location.reload that destroyed the page mid-test (graph-canvas and graph-nav-breakpoints: Execution context was destroyed; trust-gate: ingest-submit disabled after the reload wiped the input; trust.spec: the deny alert and the trust dialog never appeared). Vite 8.0.16 client (node_modules/vite/dist/client/client.mjs ~:416-427, ~:991-999) emits that line only on a socket close that is not a page unload, and the server (dist/node/chunks/node.js ~:16418-16431) terminates every client only inside its close(), which restartServer (~:26604-26636) calls; the dependency optimizer path (~:23481) sends full-reload without closing sockets, and node_modules/.vite/deps/_metadata.json was last written the evening before, so re-optimisation is excluded. No config, env or tsconfig file changed (mtimes checked). Vite writes server restarted. to STDOUT, which Playwright discards (webServer stdout defaults to ignore) unless DEBUG=pw:webserver is set. EXPERIMENT: run the full tier once as env -C app DEBUG=pw:webserver pnpm test:e2e with all output redirected to a scratchpad log; then, for every failed test whose trace carries the connection-lost line, compute its wall instant from the trace and align it against the captured Vite stdout. REPORT: (1) whether the drop reproduced; (2) the Vite stdout lines in the 5 s before the first drop, verbatim; (3) the trigger, if the log names one (server restarted., a changed-file line, an optimizer line, a plugin line), or the explicit statement that Vite printed nothing and the close came from elsewhere, with the next discriminating experiment named; (4) which specs failed and whether the settled-summary and settings-harness reds owned by ECR-56/57/58 are gone. NO fix in this node; a successor owns the fix. Refuse and report the auto-mode shell-I/O block if it arrives (report its absence too). No sed/awk/python3 -c in any spelling; no git mutation; scratchpad writes via Write only.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-57"
+  ],
+  "paths": [
+    "app/playwright.config.ts",
+    "app/vite.config.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (probe): a scratchpad log of one full DEBUG=pw:webserver run exists and the report quotes, verbatim, the Vite stdout lines around each connection-lost instant, or states that none exist. GUARDS: no file under the worktree changed (git status --short empty at the end); the run was a single full pnpm test:e2e (all three projects), not a filtered one; every wall instant in the report is derived from trace bytes, not estimated. REFUTING OBSERVATION: a report that names a trigger without a quoted log line, or a run whose stdout was not captured."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app DEBUG=pw:webserver pnpm test:e2e > scratchpad log 2>&1 (Playwright slot, about one full tier); python over the run traces to align instants; git status --short."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

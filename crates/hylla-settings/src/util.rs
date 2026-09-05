@@ -5,6 +5,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::SettingsError;
+use crate::retry::query_cursor_with_lock_retry;
 
 /// Current UTC time formatted RFC 3339 — the on-disk form of every
 /// `updated_at`/`created_at` column. UTC-only keeps the text total-orderable.
@@ -50,8 +51,16 @@ pub struct Listing<T> {
 /// `base_sql` MUST end after its `ORDER BY`; this appends the `LIMIT` clause.
 /// `row_to` reconstructs one domain value per row.
 ///
+/// The statement and its FIRST step ride the shared write budget
+/// ([`query_cursor_with_lock_retry`]): every list surface in this crate races
+/// another handle's commit on the same file, and a busy that clears must reach
+/// the caller as an exhausted budget rather than as a server fault. The rest of
+/// the drain stays outside the budget — those rows are already the caller's, and
+/// re-issuing the statement would replay them.
+///
 /// # Errors
-/// Driver failures, or any `row_to` reconstruction error.
+/// [`SettingsError::LockRetryExhausted`] when contention outlasts the budget,
+/// driver failures, or any `row_to` reconstruction error.
 pub(crate) async fn list_drained<T, F>(
     conn: &Connection,
     base_sql: &str,
@@ -68,7 +77,11 @@ where
         Some(n) => {
             let probe = n.saturating_add(1);
             let sql = format!("{base_sql} LIMIT ?1");
-            let mut rows = conn.query(&sql, [Value::Integer(probe as i64)]).await?;
+            let (mut rows, first) = query_cursor_with_lock_retry(
+                || conn.query(&sql, [Value::Integer(probe as i64)]),
+                |_| std::future::ready(()),
+            )
+            .await?;
             // Clamp only the PREALLOCATION hint (never the LIMIT / result count):
             // a caller-supplied `limit` of `usize::MAX` would make
             // `Vec::with_capacity(n)` request a `usize::MAX`-elem allocation and
@@ -77,11 +90,13 @@ where
             // Vec grows on demand past this hint — no result is truncated.
             let mut items = Vec::with_capacity(n.min(PREALLOC_CAP));
             let mut count = 0usize;
-            while let Some(row) = rows.next().await? {
+            let mut next = first;
+            while let Some(row) = next {
                 count += 1;
                 if count <= n {
                     items.push(row_to(&row)?);
                 }
+                next = rows.next().await?;
             }
             Ok(Listing {
                 items,
@@ -90,15 +105,137 @@ where
         }
         // No limit: drain the whole cursor; truncation is impossible.
         None => {
-            let mut rows = conn.query(base_sql, ()).await?;
+            let (mut rows, first) = query_cursor_with_lock_retry(
+                || conn.query(base_sql, ()),
+                |_| std::future::ready(()),
+            )
+            .await?;
             let mut items = Vec::new();
-            while let Some(row) = rows.next().await? {
+            let mut next = first;
+            while let Some(row) = next {
                 items.push(row_to(&row)?);
+                next = rows.next().await?;
             }
             Ok(Listing {
                 items,
                 truncated: false,
             })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use crate::retry::LOCK_RETRY_MAX_ATTEMPTS;
+    use crate::retry::contention::{
+        hold_exclusive_lock_forever, open_contending_pair, release_write_lock,
+    };
+    use crate::{SettingsDb, SettingsError};
+
+    /// Both [`super::list_drained`] arms, driven through the production list
+    /// surface: the arms issue DIFFERENT statements, so evidence for one says
+    /// nothing about the other.
+    const LIMITS: [Option<usize>; 2] = [None, Some(1)];
+
+    /// Long enough that the read's first attempt has already met the lock,
+    /// far short of the budget's derived total sleep — the release must land
+    /// strictly between the two for either arm of this seam to be observable.
+    const RELEASE_AFTER: Duration = Duration::from_millis(2);
+
+    /// Gives the list something to return, so a read that answers rows is
+    /// distinguishable from one that answers an empty set.
+    async fn seed_profiles(holder: &SettingsDb) -> usize {
+        holder
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed the default profiles")
+    }
+
+    /// A rival's EXCLUSIVE lock outlasting the budget must reach a list caller
+    /// as the typed exhausted budget.
+    ///
+    /// [`SettingsError::Backend`] is reserved for server faults, and the
+    /// transports above this crate map it that way — the devserver answers 500
+    /// — so a lock that merely clears would be reported as a broken settings
+    /// database.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn list_reads_exhaust_the_shared_cap_under_a_held_exclusive_lock() {
+        for limit in LIMITS {
+            let (_dir, holder, contender) = open_contending_pair().await;
+            seed_profiles(&holder).await;
+            hold_exclusive_lock_forever(&holder).await;
+
+            let outcome =
+                tokio::time::timeout(Duration::from_secs(5), contender.harness_list(limit))
+                    .await
+                    .unwrap_or_else(|_| panic!("{limit:?}: the contended list must not hang"));
+
+            match outcome {
+                Err(SettingsError::LockRetryExhausted {
+                    attempts,
+                    primary_code,
+                }) => {
+                    assert_eq!(
+                        attempts, LOCK_RETRY_MAX_ATTEMPTS,
+                        "{limit:?}: the shared cap"
+                    );
+                    assert!(
+                        matches!(primary_code, 5 | 6),
+                        "{limit:?}: exhaustion must report the busy/locked family, got {primary_code}"
+                    );
+                }
+                Err(other) => panic!("{limit:?}: expected LockRetryExhausted, got {other:?}"),
+                Ok(listing) => panic!(
+                    "{limit:?}: expected LockRetryExhausted, got {listing:?} out of a locked database"
+                ),
+            }
+        }
+    }
+
+    /// A REAL lock clearing INSIDE the budget yields the rows — the arm a
+    /// classifier that never recovered would still fail, and the one the 500 in
+    /// the gate's settings-harness run actually took.
+    ///
+    /// The elapsed floor is the oracle's guard: a read that answered before the
+    /// release never met the lock, so it would prove nothing about the budget.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn list_reads_return_their_rows_once_a_real_lock_clears_inside_the_budget() {
+        for limit in LIMITS {
+            let (_dir, holder, contender) = open_contending_pair().await;
+            let seeded = seed_profiles(&holder).await;
+            assert!(seeded > 1, "the truncation arm needs more than one row");
+            hold_exclusive_lock_forever(&holder).await;
+
+            let started = Instant::now();
+            let listing = tokio::time::timeout(Duration::from_secs(5), async {
+                let (listed, ()) = tokio::join!(contender.harness_list(limit), async {
+                    tokio::time::sleep(RELEASE_AFTER).await;
+                    release_write_lock(&holder).await;
+                });
+                listed
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{limit:?}: the contended list must not hang"))
+            .unwrap_or_else(|error| {
+                panic!("{limit:?}: a lock clearing inside the budget must list, got {error:?}")
+            });
+
+            assert!(
+                started.elapsed() >= RELEASE_AFTER,
+                "{limit:?}: the list answered before the lock cleared, so it never met it"
+            );
+            match limit {
+                None => {
+                    assert_eq!(listing.items.len(), seeded, "{limit:?}: every seeded row");
+                    assert!(!listing.truncated);
+                }
+                Some(n) => {
+                    assert_eq!(listing.items.len(), n, "{limit:?}: the honored limit");
+                    assert!(listing.truncated, "{limit:?}: cut rows must be reported");
+                }
+            }
         }
     }
 }

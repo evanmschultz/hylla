@@ -1,0 +1,46 @@
+{
+  "id": "ECR-58",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "settings.db list reads ride the shared busy/locked retry budget",
+  "objective": "MEASURED in the section 2.1 gate e2e step (desktop settings-harness, upsert-persists test): GET /harness answered 500 with body {error: settings.db backend error: SQLite failure: database is locked} while a rival connection committed a delete on the same on-disk settings.db; the trace in app/test-results/run-2026-09-05T11-11-24-350Z shows the sequence GET 200, POST 204, GET 200 x3, DELETE 204, GET 500. hylla-settings gives WRITES a bounded busy/locked retry (crates/hylla-settings/src/retry.rs: LOCK_RETRY_MAX_ATTEMPTS, is_retryable_lock, run_with_lock_retry, LockRetryExhausted) but the shared list reader util::list_drained (crates/hylla-settings/src/util.rs) issues a bare conn.query, so a transient lock during another handle commit surfaces as SettingsError::Backend, which the devserver maps to 500 and the desktop command to a plain Err string. Under journal_mode=delete a reader meets SQLITE_BUSY while a writer holds EXCLUSIVE, so this is a real product path (HYLLA.md section 9: the storage boundary retries ONLY the busy/locked family within a bounded eight-execution budget, then fails loud). ONE SEAM: list_drained retries the whole statement issue plus its FIRST step through the shared budget in BOTH arms (limited and unlimited), then drains the remaining rows from that same statement outside the budget, exhausting to LockRetryExhausted exactly as the write shapes do; no second retry policy, no busy_timeout pragma, no new constant. Read the retry.rs module doc first: libsql stashes the first-step outcome and replays it from the first next, which is why the retried unit must include that first next. Every other bare read (single-row gets) stays out of scope and is a declared successor. Rust only; no FE, no Playwright, no devserver run. Refuse and report the auto-mode shell-I/O block if it arrives (report its absence too). No sed/awk/python3 -c in any spelling; edits via Edit only; no git mutation; no cargo add.",
+  "status": "in_progress",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-settings/src/util.rs",
+    "crates/hylla-settings/src/retry.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE (named test, hylla-settings): a NEW test opens an on-disk settings.db, holds a rival libsql connection in BEGIN EXCLUSIVE, starts harness_list(None) concurrently, releases the rival inside the budget, and asserts Ok with the seeded rows; its sibling holds the rival past the whole budget and asserts Err(SettingsError::LockRetryExhausted) whose attempts field equals LOCK_RETRY_MAX_ATTEMPTS. Both arms of list_drained (Some(limit) and None) are covered by one parametrised body or two tests. GUARDS: cargo nextest run -p hylla-settings green with no test removed; cargo clippy -p hylla-settings --all-targets -- -D warnings clean; cargo fmt clean; cargo check --workspace --all-targets --all-features exit 0; no new pub item; no new dependency; the retry budget, classifier and backoff remain defined once in retry.rs (rg for a second LOCK_RETRY_MAX_ATTEMPTS or a busy_timeout literal exits 1). EXECUTED FALSIFIER (paste output, then restore): revert list_drained to the bare conn.query in the None arm -> the release-inside-budget test RED with SettingsError::Backend carrying database is locked; then the same for the Some(limit) arm. REFUTING OBSERVATION: a test that passes with the bare query (a rival that never actually holds EXCLUSIVE at the moment of the read), a retry that re-steps a partially drained cursor, or a change outside the two files."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 30,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings; clippy -p hylla-settings --all-targets -D warnings; fmt --check; cargo check --workspace --all-targets --all-features; falsifier runs of the two new tests with -E test(<name>) forms executed once before being written into the report."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-05T11:40:00Z",
+      "author": "orchestrator",
+      "body": "LINEAGE (orchestrator): HANDOFF section 0-START already records the settings-harness flake as a PRODUCTION defect proven causally by the ECR-13 probe - SQLITE_BUSY from a SECOND-PROCESS writer (the kanban spec's re-seed spawns a cargo example against the same settings.db the devserver holds open). HS-4 then put harness WRITES under the shared busy-retry budget and HS-5 (owed) names ten bare .execute( sites. The 2026-09-05 gate trace shows the hole that remains after HS-4: the failing statement is now the READ (GET /harness -> 500 database is locked, after the DELETE succeeded with 204), i.e. util::list_drained's bare conn.query. This droplet is the read-side sibling of HS-4, not a new class. Declared successor: the single-row reads (get-by-key shapes) that still issue bare queries stay outside this seam."
+    }
+  ],
+  "outcome": null
+}

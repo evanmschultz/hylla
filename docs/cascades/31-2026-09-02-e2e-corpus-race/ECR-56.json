@@ -1,0 +1,39 @@
+{
+  "id": "ECR-56",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "settled-summary ledger declares the graph-scale seam-flag readiness read",
+  "objective": "DETERMINISTIC RED in the section 2.1 gate e2e step on all three viewports: app/tests/e2e/settled-summary.spec.ts test named settled-summary readiness text is accounted for in graph-scale.spec.ts receives one unaccounted hit, the text rendererReady || !observed.ready, from the readiness precondition throw in app/tests/e2e/graph-scale.spec.ts (currently near :1133, landed by ECR-22b at daf461f2, whose twins never ran this spec). The LEDGER doc in settled-summary.spec.ts states that declaring the hit in the claimant unaccounted array is the only green path and that an entry RECORDS a reviewed read. ONE EDIT in settled-summary.spec.ts: the graph-scale.spec.ts claimant gains the entry text exactly as the test reports it, placed where the doc requires (one entry per match start, sorted), with a one-line WHY comment beside the existing one: the identifier reaches into the disjunction that follows it, and the bytes assert the seam flag plus the already-parsed word rather than a regex literal the bound check can range over. graph-scale.spec.ts does not change. BLOCKED BY ECR-58 because validating this file starts the Playwright webServers, which compile hylla-settings through the devserver while the ECR-58 builder mutates it. Refuse and report the auto-mode shell-I/O block if it arrives (report its absence too). No sed/awk/python3 -c in any spelling; edits via Edit only; no git mutation.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-58"
+  ],
+  "paths": [
+    "app/tests/e2e/settled-summary.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: env -C app pnpm exec playwright test tests/e2e/settled-summary.spec.ts green on all three projects, including both graph-scale.spec.ts tests (accounted-for, and bound-holds with matchers 2). GUARDS: git diff --numstat -- app shows exactly one file; the graph-scale claimant array holds three entries in the sorted order the doc prescribes; env -C app pnpm exec tsc --noEmit -p tsconfig.e2e.json exit 0; graph-scale.spec.ts untouched. EXECUTED FALSIFIER (paste output, then restore): delete the new entry -> the accounted-for test RED on every viewport with the +1 received line. REFUTING OBSERVATION: any edit outside the LEDGER entry and its comment, or a passing run that skipped a project."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 3,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm exec playwright test tests/e2e/settled-summary.spec.ts (holds the Playwright slot; starts embeddings fixture, devserver, Vite); falsifier run of the same; tsc; numstat."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

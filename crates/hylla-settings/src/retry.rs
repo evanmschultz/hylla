@@ -140,6 +140,45 @@ where
     .await
 }
 
+/// The DRAINING shape: answers the live cursor ALONGSIDE its first row, for a
+/// list read whose answer is more rows than any single-row shape can carry.
+///
+/// A READ contends too. Under the shipped `journal_mode=delete` a rival holding
+/// `EXCLUSIVE` refuses readers with the same busy/locked family a writer meets,
+/// so a list that skipped this budget would report a lock that clears as
+/// [`SettingsError::Backend`] — the variant reserved for server faults, which a
+/// transport above answers as a fault rather than as contention.
+///
+/// The first step is INSIDE the budget for the reason
+/// [`query_first_row_with_lock_retry`] gives: libsql stashes it and replays it
+/// from the first `next`, so an unstepped cursor hides the only error the
+/// statement has. The cursor comes back stepped-once so the caller continues on
+/// the SAME statement — later steps are deliberately outside the budget,
+/// because re-running the statement would replay rows the caller already took.
+pub(crate) async fn query_cursor_with_lock_retry<Query, QueryFuture, OnRetry, RetryFuture>(
+    mut query: Query,
+    on_retry: OnRetry,
+) -> Result<(libsql::Rows, Option<libsql::Row>), SettingsError>
+where
+    Query: FnMut() -> QueryFuture,
+    QueryFuture: Future<Output = Result<libsql::Rows, libsql::Error>>,
+    OnRetry: FnMut(u32) -> RetryFuture,
+    RetryFuture: Future<Output = ()>,
+{
+    run_with_lock_retry(
+        || {
+            let issued = query();
+            async move {
+                let mut rows = issued.await?;
+                let first = rows.next().await?;
+                Ok((rows, first))
+            }
+        },
+        on_retry,
+    )
+    .await
+}
+
 /// The BEGIN shape: an acquisition, not a statement, answering the open
 /// [`libsql::Transaction`].
 ///
@@ -269,6 +308,21 @@ pub(crate) mod contention {
             .execute("DELETE FROM trusted_paths WHERE path = '/nobody'", ())
             .await
             .expect("take the reserved write lock");
+    }
+
+    /// Takes SQLite's EXCLUSIVE lock and never releases it, so a contending
+    /// READ meets a real refusal.
+    ///
+    /// [`hold_write_lock_forever`]'s `RESERVED` is the wrong instrument for a
+    /// reader: under `journal_mode=delete` a reserved writer still admits
+    /// `SHARED`, so a read would simply SUCCEED and any retry test over it would
+    /// pass without ever meeting a lock.
+    pub(crate) async fn hold_exclusive_lock_forever(holder: &SettingsDb) {
+        holder
+            .conn()
+            .execute_batch("BEGIN EXCLUSIVE")
+            .await
+            .expect("take the exclusive lock");
     }
 
     /// Total wall time a contender spends sleeping across a full budget.
