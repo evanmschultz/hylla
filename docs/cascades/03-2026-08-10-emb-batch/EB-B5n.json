@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a non-string provider type is locked as a typed discriminant",
   "objective": "SUCCESSOR TO EB-B5l (complete, both twins SUPPORTED) from its falsification MAJOR-CARRIED-1, same file (blocked_by EB-B5m). ProviderErrorBody.kind (~:306) carries deserialize_with = de_discriminant and no test observes it: no body in guard.rs spells a non-string type, so deleting that attribute leaves the suite green while a gateway sending \"type\":400 would reject the whole envelope - the loss the de_discriminant docstring (~:312-325) exists to prevent. THE SEAM: one body {\"error\":{\"code\":\"context_length_exceeded\",\"type\":400,\"message\":\"m\"}} asserting kind == Some(\"400\") (and code intact), added as an arm of the existing numeric-code test or the non-scalar loop test - no new test. Test-only; section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B5m"
