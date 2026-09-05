@@ -1,0 +1,46 @@
+{
+  "id": "EB-B4x",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the log seam lives in a leaf crate every host can depend on",
+  "objective": "RE-CUT from EB-B4o's BLOCKED return (hylla-cli -> hylla-fe-api adds seven net-new external crates through axum). THE SEAM: a new workspace crate crates/hylla-log (the crates/* glob admits it; no root manifest edit; deps ONLY tracing, tracing-subscriber and hylla-config via workspace = true, all already in every host's tree - verify with cargo tree -p hylla-cli -e normal that adding hylla-log later would add zero external crate names) receives the ENTIRE log seam from crates/hylla-fe-api/src/lib.rs: LogBridge, LogInitError, ResolvedFilter, declaration_is_blank, default_log_filter_from, init_logging_with, init_logging, DEFAULT_LOG_DIRECTIVE, the residual paragraph, and mod logging_tests with its child-process harness (in_its_own_process, OwnProcess, Minted, installed_admits, the probe callsite). Bytes MOVE, they are not rewritten: the only permitted edits are paths, use lines, visibility, and the crate-level docstring for hylla-log (WHY the seam is its own crate: the three hosts share it and the FE contract crate drags axum). hylla-fe-api adds hylla-log as a path dep and re-exports the public surface (pub use hylla_log::{...}) so crates/hylla-fe-api/src/bin/devserver.rs and app/src-tauri/src/lib.rs compile UNCHANGED (do not edit them). FOLDED GUARDS from EB-B4w (test lines in the moved module): the desktop Leave-arm test asserts the Leave arm's distinct wording (a tracing subscriber is already installed); the desktop test carries its own positive control on installed_admits (WARN admitted under the foreign warn filter). The child-process harness derives the test path from type_name - confirm it still resolves in the new crate (module path changes) by running both runners. HARDCODES-NOTHING unchanged. WHY-only; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4w"
+  ],
+  "paths": [
+    "crates/hylla-log/Cargo.toml",
+    "crates/hylla-log/src/lib.rs",
+    "crates/hylla-fe-api/Cargo.toml",
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log",
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE, one observation: the moved logging suite runs green from crates/hylla-log under BOTH runners (nextest -p hylla-log; cargo test -p hylla-log --lib) with the same test count that left hylla-fe-api, and the fe-api suite count drops by exactly that number with none of the remaining tests changed; REFUTING OBSERVATION: any moved test missing, failing, or a body no longer running in its own process (the marker-prefixed run must stay green and isolated).",
+    "GUARDS, may only say NO: devserver.rs and app/src-tauri/src/lib.rs unchanged (git diff --numstat shows neither); cargo tree -p hylla-cli -e normal name set unchanged after adding hylla-log to hylla-cli in a scratch check is NOT required here - instead assert cargo tree -p hylla-log -e normal names are a subset of cargo tree -p hylla-cli -e normal names (report the comm); the two folded guard assertions present; cargo check --workspace --all-targets --all-features clean; tauri cargo check clean; clippy -p hylla-log -p hylla-fe-api --all-features clean; fmt clean; xtask env-guard and test-doubles-guard clean; section-8 filter exits 1 over every changed file."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 40,
+    "test_loc": 0,
+    "prod_files": 4
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log -p hylla-fe-api --all-features --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo test -p hylla-log --lib; HYLLA_FE_API_LOG_TEST_CHILD=1 CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo test -p hylla-log --lib; cargo clippy -p hylla-log -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt --all -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features; CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets; cargo xtask env-guard; cargo xtask test-doubles-guard; cargo tree -p hylla-log -e normal vs -p hylla-cli name sets. FALSIFIER, RUN AND OBSERVE RED, restore with Edit: drop one re-export from hylla-fe-api - the devserver bin fails to compile under --all-features. SERIALIZER: fe-api mutated and a crate added; no fe-api/tauri/cli reader meanwhile; before EB-B4o and EB-B4t."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

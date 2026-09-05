@@ -7,23 +7,23 @@
   "lens": null,
   "title": "the CLI host fails loud on a blank or invalid RUST_LOG through the seam, on stderr",
   "objective": "SUCCESSOR TO EB-B4h falsification MAJOR-6 and proof INFO-1. crates/hylla-cli/src/main.rs:13-21 (re-derive) init_tracing keeps EnvFilter::try_from_default_env().unwrap_or_else(info) - the exact pair EB-B4e F2 and F3 named: a blank RUST_LOG parses Ok with zero directives so the info fallback never runs and every event is dropped, and an invalid one is silently coerced to info. This host runs the MCP stdio server, where stdout is the protocol channel, so the CLI logs to STDERR and the fe-api seam today selects tracing-subscriber's default stdout writer - the seam cannot be called as-is. THE SEAM: init_logging gains a sink selection (re-derive the shape: an enum beside LogBridge, or a second parameter) so the devserver keeps stdout and the CLI selects stderr; hylla-cli calls the seam with Capture and stderr and its own init goes. hylla-cli takes hylla-cli -> hylla-fe-api as a workspace path dependency (DL-259: a builder may add a path dep inside a droplet whose paths name the manifest) ONLY if cargo tree shows it introduces no net-new external crate; if it does, STOP and report BLOCKED naming the crate, because the seam then belongs in a smaller crate and that is a planner decision. RISKY: a wrong sink corrupts the MCP protocol stream. WHY-only comments; section 8.",
-  "status": "in_progress",
+  "status": "blocked",
   "risky": true,
   "blocked_by": [
     "EB-B4n",
     "EB-B4u",
     "EB-B4v",
-    "EB-B4w"
+    "EB-B4w",
+    "EB-B4x"
   ],
   "paths": [
+    "crates/hylla-log/src/lib.rs",
     "crates/hylla-cli/src/main.rs",
-    "crates/hylla-cli/Cargo.toml",
-    "crates/hylla-fe-api/src/lib.rs",
-    "crates/hylla-fe-api/src/bin/devserver.rs"
+    "crates/hylla-cli/Cargo.toml"
   ],
   "crates": [
-    "hylla-cli",
-    "hylla-fe-api"
+    "hylla-log",
+    "hylla-cli"
   ],
   "acceptance": [
     "ORACLE, executed by the orchestrator after landing with the standing probe harness: the hylla binary under RUST_LOG=' , ' exits non-zero with stderr naming RUST_LOG and the declared value, and under RUST_LOG=, it runs with the blank WARN on STDERR and NOTHING on stdout. Builder-side: a named test in hylla-fe-api asserts the stderr sink writes no byte to stdout (capture both through the seam's writer selection). REFUTING OBSERVATION: any log byte on stdout for the stderr sink, or the CLI still swallowing a parse error.",
@@ -49,6 +49,11 @@
       "ts": "2026-09-05T12:10:00Z",
       "author": "orchestrator",
       "body": "FOLDED GUARDS from the EB-B4w falsification (same file crates/hylla-fe-api/src/lib.rs, test lines only): (1) MINOR-1 - the desktop Leave-arm test asserts the Leave arm's DISTINCT wording ('a tracing subscriber is already installed', production ~:187) so replacing the Leave message with the Capture string reddens; (2) MINOR-2 - the desktop test carries its own positive control on installed_admits (WARN admitted under the foreign warn filter) so a constant-false probe reddens there too. Also NOTE for the sink seam: the log-seam tests now run global-slot bodies in child processes via in_its_own_process; any new test this droplet adds that installs a subscriber or claims log must use it, and the stderr-sink test must capture the child's stdout and stderr separately (the harness already pipes both) to assert no log byte on stdout. DECLARED RESIDUALS on EB-B4 (not folded): finished() is a convention (an early call satisfies the parent); a chatty child could fill a pipe before exit and be misreported as a hang (suspected unreachable at a few hundred bytes vs 16 KiB); the child-branch equality, deadline and token freshness have no in-suite oracle beyond the marker-prefixed validation run."
+    },
+    {
+      "ts": "2026-09-05T12:40:00Z",
+      "author": "orchestrator",
+      "body": "BUILDER RETURNED BLOCKED, correctly, with zero edits (audit digest errors 0, git mutations 0, out of scope 0; attachment PRESENT headed and REFUSED). The dep condition failed: hylla-cli -> hylla-fe-api would add SEVEN net-new external crates (axum, axum-core, httpdate, matchit, mime, serde_path_to_error, serde_urlencoded) because hylla-fe-api/Cargo.toml ~:26 declares axum unconditionally and api.rs uses it in 11 places, so it cannot be gated behind the devserver feature without a refactor of the contract crate - and that manifest is outside paths. The adapter half is not a blocker (devserver feature off by default; hylla-cli already carries hylla-storage-libsql). PLANNER RULING (orchestrator): the log seam moves to a NEW leaf crate crates/hylla-log (deps tracing, tracing-subscriber, hylla-config - all already in every host's tree, zero net-new external crates; the workspace member glob crates/* admits it with no root manifest edit; a workspace-internal path dep is DL-259 territory). Chosen over folding into hylla-config because hylla-config is a root dependency of every crate and any mutation there forces a quiet tree, while a leaf crate serializes only against its three hosts. RE-CUT: EB-B4x relocates the seam and its tests into hylla-log with hylla-fe-api re-exporting so devserver.rs and app/src-tauri are untouched, carrying the two folded EB-B4w guards; EB-B4o keeps the sink seam and the CLI call site, re-scoped to hylla-log and hylla-cli, blocked_by EB-B4x; EB-B4t follows and its fe-api residual-comment path moves to hylla-log. Planner defect recorded: EB-B4o's dep clause was written as a builder check instead of being resolved at plan time (cargo tree was runnable then)."
     }
   ],
   "outcome": null

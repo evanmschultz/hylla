@@ -45,5 +45,32 @@
       "body": "LANDED by the orchestrator after re-running every gate (audit digest errors 0, git mutations 0, out of scope 0, no python3/sed; attachment PRESENT in the first tool result's MCP-instructions envelope and REFUSED). RE-RUN: nextest -p hylla-mcp 504/504 (503 -> 504, none removed; the committed-pin oracle renamed not removed); clippy -p hylla-mcp -p hylla-cli clean; cargo fmt --all --check clean; workspace check run at the records commit; numstat exactly skill.rs 176/57; no hunk in the CommittedOnlyReads region (~:146-370); section-8 filter exit 1. GATE ~:816-820: At(s) if s.is_working() && s.value() >= Snapshot::SCALE - hylla-model exposes SCALE (~:50), value (~:61), is_working (~:175), band (~:181) but no band-class helper, so value() >= SCALE is the model's own spelling of push_exclude_working_band's complement; a legacy raw pin (authority.rs ~:63-65, snapshot:1 -> Snapshot::new(1)) no longer fires. CAVEAT prefix hoisted to a production const CHECK_READ_CAVEAT_PREFIX (~:383) 'checks resolve rows whose window contains the pin', emitted ~:822-826 with '(version_pin=...) - committed and working alike, so an in-flight edit is part of what it saw' (MINOR-1 closed: window containment, both bands). mentions_head DELETED; caveats_check_read (~:1829-1833) matches the const and is asserted in BOTH directions (true at working(1,1) ~:2149 and ~:2212; false at legacy, committed and @LATEST at ~:1818, ~:1882, ~:2138, ~:2144, ~:2226, ~:2655, ~:2673), so a constant-body stub cannot pass. ORACLE check_pack_caveat_tracks_the_bands_not_is_working (~:2105) over check_band_fixture (~:2008, extracted so the working-band test shares it; the seed applied in the legacy band too at ~:2032-2038 because the pairing check is containment-presence and the legacy-pin run was otherwise silent for the wrong reason - observed): legacy-pin findings non-empty, leak_lines(legacy) == leak_lines(committed), no caveat at either, caveat at working. FALSIFIERS executed RED with output pasted: (a) bare is_working reddens the legacy-pin silence at ~:2136; (b) working_pin dropped reddens the committed-pin silence at ~:1881 (2 failed)."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T07:40:42Z",
+      "by": "build-qa-proof",
+      "basis": "Re-derived from git show 6f1d78d9 (one file, 176/57). Prod region = above mod tests (skill.rs:868): hunks @@-377 (+5) and @@-795 (+15/-10) = 20 added prod lines, 10 removed, net +10; of the 20, 15 are comment/doc, 5 executable (const CHECK_READ_CAVEAT_PREFIX :383, gate :818-819, emission :823-824). prod_symbols 1 = the new production const (planner said 0). Test = remainder, 156 added / 47 removed. Planner 0/8/60/1.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 20,
+        "test_loc": 156,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 8,
+          "measured": 20
+        },
+        "test_loc": {
+          "recorded": 60,
+          "measured": 156
+        }
+      }
+    }
+  ]
 }

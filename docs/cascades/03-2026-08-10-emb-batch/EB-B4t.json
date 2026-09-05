@@ -13,7 +13,8 @@
     "EB-B4n",
     "EB-B4u",
     "EB-B4v",
-    "EB-B4w"
+    "EB-B4w",
+    "EB-B4x"
   ],
   "paths": [
     "app/src-tauri/src/lib.rs",
