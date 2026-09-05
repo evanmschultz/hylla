@@ -1,0 +1,35 @@
+{
+  "id": "EV-3z2-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "EV-3z2 build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF EV-3z (FAILED, work KEPT; falsification MAJOR-1 planner-prescribed, MAJOR-2, MINORs 1-3). ONE FILE: crates/hylla-search/tests/endpoint_consumer_coverage.rs. (1) skip_visibility (~:107-134) and its call at ~:363 have no durable test: the binary holds ONE #[test], the corpus scan, and no analytics file carries a visibility-qualified #[cfg(test)] module, so deleting the call leaves 87/87 green. Add unit tests feeding STRING inputs to blank_test_modules covering pub, pub(crate), pub(super), pub(in ..), the bare form, a second attribute, the mod NAME; form, the pubx non-visibility, and the declared cfg(all(test, ..)) non-blanking. (2) The edges_page exclusion sentence (~:52-56) reasons from the trait declaration; the scanned consumer PRODUCES the EdgeQuery, and the literal edges_page(EdgeQuery { .. }, ..) spelling fires part 1 and is RED; state the binding condition. (3) Narrow the what-reddens sentence (~:69-71) to non-skipped files containing no helper call. (4) Remove the prior-version narrative naming hylla-doc loader.rs (~:309-311) and the nested-paren WHY at the depth walk (~:104-105). (5) The exclusions header (~:30-31) may claim execution only per bullet that names its trial. No recogniser logic change beyond what the tests need. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3z2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (durable unit tests on the recogniser's own helpers, inside crates/hylla-search/tests/endpoint_consumer_coverage.rs): new #[test] functions feed STRING inputs to blank_test_modules (and, if needed, skip_visibility) and assert the blanked output: a #[cfg(test)] pub(crate) mod tests { endpoint::open_node_ids(x); } input yields output containing no endpoint token; the same for pub, pub(super) and pub(in crate::a) forms; a bare #[cfg(test)] mod tests { .. } still blanks; #[cfg(test)] #[allow(dead_code)] mod tests { .. } blanks; #[cfg(test)] mod tests; blanks only to the semicolon and leaves the next item intact; pubx mod is not treated as a visibility; and a #[cfg(all(test, feature = \"x\"))] module is NOT blanked (the declared exclusion, asserted as such). EXECUTED FALSIFIER (paste, then restore): delete the skip_visibility call at the blanker's call site -> the pub(crate) unit test RED while the corpus scan stays GREEN (which is exactly why the unit test is needed); restore, green. GUARDS: the edges_page exclusion sentence states the binding condition (a bound EdgeQuery is GREEN; the literal EdgeQuery { .. } argument fires part 1 and is RED) and no longer reasons from the trait declaration; the what-reddens sentence is scoped to non-skipped files containing no helper call; the prior-version narrative naming hylla-doc loader.rs is removed; the nested-paren WHY at the depth walk is replaced by a true reason or deleted; the exclusions header no longer claims every listed shape was executed unless each bullet names its trial; -p hylla-search 87 plus the new unit tests; clippy -p hylla-search --all-targets -D warnings; fmt; git diff --numstat crates/hylla-search/src empty; WHY-only prose. REFUTING OBSERVATION: the call site deletable with every test green, a doc sentence wider than the recogniser, or history narrative in the file."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3z2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

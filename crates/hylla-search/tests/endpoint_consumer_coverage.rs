@@ -1,9 +1,11 @@
 //! Coverage guard: an analytics module that reads an edge ENDPOINT must also
 //! call the endpoint helper.
 //!
-//! WHY a source scan and not a type-name grep: a new consumer can mention only
+//! WHY a source scan and not a type-name grep: a consumer can mention only
 //! `EdgeQuery`, return `edge.from`, and never name `NodeQuery` — invisible to
-//! the command the root claim was graded by. This ranges over what a file DOES.
+//! the command the root claim was graded by. This reads what a file SPELLS, over
+//! every file under the root; it is a RECOGNISER over spellings, not over
+//! consumers, and the spellings it admits are enumerated below.
 //!
 //! WHY the file set is a run-time RECURSIVE directory walk: an allowlist would
 //! have to be edited to admit a new module, so a new module would arrive already
@@ -11,8 +13,14 @@
 //! neither a directory nor a `.rs` file fails the test rather than vanishing.
 //!
 //! NAMED RECOGNISER, per `docs/CASCADE_METHODOLOGY.md` §2.9b — this is a SYNTAX
-//! matcher, not an oracle over every possible consumer. The admitted spellings
-//! are in [`Facts`]; the aggregation unit is the FILE.
+//! matcher, not an oracle over every possible consumer. The aggregation unit is
+//! the FILE, and the admitted spellings, all in [`Facts`], are exactly:
+//! - PART 1, reaching the edge stream: the token `EdgeQuery` immediately
+//!   followed by `{`, or a `.edges(` call. Those two, and nothing else.
+//! - PART 2, reading an endpoint: `.from`/`.to` as a field read on a binding, or
+//!   a struct-pattern shorthand binding of `from`/`to` inside braces.
+//! - THE REQUIREMENT: a call to an identifier the file names through a literal
+//!   `endpoint::` path, whether path-qualified or imported and called bare.
 //!
 //! THE ONE STRUCTURAL SKIP is `endpoint.rs`, matched on its path relative to the
 //! analytics root, because it IS the helper: a helper that satisfied its own
@@ -34,17 +42,36 @@
 //! - a named-field struct pattern (`Edge { from: src, .. }`), because the
 //!   binding introduced is `src` and `from` appears in field position;
 //! - `#[cfg(test)]` written with inner whitespace (`#[cfg( test )]`), which the
-//!   literal attribute match does not see.
+//!   literal attribute match does not see, and likewise `#[cfg(all(test, …))]`
+//!   and `#[cfg(any(test, …))]`: such a module is NOT blanked, so a helper call
+//!   inside it satisfies the requirement for a production consumer in the same
+//!   file;
+//! - a `#[cfg(test)]` item that is not a `mod`: only the literal token `mod`
+//!   is blanked, so a helper call inside a `#[cfg(test)]` free `fn` excuses a
+//!   production consumer in the same file;
+//! - a consumer reaching the stream through `Storage::edges_page` rather than
+//!   `Storage::edges`. `edges_page` tokenizes as one identifier so
+//!   `.edges(` never matches, and its `q: EdgeQuery` parameter is followed by no
+//!   brace, so part 1 does not fire and a paginated consumer returning `e.from`
+//!   is GREEN. It is a SECOND production entry point to the same rows.
 //!
 //! A LOCALLY RENAMED `EdgeQuery` IMPORT IS **NOT** AN EXCLUSION: it was tried and
-//! went RED, because a consumer must still reach the stream through `.edges(`,
-//! which is the second admitted spelling of part 1.
+//! went RED, because the rename still reaches the stream through `.edges(`.
 //!
-//! WHAT DOES redden, all executed: a new edge-only consumer file anywhere under
-//! the analytics root including a subdirectory and including `mod.rs`; an
-//! existing consumer whose `endpoint::` call is deleted; a file whose only
-//! `endpoint` token is a STRUCT FIELD named `endpoint:`; and a production
-//! consumer in a file whose test module carries a second attribute or is a bare
+//! OVER-RED SPELLINGS — a file the recogniser reddens although it is sound. Each
+//! costs a false failure, never a false pass, so each is declared rather than
+//! chased: the helper reached through a MODULE ALIAS (`use …endpoint as ep;` then
+//! `ep::open_node_ids(…)`, tried, RED) or through a GLOB import (`use
+//! …endpoint::*;`), because [`helper_idents`] needs the literal `endpoint::`; a
+//! `fn` merely RETURNING `EdgeQuery` before a `{`; and a `use` group naming
+//! `from` or `to`, which reads as a struct-pattern shorthand.
+//!
+//! WHAT DOES redden, all executed: an edge-only consumer spelling part 1 in one
+//! of the two admitted ways, in any file under the analytics root including a
+//! subdirectory and including `mod.rs`; an existing consumer whose `endpoint::`
+//! call is deleted; a file whose only `endpoint` token is a STRUCT FIELD named
+//! `endpoint:`; and a production consumer in a file whose `#[cfg(test)]` module
+//! carries a second attribute, carries a visibility qualifier, or is a bare
 //! `mod tests;` declaration.
 
 use std::collections::BTreeSet;
@@ -69,6 +96,41 @@ fn skip_ws(c: &[char], mut i: usize) -> usize {
         i += 1;
     }
     i
+}
+
+/// Index of the item token after any visibility qualifier at `i`, so
+/// `pub(crate) mod tests` is reached exactly as a bare `mod tests` is.
+///
+/// The parenthesised restriction is walked by depth rather than to the first
+/// `)`, so a nested path form cannot end the skip early. `pub` must be the whole
+/// token, so an item named `pubs` is not consumed.
+fn skip_visibility(c: &[char], i: usize) -> usize {
+    if !c[i..].starts_with(&['p', 'u', 'b']) {
+        return i;
+    }
+    let after = i + 3;
+    if after < c.len() && is_ident_char(c[after]) {
+        return i;
+    }
+    let mut k = skip_ws(c, after);
+    if c.get(k) == Some(&'(') {
+        let mut depth = 0usize;
+        while k < c.len() {
+            match c[k] {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        k += 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            k += 1;
+        }
+    }
+    skip_ws(c, k)
 }
 
 /// Index of the `}` closing the `{` at `open`, or the last index if unbalanced.
@@ -243,11 +305,15 @@ fn blank_comments_and_literals(src: &str) -> String {
 /// production consumer that makes none — the guard would grade the wrong bytes.
 ///
 /// FURTHER ATTRIBUTES between `#[cfg(test)]` and `mod` are skipped, so a second
-/// attribute cannot leave the module unblanked. `mod` must be the whole token,
-/// so `module` is not mistaken for it. A `mod NAME;` DECLARATION owns no body,
-/// so blanking stops at the semicolon and the next item is left intact — seizing
-/// its brace would blank production code. The attribute is matched literally, so
-/// `#[cfg( test )]` is a declared exclusion.
+/// attribute cannot leave the module unblanked, and so is a VISIBILITY
+/// QUALIFIER (`pub`, `pub(crate)`, `pub(super)`, `pub(in path)`) — an in-house
+/// spelling (`hylla-doc/src/loader.rs`) that otherwise left the module unblanked
+/// and let its test-side helper call excuse a production consumer. `mod` must be
+/// the whole token, so `module` is not mistaken for it. A `mod NAME;`
+/// DECLARATION owns no body, so blanking stops at the semicolon and the next
+/// item is left intact — seizing its brace would blank production code. The
+/// attribute is matched literally, so `#[cfg( test )]`, `#[cfg(all(test, …))]`
+/// and `#[cfg(any(test, …))]` are declared exclusions.
 fn blank_test_modules(src: &str) -> String {
     const ATTR: &str = "#[cfg(test)]";
     let chars: Vec<char> = src.chars().collect();
@@ -294,8 +360,11 @@ fn blank_test_modules(src: &str) -> String {
             break;
         }
 
-        // Only a `mod` item is blanked; any other `#[cfg(test)]` item is left
-        // alone, because brace-matching from it would swallow unrelated code.
+        i = skip_visibility(&chars, i);
+
+        // `mod` is the ONE admitted item shape. A `#[cfg(test)]` free `fn`,
+        // `use`, `const` or `impl` is left alone and is a declared exclusion,
+        // not a case this handles.
         if !chars[i..].starts_with(&['m', 'o', 'd']) {
             continue;
         }
