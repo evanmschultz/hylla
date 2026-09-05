@@ -157,8 +157,11 @@ mod tests {
     };
     use crate::{SettingsDb, SettingsError};
 
-    /// Both [`super::list_drained`] arms: they issue DIFFERENT statements, so
-    /// evidence for one says nothing about the other.
+    /// Both drain arms — limit-less and explicit-limit — for the two tests
+    /// below: they issue DIFFERENT statements, so evidence for one says nothing
+    /// about the other. Neither test calls [`super::list_drained`] itself: the
+    /// exhaustion sibling drives `harness_list`, the clears-inside test drives
+    /// [`super::list_drained_with_retry_observer`].
     const LIMITS: [Option<usize>; 2] = [None, Some(1)];
 
     /// Gives the list something to return, so a read that answers rows is
@@ -221,10 +224,13 @@ mod tests {
     /// produce whenever it won that race. Ordering the release by the budget
     /// removes the race instead of hoping to lose it.
     ///
-    /// Driven at [`super::list_drained_with_retry_observer`] rather than through
-    /// `harness_list`, because the observer stops at this crate-private seam; the
-    /// sibling exhaustion test above is what holds the production list surface to
-    /// the same budget.
+    /// Driven at [`super::list_drained_with_retry_observer`] directly, because
+    /// the observer stops at that crate-private seam and no public list surface
+    /// can carry it. So nothing named below has executed clears-inside
+    /// coverage: the sibling exhaustion test above holds `harness_list` alone
+    /// to the budget, and the other seven callers — `lsp_list`, `prompt_list`,
+    /// `routes_list`, `setting_list`, `skills_list`, `trust_list`,
+    /// `workflow_list` — reach this budget only through the shared helper.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn list_reads_return_their_rows_once_a_real_lock_clears_inside_the_budget() {
         for limit in LIMITS {
