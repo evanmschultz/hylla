@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4af-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4af build proof: does the ranged sink lock hold over level and declaration",
+  "objective": "Verify the EB-B4af commit b158dae2 (git show b158dae2; read the LANDED comment including the planner-premise correction). Re-run the validation_plan verbatim (hylla-log 17). Verify the Capture sink oracle installs under Some(minted declaration plus module_path=trace), asserts installed_admits(minted.target, TRACE) and !installed_admits(minted.sibling, INFO) before emitting, emits four records (tracing warn/info, log warn/info) each with the minted target and a distinct token, and the parent asserts each present on stderr then absent from stdout. Byte-verify the directive-matching claim against tracing-subscriber 0.3.23's directive enabled() in the cargo registry (read-only Read of that file is permitted for this one check; state the path). Verify the Leave guard's new denying half. Re-derive both falsifiers analytically: the level-split writer reddens on an INFO record; the declaration-conditioned writer reddens on the first record; both Leave sink tests stay green under each. Zero production lines (hunks below the cfg(test) boundary). Section-8. Sizing via node.py sizing --by build-qa-proof on EB-B4af (planner 0/0/30/0). Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4af"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "Verdict token first line; every claim with file:line re-derived; suite counts pasted verbatim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-log --all-targets -- -D warnings; cargo fmt -p hylla-log -- --check"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4af",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

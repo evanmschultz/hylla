@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4af-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4af build falsification: can a writer still split records past the ranged lock",
+  "objective": "Attack commit b158dae2 (git show b158dae2). Hunt: (1) the declaration now carries a module_path=trace half - can a writer or filter keyed on THAT half (e.g. route records whose target starts with hylla_log to stderr and everything else to stdout) pass while a real CLI record from hylla_mcp or rmcp goes to stdout; (2) level range: WARN and INFO are emitted - does a writer splitting at DEBUG/TRACE or at ERROR survive, and does the compiled default admit those levels in production; (3) the log-crate records: could they reach stderr through the tracing writer while a SECOND bridge path exists in production (e.g. tracing-log's max level vs the declared filter) that the test cannot see; (4) the Leave guard's new denying half: is !installed_admits(sibling, INFO) discriminating against a Leave arm that widens the filter to the minted target only; (5) the minted-declaration install: could installed_admits pass under a filter that admits everything at TRACE (the guard) - is the sibling check present in the sink oracle too; (6) message accuracy: does every assertion message now describe what it observed; (7) isolation and sentinels. Mutation table analytic with a RED/GREEN prediction each. Sizing via node.py sizing --by build-qa-falsification on EB-B4af. Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4af"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; each finding with file:line and a concrete refuting observation; mutation table."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log --no-fail-fast (once); everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4af",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

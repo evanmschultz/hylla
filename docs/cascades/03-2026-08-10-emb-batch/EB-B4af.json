@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the Capture-on-stderr oracle ranges over level and declaration state",
   "objective": "SUCCESSOR TO the EB-B4ae falsification MAJOR-1, MAJOR-2, MINOR-1, MINOR-2 (test-only, crates/hylla-log/src/lib.rs test module; tighten the two EB-B4ae tests in place, do not add siblings per axis). (1) the_capture_bridge_on_the_stderr_sink_writes_no_record_to_stdout (~:799, re-derive) installs Capture on Stderr with Some(&run.minted.declaration()) instead of None, asserts installed_admits(minted.target, TRACE) AND !installed_admits(minted.sibling, INFO) before emitting, and emits records at TWO levels per source - WARN and INFO (or TRACE on the minted target) for tracing, and for the log crate - each carrying the minted target plus a per-level token in the message; the parent asserts every record on stderr (presence first) and none on stdout. This reddens a level-split writer (stderr above WARN, stdout below) and a writer chosen from declared.is_some(). (2) the_tauri_seam_leaves_a_free_log_logger_unclaimed_under_a_declaration (~:549) adds the missing half of its liveness control: !installed_admits(minted.sibling, INFO), so a Leave arm rebuilt with a trace-everything filter reddens. (3) the presence-assertion messages in the sink oracle describe what is observed (the record is absent from the intended stream) rather than 'reached neither stream'. REFUTING OBSERVATIONS, each executed once and restored with Edit: (a) LogSink::Stderr writer changed to std::io::stderr.with_max_level(Level::WARN).or_else(std::io::stdout) - the sink oracle reddens on its INFO record; (b) writer chosen as stdout when declared.is_some() - the sink oracle reddens; paste both. Zero production change; WHY-only comments.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B4ae-build-qa-proof",
@@ -38,6 +38,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T21:10:00Z",
+      "author": "orchestrator",
+      "body": "LANDED by the orchestrator after re-running every gate (builder stream: one ERR row = an rg over the cargo registry source outside the worktree that exited non-zero - a conduct miss against the never-outside-the-worktree rule, read-only, recorded; git mutations 0; out of scope 0; no node.py; no python3 in any spelling; attachment PRESENT and REFUSED). RE-RUN: hylla-log 17/17 (unchanged count, none removed); clippy -D warnings clean; fmt clean; numstat 56/23 in eight hunks all below the cfg(test) boundary at ~:259; section-8 filter over added lines exit 1. AS BUILT: the Capture sink oracle (~:814) installs under a MINTED declaration and asserts installed_admits(minted.target, TRACE) and !installed_admits(minted.sibling, INFO) before emitting four records (tracing warn/info, log warn/info) each carrying the minted target plus a per-level per-source token; the parent loops the four needles, presence on stderr first, absence from stdout. PLANNER-PREMISE CORRECTION recorded from the builder, byte-cited: under a declaration of only '<target>=trace' the compiled default does NOT govern other targets - tracing-subscriber's directive enabled() returns false when no directive matches - so the test declares '<minted>=trace,<module_path>=trace'; the minted half is what the two admits guards prove reached the install, the module half keeps the records alive for the writer to route; Minted::declaration() untouched. The Leave guard (~:550) gains !installed_admits(minted.sibling, INFO) at ~:567. Presence messages now state the observed absence from the intended stream. FALSIFIERS executed RED with output pasted and restored: (a) level-split writer (stderr above WARN, stdout below) - both INFO records on stdout, 16/17; (b) declaration-conditioned stdout writer - all four records on stdout, 16/17; both Leave sink tests PASS under each. Twins minted; the verdict is theirs."
+    }
+  ],
   "outcome": null
 }
