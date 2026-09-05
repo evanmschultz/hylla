@@ -1,0 +1,41 @@
+{
+  "id": "ECR-61",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the workflow event page read rides the shared retry budget",
+  "objective": "SUCCESSOR TO ECR-58 (falsification MAJOR-2). crates/hylla-settings/src/event_log.rs events_after (~:113, re-derive) is a LIST read that inlines the limit-probe/drain because its bound params occupy ?1 and it cannot reuse util::list_drained; it issues bare self.conn().query at two sites (~:145 and ~:161) so a rival commit on settings.db surfaces as SettingsError::Backend, mapped to 500 by devserver.rs (~:442) and to a plain Err by app/src-tauri settings_cmds.rs (~:388). ONE SEAM: both query sites in events_after route the statement issue plus its FIRST step through retry.rs query_cursor_with_lock_retry (landed by ECR-58 at c6ac2381) and drain from the returned first row exactly as util::list_drained now does, exhausting to LockRetryExhausted; the docstring sentence about not reusing the helper stays true and says why the budget shape is reused instead. Do not change the wire shape, the probe semantics or any other read. Rust only; runs in a Playwright-free window (no e2e run may compile the devserver while this edits hylla-settings); blocked by ECR-60 because both edit hylla-settings and run its suite. Refuse and report the auto-mode shell-I/O block if it arrives (report its absence too). No sed/awk/python3 -c in any spelling; edits via Edit only; no git mutation.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-60"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/event_log.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE (named test in event_log.rs): a rival connection holds BEGIN EXCLUSIVE (retry.rs contention::hold_exclusive_lock_forever) and is released from inside the retry observer within the budget; events_after returns the seeded page with the observed retry count >= 1 for both the limited and unlimited arms; a sibling holds the lock past the budget and asserts Err(LockRetryExhausted) with attempts == LOCK_RETRY_MAX_ATTEMPTS. GUARDS: cargo nextest run -p hylla-settings green with no test removed; clippy -D warnings; fmt; cargo check --workspace --all-targets --all-features exit 0; rg -n \"conn\\(\\)\\.query\" crates/hylla-settings/src/event_log.rs outside cfg(test) exits 1 after the change (both sites go through the budget shape); no new pub item, no new constant. EXECUTED FALSIFIER (paste, then restore): revert one site to the bare query -> its arm RED with Backend carrying database is locked. REFUTING OBSERVATION: a test the bare query passes, or a change to the page semantics (probe row, truncation, ordering)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 80,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings; -E filters executed once before being written; clippy; fmt; workspace all-features check; the rg; numstat. Playwright-free window required."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

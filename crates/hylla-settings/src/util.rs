@@ -1,5 +1,7 @@
 //! Shared repo helpers: RFC 3339 timestamps + the cursor-drain read primitive.
 
+use std::future::Future;
+
 use libsql::{Connection, Value};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -65,10 +67,33 @@ pub(crate) async fn list_drained<T, F>(
     conn: &Connection,
     base_sql: &str,
     limit: Option<usize>,
-    mut row_to: F,
+    row_to: F,
 ) -> Result<Listing<T>, SettingsError>
 where
     F: FnMut(&libsql::Row) -> Result<T, SettingsError>,
+{
+    list_drained_with_retry_observer(conn, base_sql, limit, row_to, |_| std::future::ready(()))
+        .await
+}
+
+/// [`list_drained`] with the executor's retry decisions made observable.
+///
+/// The observer is the only way to ORDER a rival's release against the budget:
+/// a release timed off the wall clock cannot distinguish a read that met the
+/// lock and recovered from one that answered before the lock ever landed, so it
+/// is no oracle for this seam. Production keeps the no-op — the plumbing adds no
+/// behaviour.
+async fn list_drained_with_retry_observer<T, F, OnRetry, RetryFuture>(
+    conn: &Connection,
+    base_sql: &str,
+    limit: Option<usize>,
+    mut row_to: F,
+    on_retry: OnRetry,
+) -> Result<Listing<T>, SettingsError>
+where
+    F: FnMut(&libsql::Row) -> Result<T, SettingsError>,
+    OnRetry: FnMut(u32) -> RetryFuture,
+    RetryFuture: Future<Output = ()>,
 {
     match limit {
         // Explicit limit: fetch one extra row purely as a truncation probe;
@@ -79,7 +104,7 @@ where
             let sql = format!("{base_sql} LIMIT ?1");
             let (mut rows, first) = query_cursor_with_lock_retry(
                 || conn.query(&sql, [Value::Integer(probe as i64)]),
-                |_| std::future::ready(()),
+                on_retry,
             )
             .await?;
             // Clamp only the PREALLOCATION hint (never the LIMIT / result count):
@@ -105,11 +130,8 @@ where
         }
         // No limit: drain the whole cursor; truncation is impossible.
         None => {
-            let (mut rows, first) = query_cursor_with_lock_retry(
-                || conn.query(base_sql, ()),
-                |_| std::future::ready(()),
-            )
-            .await?;
+            let (mut rows, first) =
+                query_cursor_with_lock_retry(|| conn.query(base_sql, ()), on_retry).await?;
             let mut items = Vec::new();
             let mut next = first;
             while let Some(row) = next {
@@ -126,7 +148,8 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::cell::Cell;
+    use std::time::Duration;
 
     use crate::retry::LOCK_RETRY_MAX_ATTEMPTS;
     use crate::retry::contention::{
@@ -134,15 +157,9 @@ mod tests {
     };
     use crate::{SettingsDb, SettingsError};
 
-    /// Both [`super::list_drained`] arms, driven through the production list
-    /// surface: the arms issue DIFFERENT statements, so evidence for one says
-    /// nothing about the other.
+    /// Both [`super::list_drained`] arms: they issue DIFFERENT statements, so
+    /// evidence for one says nothing about the other.
     const LIMITS: [Option<usize>; 2] = [None, Some(1)];
-
-    /// Long enough that the read's first attempt has already met the lock,
-    /// far short of the budget's derived total sleep — the release must land
-    /// strictly between the two for either arm of this seam to be observable.
-    const RELEASE_AFTER: Duration = Duration::from_millis(2);
 
     /// Gives the list something to return, so a read that answers rows is
     /// distinguishable from one that answers an empty set.
@@ -198,8 +215,16 @@ mod tests {
     /// classifier that never recovered would still fail, and the one the 500 in
     /// the gate's settings-harness run actually took.
     ///
-    /// The elapsed floor is the oracle's guard: a read that answered before the
-    /// release never met the lock, so it would prove nothing about the budget.
+    /// The rival is released from INSIDE `on_retry`, so the observed retry count
+    /// is the oracle: rows alone are satisfied by a read that answered before the
+    /// lock ever landed, which is exactly what an unbudgeted read would also
+    /// produce whenever it won that race. Ordering the release by the budget
+    /// removes the race instead of hoping to lose it.
+    ///
+    /// Driven at [`super::list_drained_with_retry_observer`] rather than through
+    /// `harness_list`, because the observer stops at this crate-private seam; the
+    /// sibling exhaustion test above is what holds the production list surface to
+    /// the same budget.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn list_reads_return_their_rows_once_a_real_lock_clears_inside_the_budget() {
         for limit in LIMITS {
@@ -208,14 +233,30 @@ mod tests {
             assert!(seeded > 1, "the truncation arm needs more than one row");
             hold_exclusive_lock_forever(&holder).await;
 
-            let started = Instant::now();
-            let listing = tokio::time::timeout(Duration::from_secs(5), async {
-                let (listed, ()) = tokio::join!(contender.harness_list(limit), async {
-                    tokio::time::sleep(RELEASE_AFTER).await;
-                    release_write_lock(&holder).await;
-                });
-                listed
-            })
+            let retries = Cell::new(0_u32);
+            let listing = tokio::time::timeout(
+                Duration::from_secs(5),
+                super::list_drained_with_retry_observer(
+                    contender.conn(),
+                    // The shape `harness_list` issues, narrowed to the one column
+                    // this test reads back.
+                    "SELECT name FROM harness_profiles ORDER BY name",
+                    limit,
+                    |row| Ok(row.get::<String>(0)?),
+                    |attempt| {
+                        retries.set(retries.get() + 1);
+                        let holder = &holder;
+                        // Only the FIRST: a second COMMIT on a connection whose
+                        // transaction already closed is not a lock error, so the
+                        // helper would panic and hide the count asserted below.
+                        async move {
+                            if attempt == 1 {
+                                release_write_lock(holder).await;
+                            }
+                        }
+                    },
+                ),
+            )
             .await
             .unwrap_or_else(|_| panic!("{limit:?}: the contended list must not hang"))
             .unwrap_or_else(|error| {
@@ -223,8 +264,8 @@ mod tests {
             });
 
             assert!(
-                started.elapsed() >= RELEASE_AFTER,
-                "{limit:?}: the list answered before the lock cleared, so it never met it"
+                retries.get() >= 1,
+                "{limit:?}: the list answered without ever meeting the lock"
             );
             match limit {
                 None => {
