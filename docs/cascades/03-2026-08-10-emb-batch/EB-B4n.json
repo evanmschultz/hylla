@@ -64,5 +64,49 @@
       "body": "LANDED by the orchestrator after re-running every gate (audit digest errors 0, git mutations 0, out of scope 0, zero denied calls, no python3 or sed in the audit; attachment PRESENT in the first tool result's MCP-instructions envelope and REFUSED). RE-RUN: nextest -p hylla-fe-api --all-features 78/78 (none added, two widened); clippy -D warnings clean; fmt -p clean; tauri cargo check clean (AlreadyInstalled Display narrowed to {0}, both consumers render Display, no edit needed at devserver.rs ~:494 or app/src-tauri/src/lib.rs ~:138); numstat exactly crates/hylla-fe-api/src/lib.rs 52/25; section-8 filter exit 1. ORACLE: has_been_set() TRUE after the Capture refusal under a claimed log logger (util.rs:62 set_global_default before :69-74 LogTracer), asserted in the existing refusal test. GUARDS executed RED by the builder with output pasted: declared trimmed.clone() reddens the padded-declaration assertion; dropping :? reddens the quoted-form assertion only (the bare-substring line still passes, which is why both lines exist); the record falsifier (Capture arm to set_global_default, no bridge) reddens at expect_err because the arm no longer refuses at all. PROSE as landed: Capture comment states subscriber-first-then-bridge; AlreadyInstalled payload per arm (Capture: filter installed and log unbridged, phrased conditionally because TryInitError is opaque and try_init also fails on a taken dispatcher slot with nothing installed; Leave: nothing installed, filter discarded); blank-arm comment says the info default always installs and admits WARN; init_logging docstring narrows to the two FE hosts and names the CLI's own init at hylla-cli/src/main.rs ~:14-17 and the desktop's unread stdout; declaration_is_blank and default_log_filter_from say same split as the parser, blank per segment by trim, a deliberate superset (builder.rs:175 filters only empty), the REJECT sentence scoped to the all-blank arm; target docstring says no realistic module path; Directive docstring carries the lens sentence verbatim. Residual paragraph untouched (EB-B4t)."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T22:15:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show c604ee19 -U0: 52 added total, test-region hunks (+264,4 / +331,3 / +345,5) = 12 test added, so 40 prod added of which 11 are code (1 attribute at lib.rs:83, 10 in the two match arms lib.rs:175-184) and 29 are doc/comment; 0 new symbols; 1 prod file. Planner stated 12/4 - drift is the code-only prod count vs total added prose lines, expected on a prose droplet.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 40,
+        "test_loc": 12,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 40
+        },
+        "test_loc": {
+          "recorded": 4,
+          "measured": 12
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T06:40:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show c604ee19 numstat 52/25 on crates/hylla-fe-api/src/lib.rs. 12 of the 52 insertions are in mod logging_tests (4 in the refusal test, 8 in the quoting test) and 2 of the 25 deletions; the other 40 insertions are production, of which only 11 are executable (the error attribute at :83 and the ten match-arm lines at :175-184) and 29 are doc or comment. planner recorded prod_loc 12 test_loc 4: prod is right on the executable convention, test undercounts by 8 because only the has_been_set assert was budgeted.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 11,
+        "test_loc": 12,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 11
+        },
+        "test_loc": {
+          "recorded": 4,
+          "measured": 12
+        }
+      }
+    }
+  ]
 }

@@ -50,5 +50,57 @@
       "body": "LANDED by the orchestrator after re-running every gate (the builder's self-report is void: one denied call, a sed pipe, re-issued without it; audit digest errors 0, git mutations 0, out of scope 0; no python3 in any spelling in the audit; attachment PRESENT in the context7 MCP-instructions block and REFUSED). RE-RUN: nextest -p hylla-mcp 501/501 (500 -> 501, none removed); clippy -p hylla-mcp -p hylla-cli --all-targets -D warnings clean; fmt -p hylla-mcp clean; numstat exactly crates/hylla-mcp/src/tools/skill.rs 292/79; storage-libsql diff EMPTY; section-8 filter exit 1; is_working/is_committed hits are five rustdoc lines and zero code. SEAM AS BUILT: CommittedOnlyReads and Tier2CheckRegistry carry a SnapshotPredicate and override snapshot on every NodeQuery/EdgeQuery (hylla-checks builds them with Default, so snapshot None is overridden, no hylla-checks change); both Rust-side band filters deleted; band_fixture gains a committed band 2 landed AFTER the overlay (advance_working_set binds to the current committed band, SessionBandMismatch measured the other way); equality oracle 4 pins x 4 ids x 2 methods with two positive controls; new test hylla_skill_run_check_pack_findings_stop_at_the_pin; hylla_skill_run_check_pack_ignores_working_band_sites rewritten over a genuine overlay with leak_lines. FALSIFIERS executed RED by the builder and consistent with the diff: snapshot None in both reads reddens the two check-pack tests; deleting push_exclude_working_band at reads.rs:684 reddens the committed(2) arm while committed(1) stays green (the band clause is the only excluder above the overlay's own start). OWED, minted as EV-3o: the AF13 unknowns caveat is now false at HEAD in two crates (skill.rs ~:744-760 pushes 'check findings are read from the HEAD-committed graph regardless of version_pin', hylla-skill/src/lib.rs ~:324 pushes 'checks evaluated at the COMMITTED HEAD graph state', locked by tests at skill.rs ~:2166-2193 and hylla-skill lib.rs ~:946, and docs/DEFERRED.md ~:161's AF13 row). RESIDUALS: at a WORKING pin the checks resolve that session's overlay - EV-3m's hylla_skill_run arm is the barrier (already folded on EV-3m); CommittedOnlyReads is a misnomer once a working pin is possible, renaming reaches hylla-storage traits.rs and error.rs, declared not built."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T00:00:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show 57d5325d --unified=0: prod hunks (new-side < mod tests at skill.rs:801) add 35 / remove 33; test hunks add 250 / remove 46; 6 prod symbols touched (CommittedOnlyReads struct+nodes+edges, Tier2CheckRegistry struct+run_check, HyllaServer::run_skill_run); 1 prod file",
+      "derived": {
+        "prod_symbols": 6,
+        "prod_loc": 35,
+        "test_loc": 250,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 6
+        },
+        "prod_loc": {
+          "recorded": 25,
+          "measured": 35
+        },
+        "test_loc": {
+          "recorded": 50,
+          "measured": 250
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T06:38:48Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show 57d5325d hunk-by-hunk, split at mod tests: prod hunks (use:17, CommittedOnlyReads:129, Tier2CheckRegistry:333, run_check:380+405, run_skill_run:730) add 35 and remove 34, net +1; every other added line is under mod tests (257 added, 45 removed). prod_symbols 6 = CommittedOnlyReads struct + its nodes/edges overrides, Tier2CheckRegistry struct, CheckRegistry::run_check, run_skill_run. Planner set prod_loc 25 / test_loc 50; prod is close, the test half is 5x the estimate because the rewritten band test carries a real advance_working_set overlay plus a second pin test. DL-241: reported telemetry, not a veto.",
+      "derived": {
+        "prod_symbols": 6,
+        "prod_loc": 35,
+        "test_loc": 257,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 6
+        },
+        "prod_loc": {
+          "recorded": 25,
+          "measured": 35
+        },
+        "test_loc": {
+          "recorded": 50,
+          "measured": 257
+        }
+      }
+    }
+  ]
 }
