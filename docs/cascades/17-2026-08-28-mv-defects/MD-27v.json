@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a working-stamped enrichment submit payload is refused through the clobber producer",
   "objective": "RE-CUT OF MD-27u's blocked half (storage side). crates/hylla-storage-libsql/src/apply.rs validate_enrichment_submit_batch (~:1198-1250, re-derive) scans the payload window start chained with end (~:1230-1232) and raises LibsqlError::WorkingBandApply { version_start } (~:1234-1236) - a variant carrying no detail and no remedy, mapped field-for-field at lib.rs ~:892-894, so the enrichment agent receives an untagged, remedy-free CONTEXT_UNAVAILABLE_REFUSAL from the mcp catch-all (enrich.rs ~:427) when the submit target's row was advanced into the working band between the pinned read and the submit. That state IS the one reject_working_clobber (~:726-743) names: the row the agent grounded on is mid-edit under a GDD session. THE SEAM, one site: the working-stamp refusal inside validate_enrichment_submit_batch is raised through reject_working_clobber with ClobberRemedy::EnrichmentSubmit (the kind label re-derived, the offending band snapshot interpolated as the existing producer does), so the refusal is CasDrift carrying the declared remedy and the mcp CasDrift arm already tags and carries it with no mcp production change. WorkingBandApply stays for every other caller (ingest apply of a working-band payload) - only the enrichment-submit validator's arm changes. If the contract suite (crates/hylla-test-support/src/contract.rs ~:2007, :2323, :3639, :3694, :3770, re-derive) asserts WorkingBandApply specifically on the ENRICHMENT SUBMIT route rather than on plain apply, STOP and report BLOCKED naming the test, because that is a port-contract change and a planner decision. WHY-only comments; section 8.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MD-27t"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT (the enrichment-submit validator raises the working-band refusal through reject_working_clobber so the agent receives a tagged, retryable CasDrift carrying the EnrichmentSubmit remedy instead of an untagged catch-all; one named test over embedded libsql through the production advance and pinned-read path; falsifier red observed; 424 and 21 on the orchestrator's re-run after one denied awk voided the builder's self-report; clippy, fmt and the workspace check clean), on the build-QA twins: proof SUPPORTED (2 MAJOR, 3 MINOR) and falsification REFUTED (OPUS FALLBACK LENS; 3 MAJOR). The lenses CONVERGE on the finding: the change altered the port's error contract on this route, and the in-memory double (self_test.rs:1563-1567), the port trait rustdoc (traits.rs:1895-1897) and the mcp docstring (enrich.rs:1626) still describe the old contract, while no contract-suite case covers the route so every suite stayed green. Planner defect owned here: the STOP condition was cut on contract-suite assertions and the contract also lives in prose and in the double; the record should have put the double and traits.rs in paths. Decision recorded for the successor: the clobber-remedy vocabulary (the marker and the remedy Display) belongs to the PORT crate, since the port's CasDrift detail now carries it on a documented route and three crates spell it separately today (libsql apply.rs Display, mcp enrich.rs:197 REMEDY_MARKER, and the double would need a third). Successor MD-27v2. Builder conduct: one denied awk, attachment PRESENT and REFUSED."
+    ],
+    "ts": "2026-09-05T19:12:38Z"
+  }
 }

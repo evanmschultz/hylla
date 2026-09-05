@@ -1,0 +1,35 @@
+{
+  "id": "MD-27v2-build-qa-proof",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "MD-27v2 build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF MD-27v (FAILED, work KEPT). MD-27v routed the enrichment-submit working-band refusal through reject_working_clobber so libsql now raises CasDrift carrying \"To proceed: <remedy>\" on that route; the port double (crates/hylla-test-support/tests/self_test.rs near :1563-1567, RE-DERIVE) still raises WorkingBandApply for the same state, the port rustdoc (crates/hylla-storage/src/traits.rs near :1895-1897) still documents WorkingBandApply for it, and the mcp docstring (crates/hylla-mcp/src/tools/enrich.rs near :1623-1636) names the old producer; no contract case covers the route so every suite stayed green. ONE SEAM: the clobber-remedy vocabulary belongs to the PORT. Move the marker constant (today enrich.rs:197 REMEDY_MARKER and the literal inside libsql apply.rs reject_working_clobber near :735-739) and the ClobberRemedy enum with its Display (libsql apply.rs near :685-707) into hylla-storage next to StorageError, keep libsql and mcp using the port items (a re-export in libsql is fine), make the double raise CasDrift through the same vocabulary on its EnrichmentSubmit arm, add the contract case, and correct the three docstrings, the double comment, reject_working_clobber docstring near :712-725, and the or-pattern at libsql apply.rs near :8375-8381. Do NOT change wire text: the mcp working_clobber tests must stay green unchanged. SERIALIZER: hylla-storage is upstream of nearly every crate; builds ALONE on a quiet Rust tree.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27v2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE, one contract-suite case in crates/hylla-test-support/src/contract.rs run on BOTH backends (the InMemoryStorage double and embedded libsql, as every contract case is): a committed target advanced into the working band, a pinned re-read carrying version_end = Some(working), an EnrichmentSubmit CasIntent through apply_cas, asserting StorageError::CasDrift whose detail contains the port's REMEDY_MARKER and the port's ClobberRemedy::EnrichmentSubmit Display text. REFUTING OBSERVATION: the double returning WorkingBandApply, or the two backends returning different variants or different remedy text, or the marker asserted by a literal rather than the port constant. GUARDS, may only say NO: the marker and the remedy enum have ONE definition, in hylla-storage, and libsql, mcp (enrich.rs REMEDY_MARKER) and the double import it (rg -n -F '\"To proceed:\"' crates returns only the port definition and test fixtures that assert wire text); every existing WorkingBandApply assertion in the contract suite and in storage-libsql stays green unchanged; the mcp wire behaviour is unchanged (its existing working_clobber tests green); traits.rs's apply_cas rustdoc moves the EnrichmentSubmit payload case from the WorkingBandApply bullet to the CasDrift bullet; enrich.rs's docstring near :1623-1636 no longer names WorkingBandApply as this route's producer nor claims no deterministic route reaches the TARGET arm; the double's comment near self_test.rs:1563 no longer claims WorkingBandApply; apply.rs's or-pattern near :8375-8381 asserts CasDrift alone on the submit target case; reject_working_clobber's docstring near :712-725 no longer claims every caller is a close site over a live open row; clippy, fmt, cargo check --workspace --all-targets --all-features clean; WHY-only, no history."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27v2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

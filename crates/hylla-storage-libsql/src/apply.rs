@@ -1227,13 +1227,22 @@ fn validate_enrichment_submit_batch(
     // BOTH window ends scanned with the canonical predicate (K1): a committed
     // start closed INTO the working band is the row `reconcile` RESURRECTS, not
     // the row it deletes, so a start-only scan lets a phantom resurrection past.
-    if let Some(offender) = std::iter::once(target.version.version_start)
-        .chain(target.version.version_end)
-        .find(|snapshot| is_gdd_working_band(*snapshot))
+    //
+    // Raised THROUGH the clobber producer: the payload IS the row the agent
+    // grounded on, so a working stamp on it means a GDD session moved the target
+    // under a submit already in flight — precisely the state
+    // [`reject_working_clobber`] names. `WorkingBandApply` carries no detail and
+    // no remedy, so it reaches the enrichment agent untagged with nothing it can
+    // act on; the agent holds no session authority, hence
+    // [`ClobberRemedy::EnrichmentSubmit`].
+    for snapshot in std::iter::once(target.version.version_start).chain(target.version.version_end)
     {
-        return Err(LibsqlError::WorkingBandApply {
-            version_start: offender.value(),
-        });
+        reject_working_clobber(
+            gated_id.as_str(),
+            snapshot.value(),
+            "enrichment submit payload",
+            ClobberRemedy::EnrichmentSubmit,
+        )?;
     }
     if target.version.version_end.is_some() {
         return Err(drift(
@@ -6397,6 +6406,110 @@ mod tests {
                 "{segment}: the concurrent submit survives the structural CAS batch"
             );
         }
+    }
+
+    /// A GDD session advanced the submit target into the working band BETWEEN
+    /// the enrichment agent's pinned read and its submit, so the pinned read
+    /// still resolves the committed row — now CLOSED at the working snapshot —
+    /// and `submit_summary` puts that row into the batch verbatim. The refusal
+    /// must be the clobber producer's `CasDrift`: the agent holds no session
+    /// authority, so a remedy-free `WorkingBandApply` leaves it nothing to do
+    /// and reaches it as an untagged catch-all.
+    #[tokio::test]
+    async fn enrichment_submit_payload_closed_into_the_working_band_is_a_clobber_casdrift() {
+        use std::num::NonZeroU32;
+
+        use hylla_model::query::{NodeQuery, SnapshotPredicate};
+        use hylla_storage::traits::WorkingAdvance;
+
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let committed = Snapshot::committed(1).unwrap();
+        storage
+            .apply(changeset_with(vec![located_node(
+                committed.value(),
+                REGION_A,
+            )]))
+            .await
+            .expect("seed the committed target");
+
+        let report = storage
+            .advance_working(WorkingAdvance {
+                node: located_node(committed.value(), REGION_A),
+                expected_snapshot: committed,
+                expected_region_hash: HashHex::parse(REGION_A).unwrap(),
+            })
+            .await
+            .expect("first edit into the working band");
+        let working = report.new_snapshot;
+
+        // The agent's pinned read, through the same production reader
+        // `read_node_at` drains: the committed row, closed at `working`.
+        let page = storage
+            .nodes_page(
+                NodeQuery {
+                    scope: Some(scope.clone()),
+                    snapshot: Some(SnapshotPredicate::at(committed)),
+                    ..Default::default()
+                },
+                NonZeroU32::new(16).expect("non-zero"),
+                None,
+            )
+            .await
+            .expect("pinned read");
+        let mut pinned = page
+            .items
+            .into_iter()
+            .find(|node| node.core.id == located_id() && !node.version.version_start.is_working())
+            .expect("the pinned committed row still resolves");
+        assert_eq!(
+            pinned.version.version_end,
+            Some(working),
+            "the pinned row carries the working close the submit will resubmit"
+        );
+
+        let expected_content_fingerprint = pinned.core.content_fingerprint();
+        pinned.enrichment = Some(Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: EnrichmentStatus::Enriched,
+            summary: "a grounded summary".into(),
+        });
+
+        let err = storage
+            .apply_cas(
+                changeset_with(vec![pinned]),
+                CasExpectation {
+                    node_id: located_id(),
+                    expected_version_start: committed,
+                    intent: CasIntent::EnrichmentSubmit {
+                        expected_content_fingerprint,
+                        expected_prior_enrichment: None,
+                        children: BTreeMap::new(),
+                    },
+                },
+            )
+            .await
+            .expect_err("a working-stamped submit payload must fail loud");
+
+        let LibsqlError::CasDrift { detail, .. } = &err else {
+            panic!("the clobber producer's typed CasDrift, got {err:?}");
+        };
+        assert!(
+            detail.contains("To proceed:"),
+            "the refusal carries the remedy marker, got {detail}"
+        );
+        assert!(
+            detail.contains(&ClobberRemedy::EnrichmentSubmit.to_string()),
+            "the refusal carries the EnrichmentSubmit remedy, got {detail}"
+        );
+        assert!(
+            detail.contains(&format!("version_start {}", working.value())),
+            "the refusal names the offending working-band snapshot, got {detail}"
+        );
     }
 
     /// Wt1 fix-round (lost-update): a `veracity` written IN PLACE at the same
