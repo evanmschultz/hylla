@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the clobber refusal path is locked against the real producer",
   "objective": "SUCCESSOR TO MD-27q falsification MAJOR-2, crates/hylla-mcp/src/tools/enrich.rs only (blocked_by MD-27r: same file). The enrichment submit route reaches reject_working_clobber (apply.rs ~:726-743, interpolating a static kind label plus the open_start band snapshot) twice (apply.rs ~:2646 target open row; the second site per the MD-27q falsification record), yet no real-producer test provokes it - only the hand-built fixture models that head. THE SEAM: one more real-producer arm (or test) that seeds the TARGET node with a working-band open row so the CAS gate refuses through reject_working_clobber, asserting the EnrichmentSubmit remedy tail present, the retryable tag, and (over the serialized DTO, as MD-27r) the kind label phrase and the seeded band snapshot absent. If the target-arm state cannot be reached from the enrich.rs helpers (a working ceiling making the payload itself working-band, per the MD-27o builder s note), STOP and report BLOCKED naming the obstacle. Test-only; section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-27r"

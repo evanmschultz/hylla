@@ -1,0 +1,45 @@
+{
+  "id": "EB-B4m",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the log refusal names RUST_LOG and the declared value on every host",
+  "objective": "SUCCESSOR TO EB-B4h falsification MAJOR-3 and MAJOR-4 and the EB-B4h probe deviation, RE-EXECUTED by the orchestrator: RUST_LOG=' , ' made the devserver exit 1 with stderr exactly Error: Directive(invalid filter directive) - no RUST_LOG, no declared text - because devserver main returns Result<(), BoxError> and std Termination renders Debug, so the thiserror Display at lib.rs:70 that names RUST_LOG is never rendered; app/src-tauri/src/lib.rs:136-137 expect renders Debug as well. And tracing-subscriber 0.3.23 filter/directive.rs:414-424 renders every syntax rejection as the fixed text invalid filter directive, so the parse text alone never says WHICH declaration was mistyped despite the docstring at lib.rs:68-69 claiming it does. THE SEAM: LogInitError::Directive carries the DECLARED VALUE alongside the parse text (struct variant, re-derive shape) and its Display names RUST_LOG and quotes the declared value; each host renders Display, not Debug, at the process boundary - devserver.rs:491 (re-derive) maps the seam error into a line the operator reads before exiting non-zero, and the Tauri call site panics with the Display text. fe-api lib.rs, devserver.rs and app/src-tauri/src/lib.rs; WHY-only comments; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4l"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "app/src-tauri/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE, one named test: default_log_filter_from(Some('hylla_llm::guard=offf')) is Err whose Display contains RUST_LOG and the declared text hylla_llm::guard=offf verbatim. REFUTING OBSERVATION: Display lacking either; a stub message x satisfies the old !text.is_empty() assertion and must not satisfy this one.",
+    "GUARD, executed by the orchestrator after landing with the standing probe harness: devserver under RUST_LOG=' , ' exits non-zero with stderr naming RUST_LOG and the declared value and NOT containing the Debug form Directive(. Builder-side: devserver.rs and the Tauri call site render Display (cargo check --workspace --all-targets --all-features and CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets both clean). REFUTING OBSERVATION: the Debug variant name in process stderr.",
+    "GUARD: 72 to 73 (after EB-B4l), none removed; clippy, fmt -p, tauri fmt clean; the docstring on Directive states only what the carried fields make true."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 15,
+    "test_loc": 15,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check; cargo fmt --manifest-path app/src-tauri/Cargo.toml -- --check; cargo check --workspace --all-targets --all-features; CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets. FALSIFIER, RUN AND OBSERVE RED, restore with Edit: drop the declared value from the Display string - the new test reddens. SERIALIZER: fe-api and app/src-tauri mutated; after EB-B4l (same file); no fe-api, tauri or cli suite reader meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

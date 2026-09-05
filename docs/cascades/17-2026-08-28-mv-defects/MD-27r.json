@@ -42,5 +42,41 @@
       "LANDED (test(mcp): refuse the producer head across the serialized submit outcome), enrich.rs only, 18/11, six hunks all inside mod tests (opens :853); production diff empty (mapper restored; orchestrator confirmed the workspace check carries zero warnings). The real-producer test now serializes out.outcomes[0] (serde_json::to_string, ~:1604) and asserts the frontier phrase and the seeded snapshot (derived from Snapshot::working(1,1)) are absent from the WHOLE rendered DTO (~:1606-1610), keeping the error-field presence, starts_with and tag assertions. The hand-built fixture derives its modelled head from the same seed expression (~:1466-1479, forbidden-list entry ~:1504); no 1000001 literal remains. FALSIFIER executed: mapper temporarily emitting the detail through the reason field -> real-producer test GREEN before the change (paste 1), RED at ~:1607 after it with the leaked reason field in the panic payload (paste 2; the fixture test also fired at reason == None), restored -> 498/498. Orchestrator re-ran: nextest -p hylla-mcp 498 passed 0 skipped (498 -> 498); clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls. Attachment PRESENT and refused per builder. MD-27s (clobber path) unblocked."
     ],
     "ts": "2026-09-05T04:12:37Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T00:00:00Z",
+      "by": "MD-27r-build-qa-proof",
+      "basis": "re-derived from git show e6691b14: 18 added / 11 removed, all six hunks at enrich.rs 1463-1610, mod tests opens 852-853, so prod_loc 0 and test_loc 18 against the recorded 12 - reported telemetry, DL-241",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 18,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 12,
+          "measured": 18
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T06:40:00Z",
+      "by": "MD-27r-build-qa-falsification",
+      "basis": "re-derived from git show e6691b14 --numstat (18/11) with all six hunks at or above line 1465 and mod tests opening at enrich.rs:853; whole diff is test LOC, production diff empty. Recorded 0/0/12/0. REPORTED, never a veto (DL-241).",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 18,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 12,
+          "measured": 18
+        }
+      }
+    }
+  ]
 }

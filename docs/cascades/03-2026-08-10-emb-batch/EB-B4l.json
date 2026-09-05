@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4l",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a declaration that yields zero directives takes the blank arm",
+  "objective": "SUCCESSOR TO EB-B4h falsification BLOCKING-1, RE-EXECUTED by the orchestrator: RUST_LOG=, ran the devserver at 76c60bcc for 20 seconds with ZERO bytes on stdout and stderr - no bind line, no WARN - because crates/hylla-fe-api/src/lib.rs:98 (re-derive) classifies blank by trim().is_empty() while EnvFilter::try_new (tracing-subscriber 0.3.23 builder.rs:168-179) splits on commas, discards empty segments and returns Ok with ZERO directives and no default, dropping every event including the hylla_llm::guard WARN this seam exists to keep visible. RUST_LOG=' , ' by contrast fails with Directive(invalid filter directive). THE SEAM, one rule stated once: default_log_filter_from classifies a declaration as blank when NO comma-separated segment is non-blank after trimming - the same split the parser applies - so ',' and ',,' and ' , ' all take the blank arm (compiled default plus the after-install WARN) and the classification cannot diverge from the parser silently. The docstring at ~:84-90 states that rule and NAMES the class it does not catch: a syntactically valid directive naming a target nothing emits (RUST_LOG=garbage, also re-executed: 20 seconds, zero output) installs a drop-everything filter, is the operator's declaration, and is enforced as declared. Production change is the predicate only; fe-api only; WHY-only comments, section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE, one named test: default_log_filter_from over Some(','), Some(',,') and Some(' , ') returns declared_blank true with the compiled default filter (WARN admitted for hylla_llm::guard), and Some('') and Some('   ') still do. REFUTING OBSERVATION: any of the three comma forms yielding declared_blank false, or ' , ' still an Err.",
+    "GUARD, may only say NO: Some('hylla_llm::guard=offf') stays Err(Directive), Some('info') and Some('hylla_llm::guard=warn') stay non-blank with the declared filter installed; every existing logging test green; 71 to 72, none removed; clippy -D warnings and fmt -p clean; cargo check --workspace --all-targets --all-features clean (devserver bin). REFUTING OBSERVATION: a valid directive classified blank, or an invalid one no longer refused.",
+    "GUARD: the docstring names the semantically-empty class (a valid directive for a target nothing emits) as NOT caught and states why it is the operator's declaration; no comment narrates the prior predicate or any finding number."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 8,
+    "test_loc": 20,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast (71 to 72); clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check; cargo check --workspace --all-targets --all-features. FALSIFIER, RUN AND OBSERVE RED, restore with Edit: revert the predicate to trim().is_empty() - the new test reddens on ',' while every other test stays green. SERIALIZER: fe-api mutated - no fe-api, tauri or cli suite reader meanwhile; sole editor of lib.rs (EB-B4m, EB-B4n follow it)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

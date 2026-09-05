@@ -1,0 +1,42 @@
+{
+  "id": "EB-B4n",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the Capture-arm prose states the true install order and the refusal test sees the partial install",
+  "objective": "SUCCESSOR TO EB-B4h proof MAJOR-1 and falsification MAJOR-2, MAJOR-7, MINOR-8 (converging). crates/hylla-fe-api/src/lib.rs:116-117 (re-derive) says try_init runs LogTracer::init FIRST so a taken log logger refuses before any subscriber is installed; tracing-subscriber 0.3.23 util.rs:61-77 does the opposite - dispatcher::set_global_default at :62 is question-marked first, LogTracer init at :69-74 runs after (its own comment says it must, to read the max-level hint). So on Capture under a taken log logger the tracing subscriber IS globally installed and THEN AlreadyInstalled returns, and the message at :73 (the declared filter would be discarded) is false on that path: the filter is installed, the log bridge is not. Nothing in the suite observes the order. THE SEAM: the existing test the_devserver_seam_refuses_when_the_log_logger_is_already_claimed additionally asserts tracing::dispatcher::has_been_set() is true after the refusal, making the true order executable; the comment states only what is true; the AlreadyInstalled message is split or reworded so each arm says what it left installed (Capture: subscriber installed, log not bridged; Leave: nothing installed). Same droplet, prose: the WARN comment at ~:125-126 describes a decision that cannot vary (the blank arm always installs the info default) and says so instead; the init_logging docstring narrows the title universal - the CLI host keeps its own init until EB-B4o, and on the Tauri host the blank WARN reaches only stdout (the declared residual), so blank is loud on the devserver and not yet on the desktop. WHY-only; section 8; no finding numbers or dates in the source.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4m"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE, one named assertion: after LogBridge::Capture refuses under a claimed log logger, tracing::dispatcher::has_been_set() is true, asserted in the existing refusal test. REFUTING OBSERVATION: has_been_set false, which would mean the comment was right and this droplet wrong - report it, do not force the assertion.",
+    "GUARD, may only say NO: the comment at the Capture arm, the AlreadyInstalled message text and the init_logging docstring each state only claims a reader can verify against tracing-subscriber 0.3.23 util.rs:61-77 and lib.rs itself; the section-8 filter over added lines exits 1; 73 to 73 (no test added, one widened); clippy, fmt -p clean."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 12,
+    "test_loc": 4,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check. FALSIFIER, RUN AND OBSERVE RED, restore with Edit: switch the Capture arm to set_global_default (no log bridge) - the has_been_set assertion still holds but the AlreadyInstalled match reddens, proving the widened test still discriminates the arm. SERIALIZER: after EB-B4m (same file); fe-api mutated, no fe-api, tauri or cli suite reader meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

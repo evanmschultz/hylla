@@ -1,0 +1,46 @@
+{
+  "id": "EB-B4o",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the CLI host fails loud on a blank or invalid RUST_LOG through the seam, on stderr",
+  "objective": "SUCCESSOR TO EB-B4h falsification MAJOR-6 and proof INFO-1. crates/hylla-cli/src/main.rs:13-21 (re-derive) init_tracing keeps EnvFilter::try_from_default_env().unwrap_or_else(info) - the exact pair EB-B4e F2 and F3 named: a blank RUST_LOG parses Ok with zero directives so the info fallback never runs and every event is dropped, and an invalid one is silently coerced to info. This host runs the MCP stdio server, where stdout is the protocol channel, so the CLI logs to STDERR and the fe-api seam today selects tracing-subscriber's default stdout writer - the seam cannot be called as-is. THE SEAM: init_logging gains a sink selection (re-derive the shape: an enum beside LogBridge, or a second parameter) so the devserver keeps stdout and the CLI selects stderr; hylla-cli calls the seam with Capture and stderr and its own init goes. hylla-cli takes hylla-cli -> hylla-fe-api as a workspace path dependency (DL-259: a builder may add a path dep inside a droplet whose paths name the manifest) ONLY if cargo tree shows it introduces no net-new external crate; if it does, STOP and report BLOCKED naming the crate, because the seam then belongs in a smaller crate and that is a planner decision. RISKY: a wrong sink corrupts the MCP protocol stream. WHY-only comments; section 8.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EB-B4n"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/main.rs",
+    "crates/hylla-cli/Cargo.toml",
+    "crates/hylla-fe-api/src/lib.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [
+    "hylla-cli",
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE, executed by the orchestrator after landing with the standing probe harness: the hylla binary under RUST_LOG=' , ' exits non-zero with stderr naming RUST_LOG and the declared value, and under RUST_LOG=, it runs with the blank WARN on STDERR and NOTHING on stdout. Builder-side: a named test in hylla-fe-api asserts the stderr sink writes no byte to stdout (capture both through the seam's writer selection). REFUTING OBSERVATION: any log byte on stdout for the stderr sink, or the CLI still swallowing a parse error.",
+    "GUARD, may only say NO: the devserver keeps stdout (its e2e webServer readiness reads it) - the existing seam tests green; cargo tree -p hylla-cli shows no net-new external crate after the path dep; no bare fmt::init or try_from_default_env survives in hylla-cli (rg exits 1); cli suite unchanged in count or grown; clippy, fmt -p for both crates clean; cargo check --workspace --all-targets --all-features clean."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 30,
+    "test_loc": 25,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; cargo nextest run -p hylla-cli --no-fail-fast; clippy for both -- -D warnings; cargo fmt -p hylla-fe-api -p hylla-cli -- --check; cargo check --workspace --all-targets --all-features; cargo tree -p hylla-cli -e normal compared before and after (report the diff). FALSIFIER, RUN AND OBSERVE RED, restore with Edit: route the stderr sink to stdout - the sink test reddens. SERIALIZER: hylla-cli is the dependency sink of the workspace and fe-api is mutated - builds ALONE on a quiet Rust tree, after EB-B4n."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
