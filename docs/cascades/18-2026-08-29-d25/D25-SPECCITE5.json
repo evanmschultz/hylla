@@ -7,7 +7,7 @@
   "lens": null,
   "title": "four comment sites true of their bytes, deletion preferred over rewording",
   "objective": "SUCCESSOR OF D25-SPECCITE4 (FAILED, work KEPT). No wording is dictated; delete rather than reword wherever a clause is a guarantee. (1) crates/hylla-fe-api/src/api.rs near :542-544 promises a retracted hit sorts below live hits; rank.rs veracity_factor is (1-w)+w*v over a DECLARED weight (devserver.rs near :2114 declares w = 0 in a live test), so the ordering guarantee is false below w = 1; keep only that suppression is by rank, never removal. (2) api.rs near :66-70, the trait docstring, says one corpus cannot answer two ways by surface; MCP vector mode does answer another way (search.rs vector arm never enters the blend), so say only what is shared with MCP KEYWORD mode. (3) api.rs near :539 says MCP reinforces the served ids; it is gated on params.reinforce (search.rs near :575, default on, pinnable false). (4) crates/hylla-settings/src/harness.rs near :36-37 says a fourth framing needs a code change here; hylla-harness/src/profile.rs carries the parser-side OutputMode and hylla-runtime/src/routes.rs lowers between them, so name both or drop the locus clause. Comment-only on two files. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-SPECCITE4"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "COMPLETE",
+    "evidence": [
+      "COMPLETE on both build-QA twins SUPPORTED (proof 2 MINOR 2 NIT, falsification 2 MINOR 2 NIT, OPUS FALLBACK LENS): the ordering guarantee and the one-answer universal are DELETED rather than reworded, the reinforce gate and both OutputMode enums are named, every remaining sentence at the four sites is true of the bytes it cites, comment-only +14/-13 on two files, both rg -F guards and the oracle at exit 1, fmt clean. Fifth and final round of the SPEC-cite chain (SPECCITE, 2, 3, 4 all failed-kept on prose truth); it converged when the record dictated no wording and licensed deletion, and the builder's own quantifier sweep returned zero survivors. DECLARED RESIDUALS, no further round: \"scaled by the declared veracity_weight\" reads more naturally as interpolated toward one by it; \"when the caller leaves reinforce at its default-on wire value\" names the default case only, an explicit true also reinforces; the keyword arm is the mode-absent arm, not a wire-named mode; the enrichment_* prefix wording at enrichment.rs:1; four SPEC section cites in app/src TypeScript outside the oracle; the single-digit SPEC section class (re-derive the count). Builder conduct clean, attachment PRESENT and REFUSED."
+    ],
+    "ts": "2026-09-05T19:15:08Z"
+  }
 }

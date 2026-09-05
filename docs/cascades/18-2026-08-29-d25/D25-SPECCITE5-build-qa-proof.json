@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "D25-SPECCITE5 build proof",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF D25-SPECCITE4 (FAILED, work KEPT). No wording is dictated; delete rather than reword wherever a clause is a guarantee. (1) crates/hylla-fe-api/src/api.rs near :542-544 promises a retracted hit sorts below live hits; rank.rs veracity_factor is (1-w)+w*v over a DECLARED weight (devserver.rs near :2114 declares w = 0 in a live test), so the ordering guarantee is false below w = 1; keep only that suppression is by rank, never removal. (2) api.rs near :66-70, the trait docstring, says one corpus cannot answer two ways by surface; MCP vector mode does answer another way (search.rs vector arm never enters the blend), so say only what is shared with MCP KEYWORD mode. (3) api.rs near :539 says MCP reinforces the served ids; it is gated on params.reinforce (search.rs near :575, default on, pinnable false). (4) crates/hylla-settings/src/harness.rs near :36-37 says a fourth framing needs a code change here; hylla-harness/src/profile.rs carries the parser-side OutputMode and hylla-runtime/src/routes.rs lowers between them, so name both or drop the locus clause. Comment-only on two files. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-SPECCITE5"
@@ -31,5 +31,11 @@
   "target_id": "D25-SPECCITE5",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 2 MINOR, 2 NIT), landed by the orchestrator from the twin's plain-text report. Stream audit: git mutations 0; attachment ABSENT; guards executed by the twin and re-run by the orchestrator (both rg -F guards exit 1, oracle exit 1, no SPEC cite on added lines, quantifier sweep zero survivors, fmt exit 0, comment-only +14/-13 on exactly two files). Twin bytes: site 1 (api.rs:543-546) ordering guarantee gone, rank.rs:240 multiplies g into the blended score, :146 the factor, :122 and api.rs:43 the declared weight, :243-248 sort with no filter, rank::blend exported at lib.rs:36 and :42; site 2 (api.rs:66-70) two-ways universal gone, search.rs:545-546 keyword arm, :513-519 vector arm, vector mode ranks by ANN distance (libsql vector.rs:1145 ORDER BY distance) outside the blend; site 3 (api.rs:538-542) gate at search.rs:575, serde default :367-368, default-on :235; site 4 (harness.rs:33-38) parse :60-69 with CorruptRow, profile.rs:38 the harness enum, routes.rs:82-84 the lowering, path hylla_harness::OutputMode correct. All four SPECCITE4 repairs delivered. MINOR-1 and MINOR-2 are record coordinate drift (the builder's :541-545 is :543-546; :558 is :559). NIT-1: at a declared weight of zero no suppression occurs, and the sentence characterises the mechanism without asserting it always happens. NIT-2: the !served_ids.is_empty() conjunct is unnamed."
+    ],
+    "ts": "2026-09-05T19:15:08Z"
+  }
 }

@@ -33,8 +33,9 @@ use crate::{SettingsDb, SettingsError};
 /// How a spawned harness parses its own stdout — a declared per-profile
 /// column, not sniffed from the harness at spawn time. The framing vocabulary
 /// itself is compiled: `parse` admits the three discriminants below and
-/// rejects an unrecognised stored value as a corrupt row, so a harness
-/// framing its output some fourth way needs a code change here.
+/// rejects an unrecognised stored value as a corrupt row. The parser-side
+/// vocabulary is a separate compiled enum, `hylla_harness::OutputMode`, which
+/// `hylla_runtime::routes` lowers this one onto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputMode {
     /// One JSON document on stdout (e.g. claude `-p` json).

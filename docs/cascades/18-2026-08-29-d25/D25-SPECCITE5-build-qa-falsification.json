@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "D25-SPECCITE5 build falsification",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR OF D25-SPECCITE4 (FAILED, work KEPT). No wording is dictated; delete rather than reword wherever a clause is a guarantee. (1) crates/hylla-fe-api/src/api.rs near :542-544 promises a retracted hit sorts below live hits; rank.rs veracity_factor is (1-w)+w*v over a DECLARED weight (devserver.rs near :2114 declares w = 0 in a live test), so the ordering guarantee is false below w = 1; keep only that suppression is by rank, never removal. (2) api.rs near :66-70, the trait docstring, says one corpus cannot answer two ways by surface; MCP vector mode does answer another way (search.rs vector arm never enters the blend), so say only what is shared with MCP KEYWORD mode. (3) api.rs near :539 says MCP reinforces the served ids; it is gated on params.reinforce (search.rs near :575, default on, pinnable false). (4) crates/hylla-settings/src/harness.rs near :36-37 says a fourth framing needs a code change here; hylla-harness/src/profile.rs carries the parser-side OutputMode and hylla-runtime/src/routes.rs lowers between them, so name both or drop the locus clause. Comment-only on two files. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "D25-SPECCITE5"
@@ -31,5 +31,11 @@
   "target_id": "D25-SPECCITE5",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited; D25-SPECCITE5 not RISKY; not an independent lens). VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 2 MINOR, 2 NIT), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0; attachment ABSENT). SURVIVED, each clause against bytes: the factor is applied inside blend (rank.rs:222, :240) and the path is reachable from search_weighted (keyword.rs:127); no post-blend truncation on this leg and neither host re-cuts (devserver.rs:302, hylla.rs:101), one impl of the trait (api.rs:451); the same search_weighted function on the MCP keyword arm (search.rs:546) and an exclusive vector arm (:513) whose top_k order is distance-locked (libsql vector.rs:2058); served ids are the scope-filtered, de-duplicated set (:556-574) recorded at :578; hylla_harness::OutputMode resolves through lib.rs:46, DeclaredOutputMode is the settings enum (routes.rs:16-18) lowered onto the harness one (:81-85); parse still admits exactly three; no sentence stranded by deletion. MINOR-1: \"scaled by the declared veracity_weight\" mis-renders (1-w)+w*v, which interpolates the factor toward 1 rather than scaling it; no ordering guarantee is stated so it is not the SPECCITE4 defect recurring. MINOR-2: \"when the caller leaves reinforce at its default-on wire value\" names a sufficient condition; an explicit true also reinforces. NIT-3: no wire-named KEYWORD mode exists, the keyword arm is the mode-absent arm, which the body comment states. NIT-4: the default applies when no wire value is present. Guards executed: both rg -F guards exit 1, oracle exit 1, comment-only confirmed mechanically, quantifier and cite sweep over added lines zero survivors, fmt on the two crates exit 0; a workspace fmt red at hylla-config lib.rs:515 was sibling WIP mid-edit and cleared on the orchestrator's later check. Sizing telemetry +14/-13, record 6."
+    ],
+    "ts": "2026-09-05T19:15:08Z"
+  }
 }

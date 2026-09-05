@@ -65,9 +65,9 @@ pub trait FeApi: Send + Sync {
 
     /// Runs `q` through `hylla_search::search_weighted` (imports facet +
     /// qualified-identifier ranking, then the weighted-graph blend) against
-    /// the storage-backed search capability — the SAME ranking leg the MCP
-    /// search tool serves, so one corpus cannot answer two ways depending on
-    /// which surface asked.
+    /// the storage-backed search capability — the ranking leg the MCP search
+    /// tool's KEYWORD mode also serves; its vector mode reaches
+    /// `vector_search` and ranks outside the blend.
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, FeError>;
 
     /// One node's full detail: itself plus every incoming/outgoing edge.
@@ -536,14 +536,14 @@ impl FeApi for LiveFeApi {
         // half shared with the MCP KEYWORD leg (hylla-mcp `tools/search.rs`,
         // the unset-`mode` arm); MCP vector mode reaches `vector_search` and
         // never enters the blend. The legs diverge around the rank: MCP filters
-        // hits to what the caller's scope may see, reinforces the served ids,
-        // and takes its recency origin from the resolved authority pin, while
-        // this leg returns the ranked page as it comes back.
-        // Ranking unweighted would order a retracted node (veracity 0) on
-        // relevance alone; the veracity factor damps its score so it sorts
-        // below live hits instead — suppression by rank, not removal from the
-        // page — and retraction is a correctness feature the UI would
-        // otherwise silently defeat.
+        // hits to what the caller's scope may see, reinforces the served ids
+        // when the caller leaves `reinforce` at its default-on wire value, and
+        // takes its recency origin from the resolved authority pin, while this
+        // leg returns the ranked page as it comes back.
+        // Ranking unweighted would score a retracted node (veracity 0) on
+        // relevance alone; the veracity factor multiplies into the blended
+        // score instead (`rank::blend`), scaled by the declared
+        // `veracity_weight` — suppression by rank, not removal from the page.
         // Recency is measured from the query's OWN upper bound wherever it has
         // one: decaying a fixed historical read from live HEAD would re-rank it
         // every time anyone ingests. Lower-bounded and unpinned reads have no
