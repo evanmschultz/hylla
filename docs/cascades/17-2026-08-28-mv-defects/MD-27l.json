@@ -1,0 +1,40 @@
+{
+  "id": "MD-27l",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the concept-submit wire tail names its variants so a new one fails to compile",
+  "objective": "SUCCESSOR TO MD-27k (kept work), from its falsification MAJOR-1: submit_error_data in crates/hylla-mcp/src/tools/concepts.rs (~:297, re-derive) ends in a wildcard 'other => match storage_source(&other)', so a future SubmitConceptsError variant compiles clean and falls to the opaque literal 'concept submission failed' with data None - the silent cap this family exists to close. Before MD-27k every variant was named there. THE SEAM: bind the tail as an or-pattern naming exactly the variants that reach it (Storage, SenseRef, Resolve, SelectedNodeMismatch) so BOTH submit_error_data and storage_source refuse to compile on a new variant. ALSO (MINOR-2): narrow the docstring at ~:204-205 so the compile-guarantee names the two enums it is locked over (SubmitConceptsError, ResolveSenseError) and states plainly that a storage field added to MintError/ConceptSenseRefError/ConceptSenseIdError/ConceptSenseMatchError is NOT caught. Re-derive every line number; WHY only in comments.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/concepts.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE, compile-property, executed by the builder: with the or-pattern in place, temporarily adding a unit variant to SubmitConceptsError in hylla-concept makes cargo check -p hylla-mcp FAIL with E0004 naming submit_error_data AND storage_source (two sites); revert the variant. REFUTING OBSERVATION: the check passing with the extra variant, or only one site failing.",
+    "GUARDS: MD-27i and MD-27k oracles byte-unchanged and green; wire shapes of every existing variant unchanged (mcp suite 497 green, +0); the docstring universal is narrowed to the two enums; clippy, fmt, workspace check clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast (497); cargo clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. The oracle is the temporary-variant E0004 probe above; the variant lives in crates/hylla-concept/src/handlers/submit.rs ONLY for the probe and is reverted before reporting (git status shows only concepts.rs). SERIALIZER: hylla-concept is mutated by the probe and hylla-mcp by the fix; no agent may run search, ingest, mcp, fe-api or cli suites meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

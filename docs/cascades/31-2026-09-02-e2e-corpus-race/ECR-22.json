@@ -47,5 +47,24 @@
       "LANDED at 3d6e2cfe (test(e2e): bind readiness and counts to one summary snapshot): parseSummary now returns rendererReady parsed from the SAME snapshot the exact-count gate reads, with a word bound on the readiness term; SETTLED_SUMMARY binds rendered == nodes and readiness in ONE regex via backreference; the settled-summary match stays. Orchestrator verification lost to context compaction; the build-QA twins re-derive the numstat, the tsc/playwright tier arithmetic, and the analytic falsifier before this node is relied on. Execution against the dogfood corpus remains owed as the record states."
     ],
     "ts": "2026-09-05T20:41:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T00:11:47Z",
+      "by": "ECR-22-build-qa-proof",
+      "basis": "re-derived from git show 3d6e2cfe --numstat: commit is a SQUASH of ECR-20+21+22 (+92/-26 across 3 spec files); ECR-22-attributable hunks in graph-scale.spec.ts only = +24/-7 test lines (parseSummary doc+signature+rendererReady, destructure, readiness gate, deleted old check); zero prod files, app/src byte-clean",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 24,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 12,
+          "measured": 24
+        }
+      }
+    }
+  ]
 }

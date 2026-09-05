@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: MD-27k",
   "objective": "Grade MD-27k: any concept-submit variant carrying a StorageError source renders its detail; the enumeration of variants is complete; falsifier RED.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-27k"
@@ -29,5 +29,11 @@
   "target_id": "MD-27k",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT: SUPPORTED. OPUS FALLBACK LENS (Sol usage-limited) - same family as the builder; independent lens NOT obtained (non-RISKY droplet).\nEXECUTED: -E 'test(storage_refusal_on_the_resolve_leg_reaches_the_wire_verbatim)' selected exactly 1 name, 1 passed 496 skipped; full -p hylla-mcp --no-fail-fast Summary [12.483s] 497 tests run: 497 passed, 0 skipped; clippy -D warnings 0 diagnostics; section-8 filter over 2f4b69fd added lines exit 1 zero hits; sizing recorded on MD-27k (DRIFT prod_loc 20 -> 43, test_loc 30 -> 54; mechanical, 28 variant patterns).\n(a) Enumeration holds: the only #[from] StorageError fields reachable from SubmitConceptsError are submit.rs:237 (Storage) and resolve.rs:53 (ResolveSenseError::Storage); link.rs:91 and extract_ready.rs:67,71 belong to other enums; MintError/ConceptSenseRefError/ConceptSenseIdError/ConceptSenseMatchError carry none; storage_source concepts.rs:206-244 matches 13/13 and 17/17 with no wildcard, no Box<dyn Error>, no ignored field. (b) Wire: :298 internal_error(storage.to_string(), None) verbatim Display, no truncation anywhere on an error path; INTERNAL_ERROR for storage refusals, INVALID_PARAMS for caller faults unchanged. (c) Control: opaque set pre = post = {SenseRef, Resolve(_ != ExactNotLive), SelectedNodeMismatch}; ExactNotLive still short-circuits :261-263; locked :1607-1625. (d) Oracle discriminates a blanket-Display tail via assert_eq message == 'concept submission failed' + data.is_none() at :1624-1625. Falsifier ANALYTIC: routing Resolve back to the opaque arm fails :1598 assert!(carrier.contains(&rendered)).\nMAJOR-1 (regression by 2f4b69fd, not a refutation of the claim; ORCHESTRATOR-VERIFIED: `other =>` at concepts.rs:297 is new, the pre-image's only `other =>` is :194 in the ConceptToolError From impl): submit_error_data lost compile-time exhaustiveness. A future caller-fault variant (e.g. QuotaExceeded) compiles clean, storage_source -> None, and the agent receives 'concept submission failed' with data None - the silent cap this family exists to close. Remedy without loss: bind the tail as `other @ (Storage(_) | SenseRef(_) | Resolve(_) | SelectedNodeMismatch { .. }) => match storage_source(&other) {...}` so a new variant fails to compile in BOTH matches. -> SUCCESSOR MD-27l.\nMINOR-2 false-guarantee docstring :204-205 'a new storage-carrying variant fails to COMPILE rather than being silently capped' holds only for the two enums matched; adding Storage(#[from] StorageError) to MintError (mint.rs:57) or ConceptSenseRefError (sense.rs:158) compiles clean and Submit::Mint(_) => None at :232 caps it silently. Narrow to name the two enums. -> MD-27l.\nMINOR-3 carried from MD-27i falsification: both oracles hand-build StorageError::CasDrift; no test joins reject_working_clobber's real 'To proceed:' producer to this wire. Declared residual on MD.\nINFO-4 non-storage Resolve control sampled at one variant of 15 sharing one arm - acceptable. INFO-5 submit.rs:467/:486/:664 fold StorageError::NodeNotFound into InvalidSourceNode / Ok(false) / Ok(None) deliberately; InvalidSourceNode renders its own message via caller_submit_error - semantic translation, not a cap. INFO-6 ':283 resolution is the first storage touch on every submit' VERIFIED against submit.rs:252-366 ordering.\nCONDUCT: one DENIED redirect (git show ... > scratchpad) refused by the DL-211 write gate, recorded UNEXECUTED, pre-image re-derived by piping to rg; second ERR row in the toon is the section-8 rg exiting 1 on zero hits, not a denial. Zero Edit/Write, git read-only, no python3 -c in any spelling, one node.py sizing call. Attachment ABSENT."
+    ],
+    "ts": "2026-09-05T00:13:15Z"
+  }
 }

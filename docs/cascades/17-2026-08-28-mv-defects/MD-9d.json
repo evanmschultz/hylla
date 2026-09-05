@@ -54,5 +54,41 @@
       "LANDED at a65e2943 (test(cli): probe residue on a non-rowid not-null column), 278/16 in crates/hylla-cli/src/cmd/serve.rs only, cfg(test) module only. Orchestrator-verified at ship time (see the 2026-09-03 comment): hylla-cli 142 passed / 1 skipped unfiltered, clippy exit 0 unpiped, fmt exit 0, zero count( occurrences, storage crate diff empty, falsifier reddens TWO of ten residue tables (external_facts and activation), the named external_facts case shown independently red by attribution probes, query-plan measurement on real libsql shows NO plan movement (conformance repair, not a live behaviour fix) and the docstring says so. Build-QA twins minted now and re-derive all of it."
     ],
     "ts": "2026-09-05T00:06:37Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T00:12:19Z",
+      "by": "MD-9d-build-qa-proof",
+      "basis": "re-derived from git show a65e2943 --numstat: 278/16 in crates/hylla-cli/src/cmd/serve.rs only, every hunk at new-line 489+ inside the cfg(test) module opened at :202, so zero production lines and zero production files; 278 is the COMBINED MD-9 + MD-9b + MD-9c + MD-9d landing and is not attributable to this droplet by diff, versus the planner's 45 test-LOC for MD-9d alone",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 278,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 45,
+          "measured": 278
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T00:13:04Z",
+      "by": "MD-9d-build-qa-falsification",
+      "basis": "a65e2943 numstat 278/16 in crates/hylla-cli/src/cmd/serve.rs only; every hunk at +489 or later and mod tests opens at :203, so zero production lines; the commit carries MD-9/9b/9c/9d combined and is not attributable to this droplet alone",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 278,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 45,
+          "measured": 278
+        }
+      }
+    }
+  ]
 }
