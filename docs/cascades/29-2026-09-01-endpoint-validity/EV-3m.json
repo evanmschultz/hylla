@@ -36,6 +36,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T02:40:00Z",
+      "author": "orchestrator",
+      "body": "FOLDED from the EV-3h falsification F1: after e3fc5b7d the Rust-side band filter that blocked hylla_skill_run from returning another session's in-flight edges at a caller-pinned WORKING snapshot is gone (deliberately - storage owns the band rule), so the authority gate is now the ONLY barrier on that tool: authority.rs ~:63-68 parses snapshot:<i64> with no band validation, authority_gate.rs ~:176 passes it verbatim, ~:159 yields At(working(b,s)), and the AC4 ceiling at ~:147-155 applies only when a binding exists. EV-3m's acceptance gains a hylla_skill_run arm: an UNBOUND caller pinning a working-band snapshot is refused (or ceilinged to the committed band) by the same mechanism that covers hylla_read_node and the link tools, with a test driving hylla_skill_run at snapshot:1000001 against band_fixture's overlay and asserting the overlay endpoint never surfaces. The orchestrator rewrites the acceptance field when EV-3m dispatches."
+    }
+  ],
   "outcome": null
 }

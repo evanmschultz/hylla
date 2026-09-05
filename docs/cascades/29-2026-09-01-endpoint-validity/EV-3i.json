@@ -38,6 +38,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T02:40:00Z",
+      "author": "orchestrator",
+      "body": "FOLDED from the EV-3h twins (same file skill.rs): (1) the docstring at ~:1580-1582 (hylla_skill_run_check_pack_ignores_working_band_sites) says Snapshot::new(1) is 'the same fixture shape the working-band edge test uses' - false since e3fc5b7d rewrote that test onto a real overlay and reserves Snapshot::new(1) for the legacy arm; EV-3i rewrites that test's fixture anyway, so the sentence goes with it; (2) band_fixture (~:1113-1163) gains a band-2 committed row and a committed(2) pin arm in the equality test, so that at At(committed(2)) the overlay at working(1,1) is excluded by push_exclude_working_band (reads.rs ~:740-744) and NOT by window ordering (version_start <= pin at ~:646, which already excludes it at committed(1)); the docstrings at ~:1167 and ~:1239-1241 then credit the guard truthfully; falsifier: deleting the push_exclude_working_band call at reads.rs ~:684 (temporarily, restored) must redden the committed(2) arm. EV-3i keeps its own seam (CommittedOnlyReads at the pin) as the oracle; these ride as guards."
+    }
+  ],
   "outcome": null
 }

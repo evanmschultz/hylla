@@ -41,7 +41,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T02:40:00Z",
+      "author": "orchestrator",
+      "body": "EV-3h VERDICT: proof SUPPORTED (MINOR-1: the fixture's committed pin 1_000_000 sits below the overlay's start so window ordering, not the band guard, excludes the overlay - the docstrings credit the guard the fixture does not demonstrate; MINOR-2: 'both impls' is one production impl plus a cfg(test) double), falsification REFUTED (F1: a session-less hylla_skill_run caller pinning snapshot:1000001 now reads another session's overlay unfiltered - the Rust filter this droplet deleted was the last barrier on that tool; EV-3m owns the authority gate and its acceptance gains a hylla_skill_run arm; F2 = proof MINOR-2; F3: EV-3n's premise is false, the CLI skip is dead code behind an unconditional None at cmd/skill.rs:212 - EV-3n re-cut; F4: the stale docstring at skill.rs:1580-1582 - folded into EV-3i; F5: the MUST-NOT only on node_exists_at - folded into EV-3n with group.rs added to its paths; F6: the inherited guard clause satisfied red at :155/:165 - planner defect, EV-3i owns the sites). Work KEPT. Also folded into EV-3i: a band-2 committed-pin arm in band_fixture so push_exclude_working_band becomes the discriminating clause (proof MINOR-1). DECLARED RESIDUALS on EV: the equality oracle's reference reads share the impl's queries (the positive control carries the discrimination); band_fixture mints one artifact so a scope-predicate bypass is invisible to it; Snapshot::new(1) is not mintable by current ingest."
+    }
+  ],
   "outcome": {
     "verdict": "landed",
     "evidence": [

@@ -13,14 +13,15 @@
     "EV-3h"
   ],
   "paths": [
-    "crates/hylla-cli/src/cmd/skill.rs"
+    "crates/hylla-cli/src/cmd/skill.rs",
+    "crates/hylla-skill/src/group.rs"
   ],
   "crates": [
     "hylla-cli"
   ],
   "acceptance": [
-    "ORACLE: the CLI impl's equality test over the three arms passes and goes RED when the skip is restored (the legacy arm and the working-pin edge arm), pasted; rg 'skip_working|is_working' over crates/hylla-cli/src/cmd/skill.rs hits only test code or exits 1.",
-    "GUARDS: cli suite grows, none removed; clippy -p hylla-cli, fmt -p clean; cargo check --workspace --all-targets --all-features clean; rg 'impl GraphSource' finds no remaining implementor carrying a band test outside test fixtures."
+    "ORACLE: a direct node_exists_at test on the CLI impl at Some(committed pin) reports the legacy band-0 raw row and not the overlay, and goes RED when the skip is restored (pasted); rg 'skip_working|is_working' over crates/hylla-cli/src/cmd/skill.rs hits only test code or exits 1.",
+    "GUARDS: cli suite grows, none removed; clippy -p hylla-cli, fmt -p hylla-cli -p hylla-skill clean; cargo check --workspace --all-targets --all-features clean; group.rs outgoing_edges docstring carries the MUST-NOT; rg 'impl GraphSource' finds no production implementor carrying a band test."
   ],
   "context_blocks": [],
   "sizing": {
