@@ -131,6 +131,11 @@
       "ts": "2026-09-05T10:42:00Z",
       "author": "orchestrator",
       "body": "DECLARED RESIDUALS from the EB-B4o twins (both SUPPORTED, RISKY, Sol pass OWED): (1) the CLI's sink argument (LogSink::Stderr at main.rs) and the blank-declaration WARN emission have no Rust oracle - a mutation to Stdout, or dropping the WARN, stays green in every suite and is caught only by the orchestrator's executed binary probe and the serve_stdout_purity test; (2) Capture -> Leave in the CLI is invisible everywhere (a dependency's log records vanish with no oracle); (3) a C/FFI dependency writing to stdout directly is not statically provable absent; (4) no in-suite test composes init_logging_to with resolve_log_directive (the sink pair deliberately passes None). Each is a candidate droplet, not owed by this chain."
+    },
+    {
+      "ts": "2026-09-05T14:22:00Z",
+      "author": "orchestrator",
+      "body": "PLANNER DEFECT recorded: three consecutive docstring-only droplets on the hylla-log crate docstring (EB-B4z, EB-B4aa, now EB-B4ab) each replaced one false universal with another - a three-item enumeration, then a host-already-carries claim, then an impossibility claim. The objective each time forbade a universal but supplied no mechanical oracle for prose, so the builder's sentence was graded only by the next lens. EB-B4ab's acceptance therefore requires every factual clause to name the executable lock it rests on (a test name in this crate or a cargo tree command), and forbids modal claims (can, cannot, never, nowhere) that no lock asserts. If EB-B4ab is refuted on the same class, the sentence is deleted rather than rewritten and the crate docstring states only what the tests assert."
     }
   ],
   "outcome": {

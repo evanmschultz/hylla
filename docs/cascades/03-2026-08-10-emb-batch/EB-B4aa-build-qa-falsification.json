@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EB-B4aa build falsification: is any sentence still a claim the tree contradicts",
   "objective": "Attack the EB-B4aa commit (git log -1 -- crates/hylla-log/src/lib.rs). Docstring-only; everything analytic plus cargo tree. Hunt: (1) 'hylla-config, thiserror and tracing are already in every host's tree' - measure it per host with cargo tree -i (hylla-cli, hylla-fe-api, app/src-tauri via --manifest-path), including whether thiserror reaches the tauri host through a NORMAL edge; (2) 'tracing-subscriber enters those graphs HERE and nowhere else' - is there any other normal-edge parent in the workspace OR in app/src-tauri's lock (tauri plugins, libsql) that would make 'nowhere else' false; (3) 'no host can install a rival filter' - is that a guarantee or a wish (can a host still depend on tracing-subscriber directly and call fmt().init(); what stops it); (4) serve.rs: is 'no argument-derived value' true for every argv shape including --json and env-driven config; (5) any symbol, file, or count in either docstring that does not resolve. Report plain text; NEVER outcome/comment/set. Sizing via node.py sizing --by build-qa-falsification on EB-B4aa. Report the auto-mode attachment refusal including its absence.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EB-B4aa"
@@ -38,5 +38,11 @@
   "target_id": "EB-B4aa",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited); EB-B4aa not RISKY. VERDICT REFUTED (0 BLOCKING, 1 MAJOR, 2 MINOR; hunts 1, 4, 5 survive), landed by the orchestrator from the twin's plain-text report after auditing its stream (zero ERR, git mutations 0, out of scope 0, one node.py sizing call, no outcome written, attachment ABSENT). MAJOR-1 (byte-verified by the orchestrator: lib.rs ~:9 carries 'so no host can install a rival filter' while ~:558 and ~:522 in the same file install a rival subscriber and assert the seam REFUSES): the replacement sentence is a NEW unguarded universal, false three ways - the desktop-seam test installs a rival EnvFilter and asserts refusal (the shipped property is fail-loud refusal on a taken slot, not prevention); the desktop host installs tauri-plugin-log's own filter, which LogBridge::Leave exists to yield to; nothing in xtask or CI guards the dependency property and hylla-cli already declares tracing-subscriber as a dev-dep with a rival fmt() in cmd/common.rs. The droplet's objective said state no universal nothing guards; the builder swapped an unguarded imperative for an unguarded impossibility. MINOR-1: 'HERE and nowhere else' is true on the normal edge and false on hylla-cli's dev edge; the sentence should name the link graph. MINOR-2: sizing drift 6 -> 9 (added vs net). Hunt 1 survived: hylla-config, tracing and thiserror@2.0.18 each have dozens of non-hylla-log parents in every host tree (no version-split trap). Hunt 4 survived: one [[bin]], both seam arguments compiled literals, resolve_log_directive can only choose a filter never a writer, refusal fails closed before parse, Serve returns Ok(None) so --json cannot reach stdout; carried residual: serve::run is pub and init_logging defaults to Stdout. Hunt 5 survived: every symbol resolves. SIZING 0/9/0/2 recorded. DISPOSITION: MAJOR-1 and MINOR-1 -> successor EB-B4ab, whose acceptance requires every factual clause to name the test or command that locks it; a fourth docstring round on this seam is a planner-defect signal recorded on EB-B4. Work KEPT."
+    ],
+    "ts": "2026-09-05T14:21:00Z"
+  }
 }
