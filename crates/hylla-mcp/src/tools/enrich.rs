@@ -1635,12 +1635,13 @@ mod tests {
     /// is sequential, so the CHILD arm carries the lock here: same producer,
     /// same rendering.
     ///
-    /// Sole cover for THIS route's arm: no other test asserts the label
-    /// `enrichment submit CAS`, present or absent. The two SHARED clauses are
-    /// locked outside this crate — the frontier clause positively in
-    /// hylla-storage-libsql, the clobber clause as a production constant
-    /// string-matched and locked in hylla-ingest — so rewording either reddens
-    /// THOSE crates, never this one.
+    /// The only assertion on this route's label is the absence needle below;
+    /// the arm itself is locked typed in hylla-storage-libsql
+    /// (`enrichment_submit_rejects_working_band_rows_and_edges_without_writes`,
+    /// case b: a `CasDrift` naming the child plus a zero-write probe).
+    /// Rewording the hylla-ingest-matched clause alone leaves this test green;
+    /// moving the kind label, the band snapshot, or the `To proceed` marker
+    /// into or out of the tail reddens it.
     #[tokio::test]
     async fn working_clobber_refusal_carries_the_real_adapters_remedy_tail() {
         use hylla_storage::WorkingAdvance;
@@ -1663,10 +1664,9 @@ mod tests {
         // the TARGET'S frontier, at any band, refuses through the sibling
         // frontier producer first — that query reads the LIVE containment
         // children OUT of the target: open `contains` edges whose `from_id` is
-        // the target, in this scope and branch — and that producer
-        // satisfies this test's remedy tail and every absence needle below, so
-        // the test would pass without reaching the clobber gate it exists to
-        // lock.
+        // the target, in this scope — and that producer satisfies this test's
+        // remedy tail and every absence needle below, so the test would pass
+        // without reaching the clobber gate it exists to lock.
         storage
             .apply(ChangeSet {
                 scope,
