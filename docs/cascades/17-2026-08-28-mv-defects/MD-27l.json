@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the concept-submit wire tail names its variants so a new one fails to compile",
   "objective": "SUCCESSOR TO MD-27k (kept work), from its falsification MAJOR-1: submit_error_data in crates/hylla-mcp/src/tools/concepts.rs (~:297, re-derive) ends in a wildcard 'other => match storage_source(&other)', so a future SubmitConceptsError variant compiles clean and falls to the opaque literal 'concept submission failed' with data None - the silent cap this family exists to close. Before MD-27k every variant was named there. THE SEAM: bind the tail as an or-pattern naming exactly the variants that reach it (Storage, SenseRef, Resolve, SelectedNodeMismatch) so BOTH submit_error_data and storage_source refuse to compile on a new variant. ALSO (MINOR-2): narrow the docstring at ~:204-205 so the compile-guarantee names the two enums it is locked over (SubmitConceptsError, ResolveSenseError) and states plainly that a storage field added to MintError/ConceptSenseRefError/ConceptSenseIdError/ConceptSenseMatchError is NOT caught. Re-derive every line number; WHY only in comments.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED d21ba42a (fix(mcp): name every concept-submit variant that reaches the opaque wire arm), 12/3 crates/hylla-mcp/src/tools/concepts.rs only. The tail arm of submit_error_data is now an or-pattern binding exactly Storage(_) | SenseRef(_) | Resolve(_) | SelectedNodeMismatch { .. } - the set left by the ten named arms above - with the body byte-identical (match storage_source on the bound value). Compile oracle EXECUTED by the builder: with a temporary ProbeOnly unit variant on SubmitConceptsError, cargo check -p hylla-mcp failed at ONE site before the fix (storage_source ~:211, proving the silent cap in submit_error_data) and at TWO sites after (storage_source ~:217 and submit_error_data ~:256); probe reverted with Edit; hylla-concept diff empty. Docstring narrowed to name the two enums the compile guarantee covers (SubmitConceptsError, ResolveSenseError) and the four opaque-arm enums it does NOT (MintError, ConceptSenseRefError, ConceptSenseIdError, ConceptSenseMatchError). Orchestrator re-ran: nextest -p hylla-mcp 497 passed 0 skipped (+0); clippy clean; fmt -p clean; cargo check --workspace --all-targets --all-features clean; section-8 filter exit 1; audit zero denied calls, no sed/tee/python3 -c. Attachment PRESENT and refused."
+    ],
+    "ts": "2026-09-05T01:47:09Z"
+  }
 }

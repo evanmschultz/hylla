@@ -1,0 +1,35 @@
+{
+  "id": "MD-27l-build-qa-falsification",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build falsification for MD-27l",
+  "objective": "DL-213 droplet QA of MD-27l: submit_error_data's tail names exactly the variants that reach it so a new SubmitConceptsError variant fails to compile at both submit_error_data and storage_source; wire shapes unchanged; the docstring names the two enums covered and the four opaque-arm enums not covered.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MD-27l"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "verdict on the target's own acceptance clauses, every line number re-derived at HEAD; the compile probe is graded analytically against the match structure since QA personas cannot edit"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27l",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

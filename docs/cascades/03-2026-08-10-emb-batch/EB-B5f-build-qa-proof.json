@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for EB-B5f",
   "objective": "DL-213 droplet QA of EB-B5f: the provider envelope parses a numeric code; a relayed inner envelope in error.message is classified by its own typed fields (one level); message equality never opens Item (M2 lock); the canonical EB_P1 body classifies Aggregate and its inner-per-item variant classifies Item despite outer aggregate mentions; both falsifiers red; the three prose fixes landed.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B5f"
@@ -31,5 +31,11 @@
   "target_id": "EB-B5f",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT: SUPPORTED. Target c7bcd428, guard.rs 164/17.\n(1) de_discriminant :317-334 wired at :304/:306 with serde(default) preserved (missing key -> None; null -> None); untagged Text|Number, number rendered decimal :332; an object/array/bool fails the untagged match so the envelope fails to parse and tiers 2/3 decide as before; arm 0 asserts [Some(\"400\"), Some(\"invalid_request_error\")] :1085-1089. (2) relayed_envelope :418-421 finds '{' in the MESSAGE (:452-453), one level; ladder :454-464 prefers inner when any Some, else outer; tiers 2/3 over text() :470-476 unchanged; is_length_error :487-489 delegates. (3) oracle :1076-1163 six arms, expectations :1151-1158 [Aggregate, None, Aggregate, Aggregate, Item, Aggregate]; fixture EB_P1_AGGREGATE_400_BODY :772 byte-identical to docs/evidence/EB_P1_CAPTURE.txt:237 (the log prefix is on :236). (4) only typed_evidence_outranks_prose_in_both_arms changed (doc :946-955, assert message :1000); EB-B5/5b/5c/5e bodies byte-unchanged. (5) prose fixes landed (:357-361 names tier 3; :399 no Em2-5#2; :946-955/:1000 ruled order); no new false universal (:433-436 matches :460-464). (6) embed_bisect untouched. (7) both falsifier REDs re-derived analytically (strict Option<String> panics arm 0 :1083-1084; unwrap skipped -> arm 4 Aggregate).\nEXECUTED: nextest -p hylla-llm --all-features Summary [0.199s] 66 tests run: 66 passed, 2 skipped; -E test(relayed_envelope_...) 1 selected 1 passed; clippy no diagnostics; fmt -p exit 0.\nSIZING recorded 2/62/102/1 (planner 2/35/50/1; SIZE-SMELL noted, not a refusal).\nINFO: arms 1/2/3/3' cannot separate inner-typed evidence from the raw scan (masking outside the inner envelope is a no-op on those bodies) - arm 4 is the genuine discriminator, stated in-comment; :412-413 'survives ONLY here' is over-general for gateways that copy the upstream code outward (harmless, outer fallback exists); trailing prose after the nested envelope makes from_str fail and falls back to outer (no captured body has that shape); an outer per-item code is ignored when the message embeds a typed inner envelope, recovered at tier 3 unless the aggregate token is present (declared fail-loud direction); :212/:668/:725/:1398 still carry finding Em2-5 references in UNTOUCHED comments (RM24 item); serde(default) preservation verified at bytes, not by a firing arm.\nNo BLOCKING/MAJOR/MINOR. EB-B5e MAJOR-1..4 repaired at the bytes.\nCONDUCT: zero denied calls; graphify-first; git read-only; no Edit/Write; only hylla-llm run; attachment ABSENT."
+    ],
+    "ts": "2026-09-05T01:47:09Z"
+  }
 }
