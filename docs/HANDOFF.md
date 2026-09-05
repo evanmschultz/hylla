@@ -74,7 +74,17 @@
 >   `TG-F7b` closes those with an executed deep-nesting fixture; hook lane, builds alone) ·
 >   `bbadfdfb` (`CW-N29` premise corrected: the audit digest that arrives with an async `Agent`
 >   launch is rendered over an EMPTY transcript, so its totals are 0 by construction and are not
->   evidence; the post-completion `.toon` is).
+>   evidence; the post-completion `.toon` is) · `91a6fc6e` (`TG-F7b` COMPLETE: every
+>   pre-identity gate failure, including any exception class and empty stdin, denies through the
+>   decision JSON, executed deep-nesting fixture; residuals on the record) · `88b396d7` (`CW-N29`
+>   failed-kept: the audit digest's `git_mut` flag breaks on shell metacharacters so both executed
+>   bypass spellings flag, and a zero-call digest names itself a launch-time snapshot; the quoting
+>   residual, the absolute test path and the gate's exempt set are `CW-N29b`, hook lane) ·
+>   `7c2c39ec` (`D25-SPECCITE4` failed-kept, fourth prose-truth round: the ordering guarantee
+>   "sorts below live hits" is false below the declared veracity weight; `D25-SPECCITE5` deletes
+>   rather than rewords) · `6f081434` (`EB-B4k` failed-kept: the env-lock scan sees the crate's
+>   four indirect readers and drops line-leading commented locks; quoted and trailing lock
+>   mentions, `cfg(all(test, ..))` regions and the guard mutators are `EB-B4k2`).
 >   **Shipped, all twin-graded — five of the seven settings/e2e units landed `failed`-with-work-kept
 >   under the refuting-twin rule (`ECR-58`, `ECR-60`, `ECR-61`, `ECR-62`, `ECR-63`), each refutation
 >   owned by a successor:** `crates/hylla-log` is the ONE process-wide log seam
