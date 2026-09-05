@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the log-seam docstrings state the measured dependency fact and the real stdout guarantee",
   "objective": "SUCCESSOR TO the EB-B4z falsification MAJOR-1 and MINOR-1 (docstring-only, zero code change). (1) crates/hylla-log/src/lib.rs crate docstring (~:6-9, re-derive): the sentence claiming every dep is one each host already carries is FALSE for tracing-subscriber - cargo tree -e normal -i tracing-subscriber --workspace shows hylla-log as its sole reverse dependency, reached by hylla-cli and hylla-fe-api (and terax through fe-api) only through this crate. Replace with the measured fact: hylla-config, thiserror and tracing are already in every host's tree; tracing-subscriber enters the host graphs HERE and nowhere else, which is the point (one crate owns the subscriber). State no universal that nothing guards. (2) crates/hylla-cli/src/cmd/serve.rs module docstring (~:5-7): the guarantee is that the sink is a compiled constant taking no argument-derived value (LogSink::Stderr literal in main.rs), not merely install order; say that, and keep the order fact as the reason records emitted during parse also land on stderr. WHY-only, no history, no dates, no DL numbers. GUARD: every added line is a //! line; hylla-log suite unchanged; run cargo tree -e normal -i tracing-subscriber --workspace once and paste it as the evidence the sentence rests on.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B4z-build-qa-proof",
