@@ -12,7 +12,7 @@
   "blocked_by": [
     "EV-3i-build-qa-proof",
     "EV-3i-build-qa-falsification",
-    "EV-3p"
+    "EV-3q"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/skill.rs",

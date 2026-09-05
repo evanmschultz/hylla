@@ -1,0 +1,43 @@
+{
+  "id": "EV-3q",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the pinned check view refuses every content read it cannot pin and writes nothing",
+  "objective": "SUCCESSOR TO the EV-3p twins (falsification MAJOR-1/2/3, MINOR-1/2/4; proof MAJOR-1, MINOR-1). crates/hylla-mcp/src/tools/skill.rs CommittedOnlyReads only; re-derive every line against the falsification's 37-row classification table in EV-3p-build-qa-falsification.json. ONE SEAM: the view's policy is that every Storage method either answers AT THE PIN or FAILS LOUD; nothing answers at HEAD and nothing writes. (a) vector() returns None on the view (the MCP boundary already refuses pin+vector at tools/search.rs ~:307; the view must not permit what the boundary refuses). (b) apply and apply_cas (~:269-279) fail loud with an existing typed StorageError that says the view is read-only (re-derive the fail-loud defaults the trait already gives the working-band writes and reuse that shape; if no existing variant is honest, STOP and report BLOCKED naming it). (c) working_band_state and reconcile_working_band override the trait's fabricating defaults with the same fail-loud refusal. (d) graph_head answers off the view's own pinned nodes and edges streams (counts and max snapshot at the pin), never the HEAD aggregate. (e) get_node drains the pinned stream and returns a typed error on a second match (fail-loud, never first-wins). (f) the docstring at ~:146-155 replaces the false universal with the enumerated policy: pinned set, refused set, non-content verbatim set - a reader must be able to verify each name against the impl. GUARD LOCKS: edges_page and search through the view at committed(1) equal the raw store's pinned stream/search and exclude the overlay (two assertions, ideally in the existing PagingCheck test); a page test with limit below the fixture size that asserts truncated and drains page 2 via the cursor. WHY-only; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EV-3p-build-qa-proof",
+    "EV-3p-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE, one named test: a test-local GraphCheck at committed(1) over band_fixture observes vector() is None, apply and apply_cas and working_band_state and reconcile_working_band return the typed refusal, and graph_head's node count equals the pinned nodes stream length (excluding the overlay and the band-2 row); REFUTING OBSERVATION: any of those answering from HEAD or writing a row (assert the raw store's row set is unchanged after the check runs).",
+    "GUARDS, may only say NO: edges_page and search locked through the view; a truncated-page cursor drain test; get_node duplicate guard present (a unit test over a hand-built duplicate is acceptable if the fixture cannot mint one; otherwise state why); docstring enumerates the policy with no universal; mcp suite grows, none removed; clippy, fmt -p clean; cargo check --workspace --all-targets --all-features clean; section-8 filter exits 1."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 60,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; cargo clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. FALSIFIERS, RUN AND OBSERVE RED, restore with Edit: (a) restore verbatim vector() - the None assertion reddens; (b) restore verbatim graph_head - the count assertion reddens; (c) restore verbatim apply - the row-set-unchanged assertion reddens. SERIALIZER: skill.rs after the EV-3p twins; before EV-3o (same file); mcp mutated so no mcp/cli suite reader meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
