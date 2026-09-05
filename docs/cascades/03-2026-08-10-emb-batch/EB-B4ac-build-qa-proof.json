@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4ac-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4ac build proof: does the docstring cite only what its own tests assert",
+  "objective": "Verify the EB-B4ac commit (git log -1 -- crates/hylla-log/src/lib.rs). Docstring-only. Build the clause-to-lock table for the crate docstring (~:1-22): for each clause name the cited test or command, READ the test's assertions, and grade asserts-exactly / asserts-adjacent / no-lock. Verify the host-token acceptance: every host token in the docstring sits inside a backticked identifier that rg resolves to an fn in this file, none in prose. Verify every added line is //!. Run the validation_plan verbatim. Section-8 over added lines. Sizing via node.py sizing --by build-qa-proof on EB-B4ac (planner 0/12/0/1). Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4ac"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "Verdict token first line; the clause-to-lock table with per-row verdicts; outputs pasted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log --no-fail-fast; cargo fmt -p hylla-log -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo doc -p hylla-log --no-deps; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo tree -e normal -i tracing-subscriber --workspace; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo tree -e normal -i axum --workspace"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4ac",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4ac-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4ac build falsification: is any remaining clause locked by something that does not assert it",
+  "objective": "Attack the EB-B4ac commit (git log -1 -- crates/hylla-log/src/lib.rs). Docstring-only; analytic plus cargo tree. For every clause in the crate docstring (~:1-22), try to construct a code change that falsifies the clause while the cited lock stays green. Hunt: (1) 'refuses both bridges by type' on a claimed dispatcher - do the two tests cover Capture and Leave respectively with a type-matched assertion; (2) 'the declared filter stays live' - what the log-logger test asserts about the filter; (3) 'the Leave bridge installs anyway' - is that ALL the clause claims now, and does the test assert exactly install success; (4) 'a record on the selected sink reaches no other stream' - do the sink tests cover both directions with presence controls, and is 'no other stream' wider than the two streams tested; (5) the two cargo tree clauses - what tree change falsifies each and whether anything notices; (6) the WHY sentence - does it smuggle a host or a universal; (7) any host token in un-backticked prose. Report plain text; NEVER outcome/comment/set. Sizing via node.py sizing --by build-qa-falsification on EB-B4ac. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4ac"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; each finding names the clause, the cited lock, and the concrete change that falsifies the clause while the lock stays green."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo tree -e normal -i tracing-subscriber --workspace; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo tree -e normal -i axum --workspace; everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4ac",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
