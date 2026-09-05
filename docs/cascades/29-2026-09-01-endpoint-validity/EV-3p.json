@@ -45,5 +45,57 @@
       "body": "LANDED by the orchestrator after re-running every gate (the builder's self-report is void: one sed -n denied by the permission layer, re-issued as Read; digest errors 0, git mutations 0, out of scope 0; no python3 in any spelling; attachment PRESENT headed in the first tool result's context7 MCP-instructions block and REFUSED). RE-RUN: nextest -p hylla-mcp 502/502 (501 -> 502, none removed); clippy -p hylla-mcp -p hylla-cli -D warnings clean; fmt -p clean; cargo check --workspace --all-targets --all-features clean; numstat exactly skill.rs 213/15; section-8 filter exit 1. PER-METHOD, all PIN and none refuse (the brief's refuse parenthetical was re-derived wrong): nodes_page and edges_page override snapshot Some(self.1) like nodes/edges (NodeQuery.snapshot query.rs ~:94, EdgeQuery.snapshot ~:117); search PINS because SearchQuery.snapshot exists (search_types.rs ~:70) and the libsql adapter pushes it with the same working-band exclusion (search.rs ~:180 push_snapshot_predicate); get_node cannot carry a pin (traits.rs ~:2231) and refusing would need a new StorageError variant in hylla-storage (the BLOCKED path), so it is answered off this view's own pinned nodes stream, the shape StorageSource::node_exists_at already uses, returning the trait's documented NodeNotFound (error.rs ~:279) on a miss at the pin; struct docstring rewritten (~:146-155). ORACLE committed_only_reads_pins_the_page_and_point_reads_a_check_can_take (~:1275-1404): a test-local PagingCheck over CommittedOnlyReads at committed(1) on band_fixture drains nodes_page (asserting not truncated) and point-reads get_node; the page equals the pinned nodes stream exactly (reference set proved non-vacuous: contains b and legacy, excludes w and later); overlay point read is Err(NodeNotFound); committed point read resolves; positive control: the same check over the RAW store pages w in. FALSIFIERS executed RED with output pasted: verbatim delegation on nodes_page leaks exactly later.rs (future committed band) and w.rs (another session's overlay); verbatim delegation on get_node makes the overlay point read succeed. FOLDED GUARD: both leak_lines contains assertions are full-vector assert_eq (~:1810-1817 [Some(3), Some(7)]; ~:1929-1936 [Some(3), Some(9)]). First clippy run flagged await_holding_lock in the control run, fixed by not binding the MutexGuard across the await. OWED outside paths: crates/hylla-checks/src/graphcheck.rs:48 'current graph state' is false once store may be a pinned view - folded into EV-3o (which already touches two crates; if the builder judges it a third-crate widening, report it and it becomes a declared residual). Graph stale for this file (pre-edit coordinates, no node for the new test)."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T00:00:00Z",
+      "by": "build-qa-proof",
+      "basis": "Re-derived from git show --numstat b5cd3a6e (213/15, skill.rs only). prod = the 5 changed hunks above the tests: docstring 146-155 (+10), get_node 281-301 (+19/-1), nodes_page 303-323 (+14/-1), edges_page 325-341 (+10/-1), search 351-361 (+9/-1); 39 of the 62 are code, 23 are the WHY comments. prod_symbols = 4 modified trait methods, none new. test = 141 for the new oracle at 1281 plus 10 across the two leak_lines assert_eq rewrites (1899-1912, 2002-2028). Planner stated 30 prod / 50 test: telemetry drift 2.1x prod, 3.0x test, reported not a finding (DL-241) - one seam, one oracle, one file.",
+      "derived": {
+        "prod_symbols": 4,
+        "prod_loc": 62,
+        "test_loc": 151,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 4
+        },
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 62
+        },
+        "test_loc": {
+          "recorded": 50,
+          "measured": 151
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T07:00:14Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show --numstat b5cd3a6e (213/15, skill.rs only) split at the mod tests boundary: prod hunks docstring +11/-5, get_node +19/-1, nodes_page +15/-1, edges_page +11/-1, search +11/-1 = 67 added; test hunks 141 + 3 + 3 = 146 added (67+146=213). prod_symbols = the four rewritten Storage methods. Planner 30/50; measured 67/146. Telemetry only, DL-241 - no numeric veto.",
+      "derived": {
+        "prod_symbols": 4,
+        "prod_loc": 67,
+        "test_loc": 146,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 4
+        },
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 67
+        },
+        "test_loc": {
+          "recorded": 50,
+          "measured": 146
+        }
+      }
+    }
+  ]
 }

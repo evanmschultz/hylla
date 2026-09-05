@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "EB-B4n",
-    "EB-B4u"
+    "EB-B4u",
+    "EB-B4v"
   ],
   "paths": [
     "crates/hylla-cli/src/main.rs",
