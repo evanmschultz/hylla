@@ -147,10 +147,18 @@ pub enum FeError {
     /// operator to file a bug instead of correcting the path. Refused BEFORE
     /// any storage call, so nothing is stranded.
     ///
-    /// CLAIMS ONLY ABSENCE AND WRONG-TYPE: a `PermissionDenied`/IO root is a
-    /// real environment fault and keeps its `500`, so no server fault is
-    /// downgraded to caller input. The check races the walk — a root removed
-    /// in between still answers `500` — accepted for a user-typed path.
+    /// Matches a stat-able non-directory plus `NotFound`, `NotADirectory` and
+    /// `InvalidFilename`. `PermissionDenied` and every other kind is a real
+    /// environment fault and keeps its `500`, so no server fault is downgraded
+    /// to caller input. Among the kinds a caller COULD fix by retyping, two
+    /// NAMED ones are deliberately left at `500` rather than claimed: a symlink
+    /// cycle, because
+    /// `ErrorKind::FilesystemLoop` is unstable (`io_error_more`) on the pinned
+    /// stable toolchain and cannot be named; and `InvalidInput`, which an
+    /// interior NUL reaches `std::fs::metadata` as through the `CString`
+    /// conversion, but which is not exclusively a caller fault and would drag
+    /// unrelated server faults down to `400`. The check races the walk — a root
+    /// removed in between still answers `500` — accepted for a user-typed path.
     ///
     /// `cause` is carried because the desktop IPC boundary flattens this error
     /// to its `Display` alone; dropping it would leave the operator with no

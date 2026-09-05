@@ -1,0 +1,64 @@
+{
+  "id": "ECR-73-build-qa-proof",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "ECR-73 build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF ECR-72 (FAILED, work KEPT; falsification MAJOR-1 and MINORs 1-4). PROSE AND TEST ONLY, NO PRODUCTION BEHAVIOR CHANGE, in crates/hylla-fe-api/src/api.rs and crates/hylla-fe-api/src/dto.rs. (1) The docstring near api.rs:2140 (RE-DERIVE) still says the 400 arm must claim ONLY absence while the arm near :399-411 matches NotFound, NotADirectory and InvalidFilename plus the stat-able non-directory: reword it to state the kinds the arm names. (2) dto.rs near :150 says the variant claims EXACTLY the kinds a caller fixes by retyping, a false universal because an interior NUL in the path reaches std::fs::metadata as ErrorKind::InvalidInput (CString conversion) and answers 500: name the kinds matched and the two deliberately left at 500 (FilesystemLoop, unstable io_error_more on the pinned stable toolchain; InvalidInput, not exclusively a caller fault). (3) a_failing_ingest_start_is_logged_once_at_the_boundary near :2101-2105 counts lines containing WARN under a with_max_level(WARN) filter that also admits ERROR, so a second ERROR-level emit is invisible: count lines carrying either level marker. (4) The branch assertion near :2121 is a substring (branch=main-2 passes): assert a delimited token. (5) ingest_start_refuses_a_root_under_a_file_as_caller_input near :1972 asserts Unix-specific NotADirectory and strerror text without the #[cfg(unix)] gate its sibling at :2143 carries: add it. Serial after ECR-72 (same file). EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "ECR-73"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (the two ECR-72 tests, made strict, stay green, and the prose says what the arm does): a_failing_ingest_start_is_logged_once_at_the_boundary counts captured lines carrying a level marker at WARN OR ERROR (both admitted by the with_max_level(WARN) filter) and asserts exactly one, and asserts the branch as a delimited token (the field followed by its terminator, so branch=main-2 fails); ingest_start_refuses_a_root_under_a_file_as_caller_input carries #[cfg(unix)] like its unreadable-root sibling. EXECUTED FALSIFIERS (paste, then restore): add a second tracing::error!(\"ingest refused\") inside ingest_start_inner on the refusal path -> the boundary-log test RED on the count (the old WARN-only count would have stayed green); change the emitted branch to a value with a suffix (or the assertion's expected token) -> RED on the token match. GUARDS: the docstring near api.rs:2140 no longer says the 400 arm claims only absence (rg -n -F \"claim ONLY absence\" crates/hylla-fe-api/src/api.rs exits 1) and instead states the kinds the arm names; dto.rs near :150 no longer claims EXACTLY the retyping-fixable kinds (rg -n -F \"CLAIMS EXACTLY\" crates/hylla-fe-api/src/dto.rs exits 1) and names the kinds the arm matches plus the two it deliberately leaves at 500 (FilesystemLoop, unstable on the pinned toolchain; InvalidInput from an interior NUL, because InvalidInput is not exclusively a caller fault); NO production behavior change (git diff on api.rs outside the test module and outside comments is empty); -p hylla-fe-api --all-features 72 green; clippy; fmt; no history narrative. REFUTING OBSERVATION: a production arm changed, a docstring naming a kind the arm does not match, or the count still blind to an ERROR-level emit."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-73",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 0 MINOR, 1 INFO), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, one sizing call, one denied scratchpad redirect not retried; attachment ABSENT). Orchestrator-executed after the builder's clean stream: -p hylla-fe-api --all-features 72/72, clippy clean, fmt clean. Twin: hunk attribution over the cumulative uncommitted diff (test module opens at api.rs:648): the only non-comment production hunk above :648 is ECR-72's arm at :399-406, verbatim per the ECR-72 falsification record; every ECR-73 hunk is below :648 (:1977 cfg(unix), :2082-2084 with_ansi, :2101-2116 WARN-or-ERROR line count plus a separate \"ingest refused\" containment, :2125-2135 whitespace-token branch assertion, :2152-2155 docstring restated to the arm's kinds) or dto.rs:150-160 /// lines; attribution rests on the ECR-72 record since both are uncommitted, which does not change the conclusion. Guards: \"claim ONLY absence\" exit 1; \"CLAIMS EXACTLY\" exit 1; no history narrative. The emit at :606-611 orders artifact_id, branch, root, error, and DefaultFields writes space-separated key=value, so the token assertion is sound and passes on real output. Both falsifiers verified discriminating by reading (second ERROR emit -> count 2; suffixed branch -> token mismatch). INFO: the level-marker count remains a per-line substring test, unreachable with this fixture's field values. Sizing 0/0/32/2 with drift (telemetry)."
+    ],
+    "ts": "2026-09-05T15:04:30Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T15:03:25Z",
+      "by": "build-qa-proof",
+      "basis": "Re-derived from git diff -U0 on the two scoped files, which carries ECR-72 AND ECR-73 together (no intermediate commit). ECR-73's OWN delta: api.rs test-module only \u2014 cfg(unix) at :1977 (1), with_ansi(false)+comment :2082-2084 (3), count comment :2101-2104 (4), WARN||ERROR line count :2106-2109 (4), message + 'ingest refused' assert :2111-2116 (5), branch-token comment+assert :2125-2135 (11), docstring :2152-2155 (4) = 32; dto.rs :150-160 is /// lines only, prod_loc 0. Zero prod symbols, zero prod behavior lines: the only non-comment production hunk above mod tests (:648) is the widened Err guard api.rs:399-405, which is ECR-72's kept work and matches the ECR-72 falsification record verbatim (NotFound | NotADirectory | InvalidFilename). Planner recorded 0/0/15/2; test_loc drift 15 -> 32 is telemetry (DL-241), not a finding.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 32,
+        "prod_files": 2
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 0,
+          "measured": 32
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 2
+        }
+      }
+    }
+  ]
+}

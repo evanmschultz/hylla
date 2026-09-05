@@ -1,0 +1,48 @@
+{
+  "id": "ECR-74",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "InvalidFilename is locked by a test and the with_ansi comment says the true why",
+  "objective": "SUCCESSOR OF ECR-73 (FAILED, work KEPT; falsification MAJOR-1 and MAJOR-2, MINOR-2). Files: crates/hylla-fe-api/src/api.rs and crates/hylla-fe-api/src/dto.rs. (1) InvalidFilename is in the 400 arm near api.rs:404 and in two docstrings (api.rs near :2153, dto.rs near :151) but in ZERO tests, so deleting it from the arm keeps 72 green: add ONE test that builds a root whose final path component is 300 bytes long (ENAMETOOLONG maps to ErrorKind::InvalidFilename on Linux and macOS), asserts the fixture really stats InvalidFilename, then Err(IngestRootMissing) with the root echoed and into_response 400, gated #[cfg(unix)] like its siblings. (2) The WHY above .with_ansi(false) near api.rs:2082-2084 is false: ANSI wraps the level token contiguously so contains(\"WARN\") matches either way; what the flag protects is the whitespace-delimited branch token, because the fmt visitor styles the field name and the = separately. Rewrite the comment to say that. (3) dto.rs near :152-158 says \"Two kinds ... are deliberately left at 500\" as if exhaustive; say the two NAMED kinds. No production behavior change. Serial after ECR-73 (same file). EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "ECR-73-build-qa-proof"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs",
+    "crates/hylla-fe-api/src/dto.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE (one named test): ingest_start_refuses_an_over_long_path_component_as_caller_input builds a root whose final component is 300 bytes long under a tempdir (ENAMETOOLONG on Linux and macOS, mapped by std to ErrorKind::InvalidFilename), asserts the fixture really stats InvalidFilename before anything else, then Err(FeError::IngestRootMissing) with the root echoed and into_response 400; #[cfg(unix)] like its siblings. EXECUTED FALSIFIER (paste, then restore): delete \"| std::io::ErrorKind::InvalidFilename\" from the arm near api.rs:404 -> the new test RED on the variant match while every other test stays green (that RED is the lock the two docstrings lacked). GUARDS: the comment above .with_ansi(false) near api.rs:2082-2084 states the true WHY, that ANSI styles a field name and its = separately so the whitespace-delimited branch token could never match, and no longer claims the level marker would be unmatchable (rg -n -F \"unmatchable\" crates/hylla-fe-api/src/api.rs exits 1); dto.rs near :152-158 says the two NAMED kinds are left at 500, not that they are the only two (rg -n -F \"Two kinds\" crates/hylla-fe-api/src/dto.rs exits 1); no production behavior change (git diff -U0 on api.rs above the test module at :648 shows only ECR-72's arm); -p hylla-fe-api --all-features green plus one; clippy; fmt; workspace check; no history narrative. REFUTING OBSERVATION: the new test green with InvalidFilename removed from the arm, a WHY that still names the level marker as the reason, or an exhaustive \"only two\" claim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 35,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features (73); the falsifier RED then restored GREEN; rg -n -F unmatchable crates/hylla-fe-api/src/api.rs exits 1; rg -n -F \"Two kinds\" crates/hylla-fe-api/src/dto.rs exits 1; cargo clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "COMPLETE",
+    "evidence": [
+      "COMPLETE on both build-QA twins SUPPORTED: proof (1 NIT) and falsification (OPUS FALLBACK LENS; 3 INFO). The lenses converge: InvalidFilename in the 400 arm is now locked by ingest_start_refuses_an_over_long_path_component_as_caller_input (300-byte component, precondition asserted first, cfg(unix)), whose falsifier REDS on the variant match when the kind leaves the arm (builder-executed, 72 passed 1 failed, restored 73/73); the with_ansi(false) comment states the true WHY (the fmt visitor paints a field name and its = separately, so the branch token could never match under ANSI, while the level marker is contiguous either way); dto.rs scopes the two named 500 kinds without claiming completeness. Orchestrator-executed gates: 73/73, clippy, fmt, both guards exit 1. Builder conduct: clean stream (one failed Edit retry), attachment PRESENT and REFUSED. This closes the ECR-70 to ECR-74 chain: caller-fault ingest roots answer 400 (NotFound, NotADirectory, InvalidFilename, stat-able non-directory), FilesystemLoop and InvalidInput stay 500 by name, and every refused ingest_start is logged once at the boundary with its branch asserted as a token. Sizing drift on test_loc (telemetry)."
+    ],
+    "ts": "2026-09-05T15:19:22Z"
+  }
+}

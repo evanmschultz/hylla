@@ -1,0 +1,64 @@
+{
+  "id": "ECR-73-build-qa-falsification",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "ECR-73 build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR OF ECR-72 (FAILED, work KEPT; falsification MAJOR-1 and MINORs 1-4). PROSE AND TEST ONLY, NO PRODUCTION BEHAVIOR CHANGE, in crates/hylla-fe-api/src/api.rs and crates/hylla-fe-api/src/dto.rs. (1) The docstring near api.rs:2140 (RE-DERIVE) still says the 400 arm must claim ONLY absence while the arm near :399-411 matches NotFound, NotADirectory and InvalidFilename plus the stat-able non-directory: reword it to state the kinds the arm names. (2) dto.rs near :150 says the variant claims EXACTLY the kinds a caller fixes by retyping, a false universal because an interior NUL in the path reaches std::fs::metadata as ErrorKind::InvalidInput (CString conversion) and answers 500: name the kinds matched and the two deliberately left at 500 (FilesystemLoop, unstable io_error_more on the pinned stable toolchain; InvalidInput, not exclusively a caller fault). (3) a_failing_ingest_start_is_logged_once_at_the_boundary near :2101-2105 counts lines containing WARN under a with_max_level(WARN) filter that also admits ERROR, so a second ERROR-level emit is invisible: count lines carrying either level marker. (4) The branch assertion near :2121 is a substring (branch=main-2 passes): assert a delimited token. (5) ingest_start_refuses_a_root_under_a_file_as_caller_input near :1972 asserts Unix-specific NotADirectory and strerror text without the #[cfg(unix)] gate its sibling at :2143 carries: add it. Serial after ECR-72 (same file). EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "ECR-73"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (the two ECR-72 tests, made strict, stay green, and the prose says what the arm does): a_failing_ingest_start_is_logged_once_at_the_boundary counts captured lines carrying a level marker at WARN OR ERROR (both admitted by the with_max_level(WARN) filter) and asserts exactly one, and asserts the branch as a delimited token (the field followed by its terminator, so branch=main-2 fails); ingest_start_refuses_a_root_under_a_file_as_caller_input carries #[cfg(unix)] like its unreadable-root sibling. EXECUTED FALSIFIERS (paste, then restore): add a second tracing::error!(\"ingest refused\") inside ingest_start_inner on the refusal path -> the boundary-log test RED on the count (the old WARN-only count would have stayed green); change the emitted branch to a value with a suffix (or the assertion's expected token) -> RED on the token match. GUARDS: the docstring near api.rs:2140 no longer says the 400 arm claims only absence (rg -n -F \"claim ONLY absence\" crates/hylla-fe-api/src/api.rs exits 1) and instead states the kinds the arm names; dto.rs near :150 no longer claims EXACTLY the retyping-fixable kinds (rg -n -F \"CLAIMS EXACTLY\" crates/hylla-fe-api/src/dto.rs exits 1) and names the kinds the arm matches plus the two it deliberately leaves at 500 (FilesystemLoop, unstable on the pinned toolchain; InvalidInput from an interior NUL, because InvalidInput is not exclusively a caller fault); NO production behavior change (git diff on api.rs outside the test module and outside comments is empty); -p hylla-fe-api --all-features 72 green; clippy; fmt; no history narrative. REFUTING OBSERVATION: a production arm changed, a docstring naming a kind the arm does not match, or the count still blind to an ERROR-level emit."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-73",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited; ECR-73 not RISKY). VERDICT REFUTED (0 BLOCKING, 2 MAJOR, 3 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, one sizing call, no ERR rows; attachment ABSENT). MAJOR-1, byte-verified by the orchestrator at api.rs:2082-2084: the new WHY comment says with_ansi(false) exists because an ANSI escape around the level marker would make WARN unmatchable, which is false against tracing-subscriber 0.3.23 (the escape WRAPS the contiguous token \" WARN\", format/mod.rs:1541/:1565, so contains(\"WARN\") matches either way); what with_ansi(false) actually protects is the branch token assertion at :2130-2135, since DefaultVisitor styles the field name and the = separately (format/mod.rs:1332-1338) and split_whitespace would never yield branch=main under ANSI. A false WHY on the droplet whose title is that prose matches the code. MAJOR-2, byte-verified by the orchestrator: InvalidFilename appears at exactly three sites in the crate (api.rs:404 the arm, api.rs:2153 and dto.rs:151 the docstrings) and in ZERO tests, so deleting it from the arm keeps all 72 green while both docstrings assert it (unlocked hardening plus false-guarantee docstring); closeable portably with a 300-character path component (ENAMETOOLONG maps to InvalidFilename on Linux and macOS, std sys/io/error/unix.rs:126). MINOR-1: the \"Not a directory\" strerror text is locale-sensitive and the #[cfg(unix)] gate does not cover a non-C LC_MESSAGES (no CI risk). MINOR-2: dto.rs:152-158 \"Two kinds ... are deliberately left at 500\" reads as exhaustive while unlisted errnos map to Uncategorized; state the two NAMED. MINOR-3: a newline inside a field value would split one event across the line count (latent; no FeError Display carries one). SURVIVED: no production behavior change (only ECR-72's arm above :648); WARN-or-ERROR admission; the branch token discrimination; the InvalidInput NUL claim true on the pinned std; the :2152-2155 docstring matches the arm exactly; cfg(unix) placement; no narrative in touched hunks; all three rg guards exit 1. Executed: 72/72; four named tests 4/4. Sizing 0/0/30/2 (telemetry). DISPOSITION: ECR-73 FAILED with work KEPT; successor ECR-74 corrects the with_ansi WHY, adds the InvalidFilename lock, and narrows the dto.rs sentence to the two named kinds."
+    ],
+    "ts": "2026-09-05T15:09:16Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T16:20:00Z",
+      "by": "build-qa-falsification",
+      "basis": "Re-derived from the uncommitted diff of the two scoped files (ECR-72 + ECR-73 combined; ECR-72 is uncommitted so the two cannot be split by git). numstat 113/20 api.rs + 11/4 dto.rs. ECR-72s arm at api.rs:399-405 is the only production non-comment change; mod tests opens at api.rs:648 and the ONLY hunks above it are the comment at :384-391 and that arm, so ECR-73 prod_loc = 0 and prod_symbols = 0. ECR-73-attributable test/prose lines: with_ansi plus its comment :2082-2084 (3), count rewrite :2101-2116 (12 net), branch token assertion :2125-2135 (11), cfg(unix) :1977 (1), docstrings :1974-1976 and :2152-2155 (7 prose) = ~30 against the recorded 15. Drift is telemetry only (DL-241), never a veto. prod_files 2 (both touched, prose only in dto.rs).",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 30,
+        "prod_files": 2
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 0,
+          "measured": 30
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 2
+        }
+      }
+    }
+  ]
+}

@@ -381,11 +381,14 @@ impl LiveFeApi {
     /// several `return Err` arms cannot log once without duplicating the emit
     /// per arm, which is how an arm added later ships silent.
     async fn ingest_start_inner(&self, req: &IngestRequest) -> Result<IngestSummary, FeError> {
-        // The root is user-typed FE input. Reaching the walk turns an absent
+        // The root is user-typed FE input. Reaching the walk turns a malformed
         // path into an opaque storage-backend error the mapper answers 500,
-        // reporting a caller mistake as a server fault. Only ABSENCE and
-        // wrong-type are claimed: every other io kind (PermissionDenied, IO) is
-        // a real environment fault and keeps its existing path.
+        // reporting a caller mistake as a server fault. Only kinds a caller
+        // fixes by RETYPING the path are claimed — absence, wrong-type, a
+        // non-directory component, an unusable name. PermissionDenied and every
+        // other kind is a real environment fault and keeps its existing path.
+        // ELOOP stays out: `io::ErrorKind::FilesystemLoop` is unstable
+        // (`io_error_more`), so a symlink cycle keeps its 500 on stable.
         match std::fs::metadata(req.repo.as_std_path()) {
             Ok(meta) if !meta.is_dir() => {
                 return Err(FeError::IngestRootMissing {
@@ -393,7 +396,14 @@ impl LiveFeApi {
                     cause: "exists but is not a directory".to_owned(),
                 });
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound
+                        | std::io::ErrorKind::NotADirectory
+                        | std::io::ErrorKind::InvalidFilename
+                ) =>
+            {
                 return Err(FeError::IngestRootMissing {
                     root: req.repo.clone(),
                     cause: error.to_string(),
@@ -1801,9 +1811,9 @@ mod tests {
         );
     }
 
-    /// A body-only assertion passes under the 500 this replaces, so the
-    /// STATUS is the assertion that matters: an operator reading 500 files a
-    /// bug instead of running the remedy the same response hands them.
+    /// A body-only assertion passes under a 500 too, so the STATUS is the
+    /// assertion that matters: an operator reading 500 files a bug instead of
+    /// running the remedy the same response hands them.
     #[tokio::test]
     async fn wedged_ingest_checkpoint_is_a_conflict_carrying_its_remedy() {
         let artifact = ArtifactRef::new("github.com/hylla-io/wedged", "main").unwrap();
@@ -1915,9 +1925,9 @@ mod tests {
 
     /// The root is user-typed FE input, so a 500 sends an operator to file a
     /// bug instead of fixing the path. The STATUS is the assertion that
-    /// matters — the message alone reads the same under the catch-all 500 this
-    /// replaces. The OS cause is asserted because the desktop IPC boundary
-    /// flattens the error to its `Display` and shows nothing else.
+    /// matters — the message alone reads the same under a catch-all 500. The OS
+    /// cause is asserted because the desktop IPC boundary flattens the error to
+    /// its `Display` and shows nothing else.
     #[tokio::test]
     async fn ingest_start_refuses_an_absent_root_as_caller_input() {
         let storage = store().await;
@@ -1956,6 +1966,115 @@ mod tests {
             error.into_response().status(),
             StatusCode::BAD_REQUEST,
             "a user-typed path that does not exist is caller input, never a server fault"
+        );
+    }
+
+    /// A path whose PARENT component is a regular file stats `ENOTDIR`, never
+    /// `NotFound`: the FE user typed one path segment too many, which is caller
+    /// input the operator fixes by retyping — not a server fault. Unix-gated:
+    /// the `NotADirectory` kind and the `Not a directory` strerror text are the
+    /// oracle, and neither is what Windows answers here.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ingest_start_refuses_a_root_under_a_file_as_caller_input() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage);
+
+        let dir = TempDir::new().expect("tempdir");
+        let file = dir.path().join("lib.rs");
+        std::fs::write(&file, "fn foo() -> i32 {\n    1\n}\n").expect("write fixture");
+        let under_file = file.join("child");
+        // The fixture is worthless unless the OS really answers ENOTDIR here.
+        assert_eq!(
+            std::fs::metadata(&under_file)
+                .expect_err("a path under a regular file cannot stat")
+                .kind(),
+            std::io::ErrorKind::NotADirectory,
+            "fixture must provoke ENOTDIR, not absence"
+        );
+        let repo = Utf8PathBuf::from_path_buf(under_file).expect("utf8 tempdir");
+
+        let error = api
+            .ingest_start(IngestRequest {
+                repo: repo.clone(),
+                artifact: ArtifactRef::new("github.com/hylla-io/root-under-file", "main").unwrap(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect_err("a root under a regular file is refused");
+
+        match &error {
+            FeError::IngestRootMissing { root, .. } => {
+                assert_eq!(root, &repo, "the refusal echoes the root it read");
+            }
+            other => panic!("expected FeError::IngestRootMissing, got {other:?}"),
+        }
+        let message = error.to_string();
+        assert!(
+            message.contains(repo.as_str()),
+            "Display names the root, got {message}"
+        );
+        assert!(
+            message.contains("Not a directory"),
+            "Display keeps the ENOTDIR cause, got {message}"
+        );
+        assert_eq!(
+            error.into_response().status(),
+            StatusCode::BAD_REQUEST,
+            "a path one segment too long is caller input, never a server fault"
+        );
+    }
+
+    /// A component past `NAME_MAX` stats `ENAMETOOLONG`, which std maps to
+    /// `InvalidFilename` — the third kind the 400 arm names, and the one no
+    /// other test provokes, so without this the arm could lose it and stay
+    /// green while two docstrings still promise it. A typed name is caller
+    /// input the operator fixes by retyping, never a server fault. Unix-gated:
+    /// the byte-length limit and the kind are the oracle, and neither is what
+    /// Windows answers here.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ingest_start_refuses_an_over_long_path_component_as_caller_input() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage);
+
+        let dir = TempDir::new().expect("tempdir");
+        let root = dir.path().join("a".repeat(300));
+        // The fixture is worthless unless the OS really answers ENAMETOOLONG.
+        let observed = std::fs::metadata(&root)
+            .expect_err("a 300-byte component cannot stat")
+            .kind();
+        assert_eq!(
+            observed,
+            std::io::ErrorKind::InvalidFilename,
+            "fixture must provoke ENAMETOOLONG, got {observed:?}"
+        );
+        let repo = Utf8PathBuf::from_path_buf(root).expect("utf8 tempdir");
+
+        let error = api
+            .ingest_start(IngestRequest {
+                repo: repo.clone(),
+                artifact: ArtifactRef::new("github.com/hylla-io/over-long-name", "main").unwrap(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect_err("an unusable root name is refused");
+
+        match &error {
+            FeError::IngestRootMissing { root, .. } => {
+                assert_eq!(root, &repo, "the refusal echoes the root it read");
+            }
+            other => panic!("expected FeError::IngestRootMissing, got {other:?}"),
+        }
+        let message = error.to_string();
+        assert!(
+            message.contains(repo.as_str()),
+            "Display names the root, got {message}"
+        );
+        assert_eq!(
+            error.into_response().status(),
+            StatusCode::BAD_REQUEST,
+            "an unusable file name is caller input, never a server fault"
         );
     }
 
@@ -2013,6 +2132,11 @@ mod tests {
         let capture = CaptureWriter::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(capture.clone())
+            // Plain bytes for the branch-token oracle below: under ANSI the
+            // fmt visitor styles a field name and its `=` separately, so no
+            // whitespace-delimited token is ever `branch=main`. The level
+            // marker is contiguous either way and needs no help.
+            .with_ansi(false)
             .with_max_level(tracing::Level::WARN)
             .finish();
         // THREAD-scoped, never global: `#[tokio::test]` runs a current-thread
@@ -2029,10 +2153,21 @@ mod tests {
         .expect_err("an absent ingest root is refused");
 
         let refused = capture.text();
+        // Counted over EITHER level marker the `with_max_level(WARN)` filter
+        // admits: counting the message is satisfied by one emit even when a
+        // second event also reached the operator, and counting WARN alone is
+        // blind to a second emit raised to ERROR.
         assert_eq!(
-            refused.matches("ingest refused").count(),
+            refused
+                .lines()
+                .filter(|line| line.contains("WARN") || line.contains("ERROR"))
+                .count(),
             1,
-            "exactly one boundary emit per refusal, got {refused}"
+            "exactly one WARN-or-ERROR line per refusal, got {refused}"
+        );
+        assert!(
+            refused.contains("ingest refused"),
+            "the WARN line is the boundary emit, got {refused}"
         );
         assert!(
             refused.contains(missing_repo.as_str()),
@@ -2041,6 +2176,17 @@ mod tests {
         assert!(
             refused.contains("github.com/hylla-io/logged-refusal"),
             "the emit names the artifact id, got {refused}"
+        );
+        // The branch half of the artifact identity: without it an operator
+        // running parallel lines of development cannot tell WHICH one refused.
+        // Whitespace-delimited, because tracing-fmt terminates a field value
+        // with a space or the end of the line: a substring test passes on
+        // `branch=main-2`, a DIFFERENT line of development.
+        assert!(
+            refused
+                .split_whitespace()
+                .any(|token| token == "branch=main"),
+            "the emit names the branch as its own field value, got {refused}"
         );
 
         api.ingest_start(IngestRequest {
@@ -2058,9 +2204,10 @@ mod tests {
         );
     }
 
-    /// The 400 arm must claim ONLY absence. An unreadable root is a real
-    /// environment fault, and widening the arm to it would hide a server
-    /// problem behind a caller-input status.
+    /// The 400 arm claims a stat-able non-directory plus `NotFound`,
+    /// `NotADirectory` and `InvalidFilename` — the kinds a caller fixes by
+    /// retyping. `PermissionDenied` is a real environment fault, and widening
+    /// the arm to it would hide a server problem behind a caller-input status.
     #[cfg(unix)]
     #[tokio::test]
     async fn ingest_start_still_answers_500_for_an_unreadable_root() {
@@ -2075,14 +2222,15 @@ mod tests {
         std::fs::write(root.join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
             .expect("write fixture");
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
+        // A silent return here reports GREEN for a lock that never ran, so the
+        // unmet precondition is the failure it actually is.
         if std::fs::read_dir(&root).is_ok() {
             std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755))
                 .expect("restore");
-            eprintln!(
-                "SKIP ingest_start_still_answers_500_for_an_unreadable_root: this process reads a \
-                 mode-0o000 directory (running as root), so PermissionDenied cannot be provoked"
+            panic!(
+                "precondition unmet: this process reads a mode-0o000 directory (running as \
+                 root?), so PermissionDenied cannot be provoked and the 500 arm is unproven"
             );
-            return;
         }
         let repo = Utf8PathBuf::from_path_buf(root.clone()).expect("utf8 tempdir");
 

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "ECR-72 build falsification",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR from ECR-70 (falsification MAJOR-1, MINORs 1, 2 and 6) and ECR-71 (falsification MAJOR-1, MINOR-1). TWO REPAIRS IN ONE FILE. (1) api.rs ingest_start_inner near :386-402 mints FeError::IngestRootMissing only for NotFound and a stat-able non-directory, so ENOTDIR (io::ErrorKind::NotADirectory), ELOOP (FilesystemLoop) and ENAMETOOLONG (InvalidFilename) roots still fall to the catch-all 500 while dto.rs:144 says the ingest root does not name a directory: widen the Err arm to a match over those caller-fault kinds, keep PermissionDenied and every other kind falling through, and make the dto.rs docstring say exactly which kinds it names; make the unreadable-root test near :1942-1990 fail loudly rather than skip silently when its precondition does not hold; drop the prior-version narrative near :1896 (\"the catch-all 500 this replaces\"). (2) The boundary-log test a_failing_ingest_start_is_logged_once_at_the_boundary near :2000-2060 asserts root and artifact id but not the branch the emit carries at :598, and counts the substring \"ingest refused\" rather than WARN events: assert the branch, and count captured lines carrying the WARN level marker (exactly one) so a second WARN with another message cannot satisfy it. Refuse and report the auto-mode block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; Edit only; no git mutation; do not run node.py.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "ECR-72"
@@ -31,5 +31,38 @@
   "target_id": "ECR-72",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited; ECR-72 not RISKY). VERDICT REFUTED (0 BLOCKING, 1 MAJOR, 4 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, one sizing call, four rg ERR rows that are exit-1 searches over the rustup std sources outside the worktree, read-only; attachment ABSENT). MAJOR-1, byte-verified by the orchestrator: api.rs:2140 still says \"The 400 arm must claim ONLY absence\" while the arm at :399-405 now matches NotFound | NotADirectory | InvalidFilename and dto.rs:150-152 says the opposite; a reader re-deriving the invariant from :2140 would narrow the arm back, which is this droplet's own falsifier RED; the acceptance's refuting observation (a docstring naming a kind the arm does not match) covers the mirror case. MINOR-1: dto.rs:150 \"CLAIMS EXACTLY the kinds a caller fixes by retyping\" is a false universal: an interior NUL in repo reaches std::fs::metadata as ErrorKind::InvalidInput (CString conversion, small_c_string.rs:14), falls through at :412 and answers 500 although it is fixable by retyping; reachable because \"\u0000\" is legal JSON and Utf8PathBuf accepts it. MINOR-2: the WARN-line count (:2101-2105) under with_max_level(WARN) is a coverage regression for an ERROR-level second emit, which the replaced substring count would have caught. MINOR-3: refused.contains(\"branch=main\") at :2121 is a substring satisfied by branch=main-2. MINOR-4 (suspected, no Windows executor): the new test at :1985-1991 asserts a Unix-specific NotADirectory and \"Not a directory\" strerror text without the #[cfg(unix)] gate its sibling at :2143 carries; root CI is ubuntu-only so not a CI risk. SURVIVED: FilesystemLoop unstable (io_error_more, core/src/io/error.rs:823-824), NotADirectory stable 1.83, InvalidFilename stable 1.87, MSRV 1.90; no server fault downgraded to 400 (:392 stats req.repo verbatim); the new test discriminates; the unreadable-root panic restores perms first; \"this replaces\" gone. Executed: 72/72; the four named tests 4/4. Sizing 0/7/73/2 with drift (telemetry). DISPOSITION: ECR-72 FAILED with work KEPT; successor ECR-73 (docstring at :2140, the dto.rs universal narrowed to the kinds named, level-marker count over WARN and ERROR, branch token with delimiter, cfg(unix) gate)."
+    ],
+    "ts": "2026-09-05T14:55:17Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T00:00:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git diff of the two scoped files: prod code = the widened Err guard api.rs:399-405 (7 lines, replacing 1); zero new prod symbols; dto.rs change is docstring only. test_loc = new test api.rs:1972-2023 (52) + boundary-log edits :2098-2123 (~15) + unreadable-root panic :2157-2165 (~6). numstat 97/17 + 8/4. Plan said prod_loc 8 / test_loc 40; test_loc under-forecast, reported as telemetry only (DL-241).",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 7,
+        "test_loc": 73,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 7
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 73
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 2
+        }
+      }
+    }
+  ]
 }
