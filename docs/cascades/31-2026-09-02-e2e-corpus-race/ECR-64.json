@@ -10,7 +10,9 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "ECR-63-build-qa-falsification"
+    "ECR-63-build-qa-proof",
+    "HS-8-build-qa-proof",
+    "HS-8-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-settings/src/event_log.rs"

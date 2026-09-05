@@ -18,6 +18,63 @@
 > flight, which is exactly why it is re-derived rather than read out of this file — no block here
 > states whether the tree is clean.
 >
+> - **⏱ 2026-09-05, WAVE 4 — THE LOG SEAM, THE SKILL READ-ONLY-VIEW SEAM, AND THE e2e GATE REDS.
+>   CODE UNITS `c6ac2381`, `c0e754e5`, `c425184d`, `9c499a52`, `8938a785`, `069cd2ba`, `67fe90dc` PLUS
+>   THE `hylla-log` CHAIN (`e909973a`…`8e5c668e`) AND `EV-3s/3t/3u` (`6fc5d1d5`, `fa53133b`,
+>   `a3266745`).** Re-derive HEAD and the push state with `git log --oneline -1` and
+>   `git status -sb`; this bullet records what LANDED, not whether it is pushed.
+>   **Shipped, all twin-graded — five of the seven settings/e2e units landed `failed`-with-work-kept
+>   under the refuting-twin rule (`ECR-58`, `ECR-60`, `ECR-61`, `ECR-62`, `ECR-63`), each refutation
+>   owned by a successor:** `crates/hylla-log` is the ONE process-wide log seam
+>   (`LogBridge {Capture, Leave}`, `LogSink {Stdout, Stderr}`, typed `LogInitError`, fail-loud on an
+>   invalid `RUST_LOG`), installed by three hosts — desktop (refusal to `log-refusal.txt` beside
+>   settings.db, locked by `app/src-tauri/tests/log_refusal.rs`), devserver, and `hylla-cli` on
+>   STDERR because `hylla serve` speaks MCP on stdout; HYLLA.md §10 row `hylla-log` is the current
+>   truth. `hylla-mcp/src/tools/skill.rs` recovers `StorageError::ReadOnlyView` by TYPE through the
+>   `CheckRunError` boxes and answers `invalid_params` `{hylla_error: read-only-view, refused_method}`.
+>   `hylla-settings` LIST reads now ride the shared busy/locked retry budget — `util::list_drained`
+>   (both arms, statement issue plus FIRST step inside the budget, drain outside) and
+>   `event_log::events_after`, exhausting to `LockRetryExhausted` (devserver 503 + `Retry-After`);
+>   the event page's inlined limit probe gained the `PREALLOC_CAP` clamp it lacked — the unit seam
+>   aborted with `capacity overflow` under `usize::MAX` (executed), and the unvalidated `limit` on
+>   `GET /workflow_events` reaches it (analytic, never executed through the route). The e2e tier: the
+>   settled-summary LEDGER declares graph-scale's `rendererReady || !observed.ready` read (a
+>   deterministic red since `daf461f2`), and the settings-harness Tauri mock's LIST arm now rejects a
+>   non-2xx like its siblings — the `rows.map is not a function` red was an honest backend 500
+>   (`database is locked` on the READ side, the hole `HS-4` left after fixing writes) hidden by that arm.
+>   **MEASURED AND NOT CLOSED:** one full e2e run at `ac225008` lost the Vite HMR socket for five
+>   mobile-project tests at one instant ~33 s after the workers started (each reloaded mid-test);
+>   whether every client dropped or only a subset is the OPEN discriminator. That run directory has
+>   since been reaped by the five-run retention rule; the surviving evidence is
+>   `docs/evidence/ecr59-socket-drop-2026-09-05/`. The `ECR-59` probe re-ran the tier at `8938a785`
+>   with Vite STDOUT captured (`DEBUG=pw:webserver` — Playwright DISCARDS webServer stdout by default,
+>   so `gate.log` can never show a `server restarted.` line): 180 passed / 0 failed, zero server-side
+>   restart or optimizer lines. **Its falsification REFUTED the probe's "did not reproduce" (3 MAJOR):**
+>   a passing test retains no trace and the client's `[vite] server connection lost` is a
+>   `console.log` the client never forwards, so a drop between tests or on an idle page is
+>   unobservable in everything that run produced; the two runs were not load-comparable; and the
+>   probe's own run reaped the evidence dir. `ECR-59` reads `complete/supported` but its true state
+>   is FAILED, run kept. Trigger unknown; the corrected experiment is `ECR-66` (pending): one full
+>   run with `--trace on`, then check whether the line appears at one instant across all three
+>   projects (a server-side close) or in a subset (connection-scoped).
+>   **OWED:** `ECR-66`; `ECR-64`/`ECR-65` (two saturating-limit tests whose `!truncated` half is a
+>   tautology);
+>   nine bare single-row `settings.db` gets still answer `Backend` under a rival lock (successor set on
+>   the `ECR` root); Sol passes on `ECR-58`, `EB-B4h`, `EB-B4o`, `EB-B4t` (Sol usage-limited until
+>   2026-09-06 20:35 PT, every falsification this wave was an Opus fallback and says so); one
+>   test-only droplet on `hylla-log` (two false comment lines + the `hylla_probe_foreign_host` literal).
+>   **READ THESE TWO EVIDENCE SETS BEFORE PLANNING:** `docs/evidence/state-audit-2026-09-05/` (seven
+>   parallel audits of THIS file, HYLLA.md, the records and the hooks — §0-START measured 49% true,
+>   18% false, 22% stale, HYLLA.md 16 false claims, 105 of 162 enforced hook rules undocumented; the
+>   structural fixes are in `A6_INFORMATION_ARCHITECTURE.md`) and `docs/evidence/retro-eb-b4-2026-09-05.md`
+>   (13 droplets on one seam: all six oracles-must-range recurrences originated in PLANNER acceptance
+>   wording and were found only by the falsification twin; method deltas D1–D10 await a ruling).
+>   **Planner defect class of the wave, four instances:** an acceptance GUARD written without being
+>   executed against the tree it constrains (`ECR-58` busy_timeout, `ECR-60` falsifier landing site,
+>   `ECR-61` `conn().query` count, `ECR-62` a phrase living in a production docstring). Record defect
+>   of the wave: targets set `complete` at twin DISPATCH — `ECR-56`, `ECR-57`, `ECR-59`, `ECR-60` —
+>   and `complete` is terminal, so the refuting verdicts on `ECR-59` and `ECR-60` live only in
+>   comments; a build node stays `in_progress` until the landing call after both verdicts.
 > - **⏱ 2026-09-02, WAVE 3 — SIX MORE SHIPPED, COMMITTED IN FIVE UNITS, GATE+PUSH STILL OWED.**
 >   `CW-GATE-DATA` (a LIVE false-denial: `for git in a b`, `case git in x)` and `[[ git == value ]]`
 >   were all DENIED because a data word landed in command position — pre-existing, and the fix was
@@ -29,7 +86,8 @@
 >   shipped — the bound lives in the `nodes` table via the guard `EV-OVERLAP` shipped hours earlier,
 >   so the two compose) · `MV-V-h2` (the wire-name oracle never read `registry.rs` or `error.rs`; a
 >   dotted name sat in the registry and 476/476 passed) · `CM-5-DOC`.
->   **STILL OWED FROM WAVE 3:** `HS-5` (in flight), `D25-SEED-DOC` (FOUR docstrings — one of them a
+>   **STILL OWED FROM WAVE 3:** `HS-5` FAILED with its work kept and its ranging carried by `HS-6`,
+>   `HS-7`, `HS-8` (all complete) and then the WAVE 4 read-side units above; `D25-SEED-DOC` (FOUR docstrings — one of them a
 >   surviving universal claim that `argv` falsifies), `CW-GATE-ARM`, `MV-V-h3`, `ECR-15`, `ECR-16`.
 >   **⚠ `CW-GATE-ARM` CARRIES A TRAP: the naive fix REOPENS A WRITE ROUTE**, because an existing
 >   bypass lock covering a write in a LATER case arm passes precisely BECAUSE position is open there.
@@ -43,8 +101,9 @@
 >   lockfile oracle grades target VERSION across all 1,965 edges) · `CM-5-DOC` (a false shell-history
 >   justification removed).
 >   **THREE FINDINGS FROM THIS WAVE OUTLIVE IT, ALL RANGING GAPS FOUND BY LENSES ASKED TO RANGE:**
->   `HS-5` (TEN bare `.execute(` sites remain on `settings.db` across `trust.rs`, `event_log.rs`,
->   `skills.rs` — §9's budget is true of the harness path and false of these) · `EV-OVERLAP-VEC` (a
+>   `HS-5` (bare `.execute(` sites on `settings.db` outside the harness path — the writes now ride
+>   the budget through `HS-7`, the list reads through `ECR-58`/`ECR-61`; the nine bare single-row
+>   gets are the residual on the `ECR` root) · `EV-OVERLAP-VEC` (a
 >   THIRD instance of the open-only-filter shape in `vector.rs`; shape proven, REACHABILITY NOT —
 >   establish constructibility first) · `D25-SEED-FIX` (the DL-164 refusal inspects only `profile.env`
 >   and never walks the persisted `mcp_seed`, so a value there leaks to settings.db AND to disk).
@@ -77,17 +136,20 @@
 >   showing `POST 204` → `DELETE 500 "database is locked"` → `GET 200` with the row still present.
 >   **The suite-level rate (1/54) is NOT separable and nothing rests on it.**
 >   **ONE PRODUCTION DEFECT AND ONE TEST DEFECT FALL OUT — AND THE PRODUCTION ONE DOES NOT CONTRADICT
->   §9.** (1) `harness_upsert`/`delete`/`list` issue BARE calls with no busy timeout and no retry.
->   §9's bounded eight-execution BUSY-retry budget is scoped BY ITS OWN SENTENCE to create-only
->   model-setting rows, so the harness path is simply outside what §9 ever claimed: this is a
->   ROBUSTNESS gap, **not a conformance defect, and no `HYLLA.md` edit is owed.** Owned by `HS-4`.
+>   §9.** (1) `harness_upsert`/`delete`/`list` issued BARE calls with no busy timeout and no retry.
+>   §9's bounded eight-execution budget names the create-only model-setting rows, and `retry.rs`
+>   cites that clause as the ONE contract for every settings.db write and now every list read; the
+>   harness writes ride it since `HS-4`, the list reads since `ECR-58`/`ECR-61` (WAVE 4 above).
+>   No `HYLLA.md` edit is owed.
 >   (2) **The FE IS CORRECT and must not be touched.** The HTTP leg throws on a non-ok response
 >   (`app/src/lib/hylla/transport.ts:200`), the Tauri leg returns `Result<bool, String>`
 >   (`app/src-tauri/src/settings_cmds.rs:245`) so a BUSY rejects, and `HarnessSection.tsx:179` catches
->   either and renders `data-testid="harness-load-error"` with `data-tone="error"`. **The swallow is in
->   the E2E MOCK**: `app/tests/e2e/settings-harness.spec.ts:76-82`'s delete arm returns `res.ok`,
->   converting a 500 into a resolved `false`, while its sibling upsert arm at `:67-74` throws. Owned by
->   `FE-2`. **That MOCK asymmetry — not any product behaviour — is why ONE backend mechanism produces
+>   either and renders `data-testid="harness-load-error"` with `data-tone="error"`. **The swallow was in
+>   the E2E MOCK**: the delete arm returned `res.ok`, converting a 500 into a resolved `false`, the
+>   upsert arm threw an Error object the IPC boundary cannot carry, and the LIST arm resolved the error
+>   body as rows — fixed by `FE-2`, `FE-3` and `ECR-57` respectively; all three arms now reject with the
+>   status and body (re-derive the `!res.ok` throws in `app/tests/e2e/settings-harness.spec.ts`).
+>   **That MOCK asymmetry — not any product behaviour — was why ONE backend mechanism produced
 >   BOTH failure directions**: a failed DELETE reads as a surviving row with no error, a failed POST
 >   surfaces. A mock more forgiving than production is a FAKE ORACLE; the suite cannot see the failure
 >   it exists to catch. Trace preserved at `/private/tmp/hylla-gate/ecr13-evidence/` (outside the repo;
@@ -98,7 +160,8 @@
 >   lock ASSERTS `delete` because a WAL switch would relocate bytes into sidecars and make the secret
 >   scan vacuous. So the remedy is a RETRY, and WAL is off the table twice over. `HS-4` extends the
 >   existing module-private `setting_create` retry rather than minting a rival policy.
->   **STILL OPEN:** whether other `settings.db`-writing specs collide the same way.
+>   The residual set — nine bare single-row `settings.db` gets that still answer `Backend` under a
+>   rival lock — is enumerated on the `ECR` root record (WAVE 4 above).
 > - **⚠⚠ `apply` CAN CREATE OVERLAPPING NODE WINDOWS — A LIVE DATA-CORRECTNESS DEFECT IN THE VERSIONING
 >   CORE, REPRODUCED THROUGH THE PUBLIC ROUTE.** Seed `[1,5)`, then apply `[3,HEAD)`: the read-back is
 >   `[(1, Some(5)), (3, None)]`, two rows for ONE identity overlapping on `[3,5)`, so **a query pinned
