@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a typed aggregate code anywhere in the body outranks per-item prose",
   "objective": "SUCCESSOR TO EB-B5c (kept work), from its falsification MAJOR: crates/hylla-llm/src/guard.rs classify_length_fault's message arm (~:401-405) returns Item on a per-item PROSE marker before the raw scan for the typed aggregate code runs, so a relayed body whose OUTER message carries any per-item wording while NESTING the typed max_tokens_per_request code classifies Item and embed_bisect marks an innocent node TooLong (~:275) - the harm clause 4 of EB-B5 forbids; the docstring at ~:373-374 asserts the opposite. RULING: typed evidence ALWAYS outranks prose. Order: typed code/type in the parsed envelope (LENGTH_CODES -> Item, aggregate -> Aggregate), then the raw-body scan for the typed AGGREGATE code (nested relays), then prose markers -> Item, then None. Re-derive every line number; WHY only in comments.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -42,5 +42,11 @@
       "body": "BINDING ADDITION from the same falsification (MAJOR ii): in the RAW (unparseable-envelope) arm the aggregate-code scan (~:411) precedes any typed per-item read, so a non-enveloped body carrying BOTH codes as raw bytes classifies Aggregate. The four-tier order applies to raw bytes too: scan the raw body for a LENGTH_CODES token first (Item), then the aggregate code (Aggregate), then prose (Item), then None - one ordering for both arms, expressed once. Add an oracle arm: raw body carrying both context_length_exceeded and max_tokens_per_request classifies Item."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (fix(llm): rank typed length codes above prose in both classifier arms), 98/39 crates/hylla-llm/src/guard.rs only. classify_length_fault (~:385) runs ONE ladder (~:397-418) over fields [code, kind, message] chained with the raw body: tier1 marks_input_code (~:332) -> Item; tier2 marks_aggregate_request -> Aggregate; tier3 marks_input_length prose -> Item; else None; the unparseable arm contributes no fields and falls through the same ladder. Oracle typed_evidence_outranks_prose_in_both_arms (~:893) with four arms; builder pasted the PRE-FIX RED (arm i Item, arm iv Aggregate) and the post-fix FALSIFIER RED (prose ahead of aggregate: left all Item). Orchestrator re-ran: nextest -p hylla-llm --all-features 64 passed 2 skipped (63 before); clippy -D warnings clean; fmt clean; section-8 filter exit 1; audit toon zero denied calls, zero sed/tee/python3 spellings. Test-module diff one additive hunk; EB-B5/5b/5c tests byte-unmodified. Attachment PRESENT and refused. Surviving MINOR (marks_aggregate_request substring-matches a parameter MENTION such as 'Unrecognized request argument supplied: max_tokens_per_request' -> Aggregate) is a declared residual on EB, not a fifth round."
+    ],
+    "ts": "2026-09-05T00:24:37Z"
+  }
 }

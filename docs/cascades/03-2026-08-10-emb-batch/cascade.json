@@ -59,6 +59,11 @@
       "ts": "2026-08-30T03:23:12Z",
       "author": "orchestrator",
       "body": "ROOT ACCEPTANCE NAMED ONLY max_batch_tokens AS THE OVERRIDE SOURCE FOR EVERY TOKEN OR ITEM BOUND, so the item bound EB-R1 measured live at 2048 had no override source at the root -- the leaf work in EB-B11 composed into a root promise that did not mention it. Corrected: applied=True"
+    },
+    {
+      "ts": "2026-09-05T00:24:37Z",
+      "author": "orchestrator",
+      "body": "DECLARED RESIDUAL from EB-B5d (guard.rs classifier, four rounds 5/5b/5c/5d, no fifth): marks_aggregate_request is a lowercased substring test, so a body that merely MENTIONS the parameter name (e.g. 'Unrecognized request argument supplied: max_tokens_per_request') classifies Aggregate through tier 2; equality on a typed field would remove the class but break the relayed-bytes case the seam exists for. Needs its own droplet if a provider is observed emitting such a mention."
     }
   ],
   "outcome": null
