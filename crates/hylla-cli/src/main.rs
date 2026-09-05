@@ -1,28 +1,23 @@
-//! The `hylla` binary: parses the CLI, initializes tracing to stderr (never
-//! stdout — see [`hylla_cli::cmd::serve`]'s doc), and dispatches through
+//! The `hylla` binary: parses the CLI, installs the shared log seam on stderr
+//! (never stdout — see [`hylla_cli::cmd::serve`]'s doc), and dispatches through
 //! [`hylla_cli::cmd::run`].
 
 use clap::Parser;
 use hylla_cli::cmd::{Cli, run};
-
-/// Initializes the global tracing subscriber writing exclusively to
-/// stderr. This is the load-bearing half of `serve`'s stdout protocol
-/// purity guarantee: every `tracing::*!` call anywhere in this binary or
-/// its dependencies lands on stderr, never mixing with the MCP JSON-RPC
-/// stream `rmcp`'s stdio transport writes to stdout.
-fn init_tracing() {
-    use tracing_subscriber::EnvFilter;
-
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(filter)
-        .init();
-}
+use hylla_log::{LogBridge, LogSink, init_logging_to};
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
-    init_tracing();
+    // STDERR is load-bearing: every `tracing::*!` call in this binary and its
+    // dependencies must stay off the stdout `rmcp`'s stdio transport owns.
+    // `Capture` because nothing else in this process claims the `log` logger,
+    // and a dependency's `log` record dropped on the floor is a silent cap.
+    if let Err(refusal) = init_logging_to(LogBridge::Capture, LogSink::Stderr) {
+        // Printed, not logged: the seam refused, so there is no subscriber to
+        // carry it — and stderr is the only stream this host may use.
+        eprintln!("{refusal}");
+        return std::process::ExitCode::FAILURE;
+    }
     let cli = Cli::parse();
     let json = cli.json;
 

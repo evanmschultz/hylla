@@ -35,9 +35,9 @@ pub use hylla_ingest::{
 ///
 /// WHY A RE-EXPORT: the seam is a leaf crate because the CLI shares it and must
 /// not link `axum` to reach a `RUST_LOG` parser, while `app/src-tauri` reaches
-/// Hylla only through this crate. Dropping any name here breaks a host's
-/// startup call, so the set is exactly what `bin/devserver.rs` and
-/// `app/src-tauri/src/lib.rs` name.
+/// Hylla only through this crate. `LogBridge` and `init_logging` are what the
+/// two hosts call; `LogInitError` rides along so a host can name the error type
+/// without a second dep edge.
 pub use hylla_log::{LogBridge, LogInitError, init_logging};
 
 #[cfg(feature = "test-doubles")]

@@ -28,6 +28,9 @@ hylla-gdd = { path = "../hylla-gdd" }
 hylla-llm = { path = "../hylla-llm" }
 hylla-mcp = { path = "../hylla-mcp" }
 hylla-config = { path = "../hylla-config" }
+# The one log seam, shared rather than re-implemented: a per-host filter drifts,
+# and this host is the one that may not log on stdout.
+hylla-log = { path = "../hylla-log" }
 hylla-settings = { path = "../hylla-settings" }
 # `hylla capability mint` — the CLI is the ONLY mint surface, because DL-186 rests
 # unforgeability on the tool allowlist and an MCP-reachable mint would dissolve it.
@@ -39,9 +42,11 @@ tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
+# Production installs the subscriber through hylla-log; only a test that captures
+# records off one still builds a subscriber of its own.
+tracing-subscriber = { workspace = true }
 insta = { workspace = true }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }

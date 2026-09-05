@@ -2352,6 +2352,7 @@ dependencies = [
  "hylla-gdd",
  "hylla-ingest",
  "hylla-llm",
+ "hylla-log",
  "hylla-mcp",
  "hylla-model",
  "hylla-runtime",

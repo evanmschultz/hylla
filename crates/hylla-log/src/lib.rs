@@ -31,6 +31,19 @@ pub enum LogBridge {
     Leave,
 }
 
+/// Which standard stream formatted records land on.
+///
+/// Not cosmetic: the CLI host serves MCP over stdio, where stdout carries the
+/// JSON-RPC stream, so a single formatted record there corrupts the protocol.
+/// The FE hosts have no protocol on stdout, and the devserver's e2e readiness
+/// probe reads what it prints there.
+pub enum LogSink {
+    /// The stream the FE hosts already publish on.
+    Stdout,
+    /// The only stream safe beside a stdio protocol.
+    Stderr,
+}
+
 /// A log seam refusal. Never a fallback — the operator's declaration is either
 /// honoured or the process fails.
 #[derive(Debug, thiserror::Error)]
@@ -136,12 +149,24 @@ fn default_log_filter_from(declared: Option<&str>) -> Result<ResolvedFilter, Log
     }
 }
 
-fn init_logging_with(declared: Option<&str>, bridge: LogBridge) -> Result<(), LogInitError> {
+fn init_logging_with(
+    declared: Option<&str>,
+    bridge: LogBridge,
+    sink: LogSink,
+) -> Result<(), LogInitError> {
     use tracing_subscriber::util::SubscriberInitExt;
 
     let resolved = default_log_filter_from(declared)?;
+    // Boxed so both arms are ONE subscriber type: the writer decides where every
+    // record lands, and a per-arm subscriber type would need the install and the
+    // refusal texts duplicated per sink, which is where the two would drift.
+    let writer = match sink {
+        LogSink::Stdout => tracing_subscriber::fmt::writer::BoxMakeWriter::new(std::io::stdout),
+        LogSink::Stderr => tracing_subscriber::fmt::writer::BoxMakeWriter::new(std::io::stderr),
+    };
     let subscriber = tracing_subscriber::fmt()
         .with_env_filter(resolved.filter)
+        .with_writer(writer)
         .finish();
     match bridge {
         // `try_init` claims the dispatcher slot FIRST and bridges `log` after
@@ -169,15 +194,12 @@ fn init_logging_with(declared: Option<&str>, bridge: LogBridge) -> Result<(), Lo
     Ok(())
 }
 
-/// Install the process-wide subscriber for the two FE hosts, devserver and
-/// Tauri. The CLI keeps its own init (`hylla-cli/src/main.rs`), so this is not
-/// yet the one seam every host shares. The blank-declaration WARN is loud on
-/// the devserver; on a bundled `.app` launched without a terminal it lands on
-/// a stdout no one reads.
+/// Install the process-wide subscriber, on the stream the host names.
 ///
-/// WHY IT LIVES HERE: `app/src-tauri` takes no `tracing-subscriber` dependency
-/// and reaches it only through this crate, and a per-host filter drifts —
-/// one host would keep dropping the warnings another shows.
+/// WHY IT LIVES HERE: all three hosts install logging, `app/src-tauri` takes no
+/// `tracing-subscriber` dependency and reaches it only through this crate, and
+/// a per-host filter drifts — one host would keep dropping the warnings
+/// another shows.
 ///
 /// WHY `RUST_LOG` AND NOT A CASCADE KEY: it is the declaration every Rust
 /// logging stack already reads, and it must be usable BEFORE any layer stack
@@ -187,20 +209,37 @@ fn init_logging_with(declared: Option<&str>, bridge: LogBridge) -> Result<(), Lo
 /// wants a persisted, per-profile filter; it is DEFERRED, not designed away,
 /// and nothing here forecloses it.
 ///
-/// RESIDUAL: no writer is selected, so a bundled `.app` launched without a
-/// terminal formats installed RECORDS to a stdout no user reads. Routing them
-/// to a durable target is not fixed here.
+/// HOW EACH HOST DELIVERS A REFUSAL, which differs because each has a
+/// different surface a human can actually read. The desktop app writes this
+/// error's `Display` to a file under the hylla-config-resolved data root, names
+/// that file on stderr and exits non-zero — a windowless launch has no terminal
+/// to read, and a dialog plugin needs an `AppHandle` that exists only after
+/// `Builder::run`, which the app has not yet reached. The devserver prints the
+/// `Display` on stderr and exits non-zero, always, because it is launched from
+/// the terminal that shows it. The CLI does the same, always, and its stderr is
+/// the only stream it may use: `serve` speaks MCP on stdout.
 ///
-/// The REFUSAL is delivered WHEN the data root resolves and is writable:
-/// `app/src-tauri`'s `run` writes this error's `Display` to a file under the
-/// hylla-config-resolved root, names that file on stderr, and exits non-zero.
-/// Not a dialog — a dialog plugin needs an `AppHandle` that exists only after
-/// `Builder::run`, and the app carries none.
+/// RESIDUAL: when the desktop's data root does not resolve or the write fails,
+/// only stderr carries the refusal, which a windowless launch cannot read.
 ///
-/// RESIDUAL: when the root does not resolve or the write fails, only stderr
-/// carries the refusal, which a windowless launch cannot read.
+/// RESIDUAL: the desktop host takes [`LogSink::Stdout`], so a bundled `.app`
+/// launched without a terminal formats installed RECORDS to a stdout no user
+/// reads. Routing them to a durable target is not fixed here.
+pub fn init_logging_to(bridge: LogBridge, sink: LogSink) -> Result<(), LogInitError> {
+    init_logging_with(
+        hylla_config::resolve_log_directive()?.as_deref(),
+        bridge,
+        sink,
+    )
+}
+
+/// [`init_logging_to`] on stdout — the seam's whole contract, including how a
+/// refusal reaches a human, is documented there.
+///
+/// Exists because both FE host call sites name only the bridge, and a stream
+/// they never chose does not belong in their argument lists.
 pub fn init_logging(bridge: LogBridge) -> Result<(), LogInitError> {
-    init_logging_with(hylla_config::resolve_log_directive()?.as_deref(), bridge)
+    init_logging_to(bridge, LogSink::Stdout)
 }
 
 #[cfg(test)]
@@ -224,10 +263,10 @@ mod logging_tests {
     /// export, a runner env file — matches no test and leaves every one of them
     /// on the parent branch instead of racing three global-slot bodies through
     /// one process.
-    const OWN_PROCESS: &str = "HYLLA_FE_API_LOG_TEST_CHILD";
+    const OWN_PROCESS: &str = "HYLLA_LOG_TEST_CHILD";
 
     /// Carries the parent's freshly minted token to the child.
-    const MINTED_TOKEN: &str = "HYLLA_FE_API_LOG_TEST_TOKEN";
+    const MINTED_TOKEN: &str = "HYLLA_LOG_TEST_TOKEN";
 
     /// Generous: it exists to turn a child that never exits into a failure
     /// carrying its output, never to bound how long a passing child may take.
@@ -284,8 +323,8 @@ mod logging_tests {
         tracing::callsite::DefaultCallsite::new(&PROBE_METADATA);
 
     static PROBE_METADATA: tracing::Metadata<'static> = tracing::Metadata::new(
-        "hylla_fe_api_probe",
-        "hylla_fe_api_probe",
+        "hylla_log_probe",
+        "hylla_log_probe",
         tracing::Level::TRACE,
         None,
         None,
@@ -297,7 +336,7 @@ mod logging_tests {
     /// Whether the INSTALLED dispatcher admits `target` at `level`.
     fn installed_admits(target: &str, level: tracing::Level) -> bool {
         let probe = tracing::Metadata::new(
-            "hylla_fe_api_probe",
+            "hylla_log_probe",
             target,
             level,
             None,
@@ -338,6 +377,19 @@ mod logging_tests {
     /// it. A libtest filter matching nothing still exits 0 — a silent skip — so
     /// the child brackets its body with sentinels and the parent requires both.
     fn in_its_own_process<F: FnOnce(&OwnProcess)>(body: F) {
+        in_its_own_process_checking(body, |_, _, _| {});
+    }
+
+    /// [`in_its_own_process`] plus a check the PARENT runs over the child's two
+    /// captured streams, holding the same minted values the child got.
+    ///
+    /// WHICH stream a record landed on is invisible from inside the child — the
+    /// parent holds the pipes — so a sink claim has no other oracle.
+    fn in_its_own_process_checking<F, C>(body: F, streams: C)
+    where
+        F: FnOnce(&OwnProcess),
+        C: FnOnce(&Minted, &str, &str),
+    {
         let rendered = std::any::type_name::<F>();
         let defined_in = rendered
             .strip_suffix("::{{closure}}")
@@ -360,11 +412,13 @@ mod logging_tests {
             return;
         }
 
+        let token = mint_token();
+        let minted = Minted::from_token(&token);
         let exe = std::env::current_exe().expect("a running test binary has a path");
         let mut child = std::process::Command::new(&exe)
             .args(["--exact", name, "--nocapture"])
             .env(OWN_PROCESS, name)
-            .env(MINTED_TOKEN, mint_token())
+            .env(MINTED_TOKEN, &token)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -411,6 +465,7 @@ mod logging_tests {
             out.contains(&completed),
             "{name} never reached the end of its body, so what it asserted is unknown:\n{out}\n{err}"
         );
+        streams(&minted, &out, &err);
     }
 
     fn claim_the_log_logger() {
@@ -423,7 +478,7 @@ mod logging_tests {
         in_its_own_process(|run| {
             claim_the_log_logger();
 
-            init_logging_with(None, LogBridge::Leave)
+            init_logging_with(None, LogBridge::Leave, LogSink::Stdout)
                 .expect("the desktop host must never contest tauri-plugin-log for `log`");
 
             assert!(
@@ -451,8 +506,12 @@ mod logging_tests {
             // Minted by the parent this run, so no constant this crate compiled
             // can equal it: TRACE for a target that did not exist at build time,
             // and nothing for a sibling of it.
-            let err = init_logging_with(Some(&run.minted.declaration()), LogBridge::Capture)
-                .expect_err("the bridge cannot claim a logger something else owns");
+            let err = init_logging_with(
+                Some(&run.minted.declaration()),
+                LogBridge::Capture,
+                LogSink::Stdout,
+            )
+            .expect_err("the bridge cannot claim a logger something else owns");
 
             assert!(
                 matches!(err, LogInitError::AlreadyInstalled(_)),
@@ -500,7 +559,7 @@ mod logging_tests {
             )
             .expect("the body runs in its own process, so the global slot is free here");
 
-            let err = init_logging_with(Some("debug"), LogBridge::Capture)
+            let err = init_logging_with(Some("debug"), LogBridge::Capture, LogSink::Stdout)
                 .expect_err("the seam cannot install over a dispatcher something else owns");
 
             assert!(
@@ -545,10 +604,12 @@ mod logging_tests {
             )
             .expect("the body runs in its own process, so the global slot is free here");
 
-            let err = init_logging_with(Some(&run.minted.declaration()), LogBridge::Leave)
-                .expect_err(
-                    "the desktop seam cannot install over a dispatcher something else owns",
-                );
+            let err = init_logging_with(
+                Some(&run.minted.declaration()),
+                LogBridge::Leave,
+                LogSink::Stdout,
+            )
+            .expect_err("the desktop seam cannot install over a dispatcher something else owns");
 
             assert!(
                 matches!(err, LogInitError::AlreadyInstalled(_)),
@@ -580,6 +641,65 @@ mod logging_tests {
 
             run.finished();
         });
+    }
+
+    /// The CLI host's arm. Its `serve` speaks MCP JSON-RPC on stdout, so a
+    /// formatted record landing there corrupts a live protocol stream — the one
+    /// failure in this crate that damages a peer rather than the operator.
+    ///
+    /// The sibling below covers the other sink: a subscriber installs once per
+    /// process, so one process can witness one sink.
+    #[test]
+    fn the_stderr_sink_writes_no_record_to_stdout() {
+        in_its_own_process_checking(
+            |run| {
+                init_logging_with(None, LogBridge::Leave, LogSink::Stderr)
+                    .expect("the body runs in its own process, so the global slot is free here");
+
+                // The minted target rides in the MESSAGE: a record's own target
+                // is a compiled literal, and a literal this crate could name is
+                // one an unrelated line of output could carry too.
+                tracing::warn!("{}", run.minted.target);
+
+                run.finished();
+            },
+            |minted, out, err| {
+                assert!(
+                    err.contains(&minted.target),
+                    "the record reached neither stream, so the stdout assertion below holds whatever the sink did:\nstdout:\n{out}\nstderr:\n{err}"
+                );
+                assert!(
+                    !out.contains(&minted.target),
+                    "a record reached stdout, where this host's MCP protocol stream lives:\nstdout:\n{out}"
+                );
+            },
+        );
+    }
+
+    /// The FE hosts' arm: the devserver's e2e readiness probe reads its stdout,
+    /// so the record must be there and the refusal channel must stay clean.
+    #[test]
+    fn the_stdout_sink_writes_no_record_to_stderr() {
+        in_its_own_process_checking(
+            |run| {
+                init_logging_with(None, LogBridge::Leave, LogSink::Stdout)
+                    .expect("the body runs in its own process, so the global slot is free here");
+
+                tracing::warn!("{}", run.minted.target);
+
+                run.finished();
+            },
+            |minted, out, err| {
+                assert!(
+                    out.contains(&minted.target),
+                    "the record reached neither stream, so the stderr assertion below holds whatever the sink did:\nstdout:\n{out}\nstderr:\n{err}"
+                );
+                assert!(
+                    !err.contains(&minted.target),
+                    "a record reached stderr, so the two sinks are one and the CLI arm proves nothing about the FE hosts:\nstderr:\n{err}"
+                );
+            },
+        );
     }
 
     #[test]
