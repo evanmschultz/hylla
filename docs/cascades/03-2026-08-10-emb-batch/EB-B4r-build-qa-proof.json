@@ -1,0 +1,39 @@
+{
+  "id": "EB-B4r-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4r build proof: a not-last directive survives",
+  "objective": "Grade dfbab20f (lib.rs 24/0, one test): the two not-last forms yield (false, true, false); the Ord premise (target length first) verified at directive.rs ~:308-312; both falsifier REDs re-derived analytically (take-last reddens only the new test; take-first reddens only the separator test); 75 to 76; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-fe-api --all-features 76 passed; clippy, fmt -p clean; every clause verified at dfbab20f."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 24,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check; git show dfbab20f"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4r",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

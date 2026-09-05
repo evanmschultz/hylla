@@ -1,0 +1,39 @@
+{
+  "id": "EB-B4r-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4r build falsification: is there a fourth impostor",
+  "objective": "Refute dfbab20f: with the full logging_tests input inventory (Read every case), construct a production Some arm that is not per-segment trim-and-join yet passes all 76 (keep-first-and-last; keep all but hollow; reorder segments; dedupe by target; lowercase; drop segments longer than N) and trace each at the pinned parser bytes; the Ord premise for unequal target lengths; whether (false,true,false) can arise from a filter that does NOT contain the guard directive (e.g. a global warn) - and if so which existing case excludes it; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Analytic mutation table; every impostor traced; verdict SUPPORTED or REFUTED with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 24,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features -E 'test(a_declared_directive_that_is_not_last)' only."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4r",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "SE-B36 build proof: the any-run camel rule binds names and silences tags",
   "objective": "Grade 2de1d3ec against SE-B36 acceptance: the lookahead-plus-body _CAMEL, the bind and silence lists, the four-disjunct universals, the scope sentence, the reversed-range declaration, 215 to 231, exit vector 0,0,1,1,1, corpus 420 unchanged with no record changing advisory set. Derive exit codes from RESULT tokens in printed output (no harness files).",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -35,5 +35,11 @@
   "target_id": "SE-B36",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 2 MINOR, 2 INFO), landed by the orchestrator from the twin's plain-text report after auditing its stream (zero denied calls, git read-only, graphify-first, zero node.py calls - the twin declined the sizing call, attachment ABSENT). EXECUTED by the twin at 2de1d3ec: check_nodes_test.py 231/231; the checker over 02 (RESULT EMPTY, exit 0) and 07 (RESULT RED, exit 1, problems are DL-213 corpus state, none from the prose-claim rule); an after-side spot-check over the six dirs whose records mention the newly bound tokens found zero advisories naming them. VERIFIED: _CAMEL at :1294 under fullmatch in _code_shaped :1313-1314; all 18 tokens hand-derived and matching the builder's lists (BIND NonZeroU32, AtomicU64, Utf8Error, xxHash64, RunDir, IngestOutput, AF7a, Foo2Bar; SILENT AF7, E4C0, MV3, FE3B, HTTP2, G12, Default, SQLite, INSERTs, POSTs); the + on the interior run kept over the brief's * because the * shape binds SQLite, INSERTs, POSTs and Default and reddens the live SE-B33 case at check_nodes_test.py:1011-1014; the four-disjunct universal at :1353-1357 and FORMAT.md:380-383 byte-true (HTTP::GET survives _NOT_A_NAME's :: exemption at :1297); FORMAT.md:361-362 says first CHARACTER; the scope sentence carries no id gloss; the reversed-range declaration at :1401-1407 is byte-true (rule_prose_refs_resolve:1040 reports only max(line,last) > info); 16 new cases at :1042-1099, none removed, needle-firing oracles; ANALYTIC falsifiers reproduce the builder's executed counts exactly (EVERY rule: 2 RED = 229/231; single [a-z]: 8 RED = 223/231); section 8 clean. MINOR-1: FORMAT.md:361-363 says 'every capital past the first CHARACTER ... and at least one of THOSE runs reaching a lower-case letter' but AtomicU64 binds via the HEAD run (A+t), contradicting :383-384's 'AtomicU64 is a name'; check_nodes.py:1287 has it right ('SOME capital run'); fix: 'at least one capital run, the first included'. MINOR-2: 'what the camel alternative alone leaves silent IS a token whose every capital run is capitals-and-digits' under-states - it also silences SQLite, INSERTs, POSTs, Default (mitigated by the neighbouring ordinary-words clause). Both are doc text for the next prose touch of check_nodes.py, DECLARED on SE, not minted. INFO-1: the 420 -> 420 corpus figure was re-measured by the orchestrator independently. SIZING measured 0 new symbols (1 modified) / 30 prod over 2 files / 58 test vs plan 1/20/40/2, telemetry."
+    ],
+    "ts": "2026-09-04T23:10:00Z"
+  }
 }

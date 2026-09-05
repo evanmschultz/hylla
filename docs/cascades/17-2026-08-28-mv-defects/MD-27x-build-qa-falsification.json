@@ -7,7 +7,7 @@
   "lens": null,
   "title": "MD-27x build falsification: does the scoped claim still overclaim",
   "objective": "Refute aefd9869: 'no other test asserts the label enrichment submit CAS, present or absent' (rg across every crate, tests/ dirs, doctests, app/src-tauri, xtask); 'the clobber clause as a production constant string-matched and locked in hylla-ingest' (is the lock through the real producer, or a fixture?); 'rewording either reddens THOSE crates, never this one' (could a reword make THIS test red via the absence needle, e.g. a reword that introduces the other label?); the frontier description's five predicates; section 8 and density.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -35,5 +35,11 @@
   "target_id": "MD-27x",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited); MD-27x not RISKY. VERDICT REFUTED (1 MAJOR, 2 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (zero denied calls, git read-only, graphify-first, ONE node.py sizing call on MD-27x, no outcome written by the twin, attachment ABSENT). MAJOR-1: 'Sole cover for THIS route's arm' (enrich.rs:1638) is byte-false - crates/hylla-storage-libsql/src/apply.rs:8236 enrichment_submit_rejects_working_band_rows_and_edges_without_writes, case (b) :8270-8299, seeds a working-band CHILD open row, drives a real apply_cas into the SAME arm (:2739-2744) and asserts a typed CasDrift naming the child at :8292 plus a zero-write probe at :8295; case (c) :8301-8329 covers the frontier arm. That storage case is the STRONG oracle; the mcp test is a weak proxy whose only label assertion is an absence (:1733) that passes vacuously if the arm stops firing. An agent pruning coverage on the strength of the docstring would delete the typed oracle. MINOR-1: 'rewording either reddens THOSE crates, never this one' (:1642-1643) holds only for the hylla-ingest constant substring; three edits inside the same format! at apply.rs:735-739 that keep the constant verbatim redden THIS crate - moving the kind label past the marker (:1733), moving the band snapshot into the tail (:1734), renaming the marker (:1714-1720, also reddens ingest :2226 and libsql :8077/:8130). MINOR-2: 'in this scope and branch' mis-partitions the SIX conjuncts (scope_kind, artifact_id, branch, from_id, edge_family, version_end): artifact_id unnamed, branch double-named since scope_columns (lib.rs:1368-1373) derives all three from one Scope; 'in this scope' is the accurate form (MD-27w's 'five predicates' was itself one short). SURVIVES: (a) the label has exactly four hits, none a positive assertion, the child superstring included; (b) the hylla-ingest lock runs through the REAL producer (DriftMode::WorkingBand :1920-1924, drift() :1990-2001 calling genuine advance_working on the wrapped real store, then the pipeline's real apply_cas); (d) the write gate (lib.rs:932, :991-993) is acquired per write entry point only; (f) section 8 clean. Mutation table 8 rows: 1-2 redden mcp alone (refute 'never this one'); 6 (delete :8270-8299) reddens nothing in mcp (MAJOR-1's harm); 7 (child clobber replaced by Ok) still reddens :1714 via the next arm, corroborating that the mcp needle does not identify the arm; 8 (change the child label) is locked by nothing, as the docstring says. SIZING recorded by the twin 0/0/15/0. Successor MD-27z with the lens's replacement text verbatim; the prose chain on this docstring is then CLOSED with any further finding a declared residual."
+    ],
+    "ts": "2026-09-04T23:30:00Z"
+  }
 }

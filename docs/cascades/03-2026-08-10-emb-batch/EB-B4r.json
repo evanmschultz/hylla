@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a declared directive that is not last still reaches the parser",
   "objective": "SUCCESSOR TO EB-B4q falsification MAJOR-1, test-only, crates/hylla-fe-api/src/lib.rs logging_tests. A per-segment trim that then keeps only the LAST segment passes all 75 tests because the guard's own directive appears in the suite only last or alone, and lib.rs ~:377 binds (_, warn, debug) for 'info, warn'. THE SEAM, one named test: Some('hylla_llm::guard=warn,hylla_ingest=debug') and Some(' hylla_llm::guard=warn , hylla_ingest=debug') each yield Ok with guard_admits == (false, true, false) - the two targets differ in length so Ord for Directive keeps both (directive.rs ~:308-312) and the guard resolves to WARN; under take-last no directive matches the guard and warn is false. Also bind the info slot at ~:377 and assert !info is NOT required there (info is admitted by the global info directive) - leave that case as is; the discriminator is the new test. Section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B4q"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "landed",
+    "evidence": [
+      "LANDED (test(fe-api): a declared RUST_LOG directive that is not last still reaches the parser), crates/hylla-fe-api/src/lib.rs logging_tests only, 24/0, zero production or docstring change. ONE test a_declared_directive_that_is_not_last_still_reaches_the_parser (~:433-456): 'hylla_llm::guard=warn,hylla_ingest=debug' and ' hylla_llm::guard=warn , hylla_ingest=debug' each Ok, not blank, guard_admits == (false, true, false); premise byte-verified - Ord for Directive (directive.rs:300-328) compares target length first (:308-312), 16 vs 12, so both directives survive DirectiveSet::add. FALSIFIERS executed: take-LAST (join replaced by .last()) -> exactly the new test RED at :451 with left (false,false,false); take-FIRST (.next()) -> exactly the separator test RED (control: the suite discriminates both directions); both restored. Orchestrator re-ran: nextest -p hylla-fe-api --all-features 76 passed 0 skipped (75 -> 76); clippy clean; fmt -p clean; section-8 filter exit 1; numstat scope lib.rs only; audit zero denied calls. Attachment PRESENT and refused per builder."
+    ],
+    "ts": "2026-09-04T23:30:00Z"
+  }
 }

@@ -13,7 +13,8 @@
     "MD-27t",
     "MD-27v",
     "MD-27w",
-    "MD-27x"
+    "MD-27x",
+    "MD-27z"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/enrich.rs"

@@ -37,12 +37,37 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T23:30:00Z",
+      "author": "orchestrator",
+      "body": "MD-27x VERDICT: proof SUPPORTED (no findings), falsification REFUTED (MAJOR-1: 'sole cover' is false - storage-libsql apply.rs:8270-8299 locks the child arm typed, with a zero-write probe; this mcp test is the weak proxy). Work KEPT. Successor MD-27z carries the lens's replacement text verbatim. PLANNER RULING: this is the fourth prose round on one docstring (MD-27t, MD-27w, MD-27x, MD-27z); after MD-27z's twins the chain is CLOSED and any further prose finding on it is a declared residual on MD, not a droplet - the pattern (each rewrite trading one universal for a narrower one that a wider search refutes) is the false-guarantee class itself, and the cure is fewer claims, which MD-27z applies."
+    }
+  ],
   "outcome": {
     "verdict": "landed",
     "evidence": [
       "LANDED (docs(mcp): scope the clobber test's coverage claim to its own route), enrich.rs test module, comments only, 15/8; non-comment diff EMPTY (orchestrator's filter exit 1). Docstring tail (~:1629-1643): the TARGET arm still fires under concurrency (the pinned read and the CAS transaction are separate operations, the write gate serializes each write rather than spanning the read) but this fixture is sequential so the CHILD arm carries the lock; sole cover for THIS route's arm - no other test asserts the label enrichment submit CAS present or absent - while the two SHARED clauses are locked outside this crate (the frontier clause positively in hylla-storage-libsql apply.rs:8093-8096, the clobber clause as a production constant string-matched and locked in hylla-ingest retraction/apply.rs:79/:1006-1007/:2182/:2221), so rewording either reddens those crates, never this one; 'Live race guard, and the only one' dropped. Contains-edge comment (~:1662-1669): the frontier query reads the LIVE containment children OUT of the target - open contains edges whose from_id is the target, in this scope and branch (apply.rs:2690-2698). Orchestrator re-ran: nextest -p hylla-mcp 499 passed 0 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls. Attachment PRESENT and refused per builder."
     ],
     "ts": "2026-09-04T22:40:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T23:05:00Z",
+      "by": "MD-27x-build-qa-falsification",
+      "basis": "measured at aefd9869: 15 inserted lines, all rustdoc/line comments in the enrich.rs test module; 0 production lines",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 15,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 8,
+          "measured": 15
+        }
+      }
+    }
+  ]
 }
