@@ -1,0 +1,23 @@
+[package]
+name = "hylla-log"
+description = "The one process-wide logging seam every host installs: RUST_LOG resolution, log-bridge selection, fail-loud refusal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hylla-config = { path = "../hylla-config" }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+# The host log seam must never claim the `log` crate's global logger on the
+# Tauri host, where tauri-plugin-log owns it; the proof installs a logger first.
+log = "0.4"
+
+[lints]
+workspace = true

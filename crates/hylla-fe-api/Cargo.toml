@@ -23,6 +23,7 @@ hylla-search = { path = "../hylla-search" }
 hylla-enrich = { path = "../hylla-enrich" }
 hylla-concept = { path = "../hylla-concept" }
 hylla-config = { path = "../hylla-config" }
+hylla-log = { path = "../hylla-log" }
 axum = { workspace = true }
 camino = { workspace = true }
 tokio = { workspace = true }
@@ -32,7 +33,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 
 [features]
 # Enables the axum `devserver` bin (binds a concrete `LibsqlStorage` core).
@@ -59,9 +59,6 @@ hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 hylla-storage-libsql = { path = "../hylla-storage-libsql" }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
-# The host log seam must never claim the `log` crate's global logger on the
-# Tauri host, where tauri-plugin-log owns it; the proof installs a logger first.
-log = "0.4"
 
 [lints]
 workspace = true

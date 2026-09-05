@@ -2492,13 +2492,13 @@ dependencies = [
  "hylla-config",
  "hylla-enrich",
  "hylla-ingest",
+ "hylla-log",
  "hylla-model",
  "hylla-search",
  "hylla-settings",
  "hylla-storage",
  "hylla-storage-libsql",
  "hylla-test-support",
- "log",
  "pretty_assertions",
  "serde",
  "serde_json",
@@ -2506,7 +2506,6 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -2617,6 +2616,17 @@ dependencies = [
  "tiktoken-rs",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "hylla-log"
+version = "0.1.0"
+dependencies = [
+ "hylla-config",
+ "log",
+ "thiserror 2.0.18",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
