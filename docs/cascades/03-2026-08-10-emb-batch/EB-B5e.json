@@ -7,7 +7,7 @@
   "lens": null,
   "title": "typed per-item length codes are equality on envelope fields, and ambiguity fails loud as aggregate",
   "objective": "SUCCESSOR TO EB-B5d (kept work), from its falsification MAJORs (a), (a'), (f). In crates/hylla-llm/src/guard.rs classify_length_fault (~:385-420, re-derive) tier 1 runs marks_input_code, a lowercased SUBSTRING test, over the envelope fields AND the whole raw body, so a per-item code merely MENTIONED in prose, or a superstring code such as batch_context_length_exceeded, outranks a typed aggregate code in error.code/error.type and drives embed_bisect (~:262) to mark an innocent node TooLong (~:275) - the data-corrupting direction. RULING (supersedes the EB-B5d binding comment): tier 1 = EQUALITY of a typed envelope field (code, kind) against LENGTH_CODES -> Item; tier 2 = the aggregate token anywhere (fields or raw body, substring, relays included) -> Aggregate; tier 3 = per-item prose markers or a per-item code token appearing only in message/raw text -> Item; tier 4 None. Ambiguity resolves to Aggregate because Aggregate is batch-fatal and fail-loud while Item silently marks a node. Delete the dead duplicate (LENGTH_CODES[0] == MARKERS[1]) so one vocabulary is matched once per tier. Correct the docstrings at ~:332-334 and ~:376-384 to state exactly this. WHY only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (fix(llm): open the per-item arm only on a typed field equal to a length code), 121/44 crates/hylla-llm/src/guard.rs only. is_input_code (~:336) equality over [code, kind]; mentions_code_token (~:345) whole-identifier match rejects superstrings; marks_aggregate_request (~:362) over fields and raw body; MARKERS 5 -> 4 (dead duplicate removed); classify_length_fault (~:402) one ladder for both arms; embed_bisect untouched. Oracle typed_code_equality_opens_item_and_ambiguity_resolves_to_aggregate (~:957) five arms; builder pasted the PRE-FIX RED (arms 1, 2, 4) and the post-fix falsifier RED (substring restored). EB-B5d oracle changed in exactly one line (arm iv Item -> Aggregate). Orchestrator re-ran: nextest -p hylla-llm --all-features 65 passed 2 skipped (64 before); clippy clean; fmt clean; section-8 filter exit 1; numstat one file. Audit: one denied shell-write (re-run as a plain pipe), no python3 -c spelling. Attachment PRESENT and refused. RESIDUAL for the twins: the EB-B5d oracle's doc comment (~:898-902) still says a typed code decides 'in the envelope or in raw relayed bytes', narrowed by this ruling."
+    ],
+    "ts": "2026-09-05T01:13:01Z"
+  }
 }

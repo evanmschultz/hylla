@@ -1,0 +1,35 @@
+{
+  "id": "EB-B5e-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build falsification for EB-B5e",
+  "objective": "DL-213 droplet QA of EB-B5e: tier 1 opens Item only on a typed envelope field EQUAL to a length code; the aggregate token anywhere resolves Aggregate; a per-item token in prose or raw bytes is tier 3; a superstring code is not tier 1; ambiguity resolves to Aggregate (fail-loud) never Item (silent TooLong); one ladder for both arms; EB-B5/5b/5c oracles unmodified; EB-B5d oracle changed in one line; falsifier reddens.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B5e"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "verdict on the target's own acceptance clauses, every line number re-derived at HEAD"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
