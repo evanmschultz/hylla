@@ -7,7 +7,7 @@
   "lens": null,
   "title": "PROBE: the real /ingest 500 two tablet trust-gate tests pass over",
   "objective": "NEW OBSERVATION from the ECR-66 probe (run-2026-09-05T13-21-26-153Z, gitignored, retained under RETAINED_RUNS 5 so it reaps after four more runs). Two tablet-768x1024 trust-gate tests (second attempt is silent; not persisted, reload re-asks) carry a network entry POST http://127.0.0.1:4952/ingest answered 500 Internal Server Error by the REAL devserver, mirrored unchanged by the spec transparent proxy at app/tests/e2e/trust-gate.spec.ts near :25-36, and both tests pass because they assert dialog silence, not ingest success. The HAR retained no response body. EXPERIMENT (cas_probe, Playwright slot, no Rust builder in flight): FIRST read the retained trace network entries for those two tests and record status, headers and timing; THEN run ONLY app/tests/e2e/trust-gate.spec.ts with --trace on and DEBUG=pw:webserver, capturing devserver stderr, and pair each /ingest 500 with the devserver log line that produced it (the devserver logs at INFO on stderr under the declared RUST_LOG); classify the cause (a duplicate ingest of the same artifact and version rejected as forward-only, a locked settings.db, a missing embedding declaration, or something else) from the log line, not from inference; report whether the 500 is deterministic on that project or intermittent, and whether the spec SHOULD assert the ingest outcome (an assertion the product contract owes) or the 500 is the expected refusal for a second attempt. No fix in this node. Refuse and report the auto-mode block (report absence too). No sed/awk/tail/cat/python3 -c in any spelling; scripts via Write then python3 -B file; no unzip; no git mutation; do not run node.py.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "ECR-66-build-qa-proof"
@@ -34,6 +34,37 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-05T19:20:00-07:00",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR, after auditing the probe stream (51 rows, git mutations 0, one DENIED shell redirect into the scratchpad that the brief itself asked for, brief defect; attachment PRESENT and REFUSED; HEAD derived from git this time). Re-verified from bytes: rg tracing::(error|warn) over crates/hylla-fe-api/src/bin/devserver.rs and src/api.rs exits 1 (no server-side log for any ingest failure); api.rs:121-125 map InvalidInput and the missing-declaration variants to 400 with the docstring criterion at :104 and :122-123 (caller omission must not be reported as a server fault); the absent-root walk error reaches the catch-all at :134 and answers 500. Probe result adopted: the /ingest 500 in both tablet trust-gate tests is DETERMINISTIC by construction (freshPath at trust-gate.spec.ts:41-43 mints a /tmp name that is never created), 3/3 runs (retained ECR-66 run plus two --trace on runs of the spec, 6 passed / 6 skipped each), body \"storage backend error: walk <path>: ... No such file or directory (os error 2)\"; the ECR-66 claim that the HAR retained no body was wrong (bodies live under resources/<sha1>). The oracle clause \"a quoted devserver stderr line names its cause\" is unsatisfiable at HEAD because no such line is emitted: planner clause defect (orchestrator), and the fact behind it is the finding. Not a forward-only refusal (nothing repeats; the first attempt already fails). Two successors: ECR-70 maps an absent or unreadable ingest root to 400 with a typed FeError variant named at the boundary; ECR-71 logs every ingest failure server-side at WARN through the shared hylla-log seam. Both are production hylla-fe-api changes for the next code wave, serial behind the push. The spec should assert the ingest OUTCOME only once ECR-70 lands (asserting 500 today would lock in the misreport)."
+    },
+    {
+      "ts": "2026-09-05T19:57:00-07:00",
+      "author": "orchestrator",
+      "body": "CORRECTION to this node's objective: the devserver's log sink is STDOUT, not stderr. bin/devserver.rs:493 calls hylla_fe_api::init_logging, and hylla-log/src/lib.rs:255-257 is init_logging_to(bridge, LogSink::Stdout); only the startup refusal reaches stderr via eprintln! at devserver.rs:494. Any successor that captures devserver output for a log line must read the webServer STDOUT (DEBUG=pw:webserver pipes it), and HYLLA.md \u00a710's hylla-log row is correct as written (stderr is the CLI's sink, not the devserver's)."
+    }
+  ],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "FAILED, finding KEPT, on the build-QA twins: proof SUPPORTED (spec, mapping, trace counts, config and git state re-derived; the body shape reconciled to pipeline.rs:126 and error.rs:616; classification corroborated) and falsification REFUTED (OPUS FALLBACK LENS; the cause and determinism survive; refuted are the objective's \"logs on stderr\" premise, since the devserver sink is LogSink::Stdout via hylla-log lib.rs:255-257, and both successor records as minted: ECR-70's scope omits dto.rs where FeError lives, its \"unreadable\" clause contradicts its refuting observation, and its oracle omits the OS cause; ECR-71's named seam receives only the error and its title overclaims the desktop host). Probe conduct: 51-row stream, git mutations 0, one denied scratchpad redirect the brief itself requested (brief defect), attachment PRESENT and REFUSED, HEAD derived from git. Two planner clause defects on the orchestrator: the unsatisfiable \"devserver stderr line\" oracle and the stderr premise. Repairs applied to ECR-70 and ECR-71 before dispatch."
+    ],
+    "ts": "2026-09-05T19:56:00-07:00"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T20:05:00-07:00",
+      "by": "ECR-68-build-qa-proof",
+      "basis": "probe node, no code",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 0
+      },
+      "drift": {}
+    }
+  ]
 }
