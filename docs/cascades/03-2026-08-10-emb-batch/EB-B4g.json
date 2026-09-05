@@ -7,7 +7,7 @@
   "lens": null,
   "title": "hylla-config exposes the raw RUST_LOG value so empty and unset stay distinguishable",
   "objective": "ENABLER for EB-B4h (the log-seam re-cut), from EB-B4f's BLOCKED probe. xtask env-guard bans std::env::var outside crates/hylla-config, and the only existing reader (resolve_secret_from_env, providers.rs ~:417-423) is a secret resolver that collapses unset and whitespace-only into one refusal - exactly the distinction the log seam needs. THE SEAM: one pub fn in hylla-config (e.g. resolve_log_directive() -> Option<String>) returning the RAW RUST_LOG value: None when unset, Some(empty) when set-but-empty, Some(value) otherwise; provenance-tracked like the crate's other readers if the cascade pattern applies (read lib.rs and data_dir.rs for the shape); RUST_LOG is a log-filter DECLARATION, not a secret, and is never persisted. Re-derive every line number. WHY only in comments.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [
