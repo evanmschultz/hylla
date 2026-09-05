@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4y",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the desktop refusal path is locked end to end by spawning the built binary",
+  "objective": "SUCCESSOR TO the EB-B4t proof BLOCKING-1: the EB-B4t oracle drives the helper deliver_log_refusal, so reverting the call site (app/src-tauri/src/lib.rs ~:161-179) to a bare panic leaves the suite green. THE SEAM: an integration test in app/src-tauri/tests (the crate already holds three; re-derive their shape and the harness they use) spawns env!(CARGO_BIN_EXE_terax) (no [[bin]] block, src/main.rs exists, so the auto bin is terax - re-derive) with RUST_LOG=hylla_llm::guard=offf and HYLLA_DATA_DIR at a tempdir, with stdio piped and a bounded wait (the refusal exits at ~:178 BEFORE tauri::Builder ~:184 so no window opens), and asserts exit code 1, stderr carrying the Display and 'refusal written to <path>', and the file holding the Display byte-identical. CONTROL: the same spawn with a VALID declaration must NOT exit 1 within a short bounded wait (it would proceed to Builder::run and try to open a window - kill it by its own Child handle after the wait; assert no log-refusal.txt was written). If the control cannot be made safe headless (a window flashing on the developer's desktop during a test run is unacceptable), drop the control, say so, and keep the single-arm oracle plus the existing helper test. TESTS ONLY - zero production change. WHY-only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4t-build-qa-proof",
+    "EB-B4t-build-qa-falsification"
+  ],
+  "paths": [
+    "app/src-tauri/tests/log_refusal.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE, one named integration test: the spawned binary under an invalid RUST_LOG exits 1 and writes the refusal file with the Display; REFUTING OBSERVATION: reverting the call site to a bare panic must redden it (executed once, restored) - exit code becomes the abort/panic code, no file.",
+    "GUARDS, may only say NO: no window opens during the suite (state how you know); the test is bounded (kills its child on timeout); tauri suite grows by one, none removed; tauri check and fmt clean; zero production lines changed; section-8 filter exits 1."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 70,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets; cargo fmt --manifest-path app/src-tauri/Cargo.toml -- --check. FALSIFIER, RUN AND OBSERVE RED, restore with Edit: revert the call site to the bare panic. SERIALIZER: app/src-tauri mutated; after the EB-B4t twins; no tauri reader meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

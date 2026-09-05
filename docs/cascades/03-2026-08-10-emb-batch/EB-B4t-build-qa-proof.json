@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EB-B4t build proof: the desktop refusal lands in a durable file and exits non-zero",
   "objective": "Grade commit f6d2d2e7 (app/src-tauri/src/lib.rs, crates/hylla-log/src/lib.rs) against EB-B4t acceptance and the landing comment, which records the orchestrator's executed probe (the built terax binary under RUST_LOG=hylla_llm::guard=offf wrote log-refusal.txt with the Display and exited 1; under ' , ' the blank arm fell back with the WARN and the app launched). Re-run: CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast (364), tauri check, tauri fmt, hylla-log + fe-api 80, rg for a fallback filter in app/src-tauri exits 1. Byte-verify deliver_log_refusal and its call site (resolve_data_dirs over an env-only cascade; process::exit(1), no panic); the oracle's non-existent-root control; the single call site inside the Err arm; the hylla-log residual paragraph. Re-derive the falsifier analytically. Section 8. Sizing via node.py sizing --by build-qa-proof on EB-B4t. Report plain text; NEVER outcome/comment/set.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EB-B4t"
@@ -38,5 +38,11 @@
   "target_id": "EB-B4t",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "VERDICT REFUTED (1 BLOCKING, 1 MINOR, 1 OBSERVATION), landed by the orchestrator from the twin's plain-text report after auditing its stream (digest errors 0, git mutations 0, out of scope 0; one node.py sizing call; no outcome written; the binary not executed per brief; attachment ABSENT). GATES re-run: tauri nextest 364/364; tauri check clean; tauri fmt exit 0; hylla-log + fe-api 80/80; fallback-filter rg exit 1. VERIFIED bytes: deliver_log_refusal ~:130-136, LOG_REFUSAL_FILE ~:119, the call site inside the Err arm ~:161-179 (env-only cascade ~:166-167, resolve_data_dirs ~:168, eprintln both arms ~:175/:176, process::exit(1) ~:178, before Builder ~:184); the oracle ~:373-398 with its non-existent-root control; the residual fold at hylla-log ~:190-197; no dialog plugin; resolve_root reads data_dir only. BLOCKING-1: the oracle exercises the HELPER, not the refusal PATH - reverting the call site to the pre-commit bare panic leaves the helper and its test intact and the suite GREEN (no crate-level deny, the tauri tier is check plus nextest without clippy, so the dead_code warning fails nothing); acceptance clause 1's 'going RED when the delivery is reverted to a bare panic' is NOT met and the non-zero exit is proven only by the orchestrator's recorded probe, which is evidence, not a regression lock. The missing lock is buildable: app/src-tauri has no [[bin]] block and src/main.rs exists so CARGO_BIN_EXE_terax is available; app/src-tauri/tests already holds three integration suites; the refusal exits before tauri::Builder so a Command-based test asserting exit code 1 and the file contents never opens a window. MINOR-1: the objective cited crates/hylla-fe-api/src/lib.rs ~:195-197 for the residual, which after EB-B4x only re-exports; the builder folded into the correct file. OBSERVATION: sizing 2/51/35/2 vs plan 1/30/40/2, recorded, telemetry. SUCCESSOR EB-B4y (app/src-tauri/tests): the integration oracle spawning the built binary under an invalid RUST_LOG with HYLLA_DATA_DIR at a temp dir, asserting exit code 1, the stderr naming the file, and the file holding the Display; and the blank-comma control asserting the process does NOT exit 1 within a bounded wait (kill it after observing the WARN on stdout, since it would otherwise launch). Work KEPT; the RISKY Sol pass stays owed on both nodes."
+    ],
+    "ts": "2026-09-05T17:20:00Z"
+  }
 }
