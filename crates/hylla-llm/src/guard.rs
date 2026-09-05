@@ -440,9 +440,9 @@ fn relayed_envelope(message: &str) -> Option<ProviderError> {
 /// (1) a typed envelope field (`code`, `type`) EQUAL to a per-item length code
 /// → `Item` — equality, and fields only, because a code quoted in prose or
 /// buried in a longer identifier is not the provider's discriminant. The fields
-/// read are the RELAYED envelope's when the message carries one, since the
-/// gateway's own fields describe the relay rather than the refusal; the outer
-/// fields are read only when the relayed envelope typed nothing;
+/// read are the RELAYED envelope's when that envelope types anything, since the
+/// gateway's own fields describe the relay rather than the refusal, and the
+/// OUTER envelope's otherwise;
 /// (2) the per-request code anywhere, fields or raw body, substring, so a
 /// relayed upstream code no field lookup reaches still counts → `Aggregate`;
 /// (3) an input-length mention anywhere — prose, or a per-item code token
@@ -960,9 +960,9 @@ mod tests {
     /// decides where it EQUALS a known per-item code, or where it carries the
     /// per-request token; a field naming neither (`upstream_error`) decides
     /// nothing and the ladder reads on to the raw bytes, then to prose. WHICH
-    /// envelope supplies those fields — the relayed one when it types anything,
-    /// else the outer one — is stated once on `classify_length_fault` and not
-    /// restated here; arm (ii) nests a field-less envelope and is that ELSE.
+    /// envelope supplies those fields (see `classify_length_fault`): the
+    /// relayed one when it types anything, else the outer one; arm (ii) nests a
+    /// field-less envelope and is that ELSE.
     /// The per-item field outranks the aggregate one because lowering
     /// an aggregate fault into a per-item slot flags an innocent node, while
     /// every weaker ambiguity falls the other way, to the loud batch-fatal arm.
@@ -1085,8 +1085,9 @@ mod tests {
     /// puts its own HTTP status in `code` as a NUMBER, so on the route we ship
     /// against the upstream's typed discriminant survives only in the nested
     /// envelope and a strict string `code` rejects the whole outer body. The
-    /// inner envelope's typed fields are therefore the evidence; the raw-body
-    /// scan is what remains when there is none.
+    /// inner envelope's typed fields are therefore the evidence; when it types
+    /// nothing the OUTER fields are read next — the numeric `code` keeps them
+    /// readable — and the raw-body scan is what remains after those.
     #[test]
     fn relayed_envelope_decides_by_its_own_typed_fields_and_a_numeric_code_still_parses() {
         // (0) Precondition for every arm below: an outer envelope with a
