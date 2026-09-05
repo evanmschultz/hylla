@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for MD-27f",
   "objective": "Attack whether the remedy is still lost or misclassified on this surface.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-27f",

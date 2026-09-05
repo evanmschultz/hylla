@@ -1,0 +1,39 @@
+{
+  "id": "EV-2f-build-qa-falsification",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EV-2f build falsification: can a committed close still escape the widened recogniser",
+  "objective": "Attack EV-2f (HEAD, sweep_wiring_coverage.rs). Hunt: (a) a valid SQL close spelling the split-on-comma element walk misses (a comma inside a function call or a CASE expression in the SET list; a subquery containing where; multi-line literal after normalise; version_end = COALESCE(...); version_end = ?2 with no trailing space); (b) a NULL reopen admitted (version_end = NULL at a later position; version_end = null with different spacing; version_end = NULLIF(...)); (c) the where cut taking the FIRST where when the SET list itself contains the token; (d) the two declared first-column anchors: is the exits-from-enforcement argument TRUE for both (would a missed working_inplace_advance spelling really only ADD an obligation, or could it turn a working writer into a false offender that then gets exempted elsewhere); (e) every header universal restated in this diff byte-checked; (f) the positive control: does trailing/trailing_reopen/predicate_only actually distinguish the widened predicate from the old one (would the old predicate pass any of the three). ANALYTIC mutations; OPUS FALLBACK LENS first line.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "REFUTED only on a constructible committed-close spelling the recogniser misses that the header claims it admits, a NULL reopen admitted, or a byte-false universal; otherwise SUPPORTED with the attempted spellings listed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 55,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E binary(sweep_wiring_coverage); read-only"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-2f",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

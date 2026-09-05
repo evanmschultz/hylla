@@ -1,0 +1,39 @@
+{
+  "id": "EV-2f-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-2f build proof: the close recogniser reads the whole SET list and the docs state its limits",
+  "objective": "Grade EV-2f (commit at HEAD titled test(storage-libsql): admit a node-window close at any SET position; tests/sweep_wiring_coverage.rs 55/8; src untouched). Verify from bytes: admitted_close admits a version_end assignment at any SET position not followed by null, refuses NULL reopen at any position, keeps the column boundary, never reads a WHERE clause as an assignment; the header states the admitted form as any-position; the residue carve-out reach is stated; the two first-column anchors (working_inplace_advance, accounts_for_embedding_windows) are declared as deliberate exits-from-enforcement limits; the positive control locks trailing/trailing_reopen/predicate_only; the builder-pasted BEFORE-green/AFTER-red oracle is consistent with the predicate bytes (ANALYTIC re-derivation, no src mutation); every header universal re-swept true; no src literal at HEAD puts version_end at a non-first SET position. Lines are hints; re-derive.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-storage-libsql --no-fail-fast 421 passed 0 skipped; -E binary(sweep_wiring_coverage) 2 passed; clippy, fmt -p clean; section-8 filter zero hits."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 55,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast; git show HEAD -- crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-2f",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
