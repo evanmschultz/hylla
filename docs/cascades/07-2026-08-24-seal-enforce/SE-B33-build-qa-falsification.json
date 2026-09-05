@@ -34,7 +34,13 @@
   "require_children_complete": false,
   "target_id": "SE-B33",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T03:54:58Z",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR MEASUREMENT: the corpus wolf-needle count re-measured with a subprocess harness over all 32 directories at HEAD after SE-B34 = 421 (28-prompt-templates 48; 14 and 18 as recorded), matching the SE-B33 builder; this verdict s MAJOR-2 figure of 171 is not reproducible and is set aside. MAJOR-1 (AF7 / E4C0 bind under _CAMEL) and MAJOR-3 (two untested disjuncts) stand and are SE-B35 s scope; MAJOR-4 (evidence sentence) carried."
+    }
+  ],
   "outcome": {
     "verdict": "refuted",
     "evidence": [

@@ -42,5 +42,28 @@
       "LANDED (test(mcp): lock the submit remedy against the real working-band producer), enrich.rs only, 81/3; storage-libsql diff empty at landing and no 'Next step:' residue. BUILDER SELF-REPORT VOID (one denied call: a sed -n in an rg pipeline, re-issued without sed); every gate below re-run by the orchestrator. New test working_band_refusal_carries_the_real_adapters_remedy_tail (~:1526): LibsqlStorage::open_in_memory + ensure_schema; one apply seeding parent (code.File) and child (code.Function, enrichment Enriched so the containment gate passes) at committed(1); a working-band contains edge opened via advance_working_set(EdgeOpen at working(1,1)) so the CAS frontier scan (apply.rs ~:2699-2706, CasIntent::EnrichmentSubmit) hits reject_working_frontier (~:754, detail ~:762-766); route through run_submit_summary -> submit_summary -> apply_cas -> submit_handler_rejection; asserts the error contains the producer s own marker plus the ClobberRemedy::EnrichmentSubmit Display body byte-for-byte and hylla_error retryable. FALSIFIER executed: both producer format strings temporarily changed to Next step: -> the real-producer test FAILS at ~:1586 with payload 'submission not applied: retry this item with fresh enrichment context' (the fixed sentence alone - the acceptance s refuting observation) while the hand-built fixture test PASSES (the MD-27f MAJOR-1 blind spot demonstrated); apply.rs restored with Edit. MAJOR-2 docstring restated (~:192-196): the marker-bearing producers interpolate a kind label with the clobbered working row s i64 band snapshot, or the working contains edge s i64 start - no id, no fingerprint. Orchestrator re-ran: nextest -p hylla-mcp 498 passed 0 skipped (497 -> 498, none removed); clippy clean; fmt -p clean; section-8 filter exit 1; rg Next step: apply.rs exit 1. Attachment PRESENT and refused per builder. MD-27p (shared const in the port crate) unblocked; sole cargo user when it runs."
     ],
     "ts": "2026-09-05T03:43:03Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T04:20:00Z",
+      "by": "MD-27o-build-qa-falsification",
+      "basis": "Re-derived from git show 993d889b -U6 hunk headers: hunk 1 at -186,15 +186,17 is prod docstring only, +5/-3, zero symbols; hunk 2 at -1512,12 +1514,88 is test, +76/-0. Recorded 3 prod_loc / 81 test_loc conflated the file totals 81/3. Telemetry only, DL-241, no veto.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 5,
+        "test_loc": 76,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 3,
+          "measured": 5
+        },
+        "test_loc": {
+          "recorded": 50,
+          "measured": 76
+        }
+      }
+    }
+  ]
 }

@@ -1,0 +1,40 @@
+{
+  "id": "MD-27q",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the real-producer submit test refuses the head it actually received",
+  "objective": "SUCCESSOR TO MD-27o (complete; both twins SUPPORTED with converging MAJORs), crates/hylla-mcp/src/tools/enrich.rs only. (1) The real-producer test working_band_refusal_carries_the_real_adapters_remedy_tail (~:1526-1595) asserts presence of the remedy and the tag but no ABSENCE of the producer-emitted head, so the only head guard is the hand-written fixture loop (~:1494-1502) sampling substrings it authored. THE SEAM: after the presence assertion, assert the wire error does NOT contain the head the frontier producer interpolated for THIS run - derive the head text from apply.rs reject_working_frontier (~:754-766: the phrase before the marker and the i64 edge start value the test seeded, working(1,1)) and assert each is absent; the fixed sentence must still be the prefix. (2) The fixture test docstring (~:1457-1458) still says the head interpolates the drifted anchor s id and fingerprint - byte-false for the shape it models (only the i64 edge_start, apply.rs ~:762-766); restate to match the :192-196 docstring. Test-only plus prose; WHY only; section 8. MD-27p (shared const) follows and must NOT replace the test s literal needle with the constant.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE, executed: with the CasDrift mapper (~:419-422) temporarily changed to echo the whole detail, the real-producer test goes RED on the new absence assertion (paste) while it was GREEN under that mutation before the assertion (paste); mapper restored with Edit. REFUTING OBSERVATION: green under the echo after the change.",
+    "GUARDS: 498 -> 498; clippy, fmt -p clean; production diff empty at report; the docstring restated; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 2,
+    "test_loc": 15,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; cargo clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check. SERIALIZER: mcp mutated (temporary production mutation for the falsifier) - no cli suite, no workspace check, no Playwright meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

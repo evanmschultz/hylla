@@ -1,0 +1,38 @@
+{
+  "id": "SE-B34-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "SE-B34 build falsification: can a past-EOF range still hide, or a valid range be accused",
+  "objective": "Attack SE-B34: ranges with end < start; a range whose START is past EOF and END in range; a tail that fails _token_tail (10-99999junk) - reported or silent, and is that declared; ranges in context_blocks[].ref vs prose; a range end exactly equal to the line count; whether the claim rule s skip and the resolution rule s report can double-count now; whether _RANGE_TAIL s relocation changed any other consumer; section 8. Findings that accuse a valid citation are MAJOR. OPUS FALLBACK LENS first line. No Write held: derive exit codes from RESULT tokens.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "REFUTED only on a valid range accused, a past-EOF end still silent, or a double report."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 35,
+    "test_loc": 13,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py; read-only"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B34",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

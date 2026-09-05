@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a range citation whose end is past EOF is reported by the resolution rule",
   "objective": "SUCCESSOR TO SE-B28 falsification MINOR-4 (proof MINOR-2 converges), same files as SE-B33 (blocked_by SE-B33). rule_prose_refs_resolve (~:1012) tests only the START line of a citation against the file length and PROSE_REF (~:901-903) captures only the first number, while rule_prose_ref_matches_its_claim (~:1334) skips any citation whose LAST line is past EOF as the resolution rule s business - so x.rs:10-99999 on a 50-line file is reported by neither rule. THE SEAM: the resolution rule owns the whole range - capture the end line and report a past-EOF END as the existing past-EOF problem. Keep the claim rule s skip. Also declare the :: tail retry (~:1343-1344, Bar::new() satisfies Foo::new()) in the docstring as accept-more. Section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B33"
@@ -37,5 +37,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (feat(cascade): report a citation range whose end is past EOF), check_nodes.py 35/7, check_nodes_test.py 13/0. _RANGE_TAIL moved to ~:992 (defined before sweep runs at import); new _range_end (~:995-1009) returns the range end or the start, discarding a tail that fails _token_tail; rule_prose_refs_resolve yields (ref, line, last) and the bounds branch (~:1031-1036) tests max(line, last) > info, showing ref:line or ref:line-last - one report per citation naming the overrunning end; the claim rule s skip unchanged (~:1377); new docstring (~:1350-1356) declares the :: tail retry as accept-more. ORACLE executed by the builder: case 'a range whose END is past EOF is reported by the resolution rule' RED before (problems=0), GREEN after with problems=1 exact and absent 'the name written next'; GUARD 'START past EOF still reported ONCE' green. Orchestrator re-ran: check_nodes_test.py 209/209 (207 before, none removed); exit vector via the subprocess harness 02=0, 04=0, 07=1, 14=1, 18=1 unchanged; section-8 filter exit 1; audit zero denied calls, zero shell-write spellings. Builder s 32-directory sweep found ZERO corpus records newly reported by the range-end message. Attachment PRESENT and refused per builder. Orchestrator also measured the corpus wolf-needle count with its own harness: 421 (builder s SE-B33 figure confirmed; the SE-B33 falsification s 171 is not reproducible)."
+    ],
+    "ts": "2026-09-05T03:54:58Z"
+  }
 }

@@ -1,0 +1,39 @@
+{
+  "id": "EV-2j-build-qa-falsification",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EV-2j build falsification: the last EV-2 lens",
+  "objective": "Attack EV-2j: every touched sentence against the predicate bytes with constructed inputs; the zero-instance claims with rg; new false universals. Findings are declared residuals unless a sentence is byte-false or a silent miss has a live instance. OPUS FALLBACK LENS first line.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "REFUTED only on a byte-false touched sentence or a live silent miss."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 31,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E binary(sweep_wiring_coverage); read-only"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-2j",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

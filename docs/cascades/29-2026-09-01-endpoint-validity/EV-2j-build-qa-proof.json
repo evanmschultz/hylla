@@ -1,0 +1,39 @@
+{
+  "id": "EV-2j-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-2j build proof: the reopen docstring and the WHERE exclusions are byte-true",
+  "objective": "Grade EV-2j (comment-only, 31/15, HEAD commit docs(storage-libsql): state what the reopen arms and the WHERE needle actually do). Derive each touched sentence against reopens_window, set_list, admitted_close, working_inplace_advance and accounts_for_embedding_windows bytes; re-run the rg zero-instance evidence; 421 green; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-storage-libsql --no-fail-fast 421 passed; clippy, fmt -p clean; comment-only diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 31,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-2j",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

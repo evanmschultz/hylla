@@ -1,0 +1,38 @@
+{
+  "id": "SE-B34-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "SE-B34 build proof: a past-EOF range end is reported once by the resolution rule",
+  "objective": "Grade SE-B34 (check_nodes.py 35/7, check_nodes_test.py 13/0, HEAD commit feat(cascade): report a citation range whose end is past EOF). Verify _range_end and the max(line, last) bounds test; the two new cases and their exact problems=1 pins; the claim-rule skip unchanged; the :: retry docstring; 209/209; exit vector 0,0,1,1,1 derived from the RESULT token (this persona holds no Write); zero corpus records newly reported; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "EXECUTED: check_nodes_test.py 209/209; per-directory RESULT tokens unchanged."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 35,
+    "test_loc": 13,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py; python3 -B .claude/skills/cascade/check_nodes.py <dir> reading RESULT"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B34",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
