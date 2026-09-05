@@ -60,6 +60,23 @@
           "measured": 17
         }
       }
+    },
+    {
+      "ts": "2026-09-05T02:42:42Z",
+      "by": "EB-B5j-build-qa-falsification",
+      "basis": "lens re-derived at fc05dc0b: 17/13 one file; 6 added lines sit in the production rustdoc of de_discriminant (outside mod tests), 11 in test-module comments; the four fields cannot express prod-doc lines, so test_loc records the 11 and prod_files the one production item",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 11,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 6,
+          "measured": 11
+        }
+      }
     }
   ]
 }
