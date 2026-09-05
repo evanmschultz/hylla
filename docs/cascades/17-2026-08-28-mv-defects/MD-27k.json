@@ -42,5 +42,49 @@
       "Orchestrator re-ran every gate on the builder WIP before landing 2f4b69fd: cargo nextest run -p hylla-mcp --no-fail-fast = 497 passed 0 skipped; clippy -p hylla-mcp --all-targets -D warnings clean; cargo fmt --all --check clean; cargo check --workspace --all-targets --all-features clean; section-8 filter over the diff exits 1 (no narrative); git diff --numstat -- crates = 120/16 crates/hylla-mcp/src/tools/concepts.rs only; audit toon agent-afed172de70fd532d: zero denied calls, zero sed/awk/tee/python3 spellings. storage_source is a typed structural predicate because thiserror transparent variants forward source() to the inner error, so a source() walk never reaches StorageError."
     ],
     "ts": "2026-09-05T00:04:20Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T00:09:44Z",
+      "by": "MD-27k-build-qa-proof",
+      "basis": "re-derived from git show 2f4b69fd --numstat: 120/16 in one file; prod 66 added lines (storage_source fn 199-244 plus the rewritten arm 282-300), test 54 added lines (one new oracle)",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 66,
+        "test_loc": 54,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 20,
+          "measured": 66
+        },
+        "test_loc": {
+          "recorded": 30,
+          "measured": 54
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T00:11:21Z",
+      "by": "MD-27k-build-qa-falsification",
+      "basis": "re-derived from git show 2f4b69fd --numstat 120/16 one file: prod additions 66 lines of which 23 are comment/doc, so 43 prod LOC in one new fn storage_source plus a 4-line tail arm; 54 test lines",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 43,
+        "test_loc": 54,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 20,
+          "measured": 43
+        },
+        "test_loc": {
+          "recorded": 30,
+          "measured": 54
+        }
+      }
+    }
+  ]
 }

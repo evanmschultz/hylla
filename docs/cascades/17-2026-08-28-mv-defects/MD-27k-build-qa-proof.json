@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: MD-27k",
   "objective": "Grade MD-27k: any concept-submit variant carrying a StorageError source renders its detail; the enumeration of variants is complete; falsifier RED.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-27k"
@@ -29,5 +29,11 @@
   "target_id": "MD-27k",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT: SUPPORTED. EXECUTED: cargo nextest run -p hylla-mcp --no-fail-fast -> Summary [11.923s] 497 tests run: 497 passed, 0 skipped; -E 'test(storage_refusal)' selected 2 (storage_refusal_on_the_resolve_leg_reaches_the_wire_verbatim, storage_refusal_detail_reaches_the_wire_verbatim) both PASS; clippy -p hylla-mcp --all-targets -D warnings exit 0; fmt --check exit 0; git show 2f4b69fd --numstat = 120/16 crates/hylla-mcp/src/tools/concepts.rs only; section-8 filter over added lines exit 1 (zero hits).\nCRITERIA: (1) storage_source concepts.rs:206-244 is ONE fn; outer match lists all 13 SubmitConceptsError variants by name, inner match all 17 ResolveSenseError variants, no wildcard; sole wire path :169 -> submit_error_data whose tail arm :297-300 delegates to the predicate, so a new storage-carrying variant fails to COMPILE rather than falling into the literal. (2) Oracle :1579-1626 asserts the full StorageError Display (carrier.contains(rendered)) plus 'To proceed:'; controls ExactNotLive -> INVALID_PARAMS concept-sense-not-live unchanged, DuplicateLiveNode -> assert_eq message == 'concept submission failed' and data.is_none() (exact equality). Falsifier (route Resolve back to the opaque arm) ANALYTIC: carrier becomes the literal, cannot contain rendered -> RED. (3) MD-27i oracle :1530-1572 byte-unchanged in 2f4b69fd and green. (4) thiserror transparent forwards Display AND source() (context7 /dtolnay/thiserror), so Submit::Storage(e).source() == e.source() and a source() walk never sees the StorageError; docstring :199-205 says so. (5) section 8 clean.\nENUMERATION: SubmitConceptsError submit.rs:140-238, 13 variants; StorageError carried ONLY by Storage(:237) and Resolve(:153) via ResolveSenseError::Storage(resolve.rs:53); all 15 other Resolve variants and 11 other Submit variants carry none (MintError, ConceptSenseIdError, ConceptSenseRefError, ConceptSenseMatchError carry no StorageError; link.rs:91 and extract_ready.rs:67/:71 are unreachable from SubmitConceptsError).\nINFO-1: the compiler forces a new variant to be LISTED in storage_source but cannot force it into the correct arm; no stronger lock without a trait. INFO-2: MD-27i falsification MINOR-3 survives (oracle hand-builds StorageError::CasDrift rather than joining reject_working_clobber's real producer); carried, out of scope.\nSIZING recorded: prod_symbols 1, prod_loc 66 (planner 20, DRIFT: 30 lines are variant names), test_loc 54 (planner 30, DRIFT), prod_files 1; SIZE-SMELL noted, not a veto.\nCONDUCT: ONE denied call, a redirect into the scratchpad refused by the DL-211 write gate, recorded UNEXECUTED and clippy re-run without redirection; graphify-first; zero Edit/Write; git read-only; no python3 -c in any spelling. Attachment ABSENT. Orchestrator audit of the toon: the single ERR row is that denied redirect; no sed/tee/python3 -B -c."
+    ],
+    "ts": "2026-09-05T00:11:34Z"
+  }
 }
