@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: EB-B5d",
   "objective": "Grade EB-B5d: typed evidence anywhere in the body outranks per-item prose; the four-tier order is documented and locked; falsifier RED.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B5d"
