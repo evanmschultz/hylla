@@ -1,0 +1,40 @@
+{
+  "id": "EV-2j",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the reopen docstring and the WHERE needle state what the fragments and the cut actually do",
+  "objective": "SUCCESSOR TO EV-2i (complete; falsification REFUTED on two universals, one introduced by EV-2i and one a planner misrestatement), PROSE-ONLY in crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs (re-derive lines). (1) MAJOR-1: reopens_window docstring (~:547-550) says only the empty arm is load-bearing and a null) value needs an unmatched paren; the values it receives are post-split FRAGMENTS, so kind = coalesce(?1, version_end = null) (balanced) hands it null) and the paren arm decides, and version_end = NULL RETURNING id (no WHERE) makes the space arm decide. Restate: the comma arm alone is unreachable (admitted_close splits on commas first); the space and paren arms fire on fragments of nested-paren and RETURNING shapes; no control distinguishes them; zero instances. (2) MAJOR-2: the header (~:21-25) says the list ends at the top-level WHERE; the needle is \" where \" with both spaces (~:535), so WHERE( at depth 0 does not cut and the predicate is read as the SET list (over-admission, safe, zero instances by rg where\\( over src). Add that to the exclusions block by name; the index-0 sentence stays. (3) Fold INFO-1..4 as one-line declarations if they fit: NULL; refused as a reopen (safe); the index-0 reason credits normalise as well; working_inplace_advance uses the naive split(\" where \") (safe); accounts_for_embedding_windows null test has no boundary (safe). No code tokens; section 8. After this droplet the EV-2 chain is CLOSED - no further prose successors; remaining findings are declared residuals on EV.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE (prose): every touched sentence is byte-true against reopens_window, set_list and admitted_close for the constructed inputs named in the record; REFUTING OBSERVATION: a touched sentence predicting a different arm or cut than the bytes take for those inputs.",
+    "GUARDS: comment-only diff; 421 -> 421; clippy, fmt -p clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 10,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E binary(sweep_wiring_coverage) and the full suite; cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings; cargo fmt -p hylla-storage-libsql -- --check. SERIALIZER: after MD-27o (which temporarily mutates storage-libsql src)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

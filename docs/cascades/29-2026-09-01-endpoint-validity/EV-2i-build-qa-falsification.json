@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EV-2i build falsification: is any header or exclusion sentence still byte-false",
   "objective": "Attack EV-2i (last EV-2 lens): every universal in the header and the exclusions block against the predicate bytes; the zero-instance claims re-derived with rg (double-quoted, bracket, backtick identifiers inside UPDATE nodes literals; row-value SET); the unreachable-index-0 claim; the reopens_window defensive-arms claim (construct an input the guard can produce where the comma or paren arm decides). Findings that name a silent miss with a live instance are MAJOR; everything else INFO/declared residual. OPUS FALLBACK LENS first line.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -35,5 +35,11 @@
   "target_id": "EV-2i",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "VERDICT: REFUTED. OPUS FALLBACK LENS (Sol usage-limited). Target 915aaa16, comment-only, 27/3. Seam SURVIVES (2 passed; behaviour unchanged); refuted on two byte-false universals, one NEW in this diff; both safe-direction, zero live instances. Work KEPT; successor EV-2j (two sentences).\nTABLE (20 rows, all derived at HEAD): :21-25 single-quoted wording TRUE for literal and subquery closes; :21-25 'ends at the top-level WHERE' FALSE for WHERE( at depth 0 (needle \" where \" needs BOTH spaces, :535) - MAJOR-2; :26-28 bare-null boundary set {empty, space, comma, paren} refuses NULL; as a reopen (scored a close, safe) - INFO-1; :120-128 three quoting styles zero-instance TRUE (all 14 UPDATE nodes literals read in full); :120-125 silent-direction claim byte-exact; :130-133 index-0 unreachable TRUE (normalise collapse plus the prefix strip; sentence credits only the strip - INFO-2); :134-136 row-value SET unreadable and zero-instance TRUE; :547-550 comma arm dead TRUE; :547-550 'null) needs an unmatched paren' FALSE - UPDATE nodes SET kind = coalesce(?1, version_end = null) WHERE node_id = ?2 is balanced and hands the post-split fragment 'null)' to reopens_window, the ) arm decides (MAJOR-1); :547 'only the empty arm is load-bearing' FALSE - version_end = NULL RETURNING id has no WHERE and the SPACE arm decides (MAJOR-1); 'no control distinguishes them' TRUE; unspaced version_end= zero TRUE; three prefix spellings zero TRUE; escaped newline zero TRUE; no fn execute TRUE; .transaction() zero TRUE; first-column anchors and evading spellings zero TRUE (10 UPDATE node_embeddings literals read); residue carve-out TRUE; second-assignment test TRUE but working_inplace_advance :630 uses the naive split(\" where \") (INFO-3, safe); accounts_for_embedding_windows :609 null test has no boundary while :554 does (INFO-4, safe).\nMAJOR-1 (introduced by 915aaa16): reopens_window docstring :547-550 reasons about whole statements while the values it receives are post-split FRAGMENTS; a nested paren or a RETURNING clause makes the ) and space arms decide; deleting those arms on the docstring s licence would flip such inputs from reopen to admitted close (over-admission). Zero instances (rg '= *null *[;)]' exit 1). MAJOR-2 (planner misrestatement, mine): EV-2h MINOR-2 named the unspaced WHERE( needle miss; the EV-2i objective restated it as an index-0 claim, the builder implemented the restatement faithfully, and the header universal EV-2h raised is unchanged. Zero instances (rg 'where\\(' exit 1); direction safe. \u00a78 clean.\nEXECUTED: sweep binary 2 passed 0 skipped; comment-only diff filter exit 1. SIZING 0/0/27/0 recorded by the lens (DRIFT 12 -> 27).\nCONDUCT: graphify-first; Read only; rg to locate; no Edit/Write; git read-only; two denied calls (cd in command position; an unparseable piped filter) self-corrected, nothing routed around; one node.py sizing call; attachment ABSENT."
+    ],
+    "ts": "2026-09-05T03:35:46Z"
+  }
 }
