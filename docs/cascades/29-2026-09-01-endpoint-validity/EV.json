@@ -108,6 +108,11 @@
       "ts": "2026-09-05T09:56:00Z",
       "author": "orchestrator",
       "body": "DECLARED RESIDUALS from the EV-3s twins (both SUPPORTED): (1) a twelfth DEFAULTED Storage method reddens nothing in the CommittedOnlyReads policy - the eleven-inherited and twelve-door tests are hand lists and the 37 is prose (HYLLA section 11 trait-default precedent; the docstring says ENUMERATED, never universal); (2) the Authority arm of From<SkillToolError> precedes the read-only recovery, so a ToolError::Storage(ReadOnlyView) would reach the wire untagged - unreachable because authority resolves off the raw store, closed by dispatch order not argument; (3) the cross_surface_findings leg boxes JoinError which the recovery does not downcast - unreachable today, owned by EV-3t; (4) get_node reuses the read-only-view tag for its duplicate-identity fail-loud, one tag for two conditions."
+    },
+    {
+      "ts": "2026-09-05T15:21:00Z",
+      "author": "orchestrator",
+      "body": "DECLARED RESIDUALS from the EV-3u twins (both SUPPORTED; the EV-3i..EV-3u read-only-view chain closes here for this wave): (1) the Authority arm's docstring in read_only_view_method says ToolError owns a TAGGED mapping - for ToolError::Storage the mapping is an untagged internal_error; the arm is safe by unreachability only; one-sentence correction rides with the next touch; (2) the exhaustive outer match is an unlocked compile property - a wildcard collapse keeps the suite green; a WHY comment is the only available guard; (3) the inner match over StorageError is a wildcard, so a second refusal-class StorageError variant would reach the wire untagged; (4) a fourth boxed concrete type at a CheckRunError::Failed site stays untagged by design (stated in the docstring); (5) get_node's duplicate-identity fault reuses the read-only-view tag; (6) the door-name discrimination in the production oracle is structural, not oracle-enforced. Each is a candidate droplet, not owed by this chain."
     }
   ],
   "outcome": null

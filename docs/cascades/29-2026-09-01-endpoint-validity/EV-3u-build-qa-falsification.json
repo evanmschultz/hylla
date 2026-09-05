@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EV-3u build falsification: is the enumeration or the exhaustiveness still wrong",
   "objective": "Attack the EV-3u commit (git log -1 -- crates/hylla-mcp/src/tools/skill.rs). Hunt: (1) is the enumeration now exactly the set of CheckRunError::Failed construction sites in the workspace (rg over crates/ for CheckRunError::Failed outside tests) and in the stated code order; (2) exhaustiveness: enumerate SkillToolError and hylla_skill::SkillError variants at HEAD and confirm every one is a named arm; would a new SkillError variant that wraps a CheckRunError (not a StorageError) still reach the wire untagged despite compiling - state precisely what the compile guarantee covers; (3) the Authority arm's WHY: is ToolError::Storage(ReadOnlyView) genuinely unreachable (rg who mints ReadOnlyView and who constructs the authority store), and is the tagged mapping ToolError owns correct for a ReadOnlyView if one ever arrived; (4) the oracle's nodes/edges names: could RefusingReads' refusal on nodes be swallowed by a check that never reads nodes (does every registered check read nodes first), making the test pass for the wrong reason; (5) the new guard: could read_only_view_method return None for a bare StorageError box because of an unrelated failure (e.g. a wrong CheckRunError variant) rather than the deleted arm - is the guard's precondition asserted; (6) any sentence in the changed docstrings that names a count, symbol or site that does not resolve. Mutation table analytic. Sizing via node.py sizing --by build-qa-falsification on EV-3u. Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-3u"
@@ -37,5 +37,11 @@
   "target_id": "EV-3u",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited); EV-3u not RISKY. VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 2 MINOR, 2 INFO), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, out of scope 0, one node.py sizing call, no outcome written, attachment ABSENT). All four inherited EV-3t defects byte-verified FIXED. Suite run once: hylla-mcp 514/514. HUNTS: enumeration exact and in code order (production Failed sites ~:631 String, ~:648 JoinError, ~:674 CheckError; none elsewhere in the workspace; the deleted arm was dead in production and tests); outer match exhaustive over SkillToolError (4), SkillError (4), CheckRunError (2), none non_exhaustive - a new variant on any of the five enums fails to compile, while a fourth boxed concrete type at a Failed site stays untagged (stated ~:83-84); Authority arm genuinely unreachable (every ReadOnlyView mint is inside CommittedOnlyReads, constructed only inside run_check, and resolve_authority runs off the raw store); door names nodes/edges are in none of CommittedOnlyReads' 13 mint sites, RefusingReads refuses only on nodes and both checks read nodes first (skipping would make expect_err panic, so a wrong-reason pass is impossible); the new guard's positive control is the JoinError sibling. MINOR-1 (byte-verified by the orchestrator: search.rs maps ToolError::Storage to an untagged internal_error at its 'other' arm): the Authority arm's second clause ~:120-122 says ToolError owns its own TAGGED mapping - false for the Storage class; the arm's safety rests on unreachability, not on that mapping. Declared residual on EV (one-sentence docstring correction rides with the next touch of that function). MINOR-2: the absence of a wildcard is the load-bearing guarantee and nothing says so at ~:110 - collapsing the named arms to a wildcard keeps 514 green; a compile property no test can lock, only a WHY comment. Declared residual. INFO-1: ~:2493 'grows that arm back' narrates the prior code (section 8). INFO-2: the inner match over StorageError ~:125-127 is a wildcard (pre-existing). MUTATION TABLE: M1, M2, M4, M8, M9, M10 RED; M11, M12 compile errors; M3 inert; M5 (wildcard collapse), M6, M7 (door names reverted), M13 GREEN - declared. SIZING 0/30/26/1 recorded."
+    ],
+    "ts": "2026-09-05T15:20:00Z"
+  }
 }
