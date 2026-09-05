@@ -374,9 +374,15 @@ mod logging_tests {
 
         let padded_segment = default_log_filter_from(Some("info, warn"))
             .expect("a space after a comma is separator whitespace, never a directive");
-        let (_, warn, debug) = guard_admits(padded_segment.filter);
+        let (info, warn, debug) = guard_admits(padded_segment.filter);
         assert!(warn, "the segment following ', ' admitted nothing");
         assert!(!debug, "the segment following ', ' admitted DEBUG");
+        // Two target-less level directives compare Equal, so the second REPLACES
+        // the first and `info,warn` is global WARN.
+        assert!(
+            !info,
+            "'info, warn' admitted INFO: the segments reached the parser in an order the operator did not declare"
+        );
 
         let silenced =
             default_log_filter_from(Some("off")).expect("an explicit silence is a valid directive");
@@ -431,21 +437,24 @@ mod logging_tests {
         );
     }
 
-    /// The guard's directive is FIRST here, so an implementation keeping only
-    /// the last segment silently discards it while every other case still
-    /// passes.
+    /// The guard's directive is never last here, so an implementation keeping
+    /// only the last segment silently discards it while every other case still
+    /// passes; in the final input it is MIDDLE, where keeping only the two ends
+    /// discards it just as silently.
     #[test]
     fn a_declared_directive_that_is_not_last_still_reaches_the_parser() {
         for declared in [
             "hylla_llm::guard=warn,hylla_ingest=debug",
             " hylla_llm::guard=warn , hylla_ingest=debug",
+            "hylla_llm::guard=warn,hylla_ingest=debug,hylla_mcp=trace",
+            "hylla_ingest=debug,hylla_llm::guard=warn,hylla_mcp=trace",
         ] {
             let resolved = default_log_filter_from(Some(declared)).unwrap_or_else(|e| {
-                panic!("two target directives are a declaration: {declared:?}: {e}")
+                panic!("several target directives are a declaration: {declared:?}: {e}")
             });
             assert!(
                 !resolved.declared_blank,
-                "{declared:?} carries two directives, so it is not blank"
+                "{declared:?} carries real directives, so it is not blank"
             );
             assert_eq!(
                 guard_admits(resolved.filter),
@@ -453,5 +462,31 @@ mod logging_tests {
                 "{declared:?} lost the guard's own directive: it is not the last segment"
             );
         }
+    }
+
+    /// The two halves of the declaration have OPPOSITE case rules, so folding
+    /// the value to one case cannot preserve both: `LevelFilter::from_str`
+    /// compares levels with `eq_ignore_ascii_case` (tracing-core
+    /// `metadata.rs:799-804`) while a target is matched by `starts_with`
+    /// (tracing-subscriber `filter/directive.rs:250`). A capitalised target
+    /// therefore matches nothing, and that silence is the operator's own
+    /// declaration to keep, not a typo to repair.
+    #[test]
+    fn a_capital_is_a_level_the_parser_folds_and_a_target_it_does_not() {
+        let level = default_log_filter_from(Some("hylla_llm::guard=WARN"))
+            .expect("an upper-case level is the same level: the parser folds it");
+        assert_eq!(
+            guard_admits(level.filter),
+            (false, true, false),
+            "an upper-case level stopped naming WARN: the declaration was case-folded away"
+        );
+
+        let target = default_log_filter_from(Some("HYLLA_LLM::guard=warn"))
+            .expect("an upper-case target is a valid directive, it simply names no live module");
+        assert_eq!(
+            guard_admits(target.filter),
+            (false, false, false),
+            "an upper-case target matched the guard: the value was lower-cased, so a target the operator never declared is now live"
+        );
     }
 }
