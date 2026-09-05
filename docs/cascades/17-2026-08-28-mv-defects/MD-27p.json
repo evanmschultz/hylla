@@ -5,8 +5,8 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "the remedy marker is one constant in the storage port crate",
-  "objective": "RE-CUT of MD-27n leg (1). The To proceed: marker is a duplicated literal in crates/hylla-storage-libsql/src/apply.rs (~:738, ~:765, the ClobberRemedy prose) and crates/hylla-mcp/src/tools/enrich.rs (~:195 REMEDY_MARKER). THE SEAM: one pub const in crates/hylla-storage/src/error.rs beside StorageError::CasDrift (the PORT crate both depend on in production), referenced by both producers and by enrich.rs; after it, rg \"To proceed:\" over crates shows the literal in exactly one production site plus tests and rustdoc. No manifest edits (both crates already depend on hylla-storage). WHY only; section 8. blocked_by MD-27o (same enrich.rs file; and its real-producer test is what makes this constant s value load-bearing).",
+  "title": "the clobber refusal names the end that collided and the port vocabulary is locked",
+  "objective": "RE-SCOPED after MD-27v2 (COMPLETE) delivered this droplet's original seam: REMEDY_MARKER and ClobberRemedy with Display now live in crates/hylla-storage/src/error.rs as the only definitions, and libsql and mcp consume them. What this droplet now owns is MD-27v2's DECLARED RESIDUAL SET, with ONE oracle and the rest as guards. THE DEFECT (oracle): both renders of the working-band clobber refusal label a version_end offender as version_start; the libsql render is reached through reject_working_clobber in crates/hylla-storage-libsql/src/apply.rs and the in-memory double's render sits in crates/hylla-test-support (tests/self_test.rs, the CasDrift arm near the enrichment-submit double); the offending field must be named by the end that actually collided. Fold in the missing port unit test: crates/hylla-storage/src/error.rs gains a test over its own vocabulary (REMEDY_MARKER text and each ClobberRemedy Display arm). GUARDS, prose only, may only say NO: crates/hylla-storage/src/traits.rs WorkingBandApply rustdoc bullet (near :1902) names the Structural working-band-edge producer it omits; crates/hylla-test-support/src/contract.rs (near :881) stops saying the two backends emit the SAME words and says they share the vocabulary; the double's head text carries the adapter's in-flight-edit clause or the contract case stops implying it; the variant-only matcher in apply.rs tests (near :8336-8339) also asserts the remedy variant reached. DECLARED RESIDUAL, not this droplet: the contract case cannot distinguish the payload guard from the CAS-row clobber (its own oracle, its own node). No manifest edits. WHY only; section 8. RE-DERIVE every coordinate.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -14,17 +14,18 @@
   ],
   "paths": [
     "crates/hylla-storage/src/error.rs",
+    "crates/hylla-storage/src/traits.rs",
     "crates/hylla-storage-libsql/src/apply.rs",
-    "crates/hylla-mcp/src/tools/enrich.rs"
+    "crates/hylla-test-support/src/contract.rs",
+    "crates/hylla-test-support/tests/self_test.rs"
   ],
   "crates": [
     "hylla-storage",
     "hylla-storage-libsql",
-    "hylla-mcp"
+    "hylla-test-support"
   ],
   "acceptance": [
-    "ORACLE, executed: rg -n \"To proceed:\" crates lists exactly one production site (the const definition); changing the const s value makes the MD-27o real-producer test AND the apply.rs remedy tests go RED together (paste), restored GREEN. REFUTING OBSERVATION: a second production literal, or the tests staying green under the change.",
-    "GUARDS: hylla-storage, hylla-storage-libsql (421) and hylla-mcp (498) suites green; clippy on all three; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features clean; section 8."
+    "[\"ORACLE, executed: a named test on each backend drives a working-band clobber whose offender is the version_end bound and asserts the rendered refusal names version_end, not version_start (paste the assertion and its green line); the FALSIFIER swaps the label back in the libsql render and shows exactly that test red on libsql and green on the double, restored green. REFUTING OBSERVATION: a version_end collision still rendered as version_start on either backend, or the test staying green under the swap.\", \"GUARD, may only say NO: crates/hylla-storage/src/error.rs carries a unit test over its own vocabulary (REMEDY_MARKER bytes and every ClobberRemedy Display arm) that reds when any arm's text changes. REFUTING OBSERVATION: changing one Display arm keeps hylla-storage green.\", \"GUARD, may only say NO: the four prose items (traits.rs WorkingBandApply bullet names the Structural working-band-edge producer; contract.rs no longer claims SAME words; the double's head text and the adapter's in-flight-edit clause agree; the apply.rs matcher asserts the remedy variant) survive a universal-word sweep and say WHY only; section 8. REFUTING OBSERVATION: a universal (same, every, only, never, all) in the touched prose that the code does not hold.\", \"GUARD, may only say NO: hylla-storage, hylla-test-support, hylla-storage-libsql and hylla-mcp suites green (re-derive counts); clippy on the four; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features clean.\"]"
   ],
   "context_blocks": [],
   "sizing": {
@@ -34,7 +35,7 @@
     "prod_files": 3
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage; -p hylla-storage-libsql --no-fail-fast; -p hylla-mcp --no-fail-fast; clippy on all three; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. SERIALIZER: hylla-storage is a base dependency of nearly every crate - SOLE cargo user while this builds."
+    "[\"CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage; -p hylla-test-support --no-fail-fast; -p hylla-storage-libsql --no-fail-fast; -p hylla-mcp --no-fail-fast; clippy on the four crates; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: swap the end label back in the libsql render; the new version_end test reds on libsql only. SERIALIZER: hylla-storage and hylla-test-support are base dependencies of nearly every crate; SOLE cargo user while this builds.\"]"
   ],
   "unknowns": [],
   "seams": [],

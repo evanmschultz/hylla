@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "CW-N29g build falsification",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR OF CW-N29f (FAILED, work KEPT and committed; no hole). Three items with exact text from the lens: (1) .claude/hooks/subagent_gate.py _string_mutates docstring (near :1942, RE-DERIVE) claims it decides whether ANY part of the string can change the filesystem; a carrier payload (eval, bash -c) is judged by the segment that runs it after the exemption is decided, so say the guard reads the mutations it can see in the string and name the carrier exclusion. (2) _paren_words docstring (near :1935-1936) says quoted text keeps its shape; inside a segment carrying an unquoted paren a quoted paren splits too (executed: an unquoted paren beside a quoted paren-wrapped cp costs the exemption), so say that and call it the cheap direction. (3) .claude/hooks/agent_audit_test.py: add a case spawning the suite with the child marker and an argv key while the env key variable is removed from the child environment, asserting the anchored tally line, so dropping the env-equality half of the two-key exit reds it. Hook lane: builds ALONE; every Edit leaves each hook importable.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N29g"
@@ -31,5 +31,11 @@
   "target_id": "CW-N29g",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited; CW-N29g not RISKY; same family as the builder, independent lens not obtained). VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 2 MINOR, 1 INFO), landed by the orchestrator from the twin's plain-text report. Attachment ABSENT; no denied calls reported. Executed alone: 696/696 and 21/21 with both sentinel cases ok; one sizing call (prod_loc 4 to 22, test_loc 15 to 34, telemetry). The oracle is real: with the env half dropped, the child holding an argv key exits before the tally, the parent sees no anchored tally line and the case fails while the marker-alone case cannot see that half; the env is built by stripping the key variable so ambient state cannot green it, an inherited respawn variable fails rather than skips, the denominator counts the case. The guard docstring's claims hold on the confined arm (bash, sh, eval outside the confined tool set; wrapper and assignment prefixes resolved by the effective command index; fail-closed on unresolvable tokens). MINOR-1: the guard docstring names only command substitution as the reachable body class while backticks and process substitution mask into the same body list; exact replacement text supplied. INFO: \"the ALLOWLIST is what stops those segments\" is true on the confined arm only; the mechanism arm is stopped by payload recursion. MINOR-3: the paren docstring's header \"QUOTING BUYS NOTHING HERE\" is false for a multi-word quoted group: shlex keeps a quoted paren-wrapped multi-word string as one token, the re-split leaves a multi-word command name that no mutating word matches, so only the one-word spelling splits like a bare one; not a breach because that segment's command word is on neither list and the confined arm refuses it; exact replacement lead supplied. Escaped parens, here-strings and quoted substitutions checked and closed. No history narrative in added lines. DISPOSITION: both twins SUPPORTED, CW-N29g COMPLETE; the two docstring sentences are DECLARED RESIDUALS owned by CW-N29h with the lens's exact text."
+    ],
+    "ts": "2026-09-05T21:58:30Z"
+  }
 }

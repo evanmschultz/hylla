@@ -102,10 +102,20 @@
 >   composed filesystem resolution with a persona-controlled component (leaf link, lexical `..`
 >   collapse, missing component EXECUTED, repointed directory link), so the exemption now pins by
 >   EXACT STRING with no resolution of the operand and survived an executed escalation hunt;
->   `CW-N29f` owes the sibling-mutation guard's word-break and a two-key child sentinel. THREE
->   DEVELOPER-FACING SECURITY NOTES are on those records: the realpath-exemption-plus-symlink
+>   THREE DEVELOPER-FACING SECURITY NOTES are on those records: the realpath-exemption-plus-symlink
 >   class, lexical-before-physical normalisation, and the within-string race a PreToolUse gate
->   cannot win by resolving paths).
+>   cannot win by resolving paths) · `294917ba` (`CW-N29f` failed-kept: the sibling-mutation guard
+>   word-breaks on every paren and ranges over substitution bodies, the operand compare is
+>   verbatim, the audit suite's child exit needs two keys; falsification found no escalation, only
+>   two over-claiming docstrings and the sentinel's unlocked env half, owned by `CW-N29g`; the same
+>   commit lands `EV-CASDRIFT` FAILED as a DEVELOPER-FACING FORK — the builder's 73-site survey shows
+>   the clobber refusal is reached from plain `apply`, the contract suite and the mcp "retryable"
+>   arm sit outside its paths, and `advance.rs`/`apply.rs` record DL-70 ruling 5 as having chosen
+>   `CasDrift` deliberately, so widening the port error space needs a new dated ruling naming what
+>   it supersedes BEFORE the four-droplet re-cut on that record is planned) · `CW-N29g` COMPLETE
+>   (both twins SUPPORTED: the two guard docstrings state only their real reach and the audit
+>   suite's child exit is locked on BOTH keys, falsifier observed red 20/21; two residual
+>   sentences with the lens's exact text are owned by `CW-N29h`, comment-only, hook lane alone).
 >   **Shipped, all twin-graded — five of the seven settings/e2e units landed `failed`-with-work-kept
 >   under the refuting-twin rule (`ECR-58`, `ECR-60`, `ECR-61`, `ECR-62`, `ECR-63`), each refutation
 >   owned by a successor:** `crates/hylla-log` is the ONE process-wide log seam

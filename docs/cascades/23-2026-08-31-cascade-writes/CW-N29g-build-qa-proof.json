@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "CW-N29g build proof",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF CW-N29f (FAILED, work KEPT and committed; no hole). Three items with exact text from the lens: (1) .claude/hooks/subagent_gate.py _string_mutates docstring (near :1942, RE-DERIVE) claims it decides whether ANY part of the string can change the filesystem; a carrier payload (eval, bash -c) is judged by the segment that runs it after the exemption is decided, so say the guard reads the mutations it can see in the string and name the carrier exclusion. (2) _paren_words docstring (near :1935-1936) says quoted text keeps its shape; inside a segment carrying an unquoted paren a quoted paren splits too (executed: an unquoted paren beside a quoted paren-wrapped cp costs the exemption), so say that and call it the cheap direction. (3) .claude/hooks/agent_audit_test.py: add a case spawning the suite with the child marker and an argv key while the env key variable is removed from the child environment, asserting the anchored tally line, so dropping the env-equality half of the two-key exit reds it. Hook lane: builds ALONE; every Edit leaves each hook importable.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N29g"
@@ -31,5 +31,11 @@
   "target_id": "CW-N29g",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 0 MINOR, 2 NIT), landed by the orchestrator from the twin's plain-text report. Stream audit pending the toon; attachment ABSENT; no denied calls reported. Executed alone: audit suite 21/21 including the new argv-key-without-env-key case, gate suite 696/696, matching the orchestrator's re-run. Oracle verified from bytes: the case spawns the suite with the marker and an argv key while the env variable is stripped, the child gate compares the argv key with the env value and falls through, the tally regex is anchored and matched against stripped lines, the denominator counts the case; under the named falsifier the child would exit before the tally while the marker-alone case stays ok, agreeing with the builder's observed 20/21 (the RED itself inferred by the twin, executed by the builder). Guards verified: the guard docstring no longer claims a whole-string reach and its carrier clause is true for the write-confined arm (bash, sh and eval outside the confined tool set); the paren docstring's quoting claim follows from the segment-level gate and shlex posix splitting. Sizing re-derived: prod_loc 22 docstring-only, test_loc 34, one prod file; DRIFT from the planner's guess reported as telemetry. NIT-1: a pre-existing \"costs nothing legitimate\" clause overlooks that piping the suite into tee loses the exemption (tee is a mutating word), cheap direction. NIT-2: \"the ALLOWLIST is what stops those segments\" is exact for write-confined personas; a non-confined persona is stopped by the mechanism arm plus carrier recursion."
+    ],
+    "ts": "2026-09-05T21:58:30Z"
+  }
 }

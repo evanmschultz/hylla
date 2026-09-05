@@ -1931,27 +1931,37 @@ def _paren_words(tokens):
     `case x in x)cp a b;; esac` hid its command word from a leading/trailing
     break. The git and write arms cannot break there — inventing a command word
     out of ordinary text would deny work the persona may do, which teaches
-    route-around — but a GUARD that can only cost an exemption can, and the
-    caller asks it only of a segment whose parens are UNQUOTED, so quoted text
-    keeps its shape.
+    route-around — but a GUARD that can only cost an exemption can.
+
+    QUOTING BUYS NOTHING HERE. The caller gates on the SEGMENT, and shlex has
+    already dropped the quotes by the time the tokens arrive, so inside a segment
+    carrying an unquoted paren anywhere a quoted `(cp)` splits exactly like a
+    bare one and costs the exemption on inert text. That is the CHEAP direction:
+    a lost exemption costs a re-run, a missed mutation costs the boundary.
     """
     return [p for t in tokens for p in re.split(r"([()])", t) if p]
 
 
 def _string_mutates(command: str) -> bool:
-    """True if ANY part of this command string can change the filesystem.
+    """True if a mutation is READABLE in this command string.
 
     The exemption is decided for a STRING, and the whole string is decided
     before its first segment runs. So a segment that CREATES the path another
     segment names is not a race the operand check can win: at decision time the
-    operand is innocent. Refusing the exemption whenever the same string can
-    mutate closes that by construction, and costs nothing legitimate — an
-    exempt suite run alone, or piped into a reader, still runs.
+    operand is innocent. Refusing the exemption whenever a mutation is readable
+    closes that by construction, and costs nothing legitimate — an exempt suite
+    run alone, or piped into a reader, still runs.
 
-    A command SUBSTITUTION is part of the string that runs, so its body is asked
-    the same question. The masked text carries none of it — the body is erased
-    from what the segment loop reads — so `suite $(cp a b)` had no mutation
-    anywhere in view.
+    NOT a whole-string oracle, and the name must not be read as one. A CARRIER
+    payload — `eval`, `bash -c`, `sh -c` — spells its mutation in an argument
+    this guard can only read as inert text, and the exemption is already decided
+    by the time that payload runs. The ALLOWLIST is what stops those segments;
+    reaching them from here would mean guessing at text no tokenizer owns.
+
+    A command SUBSTITUTION is the case that IS reachable, because its body is
+    part of the string that runs, so it is asked the same question. The masked
+    text carries none of it — the body is erased from what the segment loop
+    reads — so `suite $(cp a b)` had no mutation anywhere in view.
 
     FAIL CLOSED on anything unreadable: a segment no tokenizer resolves, and a
     command word with no nameable position — which is what a substitution

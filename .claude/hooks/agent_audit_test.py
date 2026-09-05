@@ -198,6 +198,30 @@ def _marker_alone_still_runs():
     return "EXITED-EARLY", r.stdout.strip()[-200:] or r.stderr.strip()[-200:]
 
 
+def _argv_key_without_env_key_still_runs():
+    """An argv key the ENVIRONMENT does not confirm must GRADE, not exit.
+
+    The sibling of `_marker_alone_still_runs`, and the half that case cannot
+    reach: it supplies no key at all, so a child exiting on the marker alone
+    already reds it. Only a key the persona CAN spell — argv is the persona's to
+    write — distinguishes the two-key equality from a marker-plus-any-key exit,
+    which is the spelling a green no-op would actually wear.
+
+    Same respawn guard, same reason: set, this FAILS rather than skips.
+    """
+    if os.environ.get(RESPAWN_VAR):
+        return "RESPAWN-GUARD-INHERITED", RESPAWN_VAR
+    env = {k: v for k, v in os.environ.items() if k != CHILD_KEY_VAR}
+    env[RESPAWN_VAR] = "1"
+    r = subprocess.run([sys.executable, "-B", str(SELF), CHILD_SENTINEL,
+                        CHILD_KEY_FLAG + "k"],
+                       capture_output=True, text=True, env=env)
+    lines = [ln.strip() for ln in r.stdout.strip().splitlines()]
+    if any(TALLY.match(ln) for ln in lines):
+        return "RAN", ""
+    return "EXITED-EARLY", r.stdout.strip()[-200:] or r.stderr.strip()[-200:]
+
+
 fails = 0
 
 for label, cmd, expected in GIT_CASES:
@@ -250,6 +274,15 @@ print(f"{'ok  ' if ok else 'FAIL'}  [RAN     ] SENTINEL: "
 if not ok:
     print(f"        got={got} detail={detail}")
 
-total = len(GIT_CASES) + len(DIGEST_CASES) + len(PARSE_MISS_CASES) + 2
+got, detail = _argv_key_without_env_key_still_runs()
+ok = got == "RAN"
+if not ok:
+    fails += 1
+print(f"{'ok  ' if ok else 'FAIL'}  [RAN     ] SENTINEL: "
+      "an argv key the environment does not confirm runs the cases")
+if not ok:
+    print(f"        got={got} detail={detail}")
+
+total = len(GIT_CASES) + len(DIGEST_CASES) + len(PARSE_MISS_CASES) + 3
 print(f"\n{total - fails}/{total} passed")
 sys.exit(1 if fails else 0)

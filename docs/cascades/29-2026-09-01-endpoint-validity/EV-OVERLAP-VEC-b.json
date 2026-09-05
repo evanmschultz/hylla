@@ -7,9 +7,11 @@
   "lens": null,
   "title": "the non-overlap universal rests on caller discipline and nothing structural holds it",
   "objective": "A CROSS-FAMILY SOL LENS SUPPORTED THE UNCONSTRUCTIBLE CLAIM, AND DID IT TO THE RIGHT STANDARD -- IT ATTEMPTED THE CONSTRUCTION RATHER THAN CONFIRMING THAT KNOWN ROUTES ARE BLOCKED. Production seeded a closed window, reopening the node strictly INSIDE it failed with CasDrift naming both intervals, the enumerated rows were unchanged, and reopening at the legal boundary produced ABUTTING rather than overlapping windows. THE CLAIM HOLDS. WHAT DOES NOT HOLD IS THE EVIDENCE STRUCTURE, AND THAT IS WHAT THIS DROPLET IS FOR. THE MAJOR: the shipped 76-line test module is a meaningful DEPENDENCY LOCK -- it catches missing or wrong structural embedding retirement, removal or weakening of the sibling node-overlap guard, and rejection or mis-stamping of ordinary boundary re-embedding -- but IT IS NOT A UNIVERSAL TEST. It does not exercise migration, candidate application, checkpoint abandonment, promotion, error rollback, or an independent-handle close-open interleaving. THE LENS STATED THE CONSEQUENCE PLAINLY: THIS ENTIRE TEST MODULE COULD PASS WHILE ANOTHER PRODUCTION ROUTE GENUINELY PERMITTED OVERLAP. The universal is supported by a STATIC MUTATION AND CALLER INVENTORY, retained at docs/evidence/EV_OVERLAP_VEC_SOL_FALSIFICATION.txt, NOT by the test. THE MINOR THAT MAKES IT FRAGILE: THERE IS NO SCHEMA-LEVEL NON-OVERLAP GUARANTEE. The only uniqueness rule is a composite primary key INCLUDING version_start, which PERMITS overlapping rows with different starts; there is no interval CHECK, no exclusion constraint, and no unique partial index over open rows. The ANN expression index is not an integrity constraint. So the property rests entirely on CALLER DISCIPLINE, transaction serialization, and the node-window guard -- and a future route added by someone who has not read the inventory would break it with nothing structural to catch them. THIS DROPLET DOES NOT PRESCRIBE THE REMEDY. Weigh at least: a unique partial index over open rows per key, which is cheap and structural but constrains only the open head; a route-ranging test that exercises the six unexercised paths; promoting the inventory into a durable in-repo artifact the next reader can re-run; or something better. RULE, AND STATE WHAT YOUR CHOICE DOES NOT COVER. RE-DERIVE every coordinate; all are hints.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "EV-OVERLAP-VEC"
+  ],
   "paths": [
     "crates/hylla-storage-libsql/src/vector.rs",
     "crates/hylla-storage-libsql/tests/embedding_window_overlap.rs"

@@ -1,0 +1,39 @@
+{
+  "id": "CW-N29h",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the guard docstrings name every reachable body and the one-word quoting limit",
+  "objective": "DECLARED RESIDUALS of CW-N29g (COMPLETE), comment-only, exact text from the lens. In .claude/hooks/subagent_gate.py: (1) the _string_mutates docstring names command substitution alone as the reachable body class while backticks and process substitution mask into the same body list; say all three. (2) The same docstring says the allowlist stops carrier segments; true on the confined arm only, the mechanism arm is stopped by payload recursion; qualify it. (3) The _paren_words docstring header QUOTING BUYS NOTHING HERE is false for a multi-word quoted group (shlex keeps it as one token and the confined arm refuses it rather than this helper detecting it); the lead becomes QUOTING DOES NOT PROTECT A ONE-WORD GROUP and one sentence names the multi-word case. No executable line changes. Hook lane: builds ALONE; every Edit leaves the hook importable. WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-SEAL"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "[\"GUARD, may only say NO, comment-only: in .claude/hooks/subagent_gate.py the _string_mutates docstring names all three masked body classes (command substitution, backticks, process substitution) as the reachable case, with the sentence the lens supplied: A SUBSTITUTION is the case that IS reachable, because its body is part of the string that runs; and after it: Backticks and process substitution mask into the same body list, so all three are asked it. REFUTING OBSERVATION: the docstring still naming command substitution alone.\", \"GUARD, may only say NO, comment-only: the _paren_words docstring lead reads QUOTING DOES NOT PROTECT A ONE-WORD GROUP and the rest of that paragraph is unchanged; a sentence names that a multi-word quoted group survives as one token and is refused by the confined arm rather than detected here. REFUTING OBSERVATION: the header still claiming quoting buys nothing.\", \"GUARD, may only say NO: the allowlist sentence in _string_mutates is qualified to the confined arm (the mechanism arm is stopped by payload recursion). REFUTING OBSERVATION: the unqualified sentence remaining.\", \"ORACLE: python3 -B .claude/hooks/subagent_gate_test.py 696/696 and python3 -B .claude/hooks/agent_audit_test.py 21/21 unchanged, each run alone; the diff touches docstring lines only (git diff shows no executable line changed). REFUTING OBSERVATION: any executable line in the diff, or a tally change.\"]"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py (696) and python3 -B .claude/hooks/agent_audit_test.py (21), each alone; git diff -- .claude/hooks/subagent_gate.py shows docstring lines only."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
