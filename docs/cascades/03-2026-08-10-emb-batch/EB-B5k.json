@@ -7,7 +7,7 @@
   "lens": null,
   "title": "every remaining mechanism comment in guard.rs names the tier that decides its body",
   "objective": "SUCCESSOR TO EB-B5j (complete; falsification REFUTED file-wide, proof SUPPORTED carrying the same two sites - converged) in crates/hylla-llm/src/guard.rs, PROSE-ONLY (re-derive every line; the lens numbers are +2 vs older briefs). (1) MAJOR-1 production docstring of marks_aggregate_request (~:392-394): the stated justification for the substring scan (\"no field lookup reaches the code that decides this\") is false - relayed_envelope parses the nested JSON and the inner typed fields decide EB_P1_AGGREGATE_400_BODY at tier 2; restate the WHY the substring scan still exists (typed fields are read first; the scan remains for prose-only and raw-body cases, and for the per-request token appearing in message text). (2) MAJOR-2 ~:834-836: \"the arm the captured body lands in\" is the raw scan - it is not (tier 2 on typed[0]; text() is lazy and any short-circuits before once(body)); restate. (3) MAJOR-3 ~:907-910: \"the assertion fails if type is merely scanned as text\" is false because the raw body at ~:913 contains the token; restate honestly: this body cannot separate typed-from-scanned (the raw bytes carry the token), and point at arm (4) (~:1137-1144) as the separating test where Item is unreachable without a field lookup. (4) MINOR-1 ~:480-481 \"scanned unconditionally\" -> chained unconditionally, scanned when reached. (5) MINOR-2 ~:318-319 name the resolving wrapper as the Option<Discriminant> inside de_discriminant, not the field type. (6) MINOR-4 ~:881 the arm (a) body also changes the value, not only the shape. No code tokens; no test bodies; WHY only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (docs(llm): name the tier that decides each captured length-fault body), guard.rs only, 24/15, every changed line a /// or // line (non-doc filter empty). Six sites restated at re-derived lines: marks_aggregate_request PRODUCTION docstring (~:394-398) now says a field lookup decides the captured relay and the substring scan remains for bodies with no envelope or the code surviving only inside message text; ~:839-842 no longer says the captured body lands in the raw scan; ~:913-919 says these bytes cannot separate a typed read from a raw scan (the raw body carries the aggregate code either way) and points at arm (4) of relayed_envelope_decides_by_its_own_typed_fields_and_a_numeric_code_still_parses as the separating body; ~:484-486 chained unconditionally, read only where typed fields and message decide nothing; ~:318-321 names Option<Discriminant> inside de_discriminant as the null resolver, not the field type; ~:887-889 arm (a) moves shape AND value. Five ladder restatements (~:443-456, ~:879-884, ~:971-978, ~:1097-1103, ~:1186-1192) untouched and reported mutually consistent. Orchestrator re-ran: nextest -p hylla-llm --all-features 67 passed 2 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls, zero shell-write spellings. Attachment PRESENT (MCP-instructions envelope) and refused per builder."
+    ],
+    "ts": "2026-09-05T02:49:10Z"
+  }
 }

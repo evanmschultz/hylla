@@ -1,0 +1,39 @@
+{
+  "id": "EB-B5k-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B5k build proof: the six restated mechanism comments match the ladder",
+  "objective": "Grade EB-B5k (prose-only, guard.rs 24/15, HEAD commit docs(llm): name the tier that decides each captured length-fault body). For each of the six restated sites derive the ladder path for the body it describes and confirm the sentence names that tier; confirm the five ladder restatements are untouched and consistent; doc-only diff; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-llm --all-features 67 passed 2 skipped; clippy, fmt -p clean; doc-only diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 24,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features --no-fail-fast; git show HEAD -- crates/hylla-llm/src/guard.rs"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5k",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

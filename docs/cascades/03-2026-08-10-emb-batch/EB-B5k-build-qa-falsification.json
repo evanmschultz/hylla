@@ -1,0 +1,39 @@
+{
+  "id": "EB-B5k-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B5k build falsification: is any mechanism comment in guard.rs still wrong",
+  "objective": "Attack EB-B5k file-wide as the EB-B5j falsification did: every comment that states a mechanism for a named body, derived against the ladder; any divergence is MAJOR; new false universals in the six restated spans; section 8. OPUS FALLBACK LENS first line.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "REFUTED only on a comment predicting a different deciding tier than the ladder takes for the body it describes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 24,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5k",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
