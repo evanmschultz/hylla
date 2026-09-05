@@ -189,9 +189,11 @@ const TARGET_INELIGIBLE_REFUSAL: &str =
 const SUBMISSION_RETRYABLE_REFUSAL: &str =
     "submission not applied: retry this item with fresh enrichment context";
 
-/// Opens the adapter's remedy clause. Everything before it interpolates the
-/// drifted anchor's id, fingerprint or band snapshot; the clause itself is
-/// closed-enum fixed prose and is always the detail's tail.
+/// Opens the adapter's remedy clause. Both marker-bearing producers interpolate
+/// only a static kind label with the clobbered working row's i64 band snapshot,
+/// or the working `contains` edge's i64 start — never a node id, never a content
+/// fingerprint. The clause itself is closed-enum fixed prose and the detail's
+/// tail in both, which is what makes a tail-only carry safe to hand an agent.
 const REMEDY_MARKER: &str = "To proceed:";
 
 /// The remedy clause of a CAS-drift detail, when the adapter rendered one.
@@ -1513,6 +1515,82 @@ mod tests {
         for forbidden in ["changed content fingerprint", "deadbeefdeadbeef"] {
             assert!(!bare_rendered.contains(forbidden), "{bare_rendered}");
         }
+    }
+
+    /// The remedy on the wire must come from the ADAPTER'S OWN producer, driven
+    /// end to end over real libsql. Nothing but a duplicated marker literal joins
+    /// the two crates, so a fixture-built detail cannot see a producer that stops
+    /// emitting it — and the agent would then get the retryable sentence alone,
+    /// which is the forever-retry this remedy exists to stop.
+    #[tokio::test]
+    async fn working_band_refusal_carries_the_real_adapters_remedy_tail() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let parent = node(&artifact, "parent", "code.File");
+        // Enriched by construction so the containment gate passes and the submit
+        // reaches the adapter's CAS frontier scan at all.
+        let mut child = node(&artifact, "child", "code.Function");
+        child.enrichment = Some(hylla_model::Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 0,
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: "the child's grounded summary".into(),
+        });
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), child.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+        // A live GDD session mints the containment edge in the working band: the
+        // grounding frontier is mid-edit, which is the state the adapter refuses.
+        let mut frontier = contains_edge(&artifact, "parent", "child");
+        frontier.version = SnapshotWindow::open(Snapshot::working(1, 1).unwrap());
+        storage
+            .advance_working_set(vec![hylla_storage::WorkingSetOp::EdgeOpen(
+                hylla_storage::WorkingEdgeOpen { edge: frontier },
+            )])
+            .await
+            .expect("open the working-band contains edge");
+
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        let out = server
+            .run_submit_summary(SubmitSummaryParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                items: vec![SummarySubmissionParam {
+                    node_id: parent.core.id.to_string(),
+                    summary: "a grounded summary of this node".into(),
+                    algo_provenance: "summarize@0.1.0".into(),
+                    algo_version: "v1".into(),
+                }],
+            })
+            .await
+            .expect("submit_summary call");
+
+        assert_eq!(out.outcomes.len(), 1);
+        assert!(!out.outcomes[0].accepted);
+        let error = out.outcomes[0]
+            .error
+            .as_deref()
+            .expect("rejected carries an error");
+        // Byte-for-byte the producer's marker plus `ClobberRemedy::EnrichmentSubmit`.
+        assert!(
+            error.contains(
+                "To proceed: re-request enrichment context once the GDD session has promoted, \
+                 then resubmit against the fresh anchors."
+            ),
+            "{error}"
+        );
+        assert_eq!(out.outcomes[0].hylla_error.as_deref(), Some("retryable"));
     }
 
     /// The batch order contract: `outcomes[i]` is `items[i]`'s outcome across a
