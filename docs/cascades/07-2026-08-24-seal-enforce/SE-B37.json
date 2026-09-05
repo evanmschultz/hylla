@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the camel rule's prose names both silenced classes and its lookahead is locked",
   "objective": "SUCCESSOR TO SE-B36 falsification MAJOR-1, MAJOR-2, MINOR-1, MINOR-2 and proof MINOR-1/2 - the LAST round on the prose-claim rule's universals. Four edits, re-derive every line: (1) the scope sentence at check_nodes.py ~:1355-1357 and FORMAT.md ~:381-384 states what the camel alternative leaves silent TRUTHFULLY: a token carrying none of underscore, :: or () in which some capital opens nothing - either every run is capitals-and-digits (AF7, E4C0, MV3, FE3B, HTTP2, G12) or two capitals are adjacent (ToolUIPart, NotAGitRepo, encodeURIComponent, WebGL2, measured in crates/ and app/src) - and NonZeroU32 and AtomicU64 are names because one run reaching a lower-case letter is enough (the head run included: fix FORMAT.md ~:361-363 'at least one capital run, the first included'); (2) check_nodes.py ~:1353-1355 states that the four alternatives are reached only AFTER the _NOT_A_NAME gate (whitespace, slash, lone colon), as FORMAT.md ~:378-379 already does; (3) ONE silence case on fpsP95 (head run lower-case, every capital run digits-only) asserting absent 'the name written next', which locks the lookahead's [A-Z] - deleting that class must redden it; (4) check_nodes.py ~:1401-1407 names x.py:0 beside the reversed range as the second shape no rule reports, and drops 'skipped by NO other rule' (rule_collect_unanchored_citations still lists the citation). WHY-only, present tense; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B36"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "landed",
+    "evidence": [
+      "LANDED (docs(cascade): the camel rule's prose names both silenced classes and locks its lookahead), check_nodes.py 20/11, check_nodes_test.py 6/0, FORMAT.md 8/6. (1) the scope sentence (check_nodes.py ~:1357-1364; FORMAT.md ~:381-386) states the POSITIVE predicate exactly (both regex halves, the leading capital counted - NonZeroU32 and AtomicU64 are names) and names the two silenced shapes as instances, not a partition: every-capital-run-is-capitals-and-digits (AF7, E4C0, MV3, FE3B, HTTP2, G12, and fpsP95 whose lower-case head is no capital run) and two adjacent capitals (ToolUIPart, NotAGitRepo, encodeURIComponent, WebGL2, measured in crates/ and app/src); FORMAT.md ~:361-363 says 'at least one capital run, the first included' and 'lower-case letter or digit'; (2) ~:1353-1355 states the _NOT_A_NAME gate runs BEFORE the four alternatives (a backticked path with an underscore is silent); (3) new case [SE-B37] fpsP95 is a tag (check_nodes_test.py ~:1082-1087) asserting absent; (4) ~:1409-1414 names x.py:0 beside the reversed range as the second shape no rule reports and says rule_collect_unanchored_citations still LISTS both (unjudged, not invisible); PROSE_REF's three consumers verified (:1025, :1389, :1522). Builder's FALSIFIER executed: [A-Z] deleted from the lookahead -> exactly the fpsP95 case RED (231/232), restored, 232/232. Builder's measurements: suite 231 -> 232 none removed; exit vector 0,0,1,1,1 unchanged; corpus needle 420 -> 421 with two records changing (TR-FILTER-CLASS, TDP) - ATTRIBUTED, every added and removed advisory cites crates/hylla-mcp/src/tools/skill.rs, held as uncommitted sibling WIP (EV-3h) during the measurement, and a third snapshot with no edits of the builder's moved again on the same file: the corpus needle is a NON-DETERMINISTIC instrument while a sibling holds a cited file; zero advisories cite the three SE-B37 files in either snapshot. Orchestrator re-ran at 925a91fd: check_nodes_test.py 232/232; exit vector over the five dirs 0,0,1,1,1; section-8 filter exit 1 (the builder narrowed its own instrument after it flagged the token literals the rule is about); audit zero denied calls. Attachment PRESENT and refused per builder. PLANNER RULING carried on SE-B36: the SE-B33..B37 chain CLOSES after these twins."
+    ],
+    "ts": "2026-09-05T02:20:00Z"
+  }
 }

@@ -1,0 +1,39 @@
+{
+  "id": "SE-B37-build-qa-falsification",
+  "cascade": "SE",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "SE-B37 build falsification: the last lens on the prose-claim universals",
+  "objective": "Refute 925a91fd: is the positive predicate sentence byte-true against _CAMEL (both halves) including FooB and Default; are the two named shapes true instances; is the gate sentence exact; does the fpsP95 case discriminate only the lookahead's [A-Z] or also something else; is the x.py:0 claim true under all three PROSE_REF consumers; section 8. Any further finding on these sentences is a declared residual on SE - this is the last round.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Every sentence attacked with a constructed token or confirmed at the bytes; verdict SUPPORTED or REFUTED with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 20,
+    "test_loc": 6,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py only."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B37",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

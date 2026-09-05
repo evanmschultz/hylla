@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the skill graph source answers existence and edges exactly as storage does at the pin",
   "objective": "RE-CUT OF EV-3d's blocked sites 1 and 2 under the orchestrator's ruling. crates/hylla-mcp/src/tools/skill.rs: StorageSource::outgoing_edges drops any edge whose version_start.is_working() (~:107-110) and node_exists_at skips working rows whenever a pin is present (~:124-131); the GraphSource trait contract in crates/hylla-skill/src/group.rs (~:52-68) prescribes that skip and its docstring still cites read_node_at's deleted skip; the sibling impl in crates/hylla-skill/src/lib.rs (~:380-402) carries the same skip. The locking test hylla_skill_run_working_band_edge_never_surfaces (skill.rs ~:1108-1144) mints its 'working' edge with Snapshot::new(1), which is a LEGACY band-0 raw row, not a scaled working overlay - so the test asserts the wrong class. THE FIX, one seam: delete the Rust-side band tests at both impls and the trait contract's prescription; rewrite the trait docstring to say storage owns the band rule; rewrite the locking test's fixture to open a genuine working overlay through production advance_working_set (WorkingSetOp::Open / EdgeOpen) so it keeps asserting that ANOTHER session's in-flight edge never surfaces at a committed pin - which the SQL guard now guarantees - and add the legacy arm (a Snapshot::new(1) edge IS visible at a committed pin, as storage yields it). Sizing and lines re-derived by the builder. WHY only in comments.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-3d-build-qa-proof",
@@ -42,5 +42,63 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "landed",
+    "evidence": [
+      "LANDED (fix(skill): the graph sources answer existence and edges exactly as storage does at the pin), hylla-mcp skill.rs 192/48, hylla-skill group.rs 8/5, hylla-skill lib.rs 155/6. PRODUCTION: StorageSource::outgoing_edges (skill.rs ~:86-105) drops the Rust-side !is_working post-filter and drains try_collect directly; node_exists_at (~:108-128) drops skip_working; the CommittedOnlyReads docstring (~:136-139) no longer claims to mirror a pull-side skip (its own filters at ~:155/:165 UNTOUCHED - EV-3i owns them); the GraphSource trait contract (group.rs ~:63-72) replaces the skip prescription with a MUST-NOT (storage owns the band rule; a Rust-side band test cannot reproduce the asymmetry because Snapshot::is_working is true for a legacy raw value too); the sibling impl (hylla-skill lib.rs ~:380-399) drops skip_working. TESTS: band_fixture (skill.rs ~:1099-1170) applies a legacy band-0 raw node+edge at Snapshot::new(1), committed band 1, then a REAL overlay through production advance_working_set (Open + EdgeOpen) at working(1,1); hylla_skill_run_working_band_edge_never_surfaces rewritten onto it (~:1171-1194) with the new legacy arm; storage_source_answers_exactly_what_the_storage_read_yields_at_each_pin (~:1196-1289): 3 ids x 3 pins x both methods asserting equality with the storage read, with a positive control on the fixture; the same oracle and control for the sibling impl (lib.rs ~:448-470, :603-742, helper edge_opened_at). FALSIFIER executed: restoring site 1's skip -> both mcp tests RED (the legacy arm in both, plus the working-pin edge arm where the skip hid the overlay from its own pin); the working-overlay assertion at the committed pin stays green under the restore because the SQL guard already excludes it - the skip was redundant where right and wrong where live; restored. Orchestrator re-ran: nextest -p hylla-skill -p hylla-mcp 532 passed 0 skipped (mcp 499 -> 500, skill 31 -> 32); clippy clean; fmt clean; section-8 filter exit 1; audit zero denied calls; the builder's workspace check clean (the orchestrator skipped it while a sibling mutates fe-api). Attachment PRESENT and refused per builder. GUARD NOT MET, DECLARED: rg 'is_working|is_committed|skip_working' still hits skill.rs:155/:165 in PRODUCTION inside CommittedOnlyReads - EV-3d's third site, owned by EV-3i, outside this droplet's objective; the guard was inherited from EV-3d and cannot pass until EV-3i lands. OWED, minted as EV-3n: a FOURTH GraphSource implementor at crates/hylla-cli/src/cmd/skill.rs:104 (outside paths) still carries skip_working at :153/:170 and now violates the trait's MUST-NOT and disagrees with storage on the legacy arm; the trait change is docstring-only so nothing breaks."
+    ],
+    "ts": "2026-09-05T01:40:00Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T00:00:00Z",
+      "by": "EV-3h-build-qa-proof",
+      "basis": "re-derived from git show e3fc5b7d (192/48, 8/5, 155/6) split at the cfg(test) boundaries: mcp skill.rs mod tests starts :799 so its four production hunks are +14/-20 and the test hunk +178/-28; group.rs mod tests starts :183 so its whole +8/-5 docstring change is production; hylla-skill lib.rs mod tests starts :343 and ALL three hunks (:384 impl, :455 helper, :604-740 oracle) sit inside it, so lib.rs contributes 0 production LOC and 155 test LOC. prod_files is therefore 2, not the planner's 3 - the sibling GraphSource impl is a cfg(test) impl for LibsqlStorage, not a shipped surface. Planner recorded 0/20/90/3.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 22,
+        "test_loc": 333,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 20,
+          "measured": 22
+        },
+        "test_loc": {
+          "recorded": 90,
+          "measured": 333
+        },
+        "prod_files": {
+          "recorded": 3,
+          "measured": 2
+        }
+      }
+    },
+    {
+      "ts": "2026-09-04T00:00:00Z",
+      "by": "EV-3h-build-qa-falsification",
+      "basis": "re-derived from git show e3fc5b7d --numstat (192/48, 8/5, 155/6) plus per-hunk reading: PRODUCTION is skill.rs hunks 1-4 only (14 added / 20 removed, of which 6 added lines are code and 16 are WHY comments) and group.rs 8/5 which is docstring-only; hylla-skill lib.rs is 100 percent test - its GraphSource impl sits at lib.rs:361 inside #[cfg(test)] mod tests (:342-343), so prod_files is 2 not 3. TEST added = 178 (skill.rs) + 155 (lib.rs) = 333 against a recorded 90.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 22,
+        "test_loc": 333,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 20,
+          "measured": 22
+        },
+        "test_loc": {
+          "recorded": 90,
+          "measured": 333
+        },
+        "prod_files": {
+          "recorded": 3,
+          "measured": 2
+        }
+      }
+    }
+  ]
 }

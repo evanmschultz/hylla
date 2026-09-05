@@ -1,0 +1,39 @@
+{
+  "id": "SE-B37-build-qa-proof",
+  "cascade": "SE",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "SE-B37 build proof: the four edits and the lookahead lock",
+  "objective": "Grade 925a91fd (check_nodes.py 20/11, check_nodes_test.py 6/0, FORMAT.md 8/6) against SE-B37 acceptance: the positive-predicate scope sentence and the two silenced shapes named as instances; the gate conjunction; the fpsP95 case; the x.py:0 declaration; the analytic falsifier (lookahead [A-Z] deleted reddens exactly fpsP95); 231 to 232; exit vector 0,0,1,1,1; section 8. Derive exit codes from RESULT tokens; no harness files.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "EXECUTED: check_nodes_test.py 232/232; every clause verified at 925a91fd with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 20,
+    "test_loc": 6,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py; git show 925a91fd"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B37",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

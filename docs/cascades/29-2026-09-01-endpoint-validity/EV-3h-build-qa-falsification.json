@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for EV-3h",
   "objective": "Attack whether any skill read still diverges from storage at any pin shape.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3h",

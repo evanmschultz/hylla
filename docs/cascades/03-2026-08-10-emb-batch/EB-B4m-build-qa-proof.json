@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4m-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4m build proof: the refusal names RUST_LOG and the declared value on every host",
+  "objective": "Grade 7c921d60 (lib.rs 63/7, devserver.rs 6/1, app/src-tauri/src/lib.rs 4/2) against EB-B4m acceptance: the struct variant and its Display; the raw declaration carried; the devserver match rendering Display then exit 1 and the Tauri panic carrying Display; the oracle; the two folded EB-B4s guards; the three falsifier REDs re-derived analytically; 77 to 78; the orchestrator's executed probe consistent; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "app/src-tauri/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-fe-api --all-features 78 passed; clippy, fmt -p, tauri fmt clean; cargo check --workspace --all-targets --all-features and the tauri check clean; every clause verified at 7c921d60 with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 45,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check; cargo fmt --manifest-path app/src-tauri/Cargo.toml -- --check; cargo check --workspace --all-targets --all-features; CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets; git show 7c921d60"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4m",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

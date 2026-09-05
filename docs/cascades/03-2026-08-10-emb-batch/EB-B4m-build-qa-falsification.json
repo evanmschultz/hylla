@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4m-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4m build falsification: can a host still swallow or mis-render the refusal",
+  "objective": "Refute 7c921d60: does exit(1) as the first statement of the devserver main skip anything (a tokio runtime already built by the macro?); does the Tauri panic reach the operator (F5 stdout residual; a panic inside tauri::Builder setup vs before it); does the Declaration and AlreadyInstalled arm render on each host the same way (or only Directive); can the declared value in the Display leak a secret (RUST_LOG is not a secret - state it); does the raw declaration vs trimmed join in the error ever differ observably; the folded guards' discriminating power; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "app/src-tauri/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Analytic mutation table; each host's boundary rendering traced; verdict SUPPORTED or REFUTED with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 45,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features -E 'test(the_refusal_names_rust_log)' only."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4m",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

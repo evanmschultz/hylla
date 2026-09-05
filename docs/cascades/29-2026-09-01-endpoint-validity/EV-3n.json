@@ -1,0 +1,42 @@
+{
+  "id": "EV-3n",
+  "cascade": "EV",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the CLI graph source stops second-guessing storage's band rule",
+  "objective": "FOUND BY THE EV-3h BUILDER: a fourth GraphSource implementor at crates/hylla-cli/src/cmd/skill.rs ~:104 (re-derive) still carries skip_working at ~:153 and ~:170 - the Rust-side band test EV-3h deleted from the mcp and hylla-skill impls - so it now violates the trait's MUST-NOT (group.rs ~:63-72) and disagrees with storage on the legacy arm (a Snapshot::new(1) row IS visible at a committed pin, as storage yields it). THE SEAM: delete the skip at both sites so the CLI impl answers exactly what the storage read yields at the pin; add the same three-arm equality oracle EV-3h added (fixture through production advance_working_set with a legacy band-0 raw row and a real overlay; node_exists_at and outgoing_edges at At(working), At(committed) and HEAD equal to the storage read), reusing hylla-test-support helpers where they exist rather than a fourth copy of the fixture (if the fixture must be copied, say so and why). WHY-only comments; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3h"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/skill.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "ORACLE: the CLI impl's equality test over the three arms passes and goes RED when the skip is restored (the legacy arm and the working-pin edge arm), pasted; rg 'skip_working|is_working' over crates/hylla-cli/src/cmd/skill.rs hits only test code or exits 1.",
+    "GUARDS: cli suite grows, none removed; clippy -p hylla-cli, fmt -p clean; cargo check --workspace --all-targets --all-features clean; rg 'impl GraphSource' finds no remaining implementor carrying a band test outside test fixtures."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 120,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli --no-fail-fast; clippy -p hylla-cli --all-targets -- -D warnings; cargo fmt -p hylla-cli -- --check; cargo check --workspace --all-targets --all-features. FALSIFIER, RUN AND OBSERVE RED: restore the skip. SERIALIZER: hylla-cli is the workspace's dependency sink - builds ALONE on a quiet Rust tree; after the EV-3h twins."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
