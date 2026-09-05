@@ -1,0 +1,39 @@
+{
+  "id": "EB-B5m-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B5m build falsification: does any restated sentence still misstate its path",
+  "objective": "Attack EB-B5m: for the four restated sites construct the case each names and derive the code path; hunt new false universals (never, wherever, every); check the cap-0 sentence against effective_cap saturating semantics and the |_| 0 counter; the missing-key sentence against serde s default+deserialize_with semantics; the substring sentence against text() ordering; the fallback sentence against every tier. OPUS FALLBACK LENS first line. This is the last EB-B5 prose lens: findings outside the four sites are INFO unless they state a wrong mechanism for a shipped path.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "REFUTED only on a touched sentence predicting a different path than the code takes for the case it names."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 15,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5m",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

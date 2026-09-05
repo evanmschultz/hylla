@@ -1,0 +1,39 @@
+{
+  "id": "EB-B5m-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B5m build proof: the four restated sentences predict the paths the code takes",
+  "objective": "Grade EB-B5m (prose-only, guard.rs 15/11, HEAD commit docs(llm): state the cap-0, missing-key and fallback paths as the code takes them; builder self-report void after one denied call so re-derive everything). For each of the four sites derive the code path (effective_cap and the tokens > cap predicate under the 1/1 config; serde(default) + deserialize_with on a missing vs present key; text() chain ends for the substring reason; the ladder fallback for an unknown discriminant) and confirm the sentence names it; five ladder restatements untouched; doc-only diff; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-llm --all-features 67 passed 2 skipped; clippy, fmt -p clean; doc-only diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 15,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features --no-fail-fast; git show HEAD -- crates/hylla-llm/src/guard.rs"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5m",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

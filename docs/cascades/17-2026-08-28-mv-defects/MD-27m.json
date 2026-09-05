@@ -41,5 +41,24 @@
       "LANDED (docs(mcp): bound the storage_source compile guarantee by what it matches), concepts.rs only, 11/4, every changed line ///. Docstring (~:206-218) now states: the compile guarantee is bounded by the enums matched here (SubmitConceptsError, ResolveSenseError); for ResolveSenseError this is the ONLY site, so a new caller-fault variant is compiler-announced here and, until the wire classifier names it, ships through the opaque arm with data None - announced, not prevented; a StorageError field added to an enum reaching the wire only through the opaque arm (ConceptSenseRefError, ConceptSenseMatchError) is capped silently; MintError, and ConceptSenseIdError on its Submit::SenseId path, fail differently - a typed caller-fault arm renders their transparent inner Display, so a storage refusal there ships MIS-TAGGED as invalid_params. Builder pasted the arm table: MintError only via Submit::Mint (submit.rs:144) -> typed arm :265 -> invalid_params concept-candidate-invalid; ConceptSenseIdError via Submit::SenseId (:147) -> typed :266 -> invalid-concept-sense-id, and via Resolve::SenseId (resolve.rs:59) -> tail :305 -> storage_source None -> opaque; ConceptSenseRefError via Submit::SenseRef (:150) and Resolve::SenseRef (resolve.rs:56) -> tail only -> capped; ConceptSenseMatchError only via Resolve::CandidateCorruption (resolve.rs:62) -> tail -> capped; submit_error_data names only Resolve::ExactNotLive (:267) so storage_source :219-237 (17/17, no wildcard) is the single exhaustive site. Orchestrator re-ran: nextest -p hylla-mcp 497 passed 0 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls, zero shell-write spellings. Attachment PRESENT and refused per builder."
     ],
     "ts": "2026-09-05T02:56:09Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T20:20:00Z",
+      "by": "MD-27m-build-qa-falsification",
+      "basis": "re-derived at 9115f85e: git show --numstat = 11 insertions / 4 deletions, one file, every changed line a /// doc comment on storage_source; zero symbols, zero test lines",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 11,
+        "test_loc": 0,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 6,
+          "measured": 11
+        }
+      }
+    }
+  ]
 }

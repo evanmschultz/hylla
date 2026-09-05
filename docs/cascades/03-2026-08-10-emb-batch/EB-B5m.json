@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the null-resolution and cap-0 comments state the path serde and the pre-flight actually take",
   "objective": "SUCCESSOR TO EB-B5k (complete, both twins SUPPORTED) from its falsification MAJOR-CARRIED-1 and MINOR-1/3/4, PROSE-ONLY in crates/hylla-llm/src/guard.rs (blocked_by EB-B5l: same file). (1) MAJOR-CARRIED-1 ~:1425-1426: the comment says cap 0 disables pre-flight rejection; effective_cap 0 makes tokens > cap true for every non-empty input (the file says so at ~:1287) and what disables rejection is the |_| 0 counter (~:1436, stated correctly at ~:1434-1435) - restate. (2) MINOR-1 ~:319-320: the field s Option<String> decides nothing is false on a MISSING key (serde(default) supplies the default without calling de_discriminant; live at ~:995, ~:1200) - scope the clause to a present value. (3) MINOR-3 ~:394-396: the typed-first half is not a reason for substring; give the real reason (message and raw-body ends). (4) MINOR-4 ~:292-293: fallback also happens for an unknown discriminant, not only an omitted one. No code tokens; WHY only; section 8. After this droplet the EB-B5 comment chain is CLOSED: further prose findings on guard.rs are declared residuals on EB unless they state a wrong mechanism for a shipped path.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B5l"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (docs(llm): state the cap-0, missing-key and fallback paths as the code takes them), guard.rs only, 15/11, every changed line a /// or // line (non-doc filter empty). BUILDER SELF-REPORT VOID (one denied call: an rg pattern the hook classified as a shell write; nothing written, re-located with Read); every gate below re-run by the orchestrator. Restated at re-derived lines: ~:1432-1434 effective_cap 0 under a real counter rejects every non-empty input in pre-flight and the |_| 0 counter is what leaves the provider the sole arbiter (effective_cap :67-69 saturating_sub; predicate :137 tokens > cap; the file states it at :1290-1292); ~:320-323 where the key is PRESENT this reader decides the shape and a MISSING key never reaches it because serde(default) answers first; ~:397-400 substring because the message and raw-body ends carry the code inside longer text which equality could never match, a typed field matching either way; ~:291-294 fallback to message markers wherever the typed fields decide nothing - an omitted discriminant or one that is no code we know (:1049, :947). Five ladder restatements untouched. Orchestrator re-ran: nextest -p hylla-llm --all-features 67 passed 2 skipped; clippy clean; fmt -p clean; section-8 filter exit 1. Attachment PRESENT and refused per builder. EB-B5 prose chain CLOSED per the record: further guard.rs prose findings are declared residuals on EB unless they state a wrong mechanism for a shipped path."
+    ],
+    "ts": "2026-09-05T03:20:57Z"
+  }
 }
