@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4ag-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4ag build falsification: which writer axis is still unsampled",
+  "objective": "Attack commit 8e5c668e (git show 8e5c668e). Read the residual comment on EB-B4 declaring the unsampled MakeWriter metadata axes (module_path, file, line, span, thread) as accepted; do NOT re-raise those as findings - confirm they remain the only unsampled axes or name a new one. Hunt: (1) the foreign target: is hylla_probe_foreign_host genuinely foreign (not prefixed by any target this crate or the harness names), and could a writer keyed on the hylla_probe prefix route it with the minted target and still pass; (2) the eleven-record loop: is every needle distinct and non-overlapping (no needle a substring of another), and is presence asserted for all eleven before any absence; (3) the declaration: three targets at trace - could an inherited RUST_LOG or the compiled default admit any of these records so the admits helper passes without the declaration reaching the install; (4) the shared helper: does moving the pair into a helper weaken any caller (a helper that returns early, or asserts a different sibling); (5) the bridged records under the target-prefix mutation went to stdout because make_writer_for sees un-normalized metadata - is that a production hazard in itself (does any production writer key on target), and is it now locked; (6) any Leave sink message still misdescribing; (7) isolation and sentinels. Mutation table analytic with a RED/GREEN prediction each. Sizing via node.py sizing --by build-qa-falsification on EB-B4ag. Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4ag"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; each finding with file:line and a concrete refuting observation; mutation table; the declared residual axes are not findings."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log --no-fail-fast (once); everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4ag",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
