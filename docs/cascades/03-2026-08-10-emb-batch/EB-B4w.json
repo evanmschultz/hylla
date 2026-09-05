@@ -1,0 +1,42 @@
+{
+  "id": "EB-B4w",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the log-seam tests range over the declaration and own their child process by name",
+  "objective": "SUCCESSOR TO the EB-B4v falsification MAJOR-1 and MINOR-1/2/3/4 (verdict supported; these are guard-strength). crates/hylla-fe-api/src/lib.rs, mod logging_tests only - ZERO production change. Re-derive every line. (1) MAJOR-1: the live-filter oracle enumerates shapes; make it RANGE - the parent mints a declaration at runtime (a target name carrying a fresh per-run token, e.g. hylla_probe_<pid or nanos>=trace) and passes it to the child through a second env var; the child declares exactly that and asserts TRACE enabled for that target and INFO denied for a sibling target, so no compiled constant can equal the declaration. (2) MINOR-1: the child env var carries the TEST NAME and the child branch runs only when the value EQUALS the derived name; an ambient value then matches nothing and every test takes the parent branch. Prove by running the suite with the marker set to 1 in the environment: both runners stay green and isolated. (3) MINOR-2: a second sentinel printed AFTER the body, required by the parent, so an empty or early-returning body reddens. (4) MINOR-3: a test driving LogBridge::Leave's refusal arm (claim the global dispatcher first, call init_logging_with(Some(...), Leave), assert AlreadyInstalled whose text carries the nothing-installed wording and tracing-core's literal), in its own process. (5) MINOR-4: bound the child wait (spawn, then poll try_wait against a generous deadline, kill on expiry, and fail with the captured output). WHY-only; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4v"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE, one named observation: with the Capture arm hardcoded to the previously-declared constant (hylla_llm::guard=trace) in place of the resolved filter, the log-taken test goes RED because the runtime-minted declaration differs; REFUTING OBSERVATION: that mutation staying green.",
+    "GUARDS, may only say NO: HYLLA_FE_API_LOG_TEST_CHILD=1 in the environment leaves cargo test --lib and nextest green with the bodies still isolated (the parent branch taken); an empty body reddens via the post-body sentinel (executed once, restored); the Leave-arm refusal test exists and is text-locked; the child wait is bounded; suite grows by one (the Leave test), none removed; clippy, fmt -p clean; tauri check clean; section-8 filter exits 1; zero production lines changed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 70,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo test -p hylla-fe-api --all-features --lib; the same two with HYLLA_FE_API_LOG_TEST_CHILD=1 prefixed; cargo clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets. FALSIFIERS, RUN AND OBSERVE RED, restore with Edit: (a) Capture arm hardcoded to hylla_llm::guard=trace; (b) a global-slot body emptied. SERIALIZER: fe-api mutated; before EB-B4o and EB-B4t; no fe-api/tauri/cli reader meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -12,7 +12,8 @@
   "blocked_by": [
     "EB-B4n",
     "EB-B4u",
-    "EB-B4v"
+    "EB-B4v",
+    "EB-B4w"
   ],
   "paths": [
     "app/src-tauri/src/lib.rs",
