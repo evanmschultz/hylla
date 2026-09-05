@@ -289,8 +289,9 @@ fn embed_bisect<'a>(
 
 /// OpenAI-compatible error envelope (`{"error":{"code":..,"type":..,"message":..}}`),
 /// parsed so classification keys off the STRUCTURED discriminant first (HYLLA §8:
-/// prefer a typed discriminant over loose string-matching) and only falls back
-/// to message markers for providers that omit one.
+/// prefer a typed discriminant over loose string-matching) and falls back to
+/// message markers wherever the typed fields decide nothing — a provider that
+/// omits them, or a discriminant that is no code we know.
 #[derive(serde::Deserialize)]
 struct ProviderError {
     error: ProviderErrorBody,
@@ -316,9 +317,11 @@ struct ProviderErrorBody {
 /// leaving the classifier nothing but raw bytes to read.
 ///
 /// JSON null never reaches the enum at all — the `Option<Discriminant>` read
-/// here resolves it to `None` ahead of the untagged arms; the field's own
-/// `Option<String>` decides nothing, this reader replaces it. The third arm
-/// absorbs every REMAINING non-string, non-number
+/// here resolves it to `None` ahead of the untagged arms; where the key is
+/// PRESENT this reader, not the field's own `Option<String>`, decides the shape.
+/// A MISSING key never reaches it at all — `serde(default)` answers first, so
+/// the absent field costs no deserializer. The third arm absorbs every
+/// REMAINING non-string, non-number
 /// shape — boolean, array, object — as ABSENT, so an unreadable discriminant
 /// costs ONE FIELD instead of the whole envelope and its siblings, reopening the
 /// loss above. Not infallible: bytes that are no value at all still error
@@ -392,10 +395,10 @@ fn mentions_code_token(text: &str, token: &str) -> bool {
 /// True iff `text` carries the provider's TYPED per-request code, quoted from
 /// the EB-P1 capture of the real OpenRouter-relayed rejection
 /// (`docs/evidence/EB_P1_CAPTURE.txt:237`) — never guessed. Substring, not
-/// equality, because the caller feeds this the TYPED fields first and the raw
-/// body last: a field lookup is what decides the captured relay, and the scan is
-/// what still reaches the same code where no field carries it — a body with no
-/// envelope at all, or the code surviving only inside message text.
+/// equality, because the caller feeds this the MESSAGE and the whole raw body
+/// as well as the typed fields, and at those two ends the code sits INSIDE
+/// longer text — escaped relayed JSON, prose around it — which equality could
+/// never match. A typed field that IS the code matches either way.
 ///
 /// Deliberately NOT a prose marker: "tokens per request" is ordinary wording a
 /// per-ITEM refusal may carry, and the aggregate arm is batch-fatal, so a
@@ -1426,8 +1429,9 @@ mod tests {
             .unwrap_or_else(|_| "text-embedding-3-small".to_string());
         let endpoint = url.clone();
         let adapter = OpenAiCompat::with_api_key(url, model, api_key);
-        // Cap 0 disables pre-flight rejection (nothing is ≤0 unless empty), so
-        // the provider itself must reject the long input via the bisect path.
+        // effective_cap is 0 here (margin 1 of limit 1), which under a real
+        // counter rejects every non-empty input in pre-flight; the counter below
+        // is what leaves the provider the sole arbiter of the long input.
         let cfg = GuardConfig {
             max_input_tokens: 1,
             margin: 1,
