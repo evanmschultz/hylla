@@ -76,25 +76,25 @@ pub(crate) enum SkillToolError {
 ///
 /// The check leg is ENUMERATED, never universal: recovery reaches only a box
 /// whose concrete type is named here, and [`Tier2CheckRegistry::run_check`]
-/// mints that box at three sites. Named below: a bare [`StorageError`], the
-/// `GraphCheck` pack's `hylla_checks::CheckError::Storage`, and the
-/// cross-surface JOIN's `hylla_deps::JoinError::Storage`. The third site boxes
-/// a `String` (a scope mismatch it formats itself), which carries no storage
-/// error to find. A FOURTH concrete type boxed there reaches the wire untagged.
+/// mints that box at three sites. In CODE ORDER: the scope guard boxes a
+/// `String` it formats itself, which carries no storage error to find; the
+/// cross-surface JOIN boxes `hylla_deps::JoinError`; the `GraphCheck` pack
+/// boxes `hylla_checks::CheckError`. Only the latter two are recovered, each
+/// through its own `Storage` variant. A FOURTH concrete type boxed there
+/// reaches the wire untagged. A BARE [`StorageError`] is not among them and is
+/// deliberately not recovered — no site can mint that shape, so an arm for it
+/// would be unreachable and untestable.
 fn read_only_view_method(err: &SkillToolError) -> Option<&'static str> {
     let storage = match err {
         SkillToolError::Skill(hylla_skill::SkillError::Source(storage)) => storage,
         SkillToolError::Skill(hylla_skill::SkillError::Check(
             hylla_skill::CheckRunError::Failed { source, .. },
         )) => {
-            // Three shapes reach here: a check returning a bare `StorageError`,
-            // the `GraphCheck` pack wrapping it in `CheckError::Storage`, and
-            // the cross-surface JOIN wrapping it in `JoinError::Storage`. Each
-            // arm matches variants exhaustively, so a new variant carrying a
-            // storage error fails to COMPILE rather than falling to untagged.
-            let via_check = source
-                .downcast_ref::<hylla_checks::CheckError>()
-                .map(|hylla_checks::CheckError::Storage(storage)| storage);
+            // Two of the three boxes can carry a storage error: the
+            // cross-surface JOIN's `JoinError::Storage` and the `GraphCheck`
+            // pack's `CheckError::Storage`. Each arm matches variants
+            // exhaustively, so a new variant carrying a storage error fails to
+            // COMPILE rather than falling through to untagged.
             let via_join =
                 source
                     .downcast_ref::<hylla_deps::JoinError>()
@@ -102,12 +102,25 @@ fn read_only_view_method(err: &SkillToolError) -> Option<&'static str> {
                         hylla_deps::JoinError::Storage(storage) => Some(storage),
                         hylla_deps::JoinError::InvalidFinding(_) => None,
                     });
-            source
-                .downcast_ref::<StorageError>()
-                .or(via_check)
-                .or(via_join)?
+            let via_check = source
+                .downcast_ref::<hylla_checks::CheckError>()
+                .map(|hylla_checks::CheckError::Storage(storage)| storage);
+            via_join.or(via_check)?
         }
-        _ => return None,
+        // A check that resolved to no registry entry, a def/scope failure and a
+        // miss in the built-in table all fail before any graph read, so none
+        // carries a view refusal.
+        SkillToolError::Skill(
+            hylla_skill::SkillError::SkillDef(_)
+            | hylla_skill::SkillError::Scope(_)
+            | hylla_skill::SkillError::Check(hylla_skill::CheckRunError::UnknownCheck { .. }),
+        )
+        | SkillToolError::SkillDef(_)
+        | SkillToolError::SkillNotFound { .. } => return None,
+        // Authority resolves off the RAW store ahead of this pinned view, so it
+        // cannot carry the view's refusal; and `ToolError` owns its own tagged
+        // wire mapping, which the `From` impl reaches without this recovery.
+        SkillToolError::Authority(_) => return None,
     };
     match storage {
         StorageError::ReadOnlyView { method } => Some(method),
@@ -2386,6 +2399,11 @@ mod tests {
     /// names, so a recovery covering one box, or a `refused_method` hardcoded
     /// to a single door, reddens. Its sibling above registers a writing check
     /// the production pack cannot hold; this one runs the production wrapping.
+    ///
+    /// Both door names are ones [`CommittedOnlyReads`] itself NEVER mints (its
+    /// refused set is the write doors plus the two band reads plus `get_node`),
+    /// so a passing assertion discriminates the injected store as the refusal's
+    /// origin rather than matching the view's own vocabulary by coincidence.
     #[tokio::test]
     async fn the_production_check_registry_maps_a_refusal_to_a_tagged_invalid_params() {
         let artifact = artifact();
@@ -2394,8 +2412,8 @@ mod tests {
         let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
 
         for (check, method) in [
-            ("tier2.resource-acquire-without-release", "apply"),
-            (CI_WORKFLOW_EXPOSURE_CHECK, "delete_artifact"),
+            ("tier2.resource-acquire-without-release", "nodes"),
+            (CI_WORKFLOW_EXPOSURE_CHECK, "edges"),
         ] {
             let skill_def = hylla_skill::SkillDef::from_toml(&format!(
                 r#"
@@ -2464,6 +2482,24 @@ mod tests {
             },
         ));
         assert_eq!(read_only_view_method(&control), None);
+    }
+
+    /// GUARD: a box carrying a BARE [`StorageError`] is deliberately NOT
+    /// recovered.
+    ///
+    /// No `run_check` site can mint that shape — the three boxes carry a
+    /// `String`, a `hylla_deps::JoinError` and a `hylla_checks::CheckError` —
+    /// so an arm for it would be unreachable from every production path and no
+    /// test could red it. Reddens the day the enumeration grows that arm back.
+    #[test]
+    fn a_boxed_bare_storage_error_is_not_recovered() {
+        let err = SkillToolError::Skill(hylla_skill::SkillError::Check(
+            hylla_skill::CheckRunError::Failed {
+                name: "tier2.resource-acquire-without-release".to_string(),
+                source: Box::new(StorageError::ReadOnlyView { method: "apply" }),
+            },
+        ));
+        assert_eq!(read_only_view_method(&err), None);
     }
 
     /// GUARD: the scope-mismatch site carries its own formatted sentence, so
