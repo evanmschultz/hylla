@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the clobber test prose names the frontier scope, both hidden states and the missing lock",
   "objective": "SUCCESSOR TO MD-27t falsification MINOR-1, MINOR-2, MINOR-3, comments only in the crates/hylla-mcp/src/tools/enrich.rs test module (re-derive lines): (1) ~:1652-1653 'a working-band edge at ANY band' becomes an edge on the TARGET'S frontier at any band, because the frontier query filters from_id = the target (apply.rs ~:2696) and an edge elsewhere never refuses through that producer; (2) ~:1623-1628 names both states the same string hides - a row closed at a working end (WorkingBandApply, apply.rs ~:1234) and a pure working open row with no committed row (read_node_at NotFound, handlers/context.rs ~:203 -> enrich.rs ~:690-693); (3) ~:1632 replaces 'deleting it drops the guard' with the WHY: no test in the workspace reddens on that deletion (rg 'enrichment submit CAS' finds only the two labels and one absence needle). WHY-only, telegraphic, present tense; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-27t"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "landed",
+    "evidence": [
+      "LANDED (docs(mcp): name the frontier scope, both hidden states and the missing lock in the clobber test), enrich.rs test module, comments only, 20/14; non-comment diff EMPTY (orchestrator's filter exit 1). Docstring (~:1623-1636): the one fixed string hides TWO states - a row CLOSED at a working end refused ahead of the CAS transaction by the submit batch validator (WorkingBandApply, apply.rs:1230-1237), and a PURE working open row with no committed row refused earlier because the pinned read skips working starts and returns NotFound (handlers/context.rs:199, :203) - and a context-builder failure renders the same string (enrich.rs:688-695); the race paragraph unchanged; 'deleting it drops the guard' replaced by the WHY: no test in the workspace reddens if the test goes - both producer labels carry an absence needle and no positive assertion (rg 'enrichment submit CAS' = apply.rs:2649, :2742, enrich.rs:1720). Contains-edge comment (~:1656-1662): a working-band edge on the TARGET'S frontier at any band refuses through the frontier producer first - that query filters from_id = the target (apply.rs:2694, bound at :2696) - so only the target's own children reach it. Orchestrator re-ran: nextest -p hylla-mcp 499 passed 0 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls. Attachment PRESENT and refused per builder."
+    ],
+    "ts": "2026-09-04T21:30:00Z"
+  }
 }

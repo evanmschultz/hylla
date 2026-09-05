@@ -38,12 +38,62 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T21:30:00Z",
+      "author": "orchestrator",
+      "body": "EB-B4p VERDICT: proof SUPPORTED (no findings), falsification REFUTED (MAJOR-1: the oracle does not lock per-segment trimming - a discard-padded-values mutation and a whole-value-trim mutation each leave 73/73 green because :360 throws away the info slot and 'info, warn' is masked by its first segment). Work KEPT (behaviour correct, executed by the orchestrator: ' info' binds). Successor EB-B4q carries the two one-line oracle repairs verbatim plus the whitespace-only-segment case; EB-B4m now waits on it. DECLARED RESIDUAL on EB-B4 (not minted): non-White_Space invisibles (U+FEFF, U+200B) are stripped by neither the seam nor the parser and become a TRACE target silently - the operator's own bytes, reachable from a BOM'd .env; a normaliser for invisibles is a policy this seam does not own."
+    }
+  ],
   "outcome": {
     "verdict": "landed",
     "evidence": [
       "LANDED (fix(fe-api): trim each RUST_LOG segment so surrounding whitespace never becomes a target), crates/hylla-fe-api/src/lib.rs only, 86/6. default_log_filter_from Some(v) arm (~:126-137): segments trimmed, empties dropped, joined with ',' and THAT string handed to EnvFilter::try_new; declaration_is_blank (~:90) unchanged and the blank arm (~:124) still ahead, so the joined string is never empty. Docstring paragraph (~:104-111) says WHY: the parser half-trims (directive.rs:143 walks from.trim() while :215/:228 slice the untrimmed from, so ' info' fails LevelFilter::from_str and falls back to a TARGET ' info' at TRACE), and hylla_config returns the declaration verbatim so this seam owns whitespace semantics. Tests: helper guard_admits (~:326-337) reports (INFO, WARN, DEBUG) admitted for hylla_llm::guard under thread-local with_default; ONE new test surrounding_whitespace_never_becomes_a_target (~:338-381): ' info' and 'info ' -> not blank, INFO admitted, DEBUG NOT admitted (negative control); ' hylla_llm::guard=warn ' -> WARN admitted, DEBUG not (this was an Err before: the half-trim left 'd=warn ' for from_str); 'info, warn' -> WARN admitted; GUARD in-test: 'off' -> not blank and nothing admitted (the operator's explicit silence). Existing guards untouched ('hylla_llm::guard=offf' still Err; blank and separator forms still blank). FALSIFIER executed: raw value handed to try_new again -> the new test RED at :350 (' info' yielded a filter admitting nothing), 72 passed 1 failed; restored. Orchestrator re-ran: nextest -p hylla-fe-api --all-features 73 passed 0 skipped (72 -> 73); clippy clean; fmt -p clean; section-8 filter exit 1; numstat scope lib.rs only; audit zero denied calls; workspace check by the builder clean. EXECUTED RE-PROBE by the orchestrator (devserver rebuilt from this commit, eb_b4h_probe3.py, port 4979): RUST_LOG=' info' now prints INFO devserver: hylla-fe-api devserver listening addr=127.0.0.1:4979 (before: zero bytes); RUST_LOG=info control identical; RUST_LOG=off zero bytes (declared silence). Attachment PRESENT and refused per builder."
     ],
     "ts": "2026-09-04T20:50:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T21:20:00Z",
+      "by": "EB-B4p-build-qa-proof",
+      "basis": "Re-derived from git show b689716f numstat 86/6 on crates/hylla-fe-api/src/lib.rs: prod hunks 9 doc lines plus 14 code lines replacing 6 in the Some arm (lib.rs:126-139), test hunk 63 lines (guard_admits :326-336 plus surrounding_whitespace_never_becomes_a_target :338-384). Planner stated 1/12/30/1; prod-LOC drift is the docstring WHY paragraph, test-LOC drift is the helper plus the four-value oracle.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 23,
+        "test_loc": 63,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 23
+        },
+        "test_loc": {
+          "recorded": 30,
+          "measured": 63
+        }
+      }
+    },
+    {
+      "ts": "2026-09-04T21:40:00Z",
+      "by": "EB-B4p-build-qa-falsification",
+      "basis": "re-derived from git show --numstat b689716f (86 added, 6 removed, crates/hylla-fe-api/src/lib.rs only): 9 docstring + 14 code = 23 prod, 63 test (guard_admits helper + surrounding_whitespace_never_becomes_a_target), one touched prod symbol default_log_filter_from, no new public symbol; declared test_loc 30 was under by ~2x",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 23,
+        "test_loc": 63,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 23
+        },
+        "test_loc": {
+          "recorded": 30,
+          "measured": 63
+        }
+      }
+    }
+  ]
 }

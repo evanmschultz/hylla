@@ -1,0 +1,42 @@
+{
+  "id": "EB-B4q",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the trim oracle distinguishes per-segment trimming from its two cheaper impostors",
+  "objective": "SUCCESSOR TO EB-B4p falsification MAJOR-1 and MINOR-2, test module of crates/hylla-fe-api/src/lib.rs plus one docstring sentence. Two production mutations leave 73/73 green: (A) discarding any whitespace-carrying declaration for the compiled default - the padded-target case at ~:360 binds (_, warn, debug) and throws away the info slot, and a global info filter admits WARN and denies DEBUG exactly like guard-at-WARN; (B) whole-value trim instead of per-segment - 'info, warn' passes because the first segment's global info masks the second becoming target ' warn' at TRACE. THE SEAM, test-only: (a) at the padded-target case bind info and assert it is NOT admitted (guard-at-WARN admits no INFO; any fallback to the compiled default does); (b) add Some('info, hylla_llm::guard=warn') expecting Ok with WARN admitted for the guard and INFO not (under whole-value trim the second segment yields target ' hylla_llm::guar' and from_str('=warn') Err at directive.rs:230); (c) MINOR-2: a whitespace-only segment BESIDE real directives ('info, ,warn') is dropped by the seam before the parser sees it (the parser would have rejected it at directive.rs:234) - add the case asserting Ok with info and warn admitted, and ONE docstring sentence on default_log_filter_from declaring that widening as WHY (a segment carrying no directive is not a declaration, whichever side of the parser drops it). WHY-only; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4p"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE, executed twice: mutation A (Some(v) if v carries whitespace takes the compiled default) reddens the padded-target case on the info assertion; mutation B (whole-value trim) reddens the two-segment case; both restored with Edit and pasted. REFUTING OBSERVATION: either mutation leaving the suite green.",
+    "GUARD, may only say NO: 73 to 74 or 75, none removed; every existing assertion unchanged except the widened binding at the padded-target case; clippy, fmt -p clean; the docstring sentence is byte-true against builder.rs:175 and directive.rs:234; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 2,
+    "test_loc": 25,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check. SERIALIZER: fe-api mutated, sole editor of lib.rs, ahead of EB-B4m; no fe-api, tauri or cli suite reader meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

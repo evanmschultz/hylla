@@ -1,0 +1,39 @@
+{
+  "id": "MD-27w-build-qa-proof",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "MD-27w build proof: the three tightened sentences are byte-true",
+  "objective": "Grade 246bf5cb (enrich.rs comments only, 20/14) against MD-27w acceptance: each sentence of the docstring (~:1623-1636) and the contains-edge comment (~:1656-1662) verified at apply.rs (frontier query from_id filter ~:2694-2696; validator ~:1230-1237), handlers/context.rs (~:199, :203), enrich.rs (~:688-695; the three hits of 'enrichment submit CAS'); non-comment diff empty; 499 to 499; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-mcp 499 passed; clippy, fmt -p clean; every sentence traced to re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 20,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check; git show 246bf5cb"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27w",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

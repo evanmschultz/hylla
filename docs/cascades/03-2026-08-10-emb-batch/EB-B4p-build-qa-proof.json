@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EB-B4p build proof: a trimmed segment is what the parser sees",
   "objective": "Grade b689716f (lib.rs 86/6) against EB-B4p acceptance: the Some arm trims, drops empties and joins before try_new; the new test drives ' info', 'info ', ' hylla_llm::guard=warn ', 'info, warn' with the DEBUG negative control and the 'off' guard; existing guards intact; falsifier RED re-derived analytically; 72 to 73; section 8; the orchestrator's executed re-probe consistent.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -35,5 +35,11 @@
   "target_id": "EB-B4p",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 0 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (zero denied calls, git read-only, graphify-first, ONE node.py sizing call on EB-B4p, no outcome written by the twin, attachment ABSENT). EXECUTED by the twin at b689716f: nextest -p hylla-fe-api --all-features 73 passed 0 skipped; the named test 1 passed 72 skipped; clippy no issues; fmt -p exit 0; cargo check --workspace --all-targets --all-features exit 0; HEAD bytes are the commit bytes (no later commit touches lib.rs, tree clean). VERIFIED: the Some arm :126-139 splits on ',', trims, drops empties, joins and hands the result to try_new with map_err retained; declaration_is_blank :90-94 byte-identical and the blank arm :125 still ahead - complement PROVED: blank iff no non-empty trimmed segment iff the joined string is empty, so try_new never receives '' (builder.rs:170-172 would make that a zero-directive filter); the seam's split and filter mirror builder.rs:173-175 with trim as the only delta; the docstring :104-111 is byte-true against directive.rs:143 (trimmed walk) vs :215/:228 (untrimmed slice) and log_directive.rs:22-24; the new test :338-384 with guard_admits :326-336 thread-local covers ' info', 'info ' (INFO admitted, DEBUG not), ' hylla_llm::guard=warn ' (WARN admitted, DEBUG not; Err before the fix), 'info, warn', and 'off' (nothing admitted); existing guards intact at re-derived lines (offf Err :255-259; separators blank :296-303; the brief's :238/:279 hints had drifted); ANALYTIC falsifier: raw value to try_new reddens exactly the new test at :348-351, consistent with the builder's 72 passed 1 failed; 72 -> 73 with none removed; section 8 clean; the orchestrator's executed re-probe consistent. SIZING recorded by the twin: 1/23/63/1 vs plan 1/12/30/1 (DRIFT prod_loc 12 -> 23 is the WHY paragraph; test_loc 30 -> 63 is the helper and the four-value oracle), telemetry."
+    ],
+    "ts": "2026-09-04T21:15:00Z"
+  }
 }

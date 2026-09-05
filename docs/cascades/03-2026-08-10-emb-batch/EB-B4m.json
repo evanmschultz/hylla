@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "EB-B4l",
-    "EB-B4p"
+    "EB-B4p",
+    "EB-B4q"
   ],
   "paths": [
     "crates/hylla-fe-api/src/lib.rs",
