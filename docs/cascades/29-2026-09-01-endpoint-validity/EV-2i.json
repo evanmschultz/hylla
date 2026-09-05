@@ -1,0 +1,40 @@
+{
+  "id": "EV-2i",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the close recogniser header declares the quoting styles its walk does not track",
+  "objective": "SUCCESSOR TO EV-2h (complete; falsification REFUTED on one byte-false header universal; work kept), PROSE-ONLY in crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs (re-derive every line; the EV-2h falsification record holds the table). The header (~:22-23) says the SET list ends at the top-level WHERE outside parentheses and OUTSIDE QUOTED TEXT; set_list (~:506-522) tracks the SINGLE quote only, while SQLite also accepts double-quoted, square-bracket and backtick identifiers (and double-quoted text by fallback), so UPDATE nodes SET \"a where b\" = ?1, version_end = ?2 WHERE ... is cut inside the quoted identifier and the close is silently unrecognised. Ruling: DECLARE, do not widen the parser - restate the universal to single-quoted text and add the three other quoting styles to the exclusions block as zero-instance (rg over src). Also declare there: a leading where with no preceding space cannot occur after normalise (MINOR-2), row-value SET (kind, version_end) = (?1, ?2) is not recognised (MINOR-3, zero instances), and reopens_window s comma arm is unreachable because admitted_close already split on commas (MINOR-5 - say it is defensive). No code tokens; section 8. After this droplet the EV-2 sweep-guard chain is CLOSED: further header findings are declared residuals on EV unless they name a silent miss with a live instance.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE (prose): every universal in the header and exclusions block is byte-true against set_list, reopens_window and admitted_close, including the restated quoting sentence; REFUTING OBSERVATION: a header sentence that admits a spelling the predicates refuse, or refuses one they admit.",
+    "GUARDS: diff is comment lines only (git diff -U0 non-comment filter empty); 421 -> 421; clippy, fmt -p clean; rg over src confirms zero instances of double-quoted, bracket and backtick identifiers inside UPDATE nodes literals and zero row-value SETs; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 12,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E binary(sweep_wiring_coverage) and the full suite; cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings; cargo fmt -p hylla-storage-libsql -- --check. SERIALIZER: storage-libsql test file recompiled; no other storage-libsql builder meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
