@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4ad-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4ad build falsification: can the Leave bridge still claim log unseen",
+  "objective": "Attack the EB-B4ad commit (git log -1 -- crates/hylla-log/src/lib.rs). Hunt: (1) vacuity: can the test pass with log genuinely FREE because nothing was installed (is the install guard sound - what does set_global_default(registry()).is_err() prove and could a NoSubscriber install satisfy it); (2) the probe: does log::set_boxed_logger succeeding prove Leave did not claim log, or could Leave have claimed and RELEASED, or claimed via a path set_boxed_logger does not see; (3) the control: is a second set_boxed_logger failing a control on the PROBE or on the property - name what it discriminates; (4) child-process isolation: does an inherited environment (RUST_LOG, HYLLA_LOG_TEST_CHILD leakage) change which arm runs; (5) which Leave-arm mutations survive (claim log then unclaim; claim log only when a filter directive is present; claim via a different logger API); (6) the tauri pre-claiming test: is it now redundant or does it still lock something this one does not. Mutation table analytic with a RED/GREEN prediction each. Sizing via node.py sizing --by build-qa-falsification on EB-B4ad. Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4ad"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; each finding with file:line and a concrete refuting observation; mutation table."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log --no-fail-fast (once); everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4ad",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

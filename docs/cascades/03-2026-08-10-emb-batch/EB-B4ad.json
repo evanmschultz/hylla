@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the Leave bridge leaves a free log logger unclaimed",
   "objective": "SUCCESSOR TO the EB-B4ab falsification MAJOR-2 (test-only, crates/hylla-log/src/lib.rs test module). The desktop installs the seam with LogBridge::Leave BEFORE tauri-plugin-log registers, so production has the log logger FREE when Leave runs; the only Leave test with log involved (the_tauri_seam_installs_over_an_already_claimed_log_logger, re-derive) pre-claims log, the inverse ordering, so a Leave arm that started claiming log (e.g. a swallowed LogTracer::init) would keep the suite green and panic the desktop at plugin setup. THE SEAM: one named test, run through in_its_own_process (a global slot), that installs init_logging_with(None, LogBridge::Leave, LogSink::Stdout) with the log logger FREE and then asserts the log logger is STILL claimable afterwards (a subsequent claim_the_log_logger or log::set_boxed_logger succeeds), proving Leave left it alone; positive control: the same sequence with LogBridge::Capture must find log already claimed. REFUTING OBSERVATION, executed once and restored: add a swallowed log claim to the Leave arm - the new test reddens while the existing tauri test stays green (paste both). Zero production change.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B4ac"
@@ -37,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T18:20:00Z",
+      "author": "orchestrator",
+      "body": "LANDED by the orchestrator after re-running every gate (builder stream: zero ERR, git mutations 0, out of scope 0, no node.py, no cargo add, no python3 in any spelling; attachment PRESENT headed and REFUSED). RE-RUN: hylla-log 15/15 (14 -> 15, none removed); clippy -D warnings clean; fmt clean; numstat 33/0 in one hunk entirely inside mod logging_tests; section-8 filter over added lines exit 1. AS BUILT: the_tauri_seam_leaves_a_free_log_logger_unclaimed runs in its own child with log FREE (the production desktop ordering), installs init_logging_with(None, Leave, Stdout), guards that something was installed (set_global_default(registry()) errs, so an empty Leave arm cannot pass vacuously), asserts log::set_boxed_logger succeeds (Leave left log alone), then asserts a second set_boxed_logger fails (the probe is not always-Ok). CONTROL DEVIATION, declared by the builder and accepted: the record asked for a Capture control in the same test; unreachable in one process because Capture's try_init needs the dispatcher slot the Leave install already holds; the taken-log-logger control discriminates on exactly the asserted property; a Capture sibling would breach the grows-by-one guard - recorded, not a defect. FALSIFIER executed RED with output pasted: Leave arm changed to a swallowed try_init -> the new test fails with SetLoggerError while the_tauri_seam_installs_over_an_already_claimed_log_logger stays GREEN (it pre-claims log - exactly the EB-B4ab MAJOR-2 blind spot); collateral reported: the desktop dispatcher-refusal test also reddens under that mutation because let _ swallows the dispatcher refusal too; no narrower mutation exists without a log production dependency. Restored. Twins minted; the verdict is theirs."
+    }
+  ],
   "outcome": null
 }

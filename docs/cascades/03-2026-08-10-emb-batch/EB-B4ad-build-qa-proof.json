@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4ad-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4ad build proof: does the free-log-logger lock hold",
+  "objective": "Verify the EB-B4ad commit (git log -1 -- crates/hylla-log/src/lib.rs; read the LANDED comment including the declared control deviation). Re-run the validation_plan verbatim (hylla-log 15). Verify the test runs in its own child process with log FREE, installs Leave, guards that an install happened (set_global_default errs), asserts set_boxed_logger succeeds, then asserts a second set_boxed_logger fails. Re-derive the falsifier analytically: a swallowed try_init in the Leave arm makes set_boxed_logger fail -> RED, while the pre-claiming tauri test stays green; state whether the collateral (the desktop dispatcher-refusal test also reddening) means the falsifier is not narrow, and whether a narrower one exists without a new dependency. Assess the control deviation: is the taken-log-logger control a sufficient positive control for the asserted property, and does the objective's Capture control have any reachable form. Zero production lines changed (numstat). Section-8. Sizing via node.py sizing --by build-qa-proof on EB-B4ad (planner 0/0/45/0). Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4ad"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "Verdict token first line; every claim with file:line re-derived; suite counts pasted verbatim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-log --all-targets -- -D warnings; cargo fmt -p hylla-log -- --check"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4ad",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
