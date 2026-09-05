@@ -26,9 +26,9 @@ use hylla_storage::traits::{
     edge_content_fingerprint,
 };
 use hylla_storage::{
-    CasExpectation, CasIntent, EmbeddingOutcome, EmbeddingWrite, PromoteWorking, SnapshotVersion,
-    Storage, StorageError, VeracityAnchor, WorkingAdvance, WorkingAdvanceConflict, WorkingClose,
-    WorkingSetOp,
+    CasExpectation, CasIntent, ClobberRemedy, EmbeddingOutcome, EmbeddingWrite, PromoteWorking,
+    REMEDY_MARKER, SnapshotVersion, Storage, StorageError, VeracityAnchor, WorkingAdvance,
+    WorkingAdvanceConflict, WorkingClose, WorkingSetOp,
 };
 
 use crate::fixtures::{
@@ -151,6 +151,10 @@ where
     enrichment_submit_rejects_payload_shape_through_the_port(&mk_fresh_store).await;
     enrichment_submit_review_pass_must_be_exactly_one_past_prior_through_the_port(&mk_fresh_store)
         .await;
+    enrichment_submit_working_stamped_payload_is_a_clobber_casdrift_through_the_port(
+        &mk_fresh_store,
+    )
+    .await;
     search_and_vector_recall_smoke(&mk_fresh_store).await;
 }
 
@@ -870,6 +874,138 @@ async fn enrichment_submit_review_pass_must_be_exactly_one_past_prior_through_th
         head.enrichment,
         Some(prior),
         "only the exact prior+1 submit landed"
+    );
+}
+
+/// PORT invariant: a submit payload carrying a GDD working-band stamp on EITHER
+/// window end is a CLOBBER, and every backend must say so in the SAME words.
+///
+/// The state is the real race: a GDD session advanced the target into the
+/// working band between the agent's pinned read and its submit, so the pinned
+/// row is the committed row now CLOSED at the working snapshot, and the submit
+/// resubmits it verbatim. The submitter holds no session authority, so a
+/// remedy-free [`StorageError::WorkingBandApply`] leaves it nothing to do and
+/// reaches it as an untagged catch-all — the refusal must be
+/// [`StorageError::CasDrift`] carrying the port's [`REMEDY_MARKER`] tail and
+/// [`ClobberRemedy::EnrichmentSubmit`]. Asserted through the PORT constants, so
+/// a reworded remedy moves both backends together and a divergent spelling
+/// cannot pass.
+///
+/// The refusal is decided by the PAYLOAD, ahead of any row read, so an adapter
+/// that does not back the working band still reaches the identical state by
+/// constructing the row the race produces; the band snapshot comes from a real
+/// `advance_working` wherever the capability exists.
+async fn enrichment_submit_working_stamped_payload_is_a_clobber_casdrift_through_the_port<
+    S,
+    F,
+    Fut,
+>(
+    mk: &F,
+) where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let committed = Snapshot::committed(1).expect("committed(1)");
+
+    let seed = make_located_node(&artifact, "wsp-target", committed.value(), REGION_HEX);
+    let id = seed.core.id.clone();
+    let expected_content_fingerprint = seed.core.content_fingerprint();
+    store
+        .apply(make_changeset(scope.clone(), vec![seed.clone()]))
+        .await
+        .expect("seed the committed submit target");
+
+    let working = match store
+        .advance_working(WorkingAdvance {
+            node: make_located_node(&artifact, "wsp-target", 0, REGION_HEX),
+            expected_snapshot: committed,
+            expected_region_hash: HashHex::parse(REGION_HEX).expect("hex"),
+        })
+        .await
+    {
+        Ok(report) => report.new_snapshot,
+        Err(StorageError::WorkingAdvanceUnsupported) => {
+            Snapshot::working(1, 1).expect("working(1,1)")
+        }
+        Err(other) => panic!("unexpected advance_working error: {other}"),
+    };
+    assert!(
+        working.is_working(),
+        "the session band must be a working snapshot, got {working:?}"
+    );
+
+    // The agent's pinned read, through the production reader. Where the session
+    // really landed, the committed row it returns is already closed at
+    // `working`; where it could not, the same window is stated explicitly, so
+    // the payload under test is byte-identical on both backends.
+    let page = store
+        .nodes_page(
+            NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(SnapshotPredicate::at(committed)),
+                ..Default::default()
+            },
+            NonZeroU32::new(16).expect("non-zero"),
+            None,
+        )
+        .await
+        .expect("pinned read");
+    let mut pinned = page
+        .items
+        .into_iter()
+        .find(|node| node.core.id == id && !node.version.version_start.is_working())
+        .expect("the pinned committed row still resolves");
+    assert!(
+        pinned.version.version_end.is_none() || pinned.version.version_end == Some(working),
+        "a closed pinned row must close exactly at the session's working snapshot, got {:?}",
+        pinned.version.version_end
+    );
+    pinned.version = SnapshotWindow::open(committed)
+        .close(working)
+        .expect("the working close is forward of the committed start");
+    pinned.enrichment = Some(contract_enrichment(1, "a grounded summary"));
+
+    let err = store
+        .apply_cas(
+            make_changeset(scope.clone(), vec![pinned]),
+            CasExpectation {
+                node_id: id.clone(),
+                expected_version_start: committed,
+                intent: CasIntent::EnrichmentSubmit {
+                    expected_content_fingerprint,
+                    expected_prior_enrichment: None,
+                    children: BTreeMap::new(),
+                },
+            },
+        )
+        .await
+        .expect_err("a working-stamped submit payload must fail loud");
+
+    let StorageError::CasDrift {
+        id: ref drifted,
+        ref detail,
+    } = err
+    else {
+        panic!("the clobber producer's typed CasDrift, got {err:?}");
+    };
+    assert_eq!(drifted, &id, "the refusal names the submit target");
+    assert!(
+        detail.contains(REMEDY_MARKER),
+        "the refusal carries the port remedy marker, got {detail}"
+    );
+    assert!(
+        detail.contains(&ClobberRemedy::EnrichmentSubmit.to_string()),
+        "the refusal carries the EnrichmentSubmit remedy, got {detail}"
+    );
+    assert!(
+        detail.contains(&working.value().to_string()),
+        "the refusal names the offending working-band snapshot, got {detail}"
     );
 }
 

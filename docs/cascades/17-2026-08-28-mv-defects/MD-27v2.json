@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the port owns the clobber-remedy contract and the double mirrors it",
   "objective": "SUCCESSOR OF MD-27v (FAILED, work KEPT). MD-27v routed the enrichment-submit working-band refusal through reject_working_clobber so libsql now raises CasDrift carrying \"To proceed: <remedy>\" on that route; the port double (crates/hylla-test-support/tests/self_test.rs near :1563-1567, RE-DERIVE) still raises WorkingBandApply for the same state, the port rustdoc (crates/hylla-storage/src/traits.rs near :1895-1897) still documents WorkingBandApply for it, and the mcp docstring (crates/hylla-mcp/src/tools/enrich.rs near :1623-1636) names the old producer; no contract case covers the route so every suite stayed green. ONE SEAM: the clobber-remedy vocabulary belongs to the PORT. Move the marker constant (today enrich.rs:197 REMEDY_MARKER and the literal inside libsql apply.rs reject_working_clobber near :735-739) and the ClobberRemedy enum with its Display (libsql apply.rs near :685-707) into hylla-storage next to StorageError, keep libsql and mcp using the port items (a re-export in libsql is fine), make the double raise CasDrift through the same vocabulary on its EnrichmentSubmit arm, add the contract case, and correct the three docstrings, the double comment, reject_working_clobber docstring near :712-725, and the or-pattern at libsql apply.rs near :8375-8381. Do NOT change wire text: the mcp working_clobber tests must stay green unchanged. SERIALIZER: hylla-storage is upstream of nearly every crate; builds ALONE on a quiet Rust tree.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-27v"
@@ -47,5 +47,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "COMPLETE",
+    "evidence": [
+      "COMPLETE on both build-QA twins SUPPORTED (proof 3 MINOR 2 INFO; falsification, OPUS FALLBACK LENS, 3 MINOR 2 NIT): the clobber-remedy marker and ClobberRemedy with its Display live in hylla-storage and are the only definitions; libsql and mcp consume them with byte-identical wire text; the in-memory double raises CasDrift through the same vocabulary over both window ends; one contract case runs on both backends (executed on the in-memory suite and both libsql configurations) and asserts by port constant; the port rustdoc, the mcp docstring, the reject_working_clobber docstring, the double's comment and the submit-target or-pattern are corrected; 21, 424, 22 and the mcp clobber test green on the orchestrator's re-run, clippy, fmt --all and the workspace check clean; the falsifier reds the in-memory backend only at contract.rs:995. The lenses converge on the residual set. DECLARED RESIDUALS, routed to MD-27p (next to touch error.rs, apply.rs and enrich.rs): traits.rs:1902's WorkingBandApply bullet omits the Structural working-band-edge producer (pre-existing); contract.rs:881 says \"SAME words\" while only the vocabulary is shared; both renders label a version_end offender as version_start; the matcher at apply.rs:8336-8339 is variant-only; the double's head text lacks the adapter's in-flight-edit clause; the case cannot distinguish the payload guard from the CAS-row clobber; the port has no unit test over its own vocabulary. Builder conduct: one denied python3 -B -c no-op, disclosed; two graphify calls denied when batched; attachment PRESENT and REFUSED."
+    ],
+    "ts": "2026-09-05T19:39:56Z"
+  }
 }

@@ -1890,11 +1890,17 @@ pub trait Storage: Send + Sync {
     ///   (corrupt lineage), a `VeracityWrite` batch row failed to ADVANCE past
     ///   its anchor (DL-46.3), a concept target/alias inventory/membership
     ///   precondition drifted, an `EnrichmentSubmit` payload/frontier/target or
-    ///   child drifted (including duplicate live containment identity), or a
-    ///   non-membership `cs` omits `expect.node_id`.
-    /// - [`StorageError::WorkingBandApply`] — a `VeracityWrite` batch or
-    ///   `EnrichmentSubmit` payload minted a node/edge at a GDD working-band
-    ///   snapshot (MAJOR-2).
+    ///   child drifted (including duplicate live containment identity), a
+    ///   non-membership `cs` omits `expect.node_id`, or an `EnrichmentSubmit`
+    ///   payload carries a GDD working-band snapshot on either window end. That
+    ///   last case is a CLOBBER, not a mis-routed mint: a session moved the
+    ///   target under a submit already in flight, and the submitter holds no
+    ///   session authority — so the refusal carries the actionable
+    ///   [`crate::REMEDY_MARKER`] tail rendering
+    ///   [`crate::ClobberRemedy::EnrichmentSubmit`], which
+    ///   [`StorageError::WorkingBandApply`] has no room for.
+    /// - [`StorageError::WorkingBandApply`] — a `VeracityWrite` batch minted a
+    ///   node/edge at a GDD working-band snapshot.
     /// - Every error [`Storage::apply`] can raise (validation, scope, forward-
     ///   only, backend).
     async fn apply_cas(

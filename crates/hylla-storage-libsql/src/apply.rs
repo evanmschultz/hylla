@@ -664,64 +664,23 @@ pub(crate) fn is_gdd_working_band(s: Snapshot) -> bool {
     v >= Snapshot::SCALE && v % Snapshot::SCALE != 0
 }
 
-/// What the refused writer can actually do next — supplied BY the caller,
-/// because only the call site knows whose write was stopped, and each of them
-/// holds different authority over the live GDD session. Typed, so a remedy the
-/// receiving operator has no power to carry out is unrepresentable; a free-form
-/// string would let any call site render any sentence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ClobberRemedy {
-    /// Ingest-facing committed writes. The operator driving the ingest owns the
-    /// session, so they alone can decide between keeping and discarding the
-    /// in-flight work — Hylla will not clear the residue on their behalf.
-    Ingest,
-    /// The live GDD session's own graph leg. Its identity moved into the
-    /// working band under it, so resolving "the session" is self-referential:
-    /// what it can do is write through the band that owns the row.
-    GddSession,
-    /// An enrichment agent submitting a summary. It holds no session authority
-    /// and cannot ingest; its grounding anchors are stale the moment an overlay
-    /// lands, so the only sound retry is a fresh context.
-    EnrichmentSubmit,
-    /// An agent submitting a concept body. It holds no session authority, cannot
-    /// ingest, and asked for no enrichment context to re-request — its identity
-    /// simply moved under it, so waiting out the session is its only move.
-    ConceptSubmit,
-}
+/// The clobber-remedy vocabulary is the PORT's: [`LibsqlError::CasDrift`] maps
+/// to `StorageError::CasDrift`, whose detail carries this text on a documented
+/// route, so the double and the MCP boundary read the same items.
+pub(crate) use hylla_storage::{ClobberRemedy, REMEDY_MARKER};
 
-impl std::fmt::Display for ClobberRemedy {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Ingest => f.write_str("commit the GDD session, or abandon it, then re-ingest"),
-            Self::GddSession => f.write_str(
-                "edit this identity through the session's working overlay (advance_working), or \
-                 promote the session before writing it in the committed band",
-            ),
-            Self::EnrichmentSubmit => f.write_str(
-                "re-request enrichment context once the GDD session has promoted, then resubmit \
-                 against the fresh anchors",
-            ),
-            Self::ConceptSubmit => f.write_str(
-                "resubmit this concept once the GDD session on the artifact has promoted or been \
-                 abandoned",
-            ),
-        }
-    }
-}
-
-/// Rejects LOUD when `open_start` is a LIVE GDD working open row that a
-/// COMMITTED write is about to close. `apply` mints only committed rows
-/// ([`reject_working_band`] rules working-band batch rows out up front), so an
-/// existing working open row for a batched, evicted or CAS-anchored identity is
-/// a mid-session GDD edit: closing it into the committed band DESTROYS the
-/// in-flight overlay with no history, since working rows carry none.
-/// `advance_working`/`promote_working` own that band.
+/// Rejects LOUD when `open_start` names a LIVE GDD working row that a COMMITTED
+/// write would destroy. Two shapes reach it: an existing working OPEN row a
+/// committed close is about to fold into the committed band, and a caller
+/// PAYLOAD carrying a working stamp on either window end. Either way the
+/// in-flight overlay would be lost with no history, since working rows carry
+/// none. `advance_working`/`promote_working` own that band.
 ///
 /// Surfaced as [`LibsqlError::CasDrift`] naming `id` — the existing typed
 /// variant, matching the VeracityWrite precedent above rather than widening the
 /// sibling lane's error space. `id_raw` is the stored node id (or edge `from`
-/// id): every close site holds it as a raw column string, so it is parsed only
-/// on the reject path. `kind` labels the write path, `remedy` is the caller's
+/// id): callers hold it as a raw column string, so it is parsed only on the
+/// reject path. `kind` labels the write path, `remedy` is the caller's
 /// (see [`ClobberRemedy`]) — the guard cannot know it.
 fn reject_working_clobber(
     id_raw: &str,
@@ -735,7 +694,7 @@ fn reject_working_clobber(
             detail: format!(
                 "{kind} would close a LIVE GDD working open row (version_start {open_start}) into \
                  the committed band — a committed apply must not clobber an in-flight edit \
-                 (advance_working/promote_working own the working band). To proceed: {remedy}."
+                 (advance_working/promote_working own the working band). {REMEDY_MARKER} {remedy}."
             ),
         });
     }
@@ -749,8 +708,8 @@ fn reject_working_clobber(
 /// frontier another session is still editing is stale before it lands.
 ///
 /// The remedy is the caller's ([`ClobberRemedy`]) and rendered through the same
-/// `To proceed:` tail, so remedy text stays in ONE Display impl and the
-/// receiving agent gets the same actionable ending from every refusal.
+/// [`REMEDY_MARKER`] tail, so remedy text stays in the port's ONE Display impl
+/// and the receiving agent gets the same actionable ending from every refusal.
 fn reject_working_frontier(
     id_raw: &str,
     edge_start: i64,
@@ -762,7 +721,7 @@ fn reject_working_frontier(
             detail: format!(
                 "the grounding frontier is mid-edit: a live contains edge sits in a GDD working \
                  band (version_start {edge_start}), so no committed grounding claim can be made \
-                 about this frontier. To proceed: {remedy}."
+                 about this frontier. {REMEDY_MARKER} {remedy}."
             ),
         });
     }
@@ -8372,12 +8331,11 @@ mod tests {
             )
             .await
             .expect_err("a working-band target must be rejected");
+        // CasDrift ALONE: an or-pattern here cannot detect a revert to the
+        // remedy-free variant, which is the whole point of this arm.
         assert!(
-            matches!(
-                &err,
-                LibsqlError::WorkingBandApply { .. } | LibsqlError::CasDrift { .. }
-            ),
-            "working-band target rejects loud, got {err:?}"
+            matches!(&err, LibsqlError::CasDrift { .. }),
+            "working-band target rejects with the clobber producer's CasDrift, got {err:?}"
         );
 
         // (b) child open row is in the working band.

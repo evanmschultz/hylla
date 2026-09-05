@@ -57,6 +57,68 @@ pub fn abandon_ingest_remedy(artifact: &ArtifactRef, candidate: i64) -> String {
     }
 }
 
+/// Opens the remedy clause that closes a working-clobber refusal's detail.
+///
+/// ONE definition in the PORT, because three layers read it: the adapter
+/// renders it, the double must render the same vocabulary to stay a faithful
+/// mirror, and the MCP boundary slices the tail off to hand an agent something
+/// actionable. A second spelling anywhere makes the tail-carry silently miss.
+///
+/// What follows the marker is closed-enum fixed prose ([`ClobberRemedy`]) plus
+/// a static kind label and an `i64` band snapshot — never a node id, never a
+/// content fingerprint. That is what makes a tail-only carry safe to hand an
+/// agent whose scope gate forbids the head.
+pub const REMEDY_MARKER: &str = "To proceed:";
+
+/// What the refused writer can actually do next — supplied BY the caller,
+/// because only the call site knows whose write was stopped, and each of them
+/// holds different authority over the live GDD session. Typed, so a remedy the
+/// receiving operator has no power to carry out is unrepresentable; a free-form
+/// string would let any call site render any sentence.
+///
+/// Port-owned: [`StorageError::CasDrift`]'s `detail` carries this text on a
+/// documented route, so it is part of what an adapter must reproduce, not an
+/// adapter's private wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClobberRemedy {
+    /// Ingest-facing committed writes. The operator driving the ingest owns the
+    /// session, so they alone can decide between keeping and discarding the
+    /// in-flight work — Hylla will not clear the residue on their behalf.
+    Ingest,
+    /// The live GDD session's own graph leg. Its identity moved into the
+    /// working band under it, so resolving "the session" is self-referential:
+    /// what it can do is write through the band that owns the row.
+    GddSession,
+    /// An enrichment agent submitting a summary. It holds no session authority
+    /// and cannot ingest; its grounding anchors are stale the moment an overlay
+    /// lands, so the only sound retry is a fresh context.
+    EnrichmentSubmit,
+    /// An agent submitting a concept body. It holds no session authority, cannot
+    /// ingest, and asked for no enrichment context to re-request — its identity
+    /// simply moved under it, so waiting out the session is its only move.
+    ConceptSubmit,
+}
+
+impl std::fmt::Display for ClobberRemedy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ingest => f.write_str("commit the GDD session, or abandon it, then re-ingest"),
+            Self::GddSession => f.write_str(
+                "edit this identity through the session's working overlay (advance_working), or \
+                 promote the session before writing it in the committed band",
+            ),
+            Self::EnrichmentSubmit => f.write_str(
+                "re-request enrichment context once the GDD session has promoted, then resubmit \
+                 against the fresh anchors",
+            ),
+            Self::ConceptSubmit => f.write_str(
+                "resubmit this concept once the GDD session on the artifact has promoted or been \
+                 abandoned",
+            ),
+        }
+    }
+}
+
 /// Construction error for an [`IngestDigest`].
 ///
 /// The checkpoint schema stores digests as canonical lowercase SHA-256 hex.

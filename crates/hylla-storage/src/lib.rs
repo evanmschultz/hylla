@@ -17,7 +17,10 @@ pub mod error;
 pub mod traits;
 
 pub use blob::BlobStore;
-pub use error::{IngestDigestError, StorageError, WorkingAdvanceConflict, WorkingEdgeConflict};
+pub use error::{
+    ClobberRemedy, IngestDigestError, REMEDY_MARKER, StorageError, WorkingAdvanceConflict,
+    WorkingEdgeConflict,
+};
 pub use traits::{
     AbandonReport, Activation, ArtifactMeta, CasExpectation, CasIntent, DoiBinding,
     EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, ExternalFact, GraphHead,

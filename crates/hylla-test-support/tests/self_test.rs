@@ -21,7 +21,10 @@ use hylla_model::{
     EdgeQuery, EnrichmentStatus, Node, NodeError, NodeId, NodeQuery, Page, Scope, SearchHit,
     SearchQuery, Snapshot, SnapshotPredicate,
 };
-use hylla_storage::{ArtifactMeta, GraphHead, SnapshotVersion, Storage, StorageError, VectorIndex};
+use hylla_storage::{
+    ArtifactMeta, ClobberRemedy, GraphHead, REMEDY_MARKER, SnapshotVersion, Storage, StorageError,
+    VectorIndex,
+};
 
 /// One stored row: a real `Node` plus the monotonic insertion sequence used
 /// as this in-memory backend's cursor encoding.
@@ -919,7 +922,6 @@ impl InMemoryStorage {
 /// the old `version_start`-only scan let slip. A working band is `>= SCALE` and
 /// off a committed `SCALE` boundary (`% SCALE != 0`).
 fn working_band_offender(cs: &ChangeSet) -> Option<i64> {
-    let is_wb = |s: Snapshot| s.value() >= Snapshot::SCALE && s.value() % Snapshot::SCALE != 0;
     let node_snaps = cs
         .nodes
         .iter()
@@ -930,8 +932,15 @@ fn working_band_offender(cs: &ChangeSet) -> Option<i64> {
         .flat_map(|e| std::iter::once(e.version.version_start).chain(e.version.version_end));
     node_snaps
         .chain(edge_snaps)
-        .find(|s| is_wb(*s))
+        .find(|s| is_gdd_working_band(*s))
         .map(|s| s.value())
+}
+
+/// The adapter's `is_gdd_working_band`: `>= SCALE` and off a committed `SCALE`
+/// boundary. Factored so every arm of the double tests the SAME predicate —
+/// a per-arm copy is how the two backends drift apart on which snapshots count.
+fn is_gdd_working_band(s: Snapshot) -> bool {
+    s.value() >= Snapshot::SCALE && s.value() % Snapshot::SCALE != 0
 }
 
 /// Scope-parity guard (H3, K2): every node/edge must declare the batch's scope,
@@ -1560,10 +1569,26 @@ impl Storage for InMemoryStorage {
                 ));
             }
             let target = &cs.nodes[0];
-            // BOTH window ends scanned (K1), typed `WorkingBandApply` exactly as
-            // the adapter raises it.
-            if let Some(bad) = working_band_offender(&cs) {
-                return Err(StorageError::WorkingBandApply { version_start: bad });
+            // BOTH window ends scanned (K1). A working stamp HERE is a CLOBBER,
+            // not a mis-routed mint: a session moved the target under a submit
+            // already in flight. The adapter raises `CasDrift` carrying the
+            // port's remedy vocabulary, and the submitter — which holds no
+            // session authority — can only act on the remedy, so the double
+            // renders the SAME vocabulary or it is not a faithful mirror.
+            for snapshot in
+                std::iter::once(target.version.version_start).chain(target.version.version_end)
+            {
+                if is_gdd_working_band(snapshot) {
+                    return Err(StorageError::CasDrift {
+                        id: expect.node_id.clone(),
+                        detail: format!(
+                            "enrichment submit payload would close a LIVE GDD working open row \
+                             (version_start {}) into the committed band. {REMEDY_MARKER} {}.",
+                            snapshot.value(),
+                            ClobberRemedy::EnrichmentSubmit
+                        ),
+                    });
+                }
             }
             if target.version.version_end.is_some() {
                 return Err(drift(

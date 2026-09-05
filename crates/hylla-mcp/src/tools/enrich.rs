@@ -20,6 +20,7 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use hylla_enrich::EligibilityPolicy;
 use hylla_model::{ApplyReport, ChangeSet, Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope};
+use hylla_storage::REMEDY_MARKER;
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
 use schemars::JsonSchema;
@@ -189,14 +190,15 @@ const TARGET_INELIGIBLE_REFUSAL: &str =
 const SUBMISSION_RETRYABLE_REFUSAL: &str =
     "submission not applied: retry this item with fresh enrichment context";
 
-/// Opens the adapter's remedy clause. Both marker-bearing producers interpolate
-/// only a static kind label with the clobbered working row's i64 band snapshot,
-/// or the working `contains` edge's i64 start — never a node id, never a content
-/// fingerprint. The clause itself is closed-enum fixed prose and the detail's
-/// tail in both, which is what makes a tail-only carry safe to hand an agent.
-const REMEDY_MARKER: &str = "To proceed:";
-
 /// The remedy clause of a CAS-drift detail, when the adapter rendered one.
+///
+/// The marker is the PORT's ([`hylla_storage::REMEDY_MARKER`]), never a local
+/// spelling: a second copy would drift and this carry would silently find
+/// nothing. Every marker-bearing producer interpolates only a static kind label
+/// with the clobbered working row's i64 band snapshot, or the working `contains`
+/// edge's i64 start — never a node id, never a content fingerprint — and the
+/// clause is closed-enum fixed prose sitting at the detail's tail, which is what
+/// makes a tail-only carry safe to hand an agent.
 ///
 /// Carried across the boundary because a working-band refusal stays refused
 /// until the GDD session promotes: a bare "retryable" makes the agent retry
@@ -1620,20 +1622,17 @@ mod tests {
     /// the child's band snapshot — both scope-unsafe — so the remedy must reach
     /// the agent while that head does not, on this producer too.
     ///
-    /// No DETERMINISTIC route from a sequential fixture reaches the TARGET arm
-    /// of the same producer, and the one fixed string the route renders hides
-    /// TWO states: a row CLOSED at a working end, refused ahead of the CAS
-    /// transaction by the submit batch validator (`WorkingBandApply`); and a
-    /// PURE working open row with no committed row, refused earlier still
-    /// because the pinned read skips working starts and returns `NotFound`.
-    /// A context-builder failure renders that same string, so the observed
-    /// message cannot identify its producer. The TARGET arm still fires under
-    /// concurrency — the pinned read and the CAS transaction are separate
-    /// operations, and the write gate serializes each write rather than
-    /// spanning the read that anchored it, so an `advance_working` landing
-    /// between them puts a working open row under the CAS — but this fixture
-    /// is sequential, so the CHILD arm carries the lock here: same producer,
-    /// same rendering.
+    /// The TARGET arm of the same producer IS deterministically reachable — a
+    /// payload row CLOSED at a working end is refused ahead of the CAS
+    /// transaction by the submit batch validator, through this same clobber
+    /// producer — and it is locked at the PORT, on both backends, by the
+    /// contract suite's `enrichment_submit_working_stamped_payload_*` case. The
+    /// remaining unreachable state is a PURE working open row with no committed
+    /// row: the pinned read skips working starts and returns `NotFound`, and a
+    /// context-builder failure renders that same fixed string, so the observed
+    /// message could not identify its producer. The CHILD arm carries the lock
+    /// HERE because this fixture is sequential and the child is what a
+    /// sequential fixture can move: same producer, same rendering.
     ///
     /// The only assertion on this route's label is the absence needle below;
     /// the arm itself is locked typed in hylla-storage-libsql

@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "MD-27v2 build proof",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF MD-27v (FAILED, work KEPT). MD-27v routed the enrichment-submit working-band refusal through reject_working_clobber so libsql now raises CasDrift carrying \"To proceed: <remedy>\" on that route; the port double (crates/hylla-test-support/tests/self_test.rs near :1563-1567, RE-DERIVE) still raises WorkingBandApply for the same state, the port rustdoc (crates/hylla-storage/src/traits.rs near :1895-1897) still documents WorkingBandApply for it, and the mcp docstring (crates/hylla-mcp/src/tools/enrich.rs near :1623-1636) names the old producer; no contract case covers the route so every suite stayed green. ONE SEAM: the clobber-remedy vocabulary belongs to the PORT. Move the marker constant (today enrich.rs:197 REMEDY_MARKER and the literal inside libsql apply.rs reject_working_clobber near :735-739) and the ClobberRemedy enum with its Display (libsql apply.rs near :685-707) into hylla-storage next to StorageError, keep libsql and mcp using the port items (a re-export in libsql is fine), make the double raise CasDrift through the same vocabulary on its EnrichmentSubmit arm, add the contract case, and correct the three docstrings, the double comment, reject_working_clobber docstring near :712-725, and the or-pattern at libsql apply.rs near :8375-8381. Do NOT change wire text: the mcp working_clobber tests must stay green unchanged. SERIALIZER: hylla-storage is upstream of nearly every crate; builds ALONE on a quiet Rust tree.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-27v2"
@@ -31,5 +31,11 @@
   "target_id": "MD-27v2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 3 MINOR, 2 INFO), landed by the orchestrator from the twin's plain-text report. Stream audit: git mutations 0; attachment ABSENT; executed 21, 424, 22 and the mcp clobber test, matching the orchestrator's re-run (plus clippy on the four crates, fmt --all and the workspace check run by the orchestrator after the builder's disclosed, denied python3 -B -c attempt voided its self-report). Twin bytes: REMEDY_MARKER error.rs:71, ClobberRemedy :83, Display :102, exported lib.rs:21; the only two definitions in crates; every remaining \"To proceed:\" literal past its file's cfg(test) boundary; libsql imports at apply.rs:670 and renders the byte-identical text at :697 and :724; mcp imports at enrich.rs:23 and remedy_tail :208-210 uses the port const; the double's arm self_test.rs:1578-1592 raises CasDrift over both ends, is_gdd_working_band factored at :942; the contract case contract.rs:898 registered at :154-157 inside storage_contract_suite, driven by self_test.rs:2294 and libsql tests/contract.rs:25 and :43, all executed green; the double's synthesized working(1,1) equals libsql's first mint off committed(1) (advance.rs:230); the payload guard runs from the apply_cas prelude at :336 before any transaction; or-pattern narrowed at :8336-8339; traits.rs:1892-1903 bullet moved; a contract case adds no nextest id. MINOR-1: contract.rs:881 says every backend must say so in the SAME words while only the marker, remedy and snapshot are shared. MINOR-2: traits.rs:1902-1903 narrows WorkingBandApply to VeracityWrite while the Structural arm's working-band edge also raises it (apply.rs:364, :808; contract.rs:6841-6844), a pre-existing omission carried onto a rewritten line. MINOR-3: both renders label a version_end offender as version_start. INFO: the double is a port mirror not a prose mirror; the second is_gdd_working_band spelling is unavoidable across crates. Sizing telemetry: a move (error.rs +62 against apply.rs -63), net prod about +14, test +171/-10."
+    ],
+    "ts": "2026-09-05T19:39:56Z"
+  }
 }
