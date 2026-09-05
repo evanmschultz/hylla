@@ -7,7 +7,7 @@
   "lens": null,
   "title": "MD-27m build proof: every reachability claim in the storage_source docstring is byte-true",
   "objective": "Grade MD-27m (prose-only, concepts.rs 11/4, HEAD commit docs(mcp): bound the storage_source compile guarantee by what it matches). Re-derive the arm table (four enums -> carrying variants under crates/hylla-concept/src -> arm in submit_error_data -> wire tag) and confirm every universal in the restated docstring; single-site claim for ResolveSenseError; doc-only diff; 497 green; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -35,5 +35,20 @@
   "target_id": "MD-27m",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "DIFF (git show 9115f85e): ONE file crates/hylla-mcp/src/tools/concepts.rs, 11/4, every changed line begins ///. Docstring now :206-218. No code line touched (numstat 11 4; the four removed and eleven added lines are all doc-comment).",
+      "ARM TABLE re-derived independently. SubmitConceptsError submit.rs:140-238 = 13 variants (Mint :144, SenseId :147, SenseRef :150, Resolve :153, Ambiguous :156, Retired :164, ExactSlugMismatch :175, MintKeySlugMismatch :188, SelectedNodeMismatch :199, BatchSenseSlugConflict :211, RetiredMintKey :221, InvalidSourceNode :229, Storage :237); storage_source covers 13/13 no wildcard (:225 Some, :226 Resolve, :245-255 eleven None). ResolveSenseError resolve.rs:50-169 = 17 variants; storage_source inner match :226-244 covers 17/17 no wildcard (Storage :227 Some, sixteen None :228-243). Carriers of the four enums: MintError -> Submit::Mint submit.rs:144 ONLY (rg outside hylla-concept: zero non-test refs); ConceptSenseIdError -> Submit::SenseId :147 + Resolve::SenseId resolve.rs:59 + nested ConceptSenseRefError::InvalidIdentity sense.rs:202 + nested ConceptAliasRefError::InvalidIdentity sense.rs:381 (ConceptAliasRefError has ZERO carriers in Submit/Resolve, so no wire path); ConceptSenseRefError -> Submit::SenseRef :150 + Resolve::SenseRef resolve.rs:56, zero refs outside hylla-concept; ConceptSenseMatchError -> Resolve::CandidateCorruption resolve.rs:62 ONLY, zero refs outside hylla-concept. Wire tags from submit_error_data :259-318: Mint -> typed :272 caller_submit_error invalid_params concept-candidate-invalid; SenseId -> typed :273 invalid-concept-sense-id; SenseRef -> tail :311 -> storage_source None :247 -> internal_error 'concept submission failed' data None; Resolve(ExactNotLive) -> typed :274; every other Resolve -> tail :312 -> Storage Some :227 else None -> opaque.",
+      "UNIVERSALS all byte-true. (1) 'For ResolveSenseError this is the ONLY such site': rg ResolveSenseError|SubmitConceptsError across crates+app excluding hylla-concept returns concepts.rs ONLY; inside hylla-concept every ResolveSenseError:: use is a construction site or a single-variant Err(ExactNotLive) pattern (submit.rs:379,:678), no exhaustive match anywhere. storage_source is the sole exhaustive match workspace-wide. (2) 'announced, not prevented': a new Resolve variant hard-errors at :228-243 and, once given '=> None', lands at :312 -> :315 internal_error(literal, None) - opaque, data None. VERIFIED. (3) 'capped silently' for ConceptSenseRefError/ConceptSenseMatchError: both reach the wire only as inner values of tail arms, whose only outputs are :314/:315 internal_error - a StorageError field would be dropped. VERIFIED. (4) 'MIS-TAGGED as invalid_params' for MintError and ConceptSenseIdError on Submit::SenseId: submit.rs:143/:146 are #[error(transparent)], message :262 = inner Display, arms :272/:273 emit invalid_params. VERIFIED. (5) Nothing claims single-site for SubmitConceptsError - correct, since its tail :310-313 names four variants with no wildcard and also stops a new variant.",
+      "GATES EXECUTED: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast -> 'Summary [13.817s] 497 tests run: 497 passed, 0 skipped' (497 -> 497, no delta). clippy -p hylla-mcp --all-targets -- -D warnings unpiped -> 'cargo clippy: No issues found' CLIPPY_STATUS=0. cargo fmt -p hylla-mcp -- --check FMT_EXIT=0. git status --short on the file: clean; last commit touching it = 9115f85e.",
+      "SECTION 8: new prose carries no date, no round, no DL-as-narrative, no was-X-now-Y, no restatement of what the code does; it states WHY the guarantee stops where it does. PASS.",
+      "INFO-1 brief coordinates drifted: submit_error_data is :259-318 (arms :264-317), not ~:256-309; storage_source :219-257.",
+      "INFO-2 ConceptSenseIdError has wire paths OUTSIDE submit_error_data: ConceptToolError::InvalidExactSelection (:99 -> :174 invalid-concept-sense-id) and ::InvalidMintKey (:111 -> :184 invalid-concept-mint-key). Docstring scopes its claim to 'on its Submit::SenseId path', so not falsified; those arms are outside storage_source's subject.",
+      "INFO-3 pre-existing wildcard :194 'other =>' in From<ConceptToolError> still uncovered (MD-27l INFO-3 carried, outside MD-27m paths).",
+      "SIZING re-derived vs planner: prod_symbols 0 vs 0; prod_files 1 vs 1; prod_loc 11 added / 4 removed doc-comment lines vs stated 6; test_loc 0 vs 0. Doc-only churn, reported not a finding (DL-241). No sizing call made - persona writes its own node only.",
+      "CONDUCT: graphify-first (graph_stats + query_graph before any read); zero denied calls; zero shell-write spellings; git read-only (show/status/log only); no Edit/Write held; node.py used once, on my own node. Shell-I/O attachment ABSENT this session."
+    ],
+    "ts": "2026-09-05T03:22:00Z"
+  }
 }

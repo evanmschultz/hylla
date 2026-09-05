@@ -50,5 +50,24 @@
       "LANDED (test(storage-libsql): cut the close recogniser at the top-level WHERE), 100/11 tests/sweep_wiring_coverage.rs only; src diff empty; no ev2h_probe residue. BUILDER SELF-REPORT VOID (two denied calls: an awk compound and a $P command word, both re-issued in allowed forms); every gate below re-run by the orchestrator. set_list (~:506-522) walks bytes tracking paren depth and single-quote state and cuts at the first \" where \" at depth 0 outside quotes; reopens_window (~:527-531) is the bare token null followed by end, space, comma or ); admitted_close (~:546-556) uses both, dead unwrap_or gone. working_inplace_advance keeps its own first-where split (an EXIT from enforcement, declared). Controls (~:685-710): subquery_where ADMITTED, literal_where ADMITTED, predicate_literal REFUSED (the cut s own falsifier: UPDATE nodes SET kind = ?1 WHERE note = 'a, version_end = ?9' - with the cut deleted this control fires, pasted), nullif_close ADMITTED, null_prefixed_column ADMITTED; trailing, trailing_reopen, predicate_only unchanged. Exclusions declared: UPDATE main.nodes / nodes AS n / OR REPLACE prefixes and escaped \\n literals (zero instances by rg), and the EV-2g key paragraph (key is (basename, name); src flat; each owner once per file; a same-file homonym or same-basename file would satisfy it; declared, not re-keyed). ORACLE executed with a temporary owner ev2h_probe_owner in promote.rs (close literal UPDATE nodes SET kind = (SELECT k FROM t WHERE id = ?1), version_end = ?2 WHERE node_id = ?3, no sweep): BEFORE 2 passed (masking proved); AFTER FAIL naming promote.rs:518 ev2h_probe_owner; removed with Edit. Universals re-swept by the builder (25 commits / 5 cfg(test) / 20 production; zero fn execute; zero unspaced version_end=; zero new-prefix spellings; zero escaped-newline literals; src flat; each owner once per file). Orchestrator re-ran: nextest -p hylla-storage-libsql 421 passed 0 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; rg ev2h_probe src exit 1. Attachment PRESENT and refused per builder. MD-27n (shared marker const) now unblocked on this crate."
     ],
     "ts": "2026-09-05T03:10:25Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T04:05:00Z",
+      "by": "EV-2h-build-qa-proof",
+      "basis": "re-derived from git show --numstat fa2b3ae1: 100 insertions / 11 deletions, one test file, zero prod; planner test_loc 30, drift +70, telemetry only",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 100,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 30,
+          "measured": 100
+        }
+      }
+    }
+  ]
 }
