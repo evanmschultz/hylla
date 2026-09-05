@@ -196,6 +196,53 @@ impl From<ConceptToolError> for rmcp::ErrorData {
     }
 }
 
+/// First `StorageError` a submit failure CARRIES, whatever variant wraps it.
+///
+/// WHY typed and not a `source()` walk: every carrier here is
+/// `#[error(transparent)]`, and thiserror forwards `source()` to the inner
+/// error's OWN source, so the `StorageError` is never a chain node and a
+/// downcast walk finds nothing. Both matches are exhaustive: a new
+/// storage-carrying variant fails to COMPILE rather than being silently capped.
+fn storage_source(
+    error: &hylla_concept::handlers::SubmitConceptsError,
+) -> Option<&hylla_storage::StorageError> {
+    use hylla_concept::handlers::{ResolveSenseError as Resolve, SubmitConceptsError as Submit};
+
+    match error {
+        Submit::Storage(storage) => Some(storage),
+        Submit::Resolve(resolve) => match resolve {
+            Resolve::Storage(storage) => Some(storage),
+            Resolve::SenseRef(_)
+            | Resolve::SenseId(_)
+            | Resolve::CandidateCorruption(_)
+            | Resolve::DuplicateLiveNode { .. }
+            | Resolve::DivergentFetchedTarget { .. }
+            | Resolve::ExactNotLive { .. }
+            | Resolve::AliasEdgeCardinality { .. }
+            | Resolve::AliasWrongFamily { .. }
+            | Resolve::AliasTargetMismatch { .. }
+            | Resolve::AliasMissingContent { .. }
+            | Resolve::AliasLegacyTargetMismatch { .. }
+            | Resolve::AliasInvalidName { .. }
+            | Resolve::AliasLegacyNameMismatch { .. }
+            | Resolve::AliasDangling { .. }
+            | Resolve::AliasCycle { .. }
+            | Resolve::AliasTargetNotConcept { .. } => None,
+        },
+        Submit::Mint(_)
+        | Submit::SenseId(_)
+        | Submit::SenseRef(_)
+        | Submit::Ambiguous { .. }
+        | Submit::Retired { .. }
+        | Submit::ExactSlugMismatch { .. }
+        | Submit::MintKeySlugMismatch { .. }
+        | Submit::SelectedNodeMismatch { .. }
+        | Submit::BatchSenseSlugConflict { .. }
+        | Submit::RetiredMintKey { .. }
+        | Submit::InvalidSourceNode { .. } => None,
+    }
+}
+
 fn submit_error_data(error: hylla_concept::handlers::SubmitConceptsError) -> rmcp::ErrorData {
     use hylla_concept::handlers::{ResolveSenseError, SubmitConceptsError};
 
@@ -232,22 +279,25 @@ fn submit_error_data(error: hylla_concept::handlers::SubmitConceptsError) -> rmc
         SubmitConceptsError::InvalidSourceNode { .. } => {
             caller_submit_error(message, "concept-source-invalid")
         }
-        // A storage refusal is the ONLY thing that tells the submitting agent
-        // what to do next — the working-clobber and CAS-drift refusals carry a
-        // `To proceed:` remedy tail. Dropping it for a constant is a silent cap
-        // on the operator surface (§1 NO SILENT CAPS). Safe to echo: the
-        // refusal text is built from node ids, scopes, snapshots and compiled
-        // remedy sentences; no declared env value reaches the storage layer.
-        // The code stays INTERNAL_ERROR — the agent cannot fix its own request.
-        SubmitConceptsError::Storage(_) => rmcp::ErrorData::internal_error(message, None),
-        // Corruption of the corpus's own lineage: nothing the caller can act
-        // on, and the detail names persisted identities the request never
-        // supplied, so it stays opaque.
-        SubmitConceptsError::SenseRef(_)
-        | SubmitConceptsError::Resolve(_)
-        | SubmitConceptsError::SelectedNodeMismatch { .. } => {
-            rmcp::ErrorData::internal_error("concept submission failed", None)
-        }
+        // Classified by what the variant CARRIES, not by its name: resolution
+        // is the first storage touch on every submit and its refusal arrives a
+        // wrapper hop away as `Resolve(Storage)`, so a name-keyed arm caps the
+        // most reachable refusals of all. A storage refusal is the ONLY thing
+        // telling the submitting agent what to do next — the working-clobber
+        // and CAS-drift refusals carry a `To proceed:` remedy tail — and
+        // dropping it for a constant is a silent cap on the operator surface
+        // (§1 NO SILENT CAPS). Safe to echo: the refusal text is built from
+        // node ids, scopes, snapshots and compiled remedy sentences; no
+        // declared env value reaches the storage layer. The code stays
+        // INTERNAL_ERROR — the agent cannot fix its own request.
+        //
+        // Everything left carries no storage source: corruption of the corpus's
+        // own lineage, nothing the caller can act on, and the detail names
+        // persisted identities the request never supplied, so it stays opaque.
+        other => match storage_source(&other) {
+            Some(storage) => rmcp::ErrorData::internal_error(storage.to_string(), None),
+            None => rmcp::ErrorData::internal_error("concept submission failed", None),
+        },
     }
 }
 
@@ -1519,6 +1569,60 @@ mod tests {
             control_carrier.contains(&backend_rendered),
             "plain backend refusal must also carry its rendered text, got {control_carrier}"
         );
+    }
+
+    /// Resolution is the FIRST storage touch on every submit, so its refusals
+    /// are the most reachable ones — and they arrive one wrapper hop away, as
+    /// `Resolve(Storage)` rather than `Storage`. Classifying by variant NAME
+    /// caps them silently; classifying by what the variant CARRIES does not.
+    #[test]
+    fn storage_refusal_on_the_resolve_leg_reaches_the_wire_verbatim() {
+        use hylla_concept::handlers::{ResolveSenseError, SubmitConceptsError};
+
+        let sense_id = hylla_concept::ConceptSenseId::new(super::super::search::parse_node_id(
+            "__corpus__@concepts/closure",
+        ))
+        .unwrap();
+        let remedy = "resubmit this concept once the GDD session on the artifact has promoted or \
+                      been abandoned";
+        let refusal = hylla_storage::StorageError::CasDrift {
+            id: sense_id.as_node_id().clone(),
+            detail: format!("registry load hit a live working row. To proceed: {remedy}."),
+        };
+        let rendered = refusal.to_string();
+        let wire = submit_error_data(SubmitConceptsError::Resolve(ResolveSenseError::Storage(
+            refusal,
+        )));
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+        let carrier = wire_detail_text(&wire);
+        assert!(
+            carrier.contains(&rendered),
+            "resolve-leg storage refusal must reach the wire verbatim, got {carrier}"
+        );
+        assert!(
+            carrier.contains("To proceed:"),
+            "remedy tail lost on the resolve leg: {carrier}"
+        );
+
+        let not_live = submit_error_data(SubmitConceptsError::Resolve(
+            ResolveSenseError::ExactNotLive {
+                sense_id: sense_id.clone(),
+            },
+        ));
+        assert_eq!(not_live.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            not_live.data.expect("caller-fault tag")["hylla_error"],
+            "concept-sense-not-live"
+        );
+
+        let corruption = submit_error_data(SubmitConceptsError::Resolve(
+            ResolveSenseError::DuplicateLiveNode {
+                node_id: sense_id.as_node_id().clone(),
+            },
+        ));
+        assert_eq!(corruption.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+        assert_eq!(corruption.message, "concept submission failed");
+        assert!(corruption.data.is_none());
     }
 
     /// Reads the detail out of whichever half of the wire error carries it, so
