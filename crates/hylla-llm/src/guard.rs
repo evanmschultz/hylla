@@ -315,10 +315,12 @@ struct ProviderErrorBody {
 /// envelope on such a body, taking every other typed field down with it and
 /// leaving the classifier nothing but raw bytes to read.
 ///
-/// The third arm absorbs every other VALUE SHAPE — boolean, array, object — as
-/// ABSENT, so an unreadable discriminant costs ONE FIELD instead of the whole
-/// envelope and its siblings, reopening the loss above. Not infallible: bytes
-/// that are no value at all still error through the `?`.
+/// JSON null never reaches the enum at all — the `Option` wrapper resolves it to
+/// `None` first. The third arm absorbs every REMAINING non-string, non-number
+/// shape — boolean, array, object — as ABSENT, so an unreadable discriminant
+/// costs ONE FIELD instead of the whole envelope and its siblings, reopening the
+/// loss above. Not infallible: bytes that are no value at all still error
+/// through the `?`.
 fn de_discriminant<'de, D>(de: D) -> Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -854,9 +856,9 @@ mod tests {
         );
         assert!(is_length_error(&prose_with_item_code));
 
-        // The captured body still reaches Aggregate — through its typed code,
-        // relayed as raw text because the integer outer `code` defeats the
-        // envelope parse.
+        // The captured body still reaches Aggregate through a TYPED field, not
+        // this raw scan: its numeric outer `code` parses, the relayed inner
+        // envelope types the per-request code, and typed fields are read first.
         let captured = LlmError::Status {
             status: 400,
             body: EB_P1_AGGREGATE_400_BODY.to_string(),
@@ -868,15 +870,17 @@ mod tests {
         );
     }
 
-    /// The captured relay body reaches Aggregate only because its INTEGER outer
-    /// `code` defeats the envelope parse. That is an accident of one gateway
-    /// version: the same relay with a string code parses, and the typed code —
-    /// present twice — must still decide. Likewise a provider may carry the
-    /// discriminant in `type` with `code` null, which is OpenAI's own shape.
+    /// The captured relay body reaches Aggregate through the RELAYED envelope's
+    /// typed per-request code, never through the outer `code`'s shape — numeric
+    /// or string, the outer envelope parses either way. Where the discriminant
+    /// SITS is an accident of one gateway version, so the typed code must still
+    /// decide when it moves: a string outer code, or the discriminant in `type`
+    /// with `code` null, which is OpenAI's own shape.
     #[test]
     fn typed_per_request_code_reaches_aggregate_in_every_envelope_shape() {
         // (a) The captured relay body, byte-identical except the outer `code` is
-        // a STRING, so the envelope parses and the message arm is entered.
+        // a STRING: the outer discriminant moves without moving the verdict,
+        // which stays with the relayed typed code.
         let string_outer_code = LlmError::Status {
             status: 400,
             body: r#"{"error":{"message":"HTTP 400: {\n    \"error\": {\n        \"message\": \"Requested 8359489 tokens, max 300000 tokens per request\",\n        \"type\": \"max_tokens_per_request\",\n        \"param\": null,\n        \"code\": \"max_tokens_per_request\"\n    }\n}\n","code":"upstream_error"}}"#
