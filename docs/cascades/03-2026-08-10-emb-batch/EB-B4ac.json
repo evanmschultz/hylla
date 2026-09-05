@@ -20,8 +20,8 @@
     "hylla-log"
   ],
   "acceptance": [
-    "ORACLE (doc-only): no sentence in the crate docstring names a host crate, a host binary, a host argument, or a host plugin (rg over the docstring lines for hylla-cli|CLI|desktop|Tauri|tauri|serve|devserver|main.rs|app/src-tauri returns nothing), and every remaining factual clause names a test in this file or a cargo command; REFUTING OBSERVATION: any such host token, or any clause without a named lock.",
-    "GUARDS, may only say NO: added lines all //!; hylla-log 14 unchanged; fmt clean; cargo doc -p hylla-log --no-deps clean; every cited test exists (rg per name)."
+    "ORACLE (doc-only): in the crate docstring, every host token (hylla-cli|CLI|desktop|Tauri|tauri|serve|devserver|main.rs|app/src-tauri) appears ONLY inside a backticked identifier that rg resolves to an fn in this file, never in prose outside backticks; and every remaining factual clause names a test in this file or a cargo command. REFUTING OBSERVATION: a host token in un-backticked prose, or a factual clause without a named lock, or a cited identifier rg does not resolve.",
+    "GUARDS, may only say NO: added lines all //!; hylla-log 14 unchanged; fmt clean; cargo doc -p hylla-log --no-deps clean; the tauri test is cited only for what it asserts (install succeeds with log already taken), never for Leave leaving a free log logger alone (EB-B4ad owns that)."
   ],
   "context_blocks": [],
   "sizing": {
@@ -31,13 +31,19 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log --no-fail-fast; cargo fmt -p hylla-log -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo doc -p hylla-log --no-deps; rg -n over the docstring lines for the host-token set; rg per cited test name. SERIALIZER: hylla-log alone."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log --no-fail-fast; cargo fmt -p hylla-log -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo doc -p hylla-log --no-deps; rg -n over the docstring lines for the host-token set, then for each hit show it sits inside backticks and rg resolves it to an fn in this file; rg per cited test name. SERIALIZER: hylla-log alone."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T16:50:00Z",
+      "author": "orchestrator",
+      "body": "BUILDER RETURNED BLOCKED, correctly, with zero edits (stream: one DENIED python3 -B -c spelling the builder itself disclosed and did not retry - a conduct miss recorded here, nothing executed; git mutations 0; attachment PRESENT bare-appended and REFUSED). PLANNER DEFECT (orchestrator): the acceptance's two conjuncts were unsatisfiable together - conjunct 1 forbade any host token in the docstring lines while conjunct 2 required every clause to name its lock, and the four seam locks carry tauri, devserver and desktop in their fn identifiers (~:494, ~:519, ~:570, ~:615); the pre-existing paragraph already tripped conjunct 1 at four lines purely through cited identifiers. RE-CUT (acceptance replaced): the host-token scan applies to PROSE OUTSIDE BACKTICKS only; a host token inside a backticked identifier is admitted only if rg resolves that identifier to an fn in this file. Second note folded into the objective: the tauri test citation supports only 'the install succeeds with log already taken' (~:498-499), never 'Leave leaves log free' - that property is EB-B4ad's. Re-dispatched to a fresh builder."
+    }
+  ],
   "outcome": null
 }
