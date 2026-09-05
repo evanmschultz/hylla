@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: MD-27k",
   "objective": "Grade MD-27k: any concept-submit variant carrying a StorageError source renders its detail; the enumeration of variants is complete; falsifier RED.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MD-27k"

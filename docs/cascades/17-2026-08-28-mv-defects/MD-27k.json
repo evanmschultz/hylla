@@ -7,7 +7,7 @@
   "lens": null,
   "title": "every concept-submit variant that wraps a storage error carries its detail to the wire",
   "objective": "SUCCESSOR TO MD-27i (kept work), from its falsification MAJOR: storage refusals raised on the RESOLVE leg of concept submit surface as SubmitConceptsError::Resolve (which wraps the storage error), not ::Storage, and still hit the fixed literal 'concept submission failed' in the opaque arm of submit_error_data (crates/hylla-mcp/src/tools/concepts.rs ~:246-249). THE SEAM: classify by what the variant CARRIES, not by its name - any SubmitConceptsError whose source chain contains a StorageError renders that error's text onto the wire; only variants with no storage source keep the opaque literal (and the report names which those are after reading hylla-concept's SubmitConceptsError and ResolveError definitions). Re-derive every line number. WHY only in comments.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Orchestrator re-ran every gate on the builder WIP before landing 2f4b69fd: cargo nextest run -p hylla-mcp --no-fail-fast = 497 passed 0 skipped; clippy -p hylla-mcp --all-targets -D warnings clean; cargo fmt --all --check clean; cargo check --workspace --all-targets --all-features clean; section-8 filter over the diff exits 1 (no narrative); git diff --numstat -- crates = 120/16 crates/hylla-mcp/src/tools/concepts.rs only; audit toon agent-afed172de70fd532d: zero denied calls, zero sed/awk/tee/python3 spellings. storage_source is a typed structural predicate because thiserror transparent variants forward source() to the inner error, so a source() walk never reaches StorageError."
+    ],
+    "ts": "2026-09-05T00:04:20Z"
+  }
 }
