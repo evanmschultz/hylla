@@ -7,7 +7,7 @@
   "lens": null,
   "title": "StorageError carries a typed read-only-view refusal",
   "objective": "RE-CUT from EV-3q's BLOCKED return. crates/hylla-storage/src/error.rs (re-derive): StorageError has no variant that honestly says a storage VIEW refuses a call because it is read-only and answers only at its pin; every existing *Unsupported variant states an adapter capability fact that is false for a view over the libsql adapter, WorkingBandApply asserts a working version_start, and Backend is documented non-branchable. THE SEAM: add StorageError::ReadOnlyView { method: &'static str } with a Display of the shape '<method> is refused: this storage view is read-only and answers only at its pin', a WHY docstring (a view that pins reads must fail loud on writes and on reads it cannot pin, never fabricate), placed beside the other refusal variants. StorageError is NOT non_exhaustive (~:83-84) and is matched in many crates including hylla-fe-api/src/api.rs, so the workspace --all-features check is the guard that matters (HYLLA section 2.1: a per-crate command is blind to the devserver bin). No caller changes; no other file. WHY-only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -35,6 +35,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T14:20:00Z",
+      "author": "orchestrator",
+      "body": "LANDED by the orchestrator after re-running every gate on a quiet tree (audit stream: no ERR row, no python3 or sed; git mutations 0; attachment PRESENT bare-headed and REFUSED). RE-RUN: nextest -p hylla-storage 22/22 (21 -> 22); clippy -p hylla-storage clean; cargo fmt --all --check clean; cargo check --workspace --all-targets --all-features clean (the load-bearing guard, devserver bin included); tauri check clean; numstat exactly error.rs 37/0; section-8 filter exit 1. VARIANT StorageError::ReadOnlyView { method: &'static str } placed after ArtifactAdvanceUnsupported with Display '<method> is refused: this storage view is read-only and answers only at its pin' and a WHY docstring distinguishing it from every *Unsupported variant (adapter capability facts, false for a view over a backing store) and stating why loud beats forwarding (HEAD under a pinned question) or silent success (a write never performed); callers branch on the variant, method is diagnostics. TEST read_only_view_displays_the_method_and_is_branchable asserts the full Display and matches! binding method. EXHAUSTIVE-MATCH SURVEY: three arm sites (gdd.rs ~:5876 map_working_set_err, ingest_checkpoint.rs ~:2946/~:3126 under cfg(test), fe-api api.rs ~:117 IntoResponse) all carry wildcard arms; zero exhaustive matches without a wildcard in crates or app/src-tauri, consistent with the clean workspace check. FALSIFIER executed RED with output pasted: dropping {method} from the Display reddens the full-Display assertion. EV-3q now unblocks."
+    }
+  ],
   "outcome": null
 }

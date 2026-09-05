@@ -1,0 +1,41 @@
+{
+  "id": "EV-3q-a-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-3q-a build proof: the read-only-view refusal variant renders, branches and compiles everywhere",
+  "objective": "Grade the EV-3q-a commit (git log -1 -- crates/hylla-storage/src/error.rs) against EV-3q-a acceptance and the landing comment. Re-run nextest -p hylla-storage (22), clippy -p hylla-storage, fmt -p, cargo check --workspace --all-targets --all-features, tauri check. Byte-verify the variant, its Display, its docstring (WHY-only, true of every *Unsupported variant it contrasts with - read each), the test's full-Display assertion and matches! binding, and the exhaustive-match survey (repeat it: rg for match arms over StorageError in crates and app/src-tauri/src; every site must carry a wildcard). Re-derive the falsifier analytically. Section 8. Sizing via node.py sizing --by build-qa-proof on EV-3q-a. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EV-3q-a"
+  ],
+  "paths": [
+    "crates/hylla-storage/src/error.rs"
+  ],
+  "crates": [
+    "hylla-storage"
+  ],
+  "acceptance": [
+    "Every EV-3q-a acceptance clause byte-verified or refuted with file:line at the target commit; gates re-run verbatim; verdict token first line."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage --no-fail-fast; cargo clippy -p hylla-storage --all-targets -- -D warnings; cargo fmt -p hylla-storage -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3q-a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
