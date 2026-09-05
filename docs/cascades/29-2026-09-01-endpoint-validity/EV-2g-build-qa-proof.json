@@ -1,0 +1,39 @@
+{
+  "id": "EV-2g-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-2g build proof: the file-qualified owner set, the deleted floor and the header counts hold",
+  "objective": "Grade EV-2g (HEAD commit test(storage-libsql): key the enforced sweep owners by file and name; tests/sweep_wiring_coverage.rs 30/25; src untouched). Verify from bytes: the set loop keys (file basename, name) whole-string on both halves against entries built as file:line name; the four required pairs; the count floor is gone and its WHY lives in the set-loop comment; header commit counts (25 total, 5 in cfg(test) items incl. vector.rs:1745 inside a cfg(test) fn, 20 production) re-derived by rg; the builder-pasted BEFORE-green/AFTER-red oracle and the EV-2e falsifier red are consistent with the key bytes (ANALYTIC); EV-2e/EV-2f controls intact; section 8. Lines are hints; re-derive.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-storage-libsql --no-fail-fast 421 passed 0 skipped; -E binary(sweep_wiring_coverage) 2 passed; clippy, fmt -p clean; section-8 filter zero hits."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 30,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast; git show HEAD -- crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-2g",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,39 @@
+{
+  "id": "EV-2g-build-qa-falsification",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EV-2g build falsification: can a required owner still be satisfied by the wrong fn",
+  "objective": "Attack EV-2g. Hunt: (a) the (file basename, name) key - a same-named fn in the SAME file (a nested helper, an impl block for another type in promote.rs, a cfg(test) fn that mask() does not blank), or a file with the same basename in a subdirectory; (b) rsplit_once boundaries when a name or path contains a space or colon; (c) the deletion of the count floor - any constructible tree where the old floor would have fired and nothing now does (e.g. a widening exemption that drains a NON-named committed owner while the four named stay enforced - is that a regression or a declared limit?); (d) header counts re-derived independently (25/5/20) incl. the cfg(test) fn at vector.rs:1586; (e) every header universal restated in this diff; (f) section 8. ANALYTIC mutations; OPUS FALLBACK LENS first line.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "REFUTED only on a constructible tree where a required owner is unguarded under GREEN, a byte-false count, or a byte-false universal."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 30,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E binary(sweep_wiring_coverage); read-only"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-2g",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the enforced-owner set is file-qualified and the dead count floor is gone",
   "objective": "SUCCESSOR TO EV-2e from its falsification MAJOR-1, MAJOR-3 and MINOR-1, same file as EV-2f (blocked_by EV-2f: one file). (1) MAJOR-3: the set loop (~:651-664) matches the fn NAME only, discarding the file:line half built at ~:621; homonym forwarders exist at HEAD (lib.rs apply/apply_cas/apply_ingest_candidate/promote_working), so a same-named helper that closes and sweeps plus an exemption of the real owner passes set and count. Key each required owner as (file basename, name) - apply.rs apply, apply.rs apply_cas, ingest_checkpoint.rs apply_ingest_candidate, promote.rs promote_working - and say so in the comment. (2) MAJOR-1: the count floor (~:665-673) is subsumed by the set loop (four distinct names imply len >= 4) and its comment now points at the wrong floor; delete the count assertion and fold its WHY into the set loop comment, or keep it with a comment that says it is a message-only floor - say which. (3) MINOR-1: header ~:3-4 and ~:114-115 count 22 production commits and 3 cfg(test); re-derive (falsification measured 25 total, 4 in cfg(test) items incl. apply.rs cfg(test) impl, 21 production) and state the re-derived numbers or drop the count. Test-only; WHY only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-2f"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (test(storage-libsql): key the enforced sweep owners by file and name), 30/25 tests/sweep_wiring_coverage.rs only; src diff empty; no temporary residue (rg ev2g_exempt / fn promote_working shows only lib.rs:1256 forwarder and promote.rs:91). Set loop (~:709-725): required owners are (file basename, name) pairs matched whole-string on both halves via rsplit_once (apply.rs apply, apply.rs apply_cas, ingest_checkpoint.rs apply_ingest_candidate, promote.rs promote_working); comment (~:702-708) states the file half is part of the key because crate homonyms (lib.rs forwarders) exist. Count floor DELETED, its WHY folded into the set-loop comment (~:693-700): the owners_checked floor ranges over recogniser reach, the named set floors enforcement, and four distinct keys cannot be met by fewer than four entries. Header counts re-derived: 25 commit sites, FIVE inside cfg(test) items (apply.rs:640 cfg(test) impl; lib.rs:1426; promote.rs:1846; vector.rs:5007; vector.rs:1745 inside the cfg(test) fn upsert_node_embedding at :1586 which the EV-2e lens missed), 20 production; :3-4 and :130 restated. ORACLE executed with two temporary src edits (a cfg-free homonym promote_working in reads.rs that closes and sweeps; an inert working-band-shaped literal inside the real promote_working to exempt it): BEFORE 2 passed (masking proved GREEN); AFTER FAIL naming promote.rs promote_working with owners_enforced showing reads.rs:996 promote_working present and promote.rs:91 absent. EV-2e falsifier (homonym removed, real owner exempted alone) still RED naming promote.rs promote_working. EV-2f trailing control passed in every run. Both temporary edits reverted with Edit. Orchestrator re-ran: nextest -p hylla-storage-libsql 421 passed 0 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; audit: one Edit ERR (mismatched span, retried), zero denied calls, zero shell-write spellings. Attachment PRESENT and refused per builder. EV-2h (top-level where cut, null boundary) and MD-27n (shared marker const) unblocked, serial on this crate."
+    ],
+    "ts": "2026-09-05T02:52:05Z"
+  }
 }
