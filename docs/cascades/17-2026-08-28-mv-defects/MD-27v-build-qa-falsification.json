@@ -1,0 +1,36 @@
+{
+  "id": "MD-27v-build-qa-falsification",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "MD-27v build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: RE-CUT OF MD-27u's blocked half (storage side). crates/hylla-storage-libsql/src/apply.rs validate_enrichment_submit_batch (~:1198-1250, re-derive) scans the payload window start chained with end (~:1230-1232) and raises LibsqlError::WorkingBandApply { version_start } (~:1234-1236) - a variant carrying no detail and no remedy, mapped field-for-field at lib.rs ~:892-894, so the enrichment agent receives an untagged, remedy-free CONTEXT_UNAVAILABLE_REFUSAL from the mcp catch-all (enrich.rs ~:427) when the submit target's row was advanced into the working band between the pinned read and the submit. That state IS the one reject_working_clobber (~:726-743) names: the row the agent grounded on is mid-edit under a GDD session. THE SEAM, one site: the working-stamp refusal inside validate_enrichment_submit_batch is raised through reject_working_clobber with ClobberRemedy::EnrichmentSubmit (the kind label re-derived, the offending band snapshot interpolated as the existing producer does), so the refusal is CasDrift carrying the declared remedy and the mcp CasDrift arm already tags and carries it with no mcp production change. WorkingBandApply stays for every other caller (ingest apply of a working-band payload) - only the enrichment-submit validator's arm changes. If the contract suite (crates/hylla-test-support/src/contract.rs ~:2007, :2323, :3639, :3694, :3770, re-derive) asserts WorkingBandApply specifically on the ENRICHMENT SUBMIT route rather than on plain apply, STOP and report BLOCKED naming the test, because that is a port-contract change and a planner decision. WHY-only comments; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27v"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE, one named test in storage-libsql over embedded libsql: apply a committed parent, advance_working on it, build an EnrichmentSubmit CasIntent whose payload row carries version_end = Some(working) as handlers/submit.rs produces it, call apply_cas, and assert the error is CasDrift whose detail contains the REMEDY MARKER and the EnrichmentSubmit remedy text and whose head carries the working band snapshot. REFUTING OBSERVATION: WorkingBandApply returned on that route, or a detail without the marker.",
+    "GUARD, may only say NO: every existing WorkingBandApply assertion in storage-libsql and the contract suite stays green unchanged (plain apply of a working-band payload still raises WorkingBandApply); storage-libsql suite grows by one, none removed; clippy, fmt -p clean; cargo check --workspace --all-targets --all-features clean; hylla-storage error.rs untouched."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27v",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

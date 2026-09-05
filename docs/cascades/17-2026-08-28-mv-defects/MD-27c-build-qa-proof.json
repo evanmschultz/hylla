@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": null,
   "title": "build proof for MD-27c",
-  "objective": "Verify every working-band refusal in apply.rs carries a caller-named remedy.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR TO MD-27b (falsification MAJOR follow-up). crates/hylla-storage-libsql/src/apply.rs: four further working-band refusals (re-derive; the lens observed ~:2393, ~:2485, ~:2548, ~:2674) fire on the same is_gdd_working_band predicate but do NOT go through reject_working_clobber, so they render a CasDrift detail with no remedy - ~:2674 sits on the very enrichment-submit path MD-27b's oracle drives. THE SEAM: one refusal funnel - every working-band refusal in this file is produced by reject_working_clobber (or a sibling that takes a ClobberRemedy), so a remedy is present by construction and the variant is named at the site. WHY only in comments.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -14,7 +14,10 @@
   ],
   "paths": [],
   "crates": [],
-  "acceptance": [],
+  "acceptance": [
+    "ORACLE, one named assertion driving one of the four bypassing sites through its production surface over embedded libsql: the rendered error names a remedy (contains 'To proceed:') and the remedy matches that caller's variant. REFUTING OBSERVATION: a working-band refusal reaching the operator with no remedy.",
+    "GUARDS: rg -n 'is_gdd_working_band' apply.rs shows every production hit either inside reject_working_clobber or immediately feeding it (verified in the report, site by site); MD-27 and MD-27b tests unmodified and green; storage-libsql suite grows by one, none removed; clippy and fmt clean; cargo check --workspace --all-targets --all-features clean. REFUTING OBSERVATION: a production is_gdd_working_band site producing an error without a remedy."
+  ],
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 0,

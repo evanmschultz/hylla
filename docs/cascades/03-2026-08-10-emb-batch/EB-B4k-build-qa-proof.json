@@ -1,0 +1,36 @@
+{
+  "id": "EB-B4k-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "EB-B4k build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR TO EB-B4j (kept work), from its falsification MAJOR-1 and MAJOR-2, both in crates/hylla-config/src/lib.rs mod env_lock_scan_tests (~:562-726, re-derive). (1) ENV_CALLS (~:567-577) recognises only textual std::env spellings, so a test calling the crate's own production readers - Layer::from_env, resolve_log_directive, resolve_secret_from_env, Cascade::standard - without lock_env is invisible; add those four call spellings to ENV_CALLS (they read the environ) and narrow the docstring universal at ~:556-557 to what the scan checks, naming the remaining exclusions (aliased imports, split-line calls, let _ = lock_env() / drop(_guard) / inner-scope locks, fn-name exemption in lib.rs, non-recursive walk, tests/ outside the walk). (2) The locked probe (~:672) scans raw lines including comments while code_env_call (~:618-626) drops // lines; apply the same comment filter to the lock_env() search. Also add a cargo test --lib note to the module doc: nextest is process-per-test so the lock binds only under the single-process runner (the 2.1 gate does not run it). Test-only. WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4k"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE, executed: a temporary unlocked test that calls Layer::from_env() (no env:: text) reddens no_env_call_in_test_code_runs_without_the_crate_env_lock naming it; and a temporary test whose only lock_env() mention is inside a // comment before an env::var call reddens it too; both removed; GREEN. REFUTING OBSERVATION: either temporary test staying green.",
+    "GUARDS: 181 -> 181 (no new test, the two scan tests widen); every existing locked site still passes (the four reader spellings occur only inside lock-holding fns); env-guard, clippy, fmt, workspace check clean; the docstring names the exclusions; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4k",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
