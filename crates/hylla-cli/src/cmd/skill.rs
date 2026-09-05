@@ -145,12 +145,12 @@ impl GraphSource for StorageSource<'_> {
         at: Option<SnapshotPredicate>,
     ) -> Result<bool, Self::Error> {
         // Drain `nodes_page` (not the `Storage` trait's `BoxStream`, same
-        // no-`futures`-dep rationale as `outgoing_edges`), matching `id` —
-        // mirrors `read_node_at`. Detects an endpoint whose window closed at the
-        // pin while the incident edge's window is still open. A committed pin
-        // (`Some`) skips working-band rows; HEAD (`None`, the CLI surface) counts
-        // them, matching `get_node` so CLI behavior is unchanged.
-        let skip_working = at.is_some();
+        // no-`futures`-dep rationale as `outgoing_edges`), matching `id`.
+        // Detects an endpoint whose window closed at the pin while the incident
+        // edge's window is still open. Storage owns the band rule, so existence
+        // is exactly presence in this read at this pin — a Rust-side band test
+        // would only make the answer disagree with the read it derives from
+        // (`GraphSource::node_exists_at`'s MUST-NOT).
         let limit = NonZeroU32::new(EDGE_DRAIN_PAGE_SIZE).expect("page size constant is non-zero");
         let mut after = None;
         loop {
@@ -166,9 +166,7 @@ impl GraphSource for StorageSource<'_> {
                     after,
                 )
                 .await?;
-            if page.items.iter().any(|n| {
-                &n.core.id == id && !(skip_working && n.version.version_start.is_working())
-            }) {
+            if page.items.iter().any(|n| &n.core.id == id) {
                 return Ok(true);
             }
             if !page.truncated {
@@ -391,6 +389,8 @@ mod tests {
         ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeIdBuilder, Snapshot,
         SnapshotWindow,
     };
+    use hylla_storage::{WorkingOpen, WorkingSetOp};
+    use hylla_test_support::fixtures::make_node;
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -429,6 +429,125 @@ mod tests {
             veracity: None,
             version: SnapshotWindow::open(Snapshot::new(1)),
         }
+    }
+
+    /// A `region_hash` CAS anchor for the working-overlay row.
+    const REGION_HEX: &str = "ea797be75ac87c05";
+
+    /// The band fixture this adapter's endpoint gate is read against: a legacy
+    /// band-0 raw row (`Snapshot::new(1)`, applied FIRST because `apply` is
+    /// forward-only), committed band 1, a SCALED in-flight overlay minted through
+    /// the production `advance_working_set` leg, then committed band 2. Returns
+    /// the legacy row and the overlay row.
+    ///
+    /// WHY a real overlay and not a raw sub-SCALE mint: `Snapshot::is_working` is
+    /// true for a legacy raw value too, so a `Snapshot::new` "working" row would
+    /// exercise the LEGACY class while claiming to be the working band. Only
+    /// `advance_working_set` produces the row storage's committed-pin guard
+    /// actually excludes.
+    ///
+    /// WHY band 2 exists: at a `committed(1)` pin the overlay at `working(1,1)` is
+    /// already excluded by the window's `version_start <= pin` arm, so that pin
+    /// cannot tell the band clause apart from ordinary window ordering. Only a pin
+    /// ABOVE the overlay's start leaves the band clause as the sole exclusion.
+    async fn band_fixture(artifact: &ArtifactRef) -> (LibsqlStorage, Node, Node) {
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+
+        let legacy = make_node(artifact, "legacy.rs", 1);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![legacy.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply legacy raw band");
+
+        let committed = make_node(artifact, "a.rs", Snapshot::committed(1).unwrap().value());
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![committed],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply committed band 1");
+
+        let working = Snapshot::working(1, 1).unwrap();
+        let w = hylla_test_support::fixtures::make_located_node(
+            artifact,
+            "w.rs",
+            working.value(),
+            REGION_HEX,
+        );
+        storage
+            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node: w.clone() })])
+            .await
+            .expect("advance working set");
+
+        // Band 2 lands AFTER the overlay opened: `advance_working_set` binds a
+        // session to the CURRENT committed band, so this is the only order that
+        // leaves an overlay BELOW a committed pin.
+        let later = make_node(
+            artifact,
+            "later.rs",
+            Snapshot::committed(2).unwrap().value(),
+        );
+        storage
+            .apply(ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![later],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply committed band 2");
+
+        (storage, legacy, w)
+    }
+
+    /// ORACLE: the CLI `GraphSource` forwards the band question to storage rather
+    /// than deciding it. At a committed pin the legacy band-0 raw row IS present
+    /// in storage's own read, so this endpoint gate must report it; the scaled
+    /// in-flight overlay is excluded by storage's band clause, so it must not.
+    /// A Rust-side `is_working` skip cannot tell those two apart (both are
+    /// "working" by that predicate) and reddens the legacy arm.
+    #[tokio::test]
+    async fn node_exists_at_reports_the_legacy_raw_row_and_not_the_overlay_at_a_committed_pin() {
+        let artifact = artifact();
+        let (storage, legacy, w) = band_fixture(&artifact).await;
+        let scope = Scope::Artifact(artifact.clone());
+        let source = StorageSource(&storage);
+        let pin = SnapshotPredicate::at(Snapshot::committed(2).unwrap());
+
+        assert!(
+            source
+                .node_exists_at(&scope, &legacy.core.id, Some(pin))
+                .await
+                .expect("legacy endpoint read"),
+            "storage keeps a legacy band-0 raw row at a committed pin, so the endpoint gate must report it"
+        );
+        assert!(
+            !source
+                .node_exists_at(&scope, &w.core.id, Some(pin))
+                .await
+                .expect("overlay endpoint read"),
+            "storage's own band clause excludes another session's scaled overlay at a committed pin"
+        );
+        // Positive control on the arm above: the overlay row EXISTS and is
+        // pageable, so its absence at the pin is the pin excluding it rather than
+        // a fixture that never wrote it.
+        assert!(
+            source
+                .node_exists_at(&scope, &w.core.id, None)
+                .await
+                .expect("overlay HEAD read"),
+            "the overlay row must be readable at HEAD, or the committed-pin arm proves nothing"
+        );
     }
 
     /// Real, in-process libsql-backed proof: a skill def file on disk, seeded

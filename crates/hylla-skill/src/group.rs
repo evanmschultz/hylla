@@ -42,6 +42,13 @@ pub trait GraphSource: Send + Sync {
     /// skill is bounded to one authority pin (SPEC §3.1.3, §14.1). `None`
     /// reads HEAD (the current open windows) — the unbounded/manual path a CLI
     /// skill takes.
+    ///
+    /// STORAGE OWNS THE BAND RULE, and an implementation MUST NOT re-apply it in
+    /// Rust: a committed `At` pin already excludes the scaled in-flight overlay
+    /// in SQL while KEEPING legacy band-0 raw rows, and a working pin resolves
+    /// the overlay deliberately. A Rust-side band test cannot reproduce that
+    /// asymmetry — `Snapshot::is_working` is true for a legacy raw value too — so
+    /// it can only make this answer disagree with the read it is derived from.
     fn outgoing_edges(
         &self,
         scope: &Scope,
