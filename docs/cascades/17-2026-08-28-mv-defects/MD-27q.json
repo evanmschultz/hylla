@@ -42,5 +42,32 @@
       "LANDED (test(mcp): refuse the producer head on the real working-band submit), enrich.rs only, 14/2, two hunks inside mod tests (docstring ~:1457-1459; assertion block ~:1594-1604); production diff empty (mapper at :419 restored). Derived head: reject_working_frontier (apply.rs ~:754-770) interpolates only the working row s i64 band snapshot (the test s working(1,1) = 1000001 with SCALE 1_000_000); the id lives in the separate CasDrift field. Added after the presence assertion: seeded = Snapshot::working(1,1).value().to_string() (derived from the same seed, so a SCALE change moves both); assert the error does NOT contain 'the grounding frontier is mid-edit' nor the seeded snapshot, and STARTS WITH SUBMISSION_RETRYABLE_REFUSAL. Docstring (~:1455-1459) restated: the head interpolates the working row s i64 band snapshot and the id lives in the CasDrift id field, never in the prose. FALSIFIER executed with the mapper temporarily echoing the whole detail: before the new assertion the real-producer test PASSED while the head reached the wire (the fixture loop went red at :1498, a head it authored); after the assertion the real-producer test FAILED at :1595 with the leaked head in the panic; mapper restored -> 498/498. Orchestrator re-ran: nextest -p hylla-mcp 498 passed 0 skipped (498 -> 498); clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls. Attachment PRESENT and refused per builder. MD-27p (shared const; must keep the test s literal needle) next, sole cargo user."
     ],
     "ts": "2026-09-05T04:01:08Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T00:00:00Z",
+      "by": "MD-27q-build-qa-proof",
+      "basis": "Re-derived from git show 9b7bd79f --numstat: 14 added 2 removed, one file, BOTH hunks inside mod tests (mod tests opens enrich.rs:853), so zero prod LOC and zero prod files; recorded 0/2/15/1 counted the test-fn docstring as production. Drift reported, never a veto (DL-241).",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 14,
+        "prod_files": 0
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 2,
+          "measured": 0
+        },
+        "test_loc": {
+          "recorded": 15,
+          "measured": 14
+        },
+        "prod_files": {
+          "recorded": 1,
+          "measured": 0
+        }
+      }
+    }
+  ]
 }
