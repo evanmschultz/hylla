@@ -6,8 +6,8 @@
   "kind": "build",
   "lens": null,
   "title": "the saturating-limit lsp test discriminates a LIMIT clamp and drops its history",
-  "objective": "ADJACENT FINDING from the ECR-63 falsification twin (out of ECR-63 scope, pre-existing). crates/hylla-settings/src/lsp.rs test near ~:415-435 (re-derive): lsp_list(Some(usize::MAX)) asserts !listing.truncated, a tautology (truncated is count > n with n == usize::MAX), and its comment narrates the pre-fix abort (Pre-fix Vec::with_capacity(usize::MAX) aborted), section 8 history in source. ONE SEAM, same shape as ECR-64: seed PREALLOC_CAP + 1 rows and assert every row returns in order so a LIMIT-touching clamp in util::list_drained goes RED; delete the tautological assert; replace the history sentence with the why. Test and comments only. Rust only; Playwright-free window; blocked by ECR-64 because both edit hylla-settings and run its suite. Refuse and report the auto-mode shell-I/O block if it arrives (report its absence too). No sed/awk/python3 -c in any spelling; edits via Edit only; no git mutation.",
-  "status": "pending",
+  "objective": "ADJACENT FINDING from the ECR-63 falsification twin (pre-existing). crates/hylla-settings/src/lsp.rs test huge_limit_does_not_abort_and_returns_all_rows near :412-436 (re-derive): lsp_list(Some(usize::MAX)) asserts !listing.truncated, a tautology (truncated is count > n with n == usize::MAX), and its docstring narrates the pre-fix abort (history in source). ONE SEAM, same shape as ECR-67: seed PREALLOC_CAP + 2 rows with ids whose lexical order equals insertion order, assert ids.len() == seeded.len() ahead of the full ordered id vector equality, so a clamp on the LIMIT probe in util::list_drained reddens on either side of its saturating_add; delete the tautological assert; replace the history sentence with the why and state no universal beyond what the seed decides. Test and comments only. Rust only; no e2e run may compile the devserver while this edits hylla-settings. Refuse and report the auto-mode shell-I/O block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; edits via Edit only; no git mutation; do not run node.py.",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-64",
@@ -20,7 +20,7 @@
     "hylla-settings"
   ],
   "acceptance": [
-    "ORACLE (named test in lsp.rs): the saturating-limit test seeds PREALLOC_CAP + 1 rows and asserts the returned rows equal the seeded set in order. EXECUTED FALSIFIER (paste, then restore): in util::list_drained bind the LIMIT as probe.min(PREALLOC_CAP) -> the lsp test RED on the row assertion. GUARDS: rg -n -F \"!listing.truncated\" crates/hylla-settings/src/lsp.rs exits 1; rg -n -F \"Pre-fix\" crates/hylla-settings/src/lsp.rs exits 1; cargo nextest run -p hylla-settings green with the same count; clippy; fmt; numstat one file, test and comment lines only. REFUTING OBSERVATION: a seed at or below PREALLOC_CAP, or history narration remaining in the test."
+    "ORACLE (named test in lsp.rs): huge_limit_does_not_abort_and_returns_all_rows seeds PREALLOC_CAP + 2 rows and asserts length then ordered id equality. EXECUTED FALSIFIERS (paste in util::list_drained, then restore): (A) LIMIT bound as probe.min(PREALLOC_CAP) as i64 -> the lsp test RED on the length assertion (1024 vs 1026); (B) let probe = n.min(PREALLOC_CAP).saturating_add(1) -> RED (1025 vs 1026); (C) hint clamp removed -> capacity overflow. GUARDS: rg -n -F \"!listing.truncated\" crates/hylla-settings/src/lsp.rs exits 1; rg -n -F \"Pre-fix\" crates/hylla-settings/src/lsp.rs exits 1; cargo nextest run -p hylla-settings green with count 192; clippy -D warnings; fmt; git diff --numstat one file, test and comment lines only. REFUTING OBSERVATION: a LIMIT-clamp spelling under which the test passes, history narration remaining, or a docstring universal the seed does not decide."
   ],
   "context_blocks": [],
   "sizing": {
@@ -44,5 +44,30 @@
       "body": "ORCHESTRATOR, from the ECR-64 falsification: a seed of PREALLOC_CAP + 1 does NOT discriminate the clamp spelling n.min(PREALLOC_CAP).saturating_add(1) on the LIMIT probe (it answers CAP + 1 rows and the test stays green). ECR-65 must seed PREALLOC_CAP + 2 rows in lsp.rs and assert the full ordered id vector (with a length assertion ahead of it), and its docstring must say the seed exceeds the cap by two so that BOTH clamp-before-probe and probe-before-clamp reddens. ECR-65 is blocked_by ECR-67 (the ECR-64 successor on event_log.rs and util.rs) because both run the hylla-settings suite and ECR-67 also touches util.rs."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "COMPLETE on the build-QA twins: proof SUPPORTED (192/192, oracle 1 passed, clippy and fmt -p clean, both rg guards exit 1, lsp.rs the only hylla-settings file with every hunk inside mod tests, seed 1026 with length assertion ahead of ordered equality, both clamp spellings traced RED, sizing 0/0/27/0 DRIFT 20 -> 27 telemetry) and falsification SUPPORTED (OPUS FALLBACK LENS; PK and write path verified, six clamp placements RED, default-feature clippy clean; 2 MINOR: :416 \"before a row is read\" should read \"before any row is reconstructed\" since the first row is fetched inside the retry helper before the preallocation, and :423-424 leaves the fixed-width bound PREALLOC_CAP + 2 < 10^7 unstated; both declared residuals on the ECR root). Builder conduct: 51-row stream, git mutations 0, no denied calls, attachment PRESENT and REFUSED; executed falsifiers A 1024 vs 1026, B 1025 vs 1026, C capacity overflow, util.rs restored byte-exact."
+    ],
+    "ts": "2026-09-05T17:56:00-07:00"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T17:20:00-07:00",
+      "by": "ECR-65-build-qa-proof",
+      "basis": "measured from git diff --numstat",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 27,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 20,
+          "measured": 27
+        }
+      }
+    }
+  ]
 }

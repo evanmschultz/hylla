@@ -101,6 +101,11 @@
       "ts": "2026-09-05T16:52:00-07:00",
       "author": "orchestrator",
       "body": "DECLARED RESIDUAL from ECR-67-build-qa-falsification MINOR-1: no test in hylla-settings asserts truncated == false on event_log.rs's explicit-limit arm (the Some(n) arm, truncated: count > n). The mutation truncated: true stays green crate-wide. This is the false-alarm direction; the silent-cap direction (truncated must be true when rows were cut) stays locked by the run_filter_and_truncation true-direction asserts. Cheapest lock: one assert!(!page.truncated) on a test whose limit exceeds the seed by at least one but is finite (a saturating limit cannot decide it). Candidate fold into ECR-65's lsp.rs sibling only if that test keeps a finite explicit limit; otherwise its own test-only droplet."
+    },
+    {
+      "ts": "2026-09-05T17:57:00-07:00",
+      "author": "orchestrator",
+      "body": "DECLARED RESIDUALS from ECR-65-build-qa-falsification (comment-only, lsp.rs test docstring, next comment pass on that file): (1) :416 says the unclamped hint dies \"before a row is read\"; retry.rs:173 fetches the first row inside query_cursor_with_lock_retry before util.rs:120 preallocates, so the true phrasing is \"before any row is reconstructed\". (2) :423-424 relies on lang{i:07} staying fixed width, i.e. PREALLOC_CAP + 2 < 10^7, and states no bound; raising PREALLOC_CAP past that silently breaks the ordered compare while the length assert still holds. The same two apply by shape to event_log.rs:463-469 (ECR-67), which uses e{i:07}."
     }
   ],
   "outcome": null

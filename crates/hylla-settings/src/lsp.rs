@@ -186,6 +186,7 @@ fn row_to_lsp(row: &Row) -> Result<LspServer, SettingsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::PREALLOC_CAP;
 
     /// Round-trip: set then get returns the exact record, including `args` and
     /// `Some(root_markers)`.
@@ -409,17 +410,30 @@ mod tests {
         );
     }
 
-    /// NIT LOCK (util PREALLOC_CAP): an explicit `limit` of `usize::MAX` must not
-    /// abort the process via a giant `Vec::with_capacity` — the preallocation
-    /// hint is clamped, while the LIMIT and result set are unaffected. Pre-fix
-    /// `Vec::with_capacity(usize::MAX)` aborted; here the read returns every row,
-    /// untruncated.
+    /// NIT LOCK (util `PREALLOC_CAP`): an explicit `limit` of `usize::MAX` must
+    /// not abort the process via a giant `Vec::with_capacity` — only the
+    /// preallocation HINT may be clamped, never the LIMIT or the result set. An
+    /// unclamped hint dies on a capacity overflow before a row is read, which no
+    /// transport can map to a typed error.
+    ///
+    /// The seed EXCEEDS `PREALLOC_CAP` BY TWO so a clamp misapplied to the LIMIT
+    /// binding reddens on either side of the `saturating_add`: clamping the probe
+    /// answers `PREALLOC_CAP` rows, clamping `n` first answers `PREALLOC_CAP + 1`,
+    /// and both fall short of the seed. A seed at or one past the cap leaves one
+    /// of those spellings green. Zero-padded languages make the `ORDER BY
+    /// language` sort key equal insertion order, so the vector compare is exact.
+    /// The length assertion fires first, localising a short answer to a count
+    /// rather than a vector diff. This seed decides those clamp sites and nothing
+    /// wider.
     #[tokio::test]
     async fn huge_limit_does_not_abort_and_returns_all_rows() {
         let db = SettingsDb::open_in_memory().await.expect("open");
-        for i in 0..3 {
+        let seeded: Vec<String> = (0..PREALLOC_CAP + 2)
+            .map(|i| format!("lang{i:07}"))
+            .collect();
+        for language in &seeded {
             db.lsp_set(&LspServer {
-                language: format!("lang{i}"),
+                language: language.clone(),
                 command: "srv".into(),
                 args: vec![],
                 root_markers: None,
@@ -428,10 +442,12 @@ mod tests {
             .expect("set");
         }
         let listing = db.lsp_list(Some(usize::MAX)).await.expect("huge limit");
-        assert_eq!(listing.items.len(), 3, "all rows returned, none truncated");
-        assert!(
-            !listing.truncated,
-            "usize::MAX limit exceeds row count — not truncated"
+        let languages: Vec<String> = listing.items.iter().map(|s| s.language.clone()).collect();
+        assert_eq!(
+            languages.len(),
+            seeded.len(),
+            "every seeded row, none clamped away"
         );
+        assert_eq!(languages, seeded, "every row, in language order");
     }
 }
