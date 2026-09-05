@@ -1,0 +1,529 @@
+//! GUARD over the embedding-retirement wiring: a committed node window that
+//! closes without retiring its embedding leaves the vector answering at HEAD,
+//! and the retirement runs only where it is CALLED. `src` holds 22 production
+//! `tx.commit()` sites (25 counting the three inside `#[cfg(test)]` items) and
+//! no committed-write funnel, so a writer added tomorrow can leak again. This
+//! walks the crate's own `src` at run time — directory walk, no file list, no
+//! allowlist — and, for every function that OWNS a transaction (opens one and
+//! commits it), requires the shared sweep whenever an admitted committed close
+//! is reachable from it.
+//!
+//! THIS IS A GUARD, NOT AN ORACLE OVER WRITERS. It admits exactly the forms
+//! below; a spelling outside them is a declared exclusion, listed by name, and
+//! is an enhancement request rather than a refutation. Chasing one produces a
+//! strictly narrower evasion next time and the series does not converge.
+//!
+//! ADMITTED CLOSE FORMS — a SINGLE Rust string literal, normal or raw, matched
+//! case-insensitively with whitespace collapsed. Exactly two: an `UPDATE nodes`
+//! setting `version_end` to anything but `NULL`, and a `DELETE FROM nodes`
+//! followed by a separator, so `nodes_fts` never matches.
+//! `version_end = NULL` is a reopen, not a close. A `DELETE FROM nodes` whose
+//! own predicate restricts to rows off a committed `SCALE` boundary
+//! (`version_start % ... != 0`) purges GDD working residue: that band IS in the
+//! literal, so it is not a committed close. The `UPDATE ... SET version_end`
+//! form carries no such predicate — its band rides in a bound parameter and the
+//! working and committed writers share one literal — so band for that form is
+//! decided at the OWNER, never at the text.
+//!
+//! HOW THE WORKING-BAND OWNER IS TOLD APART, STRUCTURALLY. Not by name and not
+//! by file: an owner is working-band when a literal reachable from it moves
+//! `version_start` on an existing row (`UPDATE nodes SET version_start = ...`).
+//! Committed history is append-and-close, one row per version, so no committed
+//! writer can rewrite a row's start in place; a working row carries no per-edit
+//! history and is legitimately updated in place. On the tree as it stands that
+//! property belongs to `advance_working_set` alone, via `execute_plan`, and
+//! deleting the discrimination turns this test red naming it.
+//!
+//! A closer that writes `node_embeddings` window state in its OWN literal set
+//! has already accounted for the rows the sweep would touch, and a second
+//! authority over them would race. Scoped to the closer itself, never to the
+//! owner's whole reach, so an accounting done elsewhere in the transaction
+//! cannot excuse an unaccounted closer.
+//!
+//! REACHABILITY is by direct call NAME within this crate, bounded at
+//! [`REACH_DEPTH`] hops from the owner. The bound is exact: a closer moved one
+//! hop past it evades, one hop inside it is caught.
+//!
+//! DECLARED EXCLUSIONS — each was BUILT against this guard and observed to pass
+//! it, not guessed. The same unswept committed closer evades when its SQL comes
+//! from `format!`, from `String::push_str`, from `+` concatenation, from a
+//! `const` in another module, from a macro expansion (`concat!`), from a `&str`
+//! assembled at run time, from `execute_batch` over a runtime string, or from a
+//! function further than [`REACH_DEPTH`] hops from the commit. Writers outside
+//! this crate's `src` are outside the walk entirely.
+//!
+//! ESCALATED, NOT BUILT: the total form of this property is a committed-write
+//! chokepoint — one crate-private funnel that sweeps then commits — which would
+//! make an unswept committed writer unconstructible and retire this guard. That
+//! is a 22-site refactor and is recorded for the orchestrator, not attempted
+//! here.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+
+/// Call-graph reachability bound.
+const REACH_DEPTH: usize = 4;
+
+fn src_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+}
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("read src dir") {
+        let path = entry.expect("dir entry").path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+fn ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Source with comments and literal bodies blanked to spaces (offsets
+/// preserved), plus the byte span of every string-literal body. Blanking is
+/// what makes brace matching and identifier scanning safe against SQL text.
+struct Masked {
+    code: Vec<u8>,
+    literals: Vec<(usize, usize)>,
+}
+
+fn mask(src: &str) -> Masked {
+    let s = src.as_bytes();
+    let n = s.len();
+    let mut code = s.to_vec();
+    let mut literals = Vec::new();
+    let mut i = 0usize;
+    let blank = |code: &mut Vec<u8>, from: usize, to: usize| {
+        for b in &mut code[from..to] {
+            *b = b' ';
+        }
+    };
+    while i < n {
+        let b = s[i];
+        if b == b'/' && i + 1 < n && s[i + 1] == b'/' {
+            let mut j = i;
+            while j < n && s[j] != b'\n' {
+                j += 1;
+            }
+            blank(&mut code, i, j);
+            i = j;
+        } else if b == b'/' && i + 1 < n && s[i + 1] == b'*' {
+            let mut depth = 1usize;
+            let mut j = i + 2;
+            while j < n && depth > 0 {
+                if j + 1 < n && s[j] == b'/' && s[j + 1] == b'*' {
+                    depth += 1;
+                    j += 2;
+                } else if j + 1 < n && s[j] == b'*' && s[j + 1] == b'/' {
+                    depth -= 1;
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            blank(&mut code, i, j);
+            i = j;
+        } else if (b == b'r' || b == b'b')
+            && (i == 0 || !ident_byte(s[i - 1]))
+            && raw_or_byte_string_start(s, i).is_some()
+        {
+            let (body_start, hashes) = raw_or_byte_string_start(s, i).expect("checked above");
+            let (body_end, end) = raw_string_end(s, body_start, hashes);
+            literals.push((body_start, body_end));
+            blank(&mut code, i, end);
+            i = end;
+        } else if b == b'"' {
+            let (body_end, end) = plain_string_end(s, i + 1);
+            literals.push((i + 1, body_end));
+            blank(&mut code, i, end);
+            i = end;
+        } else if b == b'\'' {
+            // Lifetime vs char literal: only a char literal closes on a quote
+            // within a couple of bytes, and only a char literal escapes.
+            if i + 1 < n && s[i + 1] == b'\\' {
+                let mut j = i + 2;
+                while j < n && s[j] != b'\'' {
+                    j += 1;
+                }
+                j = (j + 1).min(n);
+                blank(&mut code, i, j);
+                i = j;
+            } else if i + 2 < n && s[i + 2] == b'\'' {
+                blank(&mut code, i, i + 3);
+                i += 3;
+            } else {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    Masked { code, literals }
+}
+
+/// `Some((body_start, hash_count))` when `i` begins a raw or byte string.
+fn raw_or_byte_string_start(s: &[u8], i: usize) -> Option<(usize, usize)> {
+    let n = s.len();
+    let mut j = i;
+    if s[j] == b'b' {
+        j += 1;
+        if j < n && s[j] == b'"' {
+            return Some((j + 1, usize::MAX));
+        }
+        if j >= n || s[j] != b'r' {
+            return None;
+        }
+    }
+    if s[j] != b'r' {
+        return None;
+    }
+    j += 1;
+    let mut hashes = 0usize;
+    while j < n && s[j] == b'#' {
+        hashes += 1;
+        j += 1;
+    }
+    if j < n && s[j] == b'"' {
+        Some((j + 1, hashes))
+    } else {
+        None
+    }
+}
+
+/// `(body_end, after_literal)` for a raw string; `usize::MAX` hashes means the
+/// caller matched a plain byte string and wants ordinary escape handling.
+fn raw_string_end(s: &[u8], body_start: usize, hashes: usize) -> (usize, usize) {
+    if hashes == usize::MAX {
+        return plain_string_end(s, body_start);
+    }
+    let n = s.len();
+    let mut j = body_start;
+    while j < n {
+        if s[j] == b'"'
+            && s[j + 1..]
+                .iter()
+                .take(hashes)
+                .filter(|c| **c == b'#')
+                .count()
+                == hashes
+        {
+            return (j, j + 1 + hashes);
+        }
+        j += 1;
+    }
+    (n, n)
+}
+
+/// `(body_end, after_literal)` for an escape-aware string starting at `from`.
+fn plain_string_end(s: &[u8], from: usize) -> (usize, usize) {
+    let n = s.len();
+    let mut j = from;
+    while j < n {
+        match s[j] {
+            b'\\' => j += 2,
+            b'"' => return (j, j + 1),
+            _ => j += 1,
+        }
+    }
+    (n, n)
+}
+
+/// Blanks every `#[cfg(test)]` item so the walk sees production bytes only.
+fn strip_cfg_test(code: &mut [u8]) {
+    let needle = b"#[cfg(test)]";
+    let mut i = 0usize;
+    while i + needle.len() <= code.len() {
+        if &code[i..i + needle.len()] != needle {
+            i += 1;
+            continue;
+        }
+        let mut j = i + needle.len();
+        while j < code.len() && code[j] != b'{' && code[j] != b';' {
+            j += 1;
+        }
+        let end = if j < code.len() && code[j] == b'{' {
+            brace_end(code, j)
+        } else {
+            (j + 1).min(code.len())
+        };
+        for b in &mut code[i..end] {
+            *b = b' ';
+        }
+        i = end;
+    }
+}
+
+/// Index one past the `}` matching the `{` at `open`.
+fn brace_end(code: &[u8], open: usize) -> usize {
+    let mut depth = 0usize;
+    let mut j = open;
+    while j < code.len() {
+        match code[j] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return j + 1;
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    code.len()
+}
+
+struct Fun {
+    file: String,
+    name: String,
+    line: usize,
+    literals: Vec<String>,
+    calls: BTreeSet<String>,
+    opens_tx: bool,
+    commit_at: Option<usize>,
+    sweep_at: Option<usize>,
+}
+
+fn line_of(src: &str, offset: usize) -> usize {
+    src.as_bytes()[..offset]
+        .iter()
+        .filter(|b| **b == b'\n')
+        .count()
+        + 1
+}
+
+/// Whitespace-collapsed, lowercased literal body.
+fn normalise(lit: &str) -> String {
+    lit.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
+fn find_at(code: &[u8], needle: &[u8], from: usize, to: usize) -> Option<usize> {
+    if to < from || needle.len() > to - from {
+        return None;
+    }
+    (from..=to - needle.len()).find(|&k| &code[k..k + needle.len()] == needle)
+}
+
+fn parse_file(path: &Path) -> Vec<Fun> {
+    let src = std::fs::read_to_string(path).expect("read source file");
+    let mut masked = mask(&src);
+    strip_cfg_test(&mut masked.code);
+    let code = &masked.code;
+    let n = code.len();
+    let file = path
+        .file_name()
+        .expect("file name")
+        .to_string_lossy()
+        .into_owned();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i + 2 < n {
+        if !(code[i] == b'f'
+            && code[i + 1] == b'n'
+            && (i == 0 || !ident_byte(code[i - 1]))
+            && !ident_byte(code[i + 2]))
+        {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 2;
+        while j < n && code[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        let name_start = j;
+        while j < n && ident_byte(code[j]) {
+            j += 1;
+        }
+        if name_start == j {
+            i += 2;
+            continue;
+        }
+        let name = String::from_utf8_lossy(&code[name_start..j]).into_owned();
+        // Body starts at the first brace after the signature; a `;` first means
+        // a bodiless declaration.
+        let mut k = j;
+        while k < n && code[k] != b'{' && code[k] != b';' {
+            k += 1;
+        }
+        if k >= n || code[k] == b';' {
+            i = j;
+            continue;
+        }
+        let end = brace_end(code, k);
+        let literals: Vec<String> = masked
+            .literals
+            .iter()
+            .filter(|(s, e)| *s >= k && *e <= end)
+            .map(|(s, e)| normalise(&src[*s..*e]))
+            .collect();
+        let mut calls = BTreeSet::new();
+        let mut p = k;
+        while p < end {
+            if ident_byte(code[p]) && (p == 0 || !ident_byte(code[p - 1])) {
+                let mut q = p;
+                while q < end && ident_byte(code[q]) {
+                    q += 1;
+                }
+                let mut r = q;
+                while r < end && code[r].is_ascii_whitespace() {
+                    r += 1;
+                }
+                if r < end && code[r] == b'(' {
+                    calls.insert(String::from_utf8_lossy(&code[p..q]).into_owned());
+                }
+                p = q;
+            } else {
+                p += 1;
+            }
+        }
+        out.push(Fun {
+            file: file.clone(),
+            name,
+            line: line_of(&src, i),
+            literals,
+            calls,
+            opens_tx: find_at(code, b"transaction_with_behavior", k, end).is_some(),
+            commit_at: find_at(code, b".commit()", k, end),
+            sweep_at: find_at(code, b"sweep_orphan_embedding_windows", k, end),
+        });
+        i = k;
+    }
+    out
+}
+
+/// A single literal that closes or removes a `nodes` window.
+///
+/// `version_end = NULL` is a REOPEN, not a close. `nodes_fts` is a different
+/// table and never matches, because `nodes` must be followed by a separator.
+fn admitted_close(lit: &str) -> bool {
+    if lit.starts_with("update nodes set version_end =") {
+        return !lit.starts_with("update nodes set version_end = null");
+    }
+    lit == "delete from nodes" || lit.starts_with("delete from nodes ")
+}
+
+/// A `DELETE` restricted to rows off a committed `SCALE` boundary purges GDD
+/// working residue only; the band IS in that literal. The `UPDATE ... SET
+/// version_end` form carries no such predicate — its band rides in a bound
+/// parameter — so it is never excluded here.
+fn working_residue_purge(lit: &str) -> bool {
+    lit.starts_with("delete from nodes") && lit.contains("version_start %") && lit.contains("!= 0")
+}
+
+/// A direct write of `node_embeddings` window state. A closer carrying one of
+/// these in its OWN literal set has already accounted for the embedding windows
+/// of the node windows it moves, so the shared sweep would be a second, racing
+/// authority over the same rows. Scoped to the closer itself, never to the
+/// owner's reach: an accounting done by some other function in the transaction
+/// says nothing about THIS closer.
+fn accounts_for_embedding_windows(lit: &str) -> bool {
+    lit.starts_with("delete from node_embeddings")
+        || lit.starts_with("update node_embeddings set version_end")
+}
+
+/// The working band's in-place row rewrite: `version_start` MOVED on an
+/// existing row. Committed history is append-and-close (one row per version),
+/// so no committed-band writer can carry this; a working row holds no per-edit
+/// history and is legitimately updated in place.
+fn working_inplace_advance(lit: &str) -> bool {
+    lit.starts_with("update nodes set version_start =")
+}
+
+fn reachable(funs: &[Fun], by_name: &BTreeMap<String, Vec<usize>>, root: usize) -> BTreeSet<usize> {
+    let mut seen = BTreeSet::from([root]);
+    let mut queue = VecDeque::from([(root, 0usize)]);
+    while let Some((idx, depth)) = queue.pop_front() {
+        if depth == REACH_DEPTH {
+            continue;
+        }
+        for call in &funs[idx].calls {
+            for &next in by_name.get(call).map(Vec::as_slice).unwrap_or_default() {
+                if seen.insert(next) {
+                    queue.push_back((next, depth + 1));
+                }
+            }
+        }
+    }
+    seen
+}
+
+#[test]
+fn every_committed_node_window_closer_is_swept_before_its_commit() {
+    let mut paths = Vec::new();
+    rust_files(&src_root(), &mut paths);
+    paths.sort();
+    assert!(paths.len() > 5, "src walk found too few files: {paths:?}");
+
+    let funs: Vec<Fun> = paths.iter().flat_map(|p| parse_file(p)).collect();
+    let mut by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (idx, f) in funs.iter().enumerate() {
+        by_name.entry(f.name.clone()).or_default().push(idx);
+    }
+
+    let mut offenders = Vec::new();
+    let mut owners_checked: Vec<String> = Vec::new();
+    for (idx, owner) in funs.iter().enumerate() {
+        let Some(commit_at) = owner.commit_at else {
+            continue;
+        };
+        if !owner.opens_tx {
+            continue;
+        }
+        let reach = reachable(&funs, &by_name, idx);
+        let closers: Vec<String> = reach
+            .iter()
+            .filter(|r| {
+                let lits = &funs[**r].literals;
+                lits.iter()
+                    .any(|l| admitted_close(l) && !working_residue_purge(l))
+                    && !lits.iter().any(|l| accounts_for_embedding_windows(l))
+            })
+            .map(|r| format!("{}:{} {}", funs[*r].file, funs[*r].line, funs[*r].name))
+            .collect();
+        if closers.is_empty() {
+            continue;
+        }
+        owners_checked.push(format!("{}:{} {}", owner.file, owner.line, owner.name));
+        if reach
+            .iter()
+            .any(|r| funs[*r].literals.iter().any(|l| working_inplace_advance(l)))
+        {
+            continue;
+        }
+        let swept = reach.iter().any(|r| match funs[*r].sweep_at {
+            Some(at) => *r != idx || at < commit_at,
+            None => false,
+        });
+        if !swept {
+            offenders.push(format!(
+                "{}:{} {} closes committed node windows via [{}] and commits without \
+                 vector::sweep_orphan_embedding_windows",
+                owner.file,
+                owner.line,
+                owner.name,
+                closers.join(", ")
+            ));
+        }
+    }
+
+    // Positive control on the recogniser itself: a parser that silently stops
+    // finding functions, literals or call edges reports zero offenders and
+    // passes. The floor makes that failure loud instead.
+    assert!(
+        owners_checked.len() >= 5,
+        "recogniser matched only {} transaction owners — it has gone blind: {owners_checked:?}",
+        owners_checked.len()
+    );
+    assert!(
+        offenders.is_empty(),
+        "unswept committed node-window closers:\n{}",
+        offenders.join("\n")
+    );
+}
