@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: EB-B4h",
   "objective": "Grade EB-B4h: the Tauri-side seam never claims the log logger; empty RUST_LOG falls back with a WARN, invalid fails loud; env-guard passes; both falsifiers RED.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B4h"

@@ -93,6 +93,11 @@
       "ts": "2026-09-05T03:54:58Z",
       "author": "orchestrator",
       "body": "MD-27o (993d889b) landed; proof SUPPORTED (MINOR-1: the fixture test docstring at enrich.rs:1457-1458 still claims the detail head interpolates id and fingerprint), falsification SUPPORTED with 2 MAJOR converging on the same two gaps: (1) that byte-false docstring ten lines above the new test, and (2) the real-producer test asserts presence of the remedy and the tag but NO absence of the producer-emitted head, so the only head guard is still the hand-written fixture loop that samples substrings it authored (MD-27f proof MINOR-2). Mutation table also records that swapping CasIntent::EnrichmentSubmit to Ingest at apply.rs:2650/:2743 is caught by nothing in mcp (wrong-authority remedy would ship green) - a storage-libsql-side lock, declared residual for a later wave. Successor MD-27q (enrich.rs: head-absence assertion on the real-producer test using the detail s own interpolated values, and the :1457-1458 docstring), before MD-27p (shared const; sole cargo user). Forward risk recorded by the lens: MD-27p must NOT replace the test s literal needle with the shared const, or the lock becomes tautological."
+    },
+    {
+      "ts": "2026-09-05T04:07:01Z",
+      "author": "orchestrator",
+      "body": "MD-27q (9b7bd79f) landed; proof SUPPORTED; falsification REFUTED: (1) the head-absence assertions read only the error field while the serialized SubmitOutcomeDto also carries a pub reason field, so a one-line mapper change leaks the head green -> MD-27r (assert over the serialized DTO); (2) reject_working_clobber is reached twice on the submit route and never provoked by a real-producer test -> MD-27s (blocked_by MD-27r). MD-27p (shared const, sole cargo user) follows MD-27s on enrich.rs. The retryable-tag developer fork stands. Records commit deferred: commit_fmt_guard holds while EB-B4h s fe-api WIP is rustfmt-dirty."
     }
   ],
   "outcome": null,

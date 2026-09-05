@@ -68,6 +68,31 @@
           "measured": 0
         }
       }
+    },
+    {
+      "ts": "2026-09-05T05:10:00Z",
+      "by": "MD-27q-build-qa-falsification",
+      "basis": "re-derived from git show 9b7bd79f -U8: two hunks, headers -1449,18 +1449,19 and -1585,16 +1586,27, both inside mod tests which opens at enrich.rs:853, so the whole 14/2 is test LOC; recorded 0/2/15/1 overstated a production file that the diff never touches. Reported telemetry, DL-241, never a veto.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 14,
+        "prod_files": 0
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 2,
+          "measured": 0
+        },
+        "test_loc": {
+          "recorded": 15,
+          "measured": 14
+        },
+        "prod_files": {
+          "recorded": 1,
+          "measured": 0
+        }
+      }
     }
   ]
 }

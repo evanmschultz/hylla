@@ -1,0 +1,39 @@
+{
+  "id": "MD-27r-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "MD-27r build falsification: can the head still cross in any serialized field",
+  "objective": "Attack MD-27r: every serialized field of SubmitOutcomeDto and of the enclosing response (is out.outcomes[0] the whole wire payload, or does the response carry sibling fields such as a summary or diagnostics that could carry the head); serde skip_serializing_if on reason (a None reason serializes how); the seeded value colliding with any legitimate digits in the tail; a mapper leaking the head into node_id; section 8. OPUS FALLBACK LENS first line.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "REFUTED only on a serialized wire field on this response that could carry the head unseen by the assertions."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 18,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E test(working_band_refusal_carries_the_real_adapters_remedy_tail); read-only"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27r",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

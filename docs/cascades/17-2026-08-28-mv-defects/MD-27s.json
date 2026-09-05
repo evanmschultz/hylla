@@ -1,0 +1,42 @@
+{
+  "id": "MD-27s",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the clobber refusal path is locked against the real producer",
+  "objective": "SUCCESSOR TO MD-27q falsification MAJOR-2, crates/hylla-mcp/src/tools/enrich.rs only (blocked_by MD-27r: same file). The enrichment submit route reaches reject_working_clobber (apply.rs ~:726-743, interpolating a static kind label plus the open_start band snapshot) twice (apply.rs ~:2646 target open row; the second site per the MD-27q falsification record), yet no real-producer test provokes it - only the hand-built fixture models that head. THE SEAM: one more real-producer arm (or test) that seeds the TARGET node with a working-band open row so the CAS gate refuses through reject_working_clobber, asserting the EnrichmentSubmit remedy tail present, the retryable tag, and (over the serialized DTO, as MD-27r) the kind label phrase and the seeded band snapshot absent. If the target-arm state cannot be reached from the enrich.rs helpers (a working ceiling making the payload itself working-band, per the MD-27o builder s note), STOP and report BLOCKED naming the obstacle. Test-only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27r"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE, executed: the clobber-path test passes at HEAD and goes RED when the marker literal in apply.rs reject_working_clobber (~:738) is temporarily renamed (paste both; restore with Edit; storage-libsql diff empty). REFUTING OBSERVATION: green under the rename.",
+    "GUARDS: 498 -> 499, none removed; clippy, fmt -p clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 60,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; cargo clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check. Temporary apply.rs edit reverted with Edit. SERIALIZER: mcp mutated and storage-libsql src temporarily mutated - no dependent suites, no workspace check, no storage-libsql builder meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

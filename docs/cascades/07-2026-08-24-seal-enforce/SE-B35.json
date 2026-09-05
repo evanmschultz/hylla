@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the camel test needs a lowercase letter after every capital and its docs say so",
   "objective": "SUCCESSOR TO SE-B33 (complete; proof SUPPORTED with MINOR-1, falsification REFUTED - converged on the same defect) in check_nodes.py, check_nodes_test.py and FORMAT.md (blocked_by SE-B34: same files). (1) MAJOR-1: the rewritten all-caps universal (FORMAT.md ~:377; _prose_claim docstring ~:1310) says an all-caps word carrying no underscore is never advised; _CAMEL (~:1252, [A-Za-z][a-z0-9]*(?:[A-Z][a-z0-9]+)+) accepts a capital followed only by DIGITS, so AF7 and E4C0 bind and the live record T0-A0 (acceptance cites docs/DEFERRED.md:141 beside AF7) is accused at HEAD. THE SEAM: each interior capital run must be followed by at least one LOWERCASE letter (digits alone do not make a camel word); then the docs state the true rule (an all-caps token with no underscore never binds; a token with digits after a capital never binds) and the T0-A0 advisory goes silent. (2) MAJOR-3 from the same lens: two of the four _code_shaped disjuncts (:: in body; trailing ()) have no test, and both are accept-more so their removal is silent - add one control each (a Cascade::standard-style qualified name and a run()-style call, each beside a wrong line, must FIRE). (3) Section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "SE-B34"
@@ -37,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T04:08:27Z",
+      "author": "orchestrator",
+      "body": "ADDED SCOPE from the SE-B34 twins (both SUPPORTED; proof MINOR-1 and falsification MINOR-1 converge): (a) rule_prose_ref_matches_its_claim re-implements the range-tail predicate inline (~:1373-1376) instead of calling _range_end (~:995) - call the helper so the range contract has one copy; (b) the max(line, last) bounds test s line operand is unlocked by every test - add a case where START is past EOF and END is not (or vice versa) so each operand is observed; (c) context_blocks[].ref bounds (~:1149/:1164) check the END only while prose now bounds both - declare the asymmetry in the docstring or align it (say which); (d) the past-tense narration at check_nodes_test.py ~:770-771 and the welded comment block ~:1260-1264 - section 8. All guards, one oracle unchanged (the AF7 case)."
+    }
+  ],
   "outcome": null
 }

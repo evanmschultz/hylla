@@ -1,0 +1,39 @@
+{
+  "id": "MD-27r-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "MD-27r build proof: the head-absence assertions range over the serialized DTO",
+  "objective": "Grade MD-27r (e6691b14, enrich.rs 18/11 test-only). Verify the serialized-DTO assertions and the seed-derived fixture head; ANALYTIC: a mapper moving the detail into reason reddens ~:1607; production untouched; 498 -> 498; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-mcp --no-fail-fast 498 passed; clippy, fmt -p clean; test-only diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 18,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; git show e6691b14"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27r",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

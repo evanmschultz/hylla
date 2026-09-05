@@ -1,0 +1,39 @@
+{
+  "id": "EB-B4h-probe",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "EB-B4h executed probe: the devserver under blank, garbage and unset RUST_LOG",
+  "objective": "RISKY executed probe for EB-B4h (76c60bcc): run the real devserver binary (cargo run -p hylla-fe-api --features devserver --bin devserver with the e2e declaration leaves from app/tests/e2e/README.md and --seed-fixture, on a free port, never 4952 while Playwright could run) three times: RUST_LOG unset -> starts, INFO default; RUST_LOG blank -> starts AND a WARN naming RUST_LOG appears on stderr after install; RUST_LOG=garbage -> exits non-zero with the parse error text and RUST_LOG in the message. Capture stderr to the scratchpad via subprocess in a harness file (Write + python3 -B); kill the child by PID; never pkill -f; never print any credential value. Report exit codes and the exact WARN / error lines.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "EXECUTED: three runs with the stated outcomes; the blank-run WARN line and the garbage-run error line quoted verbatim; REFUTING OBSERVATION: blank starting silently, or garbage starting at all."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "harness in the scratchpad; CARGO_TARGET_DIR=/private/tmp/hylla-gate; SERIALIZER: builds fe-api devserver - no fe-api builder meanwhile"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4h",
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
