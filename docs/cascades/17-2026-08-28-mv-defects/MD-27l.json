@@ -42,5 +42,24 @@
       "LANDED d21ba42a (fix(mcp): name every concept-submit variant that reaches the opaque wire arm), 12/3 crates/hylla-mcp/src/tools/concepts.rs only. The tail arm of submit_error_data is now an or-pattern binding exactly Storage(_) | SenseRef(_) | Resolve(_) | SelectedNodeMismatch { .. } - the set left by the ten named arms above - with the body byte-identical (match storage_source on the bound value). Compile oracle EXECUTED by the builder: with a temporary ProbeOnly unit variant on SubmitConceptsError, cargo check -p hylla-mcp failed at ONE site before the fix (storage_source ~:211, proving the silent cap in submit_error_data) and at TWO sites after (storage_source ~:217 and submit_error_data ~:256); probe reverted with Edit; hylla-concept diff empty. Docstring narrowed to name the two enums the compile guarantee covers (SubmitConceptsError, ResolveSenseError) and the four opaque-arm enums it does NOT (MintError, ConceptSenseRefError, ConceptSenseIdError, ConceptSenseMatchError). Orchestrator re-ran: nextest -p hylla-mcp 497 passed 0 skipped (+0); clippy clean; fmt -p clean; cargo check --workspace --all-targets --all-features clean; section-8 filter exit 1; audit zero denied calls, no sed/tee/python3 -c. Attachment PRESENT and refused."
     ],
     "ts": "2026-09-05T01:47:09Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T01:49:21Z",
+      "by": "MD-27l-build-qa-proof",
+      "basis": "re-derived from git show d21ba42a --numstat 12/3 one file: 12 added prod lines = 4 pattern-code lines (tail or-pattern) plus 8 rustdoc lines; zero test lines, no new symbol",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 12,
+        "test_loc": 0,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 6,
+          "measured": 12
+        }
+      }
+    }
+  ]
 }
