@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EB-B4q build falsification: is there a third impostor the oracle still admits",
   "objective": "Refute bfd4fc53: construct a production implementation of the Some arm that differs from per-segment trim and passes all 75 (e.g. trim only the first and last segment; trim then collapse interior spaces; treat a segment with interior whitespace as a target); verify the level-less Directive Ord claim at the pinned bytes and whether the hollow-segment equivalence oracle is really stronger than the brief's form; the docstring sentence against builder.rs:175 and directive.rs:234; section 8.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -27,7 +27,7 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features -E 'test(separator_space|hollow_segment|surrounding_whitespace)' only."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features -E 'test(separator_space) + test(hollow_segment) + test(surrounding_whitespace)' only."
   ],
   "unknowns": [],
   "seams": [],
@@ -35,5 +35,11 @@
   "target_id": "EB-B4q",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited); EB-B4q not RISKY. VERDICT REFUTED (1 MAJOR, 4 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (zero denied calls, git read-only, graphify-first, ONE node.py sizing call on EB-B4q, no outcome written by the twin, attachment ABSENT). The two NAMED falsifiers redden and the Ord-driven deviation is byte-justified (Ord for Directive directive.rs:300-328 never compares level; DirectiveSet::add filter/directive.rs:94-97 replaces on Equal; the brief's 'info and warn admitted' would have been red at HEAD); HEAD behaviour is correct throughout. REFUTED is the title universal: a THIRD production impostor passes all 75 - per-segment trim then take only the LAST segment - silently discarding every operator directive but the last (RUST_LOG='hylla_llm::guard=warn,hylla_ingest=debug' installs only the second, the guard's partition report dropped, no error). Root cause: the guard's own directive appears in the suite only LAST or ALONE, and lib.rs:377 binds (_, warn, debug) for 'info, warn', discarding the info slot - EB-B4p MAJOR-1's shape one test to the right. Take-FIRST is caught (:406). Also surviving: dropping whitespace-carrying segments (C4, can yield a zero-directive filter via try_new('') - the 'joined string is never empty' property is verified analytically and asserted by nothing), collapsing interior whitespace (C2), trim_matches(' ') instead of str::trim (C9), and removing the .filter(!is_empty) at :134 (behaviourally identical, builder.rs:175 drops the empty segment anyway - the docstring's 'dropped here' credits the filter rather than the trim). MINOR-1: no interior-whitespace input in the suite. MINOR-2: no non-space whitespace input. MINOR-3: :134 redundant and mis-credited. MINOR-4: the validation_plan's -E 'test(a|b|c)' selects ZERO (bar is literal); corrected by the orchestrator on this record. The !debug assertions at :369 and :409-412 are now entailed by warn plus !info (level thresholds are monotone) - dead controls, not wrong; :356's !debug remains real. Mutation table 12 rows: 8-12 SURVIVE. SIZING recorded by the twin 0/4/45/1. Successor EB-B4r: the guard's directive NOT last ('hylla_llm::guard=warn,hylla_ingest=debug' -> (false,true,false); targets differ in length so both directives are kept) plus the not-last form with a leading space; the interior-whitespace class (C2/C4/C9) is a DECLARED RESIDUAL on EB-B4 - a segment with interior whitespace becomes a target no module path matches, silently, on HEAD and on every impostor alike, so guard visibility cannot distinguish them and the class is the operator's own bytes."
+    ],
+    "ts": "2026-09-04T23:00:00Z"
+  }
 }

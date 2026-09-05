@@ -37,12 +37,41 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T23:00:00Z",
+      "author": "orchestrator",
+      "body": "EB-B4q VERDICT: proof SUPPORTED (no findings; recorded the nextest bar-filter hazard), falsification REFUTED (MAJOR-1: per-segment trim then take-LAST-segment passes all 75 because the guard's directive is never placed before another directive in the suite). Work KEPT. Successor EB-B4r (one test with the guard's directive not last; EB-B4m now waits on it). DECLARED RESIDUAL on EB-B4: interior whitespace inside a segment ('hylla_llm :: guard=warn') becomes a target no module path matches, silently, on HEAD; the impostors that collapse or drop such segments are indistinguishable by guard visibility, so no oracle is minted for that class and the docstring's not-caught paragraph names it (EB-B4n). The :134 filter is redundant with builder.rs:175 and the docstring credits it for a drop the trim performs - folded into EB-B4n's wording."
+    }
+  ],
   "outcome": {
     "verdict": "landed",
     "evidence": [
       "LANDED (test(fe-api): lock per-segment RUST_LOG trimming against its two cheaper impostors), crates/hylla-fe-api/src/lib.rs only, 49/1; production diff = ONE docstring sentence (~:112-115: a segment carrying no directive is not a declaration, so a whitespace-only one beside real directives is dropped here rather than reaching a parser that keeps it - builder.rs:175 drops only the EMPTY segment - and then fails the whole value on it at directive.rs:234; byte-verified at the registry). (a) the padded-target case (~:364-373) binds info and asserts it is NOT admitted; (b) new test a_separator_space_is_not_part_of_the_next_targets_name (~:394-413): 'info, hylla_llm::guard=warn' -> Ok, guard admits WARN, not INFO, not DEBUG; (c) new test a_hollow_segment_beside_real_directives_is_dropped_not_an_error (~:415-432): 'info, ,warn' -> Ok, not blank, and guard_admits EQUAL to 'info,warn'. DEVIATION, byte-justified by the builder: the brief expected 'info and warn admitted' for (c), but two target-less directives compare Equal under Ord for Directive (directive.rs:300-328 never compares level) and DirectiveSet::add (filter/directive.rs:94-97) REPLACES the first, so 'info,warn' collapses to one global WARN and asserting info would have been a false oracle; the equivalence form is strictly stronger (reddens under both falsifiers where assert warn alone survives A). FALSIFIERS executed: A (discard any whitespace-carrying value for the compiled default) -> 3 RED (the widened padded-target case on the info assertion plus both new tests); B (whole-value trim) -> 2 RED (the two new tests, the separator case with Directive error parsing level filter); both restored. Orchestrator re-ran: nextest -p hylla-fe-api --all-features 75 passed 0 skipped (73 -> 75); clippy clean; fmt -p clean; section-8 filter exit 1; numstat scope lib.rs only; audit zero denied calls. Attachment PRESENT and refused per builder. NOTE for EB-B4 residuals: the parser's directive set is keyed without level, so 'info,warn' is one WARN directive - the operator's last global level wins silently; the operator's own declaration, recorded here, not minted."
     ],
     "ts": "2026-09-04T22:10:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T23:05:00Z",
+      "by": "EB-B4q-build-qa-falsification",
+      "basis": "measured at bfd4fc53: numstat 49/1 on crates/hylla-fe-api/src/lib.rs; prod insertions = the 4 docstring lines 112-115; test insertions = 45 (padded-target binding widen + 4 assert lines + two new tests)",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 4,
+        "test_loc": 45,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 2,
+          "measured": 4
+        },
+        "test_loc": {
+          "recorded": 25,
+          "measured": 45
+        }
+      }
+    }
+  ]
 }

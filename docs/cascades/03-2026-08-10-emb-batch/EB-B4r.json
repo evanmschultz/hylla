@@ -1,0 +1,42 @@
+{
+  "id": "EB-B4r",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a declared directive that is not last still reaches the parser",
+  "objective": "SUCCESSOR TO EB-B4q falsification MAJOR-1, test-only, crates/hylla-fe-api/src/lib.rs logging_tests. A per-segment trim that then keeps only the LAST segment passes all 75 tests because the guard's own directive appears in the suite only last or alone, and lib.rs ~:377 binds (_, warn, debug) for 'info, warn'. THE SEAM, one named test: Some('hylla_llm::guard=warn,hylla_ingest=debug') and Some(' hylla_llm::guard=warn , hylla_ingest=debug') each yield Ok with guard_admits == (false, true, false) - the two targets differ in length so Ord for Directive keeps both (directive.rs ~:308-312) and the guard resolves to WARN; under take-last no directive matches the guard and warn is false. Also bind the info slot at ~:377 and assert !info is NOT required there (info is admitted by the global info directive) - leave that case as is; the discriminator is the new test. Section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4q"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE, executed: the take-last mutation (per-segment trim, filter, then .last() instead of join) reddens the new test and nothing else; restored with Edit; pasted. REFUTING OBSERVATION: the suite green under take-last.",
+    "GUARD, may only say NO: 75 to 76, none removed; every existing assertion unchanged; clippy, fmt -p clean; the take-FIRST mutation still reddens the separator test."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 20,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check. SERIALIZER: fe-api mutated, sole editor of lib.rs, ahead of EB-B4m."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
