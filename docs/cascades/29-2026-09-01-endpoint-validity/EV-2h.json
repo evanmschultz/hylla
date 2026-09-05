@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the close recogniser cuts the SET list at the top-level WHERE and bounds the null test",
   "objective": "SUCCESSOR TO EV-2f (complete; falsification REFUTED on two constructible closes the header claims admitted; work kept), same file as EV-2g (blocked_by EV-2g). admitted_close (~:486-497, re-derive) cuts at the FIRST \" where \" in the normalised text, so a SET element carrying where inside a subquery or a string literal (kind = (select k from t where id = ?1), version_end = ?2 where ...) truncates the list before version_end and the close is silently unrecognised; and the reopen test is a prefix match on the value (starts_with(\"null\")) with no boundary, so version_end = nullif(?1, ?2) or a column named null_end_col is refused as a reopen. THE SEAM: the list ends at the top-level WHERE (depth-0 outside parentheses and quotes), and a reopen is the bare value null at a token boundary (null followed by end, whitespace, comma or a closing paren). Declare in the exclusions block what stays out (prefix spellings main.nodes, nodes AS n, UPDATE OR REPLACE; escaped \\n inside a normal string literal), and give the where-cut a discriminating control (a SET element containing where inside a subquery). The dead unwrap_or(rest) goes. Test-only; WHY only; section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-2g"
@@ -37,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T02:58:44Z",
+      "author": "orchestrator",
+      "body": "ADDED SCOPE from EV-2g falsification MAJOR-1 (proof INFO-1 converges): the (file basename, name) key is not unique - a second fn of the same name in the SAME file (another impl block, a nested fn) or a same-basename file in a future src subdirectory satisfies it while the real owner is exempted. Ruling: declare it, do not re-key - add one paragraph to the exclusions block stating that the key is (basename, name), that src is flat and each owner name occurs once per file today, and that a same-file or same-basename homonym would satisfy the key; the EV-2g comment at the set loop already says why the file half exists. The EV-2g count-floor deletion is NOT a regression (strict subsumption proved by both lenses); header counts 25/5/20 re-derived TRUE by both."
+    }
+  ],
   "outcome": null
 }

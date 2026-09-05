@@ -88,6 +88,11 @@
       "ts": "2026-09-05T02:23:24Z",
       "author": "orchestrator",
       "body": "EV-2e (887ac652) landed; proof SUPPORTED, falsification REFUTED on docs (dead count floor with a stale comment; admitted_close anchors version_end as the FIRST assignment so SET kind = ?1, version_end = ?2 escapes the guard; the by-name set discards the file half while four homonym forwarders exist in lib.rs; header commit counts 22/3 are 21/4). Work KEPT; successors EV-2f (position-agnostic close, oracle executed on a temporary src owner) then EV-2g (file-qualified set, dead floor, counts; blocked_by EV-2f, one file). Planner defect on EV-2e acceptance clause 1 recorded (sweep removal cannot exercise the set assertion; builder substituted the right discriminator). Both lenses Opus fallback; EV-2 chain routine."
+    },
+    {
+      "ts": "2026-09-05T02:58:44Z",
+      "author": "orchestrator",
+      "body": "EV-2f (e49269ef) and EV-2g (5866cd80) landed. EV-2f: proof SUPPORTED; falsification REFUTED on two constructible closes the header claims admitted (first-where cut; null prefix on the value side) -> EV-2h. EV-2g: proof SUPPORTED; falsification REFUTED on the non-unique (basename, name) key -> declared in EV-2h, not re-keyed. Count floor deletion proved a strict subsumption by both lenses. MD-27n (shared remedy marker const, storage-libsql + mcp) queued behind EV-2h on this crate. Lenses all Opus fallback; EV-2 chain routine."
     }
   ],
   "outcome": null
