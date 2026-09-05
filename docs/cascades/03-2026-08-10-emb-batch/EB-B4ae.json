@@ -49,5 +49,41 @@
       "body": "LANDED by the orchestrator after re-running every gate (builder stream: zero ERR, git mutations 0, out of scope 0, no node.py, no cargo add, no python3 in any spelling; attachment PRESENT bare-appended and REFUSED). RE-RUN: hylla-log 17/17 (15 -> 17, none removed); clippy -D warnings clean; fmt clean; numstat 97/4 in three hunks all inside mod logging_tests (the 4 deletions are the renamed docstring lines); section-8 filter over added lines exit 1. AS BUILT: ORACLE the_capture_bridge_on_the_stderr_sink_writes_no_record_to_stdout (~:799) through in_its_own_process_checking installs Capture on Stderr with both slots free, emits a tracing record and a log-crate record each carrying the minted target, asserts in the child that log::set_boxed_logger FAILS (Capture took log - the EB-B4ad MINOR-1 control), and the parent asserts both records on stderr (presence first) and neither on stdout. GUARD the_tauri_seam_leaves_a_free_log_logger_unclaimed_under_a_declaration (~:541) installs Some(minted declaration) + Leave + Stdout with log free, proves the minted declaration is the live filter via installed_admits(minted.target, TRACE), then asserts log::set_boxed_logger still succeeds - closes EB-B4ad MAJOR-1 using the existing Minted::declaration() helper. GUARD: the positional 'sibling above' docstring now names the test. FALSIFIER executed RED with output pasted: writer selection moved inside the bridge match with a stdout writer on the Capture arm - both records on the child's stdout, the oracle RED, both Leave sink tests GREEN; restored byte-identical. Twins minted; the verdict is theirs."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T20:05:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show --numstat 46455166: 97 insertions / 4 deletions, 1 file, all three hunks (@@ -505,10 +505,11 @@, @@ -537,6 +538,43 @@, @@ -749,6 +787,61 @@) inside mod logging_tests (crates/hylla-log/src/lib.rs:260); zero production lines; drift vs planner test-loc 40 is the two own-process tests plus their WHY docstrings and control assertions",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 97,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 40,
+          "measured": 97
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T20:40:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show 46455166 -U0: 88 added lines, 59 non-blank non-comment, all three hunks inside mod logging_tests (headers -508/+508, -539/+541, -751/+790); 4 deletions are the renamed docstring lines; zero production lines changed",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 59,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 40,
+          "measured": 59
+        }
+      }
+    }
+  ]
 }

@@ -1,0 +1,43 @@
+{
+  "id": "EB-B4af",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the Capture-on-stderr oracle ranges over level and declaration state",
+  "objective": "SUCCESSOR TO the EB-B4ae falsification MAJOR-1, MAJOR-2, MINOR-1, MINOR-2 (test-only, crates/hylla-log/src/lib.rs test module; tighten the two EB-B4ae tests in place, do not add siblings per axis). (1) the_capture_bridge_on_the_stderr_sink_writes_no_record_to_stdout (~:799, re-derive) installs Capture on Stderr with Some(&run.minted.declaration()) instead of None, asserts installed_admits(minted.target, TRACE) AND !installed_admits(minted.sibling, INFO) before emitting, and emits records at TWO levels per source - WARN and INFO (or TRACE on the minted target) for tracing, and for the log crate - each carrying the minted target plus a per-level token in the message; the parent asserts every record on stderr (presence first) and none on stdout. This reddens a level-split writer (stderr above WARN, stdout below) and a writer chosen from declared.is_some(). (2) the_tauri_seam_leaves_a_free_log_logger_unclaimed_under_a_declaration (~:549) adds the missing half of its liveness control: !installed_admits(minted.sibling, INFO), so a Leave arm rebuilt with a trace-everything filter reddens. (3) the presence-assertion messages in the sink oracle describe what is observed (the record is absent from the intended stream) rather than 'reached neither stream'. REFUTING OBSERVATIONS, each executed once and restored with Edit: (a) LogSink::Stderr writer changed to std::io::stderr.with_max_level(Level::WARN).or_else(std::io::stdout) - the sink oracle reddens on its INFO record; (b) writer chosen as stdout when declared.is_some() - the sink oracle reddens; paste both. Zero production change; WHY-only comments.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4ae-build-qa-proof",
+    "EB-B4ae-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "ORACLE: the Capture-on-stderr test, installed under a MINTED declaration, emits at two levels per source and asserts every record on stderr and none on stdout; REFUTING OBSERVATIONS: the level-split writer and the declaration-conditioned writer each redden it (executed, pasted, restored) while the two Leave sink tests stay green.",
+    "GUARDS, may only say NO: the declared-directive Leave guard denies INFO on the minted sibling; the sink oracle's presence messages state the observed absence; hylla-log stays at 17 tests, none removed; zero production lines changed; clippy and fmt clean."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 30,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-log --all-targets -- -D warnings; cargo fmt -p hylla-log -- --check. FALSIFIERS, RUN AND OBSERVE RED, restore with Edit: the level-split writer; the declaration-conditioned writer. SERIALIZER: hylla-log alone."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

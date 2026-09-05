@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EB-B4ae build proof: does the Capture-on-stderr lock and the declared-directive Leave guard hold",
   "objective": "Verify the EB-B4ae commit (git log -1 -- crates/hylla-log/src/lib.rs; read the LANDED comment and the folded-guards comment). Re-run the validation_plan verbatim (hylla-log 17). Verify the ORACLE: child installs Capture on Stderr with both slots free, emits a tracing record AND a log-crate record with the minted target, asserts set_boxed_logger fails after install, and the PARENT asserts both records on stderr (presence before absence) and neither on stdout. Verify the GUARD: Leave installed with Some(minted declaration) and log free, installed_admits proves the minted declaration is live (not an inherited RUST_LOG), then set_boxed_logger succeeds with the second-call control. Verify the docstring rename. Re-derive the falsifier analytically: writer selection moved inside the bridge match with a stdout Capture writer reddens the oracle at its first presence assertion while both Leave sink tests stay green; also re-derive that a Leave arm claiming log only under declared.is_some() now reddens the guard. Zero production lines (numstat, all hunks in the test module). Section-8. Sizing via node.py sizing --by build-qa-proof on EB-B4ae (planner 0/0/40/0). Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B4ae"
@@ -37,5 +37,11 @@
   "target_id": "EB-B4ae",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 0 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, out of scope 0, one node.py sizing call, no outcome written, attachment ABSENT). EXECUTED at 46455166: hylla-log 17/17 with the oracle and guard PASS; clippy clean; fmt clean; three hunks all inside mod logging_tests, zero production lines; #[test] count 15 -> 17, none removed. ORACLE ~:799-843 re-derived: Capture on Stderr with both slots free by construction (child re-spawn, sentinels), both records carry the pid+nanos minted target, child control asserts set_boxed_logger errs after install, parent asserts presence on stderr before absence on stdout for both records. GUARD ~:549-576: Leave with Some(minted declaration) = '<target>=trace', installed_admits proves the minted declaration is live (the compiled info default denies TRACE and no inherited RUST_LOG can name the minted target; init_logging_with never reads env), set_boxed_logger succeeds with the second-call control. Docstring rename verified. FALSIFIER 1 re-derived: the writer is built once before the bridge match, so a Capture-arm stdout writer sends both records to stdout and the oracle fails at its first presence assertion while both Leave sink tests stay green - matches the builder's executed RED. FALSIFIER 2 re-derived: a Leave arm claiming log only under declared.is_some() now reddens the guard (the only successful Some-declaration Leave install in the suite); EB-B4ad MAJOR-1 closed; EB-B4ac MAJOR-1 (single-writer property held by a comment) closed by the oracle. Section 8 clean. SIZING 0/0/97/0 recorded (two own-process tests with controls; telemetry)."
+    ],
+    "ts": "2026-09-05T20:20:00Z"
+  }
 }
