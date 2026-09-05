@@ -1,0 +1,41 @@
+{
+  "id": "ECR-60-build-qa-proof",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "ECR-60 build proof: the list-read test proves the lock was met",
+  "objective": "Is the ECR-60 claim SUPPORTED? Re-derive at the landed commit: list_drained keeps its signature and delegates to a crate-private observer-taking variant; both arms thread on_retry into query_cursor_with_lock_retry; the clears-inside test releases the rival EXCLUSIVE lock from inside on_retry and asserts retries >= 1 for both LIMITS arms; the wall-clock floor, RELEASE_AFTER and the elapsed-floor docstring are gone; the exhaustion sibling still drives harness_list; hylla-settings 189/189; clippy, fmt, workspace all-features check clean; no new pub item or constant; docstrings say why, never history. Run the suite and the two-test filter yourself. Do not run node.py sizing (it writes the graded node); re-derive sizing by hand from git show --numstat.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-60"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/util.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "SUPPORTED only if every clause of the ECR-60 acceptance is re-derived at the bytes with the suite executed by the twin."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings; the -E filter for the two tests; clippy; fmt; the elapsed-floor rg."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-60",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

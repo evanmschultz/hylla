@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the harness list mock arm rejects a non-2xx like its siblings",
   "objective": "MEASURED in the section 2.1 gate e2e step: the desktop settings-harness upsert-persists test failed with the alert text Could not load harness profiles TypeError: rows.map is not a function. The trace shows GET /harness answered 500 (database is locked, owned by ECR-58); the Tauri IPC mock installed by installTauriMock in app/tests/e2e/settings-harness.spec.ts bridges hylla_harness_list as (await fetch(base/harness)).json() with NO res.ok check, so the error body reached client.ts harnessList as rows and the real cause was replaced by a type error. The upsert and delete arms already reject with a string of the form status plus body because the IPC boundary carries the command Err(String) and transport.ts keeps a string cause verbatim. ONE SEAM: the list arm rejects the same way, and a NEW test locks it: page.route fulfils GET /harness once with status 500 and a JSON error body, opens the harness tab, and asserts the harness-load-error alert is visible with role=alert and data-tone=error and that its text contains the status and the body text and never rows.map. Nothing in app/src changes. BLOCKED BY ECR-56 for the Playwright slot. Refuse and report the auto-mode shell-I/O block if it arrives (report its absence too). No sed/awk/python3 -c in any spelling; edits via Edit only; no git mutation.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-56"

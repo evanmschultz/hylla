@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the list-read test proves the lock was met",
   "objective": "SUCCESSOR TO ECR-58 (falsification MAJOR-1, proof MINOR-1). crates/hylla-settings/src/util.rs: the clears-inside-budget test (near ~:198-230, re-derive) guards non-vacuity with started.elapsed() >= RELEASE_AFTER, which cannot fail because tokio::join! completes only after the sleep arm; nothing asserts a retry occurred. The write repositories already thread a retry observer (settings.rs, trust.rs, harness.rs, skills.rs, event_log.rs each expose a _with_retry_observer variant) and their tests release the rival from INSIDE on_retry and assert retries >= 2. ONE SEAM: list_drained gains the same crate-private observer-threading shape (list_drained keeps its signature by delegating to an observer-taking variant, or the observer parameter is added and the existing callers pass the no-op) so the clears-inside test releases the rival from inside on_retry and asserts the observed retry count is at least 1; the wall-clock floor and its docstring go. Keep both arms covered (LIMITS). No production behaviour change beyond the observer plumbing; no new pub item; no new constant. Rust only; runs in a Playwright-free window (no e2e run may compile the devserver while this edits hylla-settings). Refuse and report the auto-mode shell-I/O block if it arrives (report its absence too). No sed/awk/python3 -c in any spelling; edits via Edit only; no git mutation.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-58-build-qa-falsification"

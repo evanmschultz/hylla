@@ -65,8 +65,17 @@ async function installTauriMock(page: Page): Promise<void> {
     w.__TAURI_INTERNALS__.invoke = async (cmd: string, payload?: Record<string, unknown>) => {
       switch (cmd) {
         // Bridge the three harness commands to the real D2 routes (live backend).
-        case "hylla_harness_list":
-          return (await fetch(`${base}/harness`)).json();
+        case "hylla_harness_list": {
+          const res = await fetch(`${base}/harness`);
+          // Rejects with a STRING because the IPC boundary carries the
+          // command's `Err(String)` and nothing else — `transport.ts` keeps a
+          // string cause verbatim and replaces any other shape with a generic
+          // message, which would hide the very cause this arm exists to carry.
+          // Resolving on a non-2xx hands the error BODY to `harnessList` as
+          // rows, and the real status dies as `rows.map is not a function`.
+          if (!res.ok) throw `${res.status} ${await res.text()}`;
+          return res.json();
+        }
         case "hylla_harness_upsert": {
           const res = await fetch(`${base}/harness`, {
             method: "POST",
@@ -301,5 +310,44 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
       fullPage: true,
     });
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+  });
+
+  // A non-2xx list read reaches the alert as the STATUS AND BODY the backend
+  // sent. A resolving arm hands that body to `harnessList` as rows instead, and
+  // the real cause is replaced by a downstream type error.
+  test("a failed list read surfaces the backend status and body", async ({ page }) => {
+    const MARKER = "ecr57-routed-list-failure";
+    let routeHits = 0;
+    await page.route(
+      `http://${BACKEND}/harness`,
+      async (route) => {
+        routeHits += 1;
+        await route.fulfill({
+          status: 500,
+          // The devserver stamps CORS natively; a fulfilled response must too,
+          // or the browser rejects it before `fetch` can observe the status.
+          headers: {
+            "content-type": "application/json",
+            "access-control-allow-origin": "*",
+          },
+          body: JSON.stringify({ error: MARKER }),
+        });
+      },
+      { times: 1 },
+    );
+
+    await openHarness(page);
+
+    const alert = page.getByTestId("harness-load-error");
+    await expect(alert).toBeVisible();
+    await expect(alert).toHaveAttribute("role", "alert");
+    await expect(alert).toHaveAttribute("data-tone", "error");
+    await expect(alert).toContainText("500");
+    await expect(alert).toContainText(MARKER);
+    // The type error the resolving arm produced — its absence is the fix.
+    await expect(alert).not.toContainText("rows.map");
+    // A route that never matched would leave a HEALTHY list, and this test
+    // would then be measuring nothing.
+    expect(routeHits, "the 500 route must have been taken").toBe(1);
   });
 });
