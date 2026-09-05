@@ -505,10 +505,11 @@ mod logging_tests {
     }
 
     /// The desktop's REAL ordering: `app/src-tauri` installs this seam BEFORE
-    /// `tauri-plugin-log` registers, so `log` is free when `Leave` runs. The
-    /// sibling above pre-claims `log`, the inverse ordering, so it cannot see a
-    /// `Leave` arm that started claiming `log` itself — such an arm keeps the
-    /// suite green and panics the desktop at plugin setup.
+    /// `tauri-plugin-log` registers, so `log` is free when `Leave` runs.
+    /// `the_tauri_seam_installs_over_an_already_claimed_log_logger` pre-claims
+    /// `log`, the inverse ordering, so it cannot see a `Leave` arm that started
+    /// claiming `log` itself — such an arm keeps the suite green and panics the
+    /// desktop at plugin setup.
     #[test]
     fn the_tauri_seam_leaves_a_free_log_logger_unclaimed() {
         in_its_own_process(|run| {
@@ -528,6 +529,43 @@ mod logging_tests {
             // `Capture` cannot be the control in this process — it claims the
             // dispatcher slot the install already holds — so the discriminating
             // difference is a `log` logger that is taken.
+            assert!(
+                log::set_boxed_logger(Box::new(NoopLogger)).is_err(),
+                "`log` accepts a second logger, so the claim above passes whether or not the bridge took it"
+            );
+
+            run.finished();
+        });
+    }
+
+    /// The same ordering under a LIVE declaration. Production reaches this seam
+    /// through `init_logging_to`, which forwards `RUST_LOG` whenever it is set,
+    /// while every other successful `Leave` install here declares nothing — so a
+    /// `Leave` arm claiming `log` only when a directive is present keeps the
+    /// whole suite green and still panics the desktop at plugin setup.
+    ///
+    /// The declaration is minted this run, so an inherited `RUST_LOG` cannot be
+    /// the value under test.
+    #[test]
+    fn the_tauri_seam_leaves_a_free_log_logger_unclaimed_under_a_declaration() {
+        in_its_own_process(|run| {
+            init_logging_with(
+                Some(&run.minted.declaration()),
+                LogBridge::Leave,
+                LogSink::Stdout,
+            )
+            .expect("the body runs in its own process, so the global slot is free here");
+
+            assert!(
+                installed_admits(&run.minted.target, tracing::Level::TRACE),
+                "the installed filter denies the target this run declared, so the declaration never reached the arm under test and `log` was never offered one"
+            );
+
+            log::set_boxed_logger(Box::new(NoopLogger)).expect(
+                "the Leave bridge took `log` once a directive was declared, which tauri-plugin-log owns: its setup returns Err and Tauri turns that into a startup panic",
+            );
+
+            // Positive control: `Ok` above is not what this call always answers.
             assert!(
                 log::set_boxed_logger(Box::new(NoopLogger)).is_err(),
                 "`log` accepts a second logger, so the claim above passes whether or not the bridge took it"
@@ -744,6 +782,61 @@ mod logging_tests {
                 assert!(
                     !err.contains(&minted.target),
                     "a record reached stderr, so the two sinks are one and the CLI arm proves nothing about the FE hosts:\nstderr:\n{err}"
+                );
+            },
+        );
+    }
+
+    /// The CLI host's REAL pairing, and the one the sink split exists for: it
+    /// runs `Capture` on `Stderr` while its `serve` speaks MCP JSON-RPC on
+    /// stdout. Both sibling sink tests install `Leave`, so a writer chosen
+    /// INSIDE the bridge match — stdout on the `Capture` arm — corrupts that
+    /// protocol while they stay green.
+    ///
+    /// A `log` record is emitted beside the `tracing` one because `Capture`
+    /// converts the first into the second: bridged records routed elsewhere
+    /// damage the peer just as surely as the sink would.
+    #[test]
+    fn the_capture_bridge_on_the_stderr_sink_writes_no_record_to_stdout() {
+        in_its_own_process_checking(
+            |run| {
+                init_logging_with(None, LogBridge::Capture, LogSink::Stderr)
+                    .expect("the body runs in its own process, so both global slots are free here");
+
+                // The minted target rides in the MESSAGE: a record's own target
+                // is a compiled literal, and a literal this crate could name is
+                // one an unrelated line of output could carry too.
+                tracing::warn!("tracing-record {}", run.minted.target);
+                log::warn!("log-record {}", run.minted.target);
+
+                // Positive control on the bridge: `Capture` must have TAKEN
+                // `log`, or the record above reached the sink by some route
+                // this bridge does not own and says nothing about it.
+                assert!(
+                    log::set_boxed_logger(Box::new(NoopLogger)).is_err(),
+                    "`log` is still free after a Capture install, so the bridge never claimed it"
+                );
+
+                run.finished();
+            },
+            |minted, out, err| {
+                let traced = format!("tracing-record {}", minted.target);
+                let bridged = format!("log-record {}", minted.target);
+                assert!(
+                    err.contains(&traced),
+                    "the tracing record reached neither stream, so the stdout assertion below holds whatever the sink did:\nstdout:\n{out}\nstderr:\n{err}"
+                );
+                assert!(
+                    err.contains(&bridged),
+                    "the bridged log record reached neither stream, so the stdout assertion below holds whatever the bridge did:\nstdout:\n{out}\nstderr:\n{err}"
+                );
+                assert!(
+                    !out.contains(&traced),
+                    "a record reached stdout under the bridge this host runs, where its MCP protocol stream lives:\nstdout:\n{out}"
+                );
+                assert!(
+                    !out.contains(&bridged),
+                    "a bridged log record reached stdout, where this host's MCP protocol stream lives:\nstdout:\n{out}"
                 );
             },
         );
