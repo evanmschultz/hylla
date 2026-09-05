@@ -25,8 +25,8 @@ use hylla_model::{
 };
 use hylla_storage::{
     ArtifactMeta, CasExpectation, GraphHead, IngestCandidateApply, IngestCandidateOutcome,
-    IngestCheckpoint, IngestFinalize, IngestFinalizeOutcome, SnapshotVersion, Storage,
-    StorageError, VectorIndex,
+    IngestCheckpoint, IngestFinalize, IngestFinalizeOutcome, ReconcileReport, SnapshotVersion,
+    Storage, StorageError, VectorIndex, WorkingBandState,
 };
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -143,16 +143,34 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// resolves its own overlay deliberately; WHO may pin one is the authority
 /// gate's question, never this view's.
 ///
-/// EVERY content read is overridden, not just the two the current pack happens
-/// to call: `GraphCheck::run` receives the whole `&dyn Storage`, so a read left
-/// delegating verbatim answers at HEAD inside a committed-pinned result — a leak
-/// no test of today's checks can see. `nodes`/`edges`/`nodes_page`/`edges_page`/
-/// `search` override the query's `snapshot`; `get_node` carries no query type and
-/// is answered off the pinned stream. Non-content methods (checkpoints, epochs,
-/// heads, artifact metadata) delegate verbatim — they carry no node/edge row to
-/// pin — and the working-band WRITE methods inherit the trait's fail-loud
-/// defaults; this view is constructed solely to pass to a read-only
-/// `GraphCheck::run`, never used as a general store.
+/// The policy is ENUMERATED, never universal: `GraphCheck::run` receives the
+/// whole `&dyn Storage`, so a method a summary sentence quietly omits answers at
+/// HEAD — or writes — inside a committed-pinned result, and no test of today's
+/// checks can see it. Each name below is checkable against the impl.
+///
+/// PINNED — `nodes`, `edges`, `nodes_page`, `edges_page` and `search` overwrite
+/// the query's `snapshot`; `get_node` and `graph_head` carry no query type and
+/// are answered by draining this view's own pinned streams.
+///
+/// REFUSED with [`StorageError::ReadOnlyView`] — every write door
+/// (`ensure_schema`, `upsert_artifact`, `delete_artifact`, `apply`, `apply_cas`,
+/// `apply_ingest_candidate`, `finalize_ingest_candidate`,
+/// `abandon_ingest_candidate`, `advance_artifact_latest_version`,
+/// `record_snapshot_version`), because a read-only view that writes is the one
+/// thing its callers may not have to check for; plus `working_band_state` and
+/// `reconcile_working_band`, whose trait DEFAULTS fabricate the truthful answer
+/// of a bandless adapter over an inner store that backs the band. The remaining
+/// working-band writes fail loud on their own defaults already. `vector` answers
+/// `None` for the same reason: `VectorIndex::top_k` takes no snapshot and reads
+/// HEAD by its own contract, which is exactly the pairing the MCP search
+/// boundary refuses — a view must not permit what the boundary rejects.
+///
+/// VERBATIM — `get_artifact`, `list_artifacts`, `ingest_checkpoint`,
+/// `artifact_mutation_epoch` and `snapshot_versions` carry no node/edge row, so
+/// there is nothing to pin and a filtered answer would fabricate. `dep_drift`
+/// delegates as the ONE named residual: it takes no snapshot, so this view
+/// cannot pin it, and the shipped adapter returns an empty vec — the day it
+/// returns rows it belongs in the pinned or the refused set.
 struct CommittedOnlyReads<'a>(&'a dyn Storage, hylla_model::SnapshotPredicate);
 
 #[async_trait]
@@ -172,19 +190,29 @@ impl Storage for CommittedOnlyReads<'_> {
     }
 
     async fn ensure_schema(&self) -> Result<(), StorageError> {
-        self.0.ensure_schema().await
+        Err(StorageError::ReadOnlyView {
+            method: "ensure_schema",
+        })
     }
 
-    async fn upsert_artifact(&self, r: &ArtifactRef, m: &ArtifactMeta) -> Result<(), StorageError> {
-        self.0.upsert_artifact(r, m).await
+    async fn upsert_artifact(
+        &self,
+        _r: &ArtifactRef,
+        _m: &ArtifactMeta,
+    ) -> Result<(), StorageError> {
+        Err(StorageError::ReadOnlyView {
+            method: "upsert_artifact",
+        })
     }
 
     async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
         self.0.get_artifact(r).await
     }
 
-    async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError> {
-        self.0.delete_artifact(r).await
+    async fn delete_artifact(&self, _r: &ArtifactRef) -> Result<(), StorageError> {
+        Err(StorageError::ReadOnlyView {
+            method: "delete_artifact",
+        })
     }
 
     async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
@@ -214,49 +242,50 @@ impl Storage for CommittedOnlyReads<'_> {
 
     async fn apply_ingest_candidate(
         &self,
-        request: IngestCandidateApply,
+        _request: IngestCandidateApply,
     ) -> Result<IngestCandidateOutcome, StorageError> {
-        // Faithful delegation, matching `apply`/`apply_cas` directly below: these
-        // write COMMITTED-band candidate rows. They are NOT the working-band write
-        // methods this view deliberately leaves on their fail-loud defaults, so the
-        // documented "every other method delegates verbatim" rule applies.
-        self.0.apply_ingest_candidate(request).await
+        Err(StorageError::ReadOnlyView {
+            method: "apply_ingest_candidate",
+        })
     }
 
     async fn finalize_ingest_candidate(
         &self,
-        request: IngestFinalize,
+        _request: IngestFinalize,
     ) -> Result<IngestFinalizeOutcome, StorageError> {
-        self.0.finalize_ingest_candidate(request).await
+        Err(StorageError::ReadOnlyView {
+            method: "finalize_ingest_candidate",
+        })
     }
 
     async fn abandon_ingest_candidate(
         &self,
-        r: &ArtifactRef,
-        candidate: hylla_model::Snapshot,
+        _r: &ArtifactRef,
+        _candidate: hylla_model::Snapshot,
     ) -> Result<IngestCheckpoint, StorageError> {
-        self.0.abandon_ingest_candidate(r, candidate).await
+        Err(StorageError::ReadOnlyView {
+            method: "abandon_ingest_candidate",
+        })
     }
 
     async fn advance_artifact_latest_version(
         &self,
-        r: &ArtifactRef,
-        candidate: hylla_model::Snapshot,
+        _r: &ArtifactRef,
+        _candidate: hylla_model::Snapshot,
     ) -> Result<ArtifactMeta, StorageError> {
-        // Explicit forward (F-D1 M2): the trait default is now fail-loud
-        // `ArtifactAdvanceUnsupported`. This view delegates every non-read method
-        // verbatim to the real inner adapter, so it forwards here too rather than
-        // inherit the fail-loud default (faithful delegation, even though a
-        // read-only check run never advances a head).
-        self.0.advance_artifact_latest_version(r, candidate).await
+        Err(StorageError::ReadOnlyView {
+            method: "advance_artifact_latest_version",
+        })
     }
 
     async fn record_snapshot_version(
         &self,
-        r: &ArtifactRef,
-        mapping: &SnapshotVersion,
+        _r: &ArtifactRef,
+        _mapping: &SnapshotVersion,
     ) -> Result<(), StorageError> {
-        self.0.record_snapshot_version(r, mapping).await
+        Err(StorageError::ReadOnlyView {
+            method: "record_snapshot_version",
+        })
     }
 
     async fn snapshot_versions(
@@ -266,16 +295,42 @@ impl Storage for CommittedOnlyReads<'_> {
         self.0.snapshot_versions(r).await
     }
 
-    async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError> {
-        self.0.apply(cs).await
+    async fn apply(&self, _cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+        Err(StorageError::ReadOnlyView { method: "apply" })
     }
 
     async fn apply_cas(
         &self,
-        cs: ChangeSet,
-        expect: CasExpectation,
+        _cs: ChangeSet,
+        _expect: CasExpectation,
     ) -> Result<ApplyReport, StorageError> {
-        self.0.apply_cas(cs, expect).await
+        Err(StorageError::ReadOnlyView {
+            method: "apply_cas",
+        })
+    }
+
+    async fn reconcile_working_band(
+        &self,
+        _r: &ArtifactRef,
+        _head_band: i64,
+    ) -> Result<ReconcileReport, StorageError> {
+        Err(StorageError::ReadOnlyView {
+            method: "reconcile_working_band",
+        })
+    }
+
+    async fn working_band_state(
+        &self,
+        _r: &ArtifactRef,
+    ) -> Result<Option<WorkingBandState>, StorageError> {
+        // The trait default's `Ok(None)` is TRUTHFUL only for an adapter that
+        // backs no working band. The inner store here does back it, so inheriting
+        // the default reports "no live session" over a store that may hold one —
+        // a fabrication, and the shape that falsely authorizes a fresh apply.
+        // Refusing is the only answer this view can give without inventing state.
+        Err(StorageError::ReadOnlyView {
+            method: "working_band_state",
+        })
     }
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
@@ -289,12 +344,24 @@ impl Storage for CommittedOnlyReads<'_> {
             scope: Some(scope.clone()),
             ..Default::default()
         });
+        let mut hit: Option<Node> = None;
         while let Some(node) = rows.try_next().await? {
             if &node.core.id == id {
-                return Ok(node);
+                if hit.is_some() {
+                    // The stream is DRAINED rather than short-circuited on the
+                    // first match: two rows carrying one id at one pin means the
+                    // pin does not identify a single node, so there is no answer
+                    // to return and first-wins would pick one by row order.
+                    // `ReadOnlyView` is the honest variant — its contract is a
+                    // read this view cannot pin, which is exactly this — where
+                    // `NodeNotFound` would deny rows that exist and
+                    // `DuplicateBatchIdentity` names an apply batch, not a read.
+                    return Err(StorageError::ReadOnlyView { method: "get_node" });
+                }
+                hit = Some(node);
             }
         }
-        Err(StorageError::NodeNotFound {
+        hit.ok_or_else(|| StorageError::NodeNotFound {
             scope: scope.clone(),
             id: id.clone(),
         })
@@ -345,7 +412,41 @@ impl Storage for CommittedOnlyReads<'_> {
     }
 
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, StorageError> {
-        self.0.graph_head(scope).await
+        // The adapter's aggregate is a `version_end IS NULL` COUNT/MAX with no
+        // band or snapshot predicate, so delegating returns a HEAD marker inside
+        // a committed-pinned result: counts that include another session's
+        // overlay and a `max_snapshot` that surfaces a foreign scaled working
+        // seq. Recomputed off this view's own pinned streams instead — trading
+        // the trait's O(1) aggregate for O(rows in scope), which a check run
+        // already pays, because a marker that answers a different temporal
+        // question than the reads beside it is worse than a slower one.
+        let mut node_count: u64 = 0;
+        let mut max_snapshot: i64 = 0;
+        let mut nodes = self.nodes(NodeQuery {
+            scope: scope.clone(),
+            ..Default::default()
+        });
+        while let Some(node) = nodes.try_next().await? {
+            node_count += 1;
+            max_snapshot = max_snapshot.max(node.version.version_start.value());
+        }
+        drop(nodes);
+
+        let mut edge_count: u64 = 0;
+        let mut edges = self.edges(EdgeQuery {
+            scope,
+            ..Default::default()
+        });
+        while let Some(edge) = edges.try_next().await? {
+            edge_count += 1;
+            max_snapshot = max_snapshot.max(edge.version.version_start.value());
+        }
+
+        Ok(GraphHead {
+            node_count,
+            edge_count,
+            max_snapshot,
+        })
     }
 
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
@@ -361,7 +462,13 @@ impl Storage for CommittedOnlyReads<'_> {
     }
 
     fn vector(&self) -> Option<&dyn VectorIndex> {
-        self.0.vector()
+        // `None` is the capability probe's own honest answer here, not a
+        // suppression: `VectorIndex::top_k` takes no snapshot and answers at
+        // HEAD by contract, so THIS view backs no vector index a pinned caller
+        // may use. Handing the inner index through would let a check read HEAD
+        // by the one door that cannot carry a pin — the pairing the MCP search
+        // boundary already refuses.
+        None
     }
 }
 
@@ -1425,6 +1532,533 @@ mod tests {
         );
     }
 
+    /// Every open node id in `scope` at HEAD — the RAW row set a read-only view
+    /// must leave untouched.
+    async fn open_node_ids(storage: &LibsqlStorage, scope: &Scope) -> Vec<String> {
+        let mut ids: Vec<String> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .map_ok(|n| n.core.id.to_string())
+            .try_collect()
+            .await
+            .expect("node rows");
+        ids.sort();
+        ids
+    }
+
+    /// ORACLE for the view's ONE policy: a method either answers AT THE PIN or
+    /// fails loud, so nothing answers at HEAD and nothing writes. Driven through
+    /// a real [`hylla_checks::GraphCheck`] because that is the only way the view
+    /// is ever reached — a check holds the whole `&dyn Storage`, so every door
+    /// below is one a check can actually open.
+    ///
+    /// The head marker is held to the view's OWN pinned streams (drained off the
+    /// RAW store with an explicit pin, so the reference cannot share a bug with
+    /// the view), and the write refusal is held to the raw row set, which a
+    /// forwarded `apply` would move — with the same batch applied directly
+    /// afterwards as the fixture's positive control.
+    #[tokio::test]
+    async fn committed_only_reads_refuses_every_write_and_pins_the_head_marker() {
+        struct Observed {
+            vector_is_none: bool,
+            apply: Result<ApplyReport, StorageError>,
+            apply_cas: Result<ApplyReport, StorageError>,
+            working_band_state: Result<Option<WorkingBandState>, StorageError>,
+            reconcile: Result<ReconcileReport, StorageError>,
+            head: Result<GraphHead, StorageError>,
+        }
+
+        struct PolicyCheck {
+            scope: Scope,
+            probe: Node,
+            seen: std::sync::Mutex<Option<Observed>>,
+        }
+
+        #[async_trait]
+        impl hylla_checks::GraphCheck for PolicyCheck {
+            fn name(&self) -> &str {
+                "test.policy-reader"
+            }
+
+            fn doc(&self) -> &str {
+                "opens every write door and reads the head marker through whatever store it is handed"
+            }
+
+            async fn run(
+                &self,
+                store: &dyn Storage,
+                artifact: &ArtifactRef,
+            ) -> Result<Vec<hylla_findings::Finding>, hylla_checks::CheckError> {
+                let batch = ChangeSet {
+                    scope: self.scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![self.probe.clone()],
+                    edges: Vec::new(),
+                };
+                let expect = CasExpectation {
+                    node_id: self.probe.core.id.clone(),
+                    expected_version_start: self.probe.version.version_start,
+                    intent: hylla_storage::CasIntent::InitializeContent {
+                        expected: hylla_storage::traits::InitializeContentExpected::Missing,
+                    },
+                };
+                let observed = Observed {
+                    vector_is_none: store.vector().is_none(),
+                    apply: store.apply(batch.clone()).await,
+                    apply_cas: store.apply_cas(batch, expect).await,
+                    working_band_state: store.working_band_state(artifact).await,
+                    reconcile: store.reconcile_working_band(artifact, 1).await,
+                    head: store.graph_head(Some(self.scope.clone())).await,
+                };
+                // The guard is taken only after every await has resolved.
+                *self.seen.lock().unwrap() = Some(observed);
+                Ok(Vec::new())
+            }
+        }
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let (storage, _a, _b, _legacy, _later, _w, _working) = band_fixture(&artifact).await;
+        let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
+        let probe = node_at(&artifact, "policy_probe.rs", 3);
+
+        // The inner store must ACTUALLY back a vector index, or `None` through
+        // the view is the adapter's own answer and the assertion below decides
+        // nothing. `LibsqlStorage::vector` activates on a configured width.
+        storage
+            .configure_embedding_dim(std::num::NonZeroU32::new(8).unwrap())
+            .expect("configure the fixture's vector width");
+        assert!(
+            storage.vector().is_some(),
+            "the inner store backs a vector index, so the view's `None` is a decision"
+        );
+
+        // Reference answers, drained off the RAW store at the SAME pin.
+        let pinned_nodes: Vec<Node> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(pin),
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .expect("pinned node rows");
+        let pinned_edges: Vec<Edge> = storage
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(pin),
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .expect("pinned edge rows");
+        let pinned_max = pinned_nodes
+            .iter()
+            .map(|n| n.version.version_start.value())
+            .chain(pinned_edges.iter().map(|e| e.version.version_start.value()))
+            .max()
+            .expect("the fixture has pinned rows");
+        let head_marker = storage
+            .graph_head(Some(scope.clone()))
+            .await
+            .expect("the raw HEAD marker resolves");
+        assert!(
+            head_marker.node_count > pinned_nodes.len() as u64,
+            "the fixture must hold rows OUTSIDE the pin, or the counts cannot disagree: \
+             {head_marker:?} vs {} pinned",
+            pinned_nodes.len()
+        );
+
+        let before = open_node_ids(&storage, &scope).await;
+
+        let check = PolicyCheck {
+            scope: scope.clone(),
+            probe: probe.clone(),
+            seen: std::sync::Mutex::new(None),
+        };
+        use hylla_checks::GraphCheck;
+        check
+            .run(&CommittedOnlyReads(&storage, pin), &artifact)
+            .await
+            .expect("the policy check run itself succeeds");
+        let observed = check.seen.lock().unwrap().take().expect("the check ran");
+
+        // FIRST, before any typed-refusal assertion: a refusal that still wrote
+        // is the failure this whole view exists to prevent, and a `matches!`
+        // guard placed above it would panic first and leave the row set
+        // unexamined.
+        assert_eq!(
+            open_node_ids(&storage, &scope).await,
+            before,
+            "a read-only view left the raw row set exactly as it found it"
+        );
+
+        assert!(
+            observed.vector_is_none,
+            "top_k carries no snapshot, so a pinned view backs no vector index"
+        );
+        assert!(
+            matches!(
+                observed.apply,
+                Err(StorageError::ReadOnlyView { method: "apply" })
+            ),
+            "apply must fail loud on a read-only view"
+        );
+        assert!(
+            matches!(
+                observed.apply_cas,
+                Err(StorageError::ReadOnlyView {
+                    method: "apply_cas"
+                })
+            ),
+            "apply_cas must fail loud on a read-only view"
+        );
+        assert!(
+            matches!(
+                observed.working_band_state,
+                Err(StorageError::ReadOnlyView {
+                    method: "working_band_state"
+                })
+            ),
+            "the trait default would fabricate `no live session` over a band-backing store"
+        );
+        assert!(
+            matches!(
+                observed.reconcile,
+                Err(StorageError::ReadOnlyView {
+                    method: "reconcile_working_band"
+                })
+            ),
+            "the trait default would fabricate an empty sweep over a band-backing store"
+        );
+
+        let head = observed.head.expect("the pinned head marker resolves");
+        assert_eq!(
+            head.node_count,
+            pinned_nodes.len() as u64,
+            "the head marker counts the PINNED nodes — the overlay and the later band are out"
+        );
+        assert_eq!(
+            head.edge_count,
+            pinned_edges.len() as u64,
+            "the head marker counts the PINNED edges"
+        );
+        assert_eq!(
+            head.max_snapshot, pinned_max,
+            "max_snapshot is the greatest PINNED start, never a foreign scaled working seq"
+        );
+
+        // Positive control: the batch the view refused is one the store accepts,
+        // so the unchanged row set above is the refusal and not an inert batch.
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![probe.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("the refused batch applies directly to the raw store");
+        assert!(
+            open_node_ids(&storage, &scope)
+                .await
+                .contains(&probe.core.id.to_string()),
+            "the probe row lands when the store is written directly"
+        );
+    }
+
+    /// GUARD: `get_node` DRAINS its pinned stream, so two rows carrying one id at
+    /// one pin fail loud instead of resolving by row order. The real adapter
+    /// cannot mint that shape through `apply` (the identity upsert and the
+    /// window close forbid it), so the duplicate is injected into the view's
+    /// INPUT — the production `get_node` body is what runs.
+    #[tokio::test]
+    async fn get_node_refuses_a_duplicate_identity_at_the_pin() {
+        struct DoubledNodes(Node);
+
+        #[async_trait]
+        impl Storage for DoubledNodes {
+            fn nodes(&self, _q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
+                let rows = vec![Ok(self.0.clone()), Ok(self.0.clone())];
+                Box::pin(futures::stream::iter(rows))
+            }
+
+            fn edges(&self, _q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+                Box::pin(futures::stream::empty())
+            }
+
+            async fn ensure_schema(&self) -> Result<(), StorageError> {
+                unimplemented!("the duplicate guard reads nodes only")
+            }
+
+            async fn upsert_artifact(
+                &self,
+                _r: &ArtifactRef,
+                _m: &ArtifactMeta,
+            ) -> Result<(), StorageError> {
+                unimplemented!("the duplicate guard reads nodes only")
+            }
+
+            async fn get_artifact(&self, _r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
+                unimplemented!("the duplicate guard reads nodes only")
+            }
+
+            async fn delete_artifact(&self, _r: &ArtifactRef) -> Result<(), StorageError> {
+                unimplemented!("the duplicate guard reads nodes only")
+            }
+
+            async fn list_artifacts(
+                &self,
+            ) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
+                unimplemented!("the duplicate guard reads nodes only")
+            }
+
+            async fn apply(&self, _cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+                unimplemented!("the duplicate guard reads nodes only")
+            }
+
+            async fn apply_cas(
+                &self,
+                _cs: ChangeSet,
+                _expect: CasExpectation,
+            ) -> Result<ApplyReport, StorageError> {
+                unimplemented!("the duplicate guard reads nodes only")
+            }
+
+            async fn record_snapshot_version(
+                &self,
+                _r: &ArtifactRef,
+                _mapping: &SnapshotVersion,
+            ) -> Result<(), StorageError> {
+                unimplemented!("the duplicate guard reads nodes only")
+            }
+
+            async fn snapshot_versions(
+                &self,
+                _r: &ArtifactRef,
+            ) -> Result<Vec<SnapshotVersion>, StorageError> {
+                unimplemented!("the duplicate guard reads nodes only")
+            }
+
+            async fn get_node(&self, _scope: &Scope, _id: &NodeId) -> Result<Node, StorageError> {
+                unimplemented!("the view answers this off its own stream")
+            }
+
+            async fn nodes_page(
+                &self,
+                _q: NodeQuery,
+                _limit: std::num::NonZeroU32,
+                _after: Option<Cursor>,
+            ) -> Result<Page<Node>, StorageError> {
+                unimplemented!("the duplicate guard reads nodes only")
+            }
+
+            async fn edges_page(
+                &self,
+                _q: EdgeQuery,
+                _limit: std::num::NonZeroU32,
+                _after: Option<Cursor>,
+            ) -> Result<Page<Edge>, StorageError> {
+                unimplemented!("the duplicate guard reads nodes only")
+            }
+
+            async fn dep_drift(&self, _r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
+                unimplemented!("the duplicate guard reads nodes only")
+            }
+
+            async fn graph_head(&self, _scope: Option<Scope>) -> Result<GraphHead, StorageError> {
+                unimplemented!("the view answers this off its own streams")
+            }
+
+            async fn search(&self, _q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
+                unimplemented!("the duplicate guard reads nodes only")
+            }
+
+            fn vector(&self) -> Option<&dyn VectorIndex> {
+                None
+            }
+        }
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let target = node_at(&artifact, "twin.rs", 1);
+        let inner = DoubledNodes(target.clone());
+        let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
+        let view = CommittedOnlyReads(&inner, pin);
+
+        assert!(
+            matches!(
+                view.get_node(&scope, &target.core.id).await,
+                Err(StorageError::ReadOnlyView { method: "get_node" })
+            ),
+            "two rows for one id at one pin identify no node, so first-wins is not an answer"
+        );
+
+        // Positive control on the injector: ONE row resolves, so the refusal above
+        // is the duplicate and not a stream the view cannot read at all.
+        let single = CommittedOnlyReads(&inner, pin);
+        assert!(
+            matches!(
+                single
+                    .get_node(&scope, &node_at(&artifact, "absent.rs", 1).core.id)
+                    .await,
+                Err(StorageError::NodeNotFound { .. })
+            ),
+            "an id with no row at the pin is still the trait's documented miss"
+        );
+    }
+
+    /// GUARD: a page smaller than the pinned set reports `truncated` and its
+    /// cursor drains the rest — the NO-SILENT-CAPS contract held THROUGH the
+    /// view, where a pin-losing override would silently change what page 2 sees.
+    #[tokio::test]
+    async fn committed_only_reads_pages_truncate_and_drain_to_the_pinned_set() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let (storage, _a, _b, _legacy, _later, _w, _working) = band_fixture(&artifact).await;
+        let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
+        let view = CommittedOnlyReads(&storage, pin);
+
+        let mut expected: Vec<String> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(pin),
+                ..Default::default()
+            })
+            .map_ok(|n| n.core.id.to_string())
+            .try_collect()
+            .await
+            .expect("pinned node rows");
+        expected.sort();
+        assert!(
+            expected.len() > 1,
+            "a limit below the fixture needs at least two pinned rows: {expected:?}"
+        );
+
+        let query = || NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        };
+        let limit = std::num::NonZeroU32::new(1).unwrap();
+        let first = view
+            .nodes_page(query(), limit, None)
+            .await
+            .expect("page 1 through the view");
+        assert!(
+            first.truncated,
+            "a limit below the pinned set MUST report truncation"
+        );
+        let cursor = first
+            .next_cursor
+            .clone()
+            .expect("a truncated page carries a cursor");
+
+        let mut drained: Vec<String> = first.items.iter().map(|n| n.core.id.to_string()).collect();
+        let mut next = Some(cursor);
+        while let Some(after) = next {
+            let page = view
+                .nodes_page(query(), limit, Some(after))
+                .await
+                .expect("a further page through the view");
+            drained.extend(page.items.iter().map(|n| n.core.id.to_string()));
+            next = page.next_cursor.clone();
+        }
+        drained.sort();
+        assert_eq!(
+            drained, expected,
+            "draining the cursor yields exactly the pinned set — no row added, none lost"
+        );
+    }
+
+    /// GUARD: `edges_page` and `search` are pinned too — both equal the RAW
+    /// store's answer AT the pin and exclude the in-flight overlay, so neither
+    /// door reaches HEAD from inside a committed-pinned check.
+    #[tokio::test]
+    async fn committed_only_reads_pins_edges_page_and_search() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let (storage, _a, _b, _legacy, _later, w, _working) = band_fixture(&artifact).await;
+        let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
+        let view = CommittedOnlyReads(&storage, pin);
+        let limit = std::num::NonZeroU32::new(64).unwrap();
+
+        let edge_key = |e: &Edge| format!("{}->{}", e.from, e.to);
+        let expected_edges: Vec<String> = storage
+            .edges_page(
+                EdgeQuery {
+                    scope: Some(scope.clone()),
+                    snapshot: Some(pin),
+                    ..Default::default()
+                },
+                limit,
+                None,
+            )
+            .await
+            .expect("raw pinned edge page")
+            .items
+            .iter()
+            .map(edge_key)
+            .collect();
+        let through_view: Vec<String> = view
+            .edges_page(
+                EdgeQuery {
+                    scope: Some(scope.clone()),
+                    ..Default::default()
+                },
+                limit,
+                None,
+            )
+            .await
+            .expect("edge page through the view")
+            .items
+            .iter()
+            .map(edge_key)
+            .collect();
+        assert_eq!(
+            through_view, expected_edges,
+            "an edge page through the view equals the raw pinned page"
+        );
+        assert!(
+            !expected_edges.is_empty()
+                && !through_view
+                    .iter()
+                    .any(|k| k.contains(&w.core.id.to_string())),
+            "the pinned edge page is non-empty and excludes the overlay: {through_view:?}"
+        );
+
+        let query = |snapshot| SearchQuery {
+            scope: Some(scope.clone()),
+            snapshot,
+            ..Default::default()
+        };
+        let hits = |page: Page<SearchHit>| {
+            let mut ids: Vec<String> = page.items.iter().map(|h| h.id.to_string()).collect();
+            ids.sort();
+            ids
+        };
+        let expected_hits = hits(
+            storage
+                .search(query(Some(pin)))
+                .await
+                .expect("raw pinned search"),
+        );
+        let view_hits = hits(
+            view.search(query(None))
+                .await
+                .expect("search through the view"),
+        );
+        assert_eq!(
+            view_hits, expected_hits,
+            "a search through the view equals the raw pinned search"
+        );
+        assert!(
+            !view_hits.contains(&w.core.id.to_string()),
+            "the overlay never surfaces in a committed-pinned search: {view_hits:?}"
+        );
+    }
+
     /// Whether the storage node read at `at` yields `id` — the reference answer
     /// [`hylla_skill::GraphSource::node_exists_at`] must equal.
     async fn storage_has_node(
@@ -2002,9 +2636,15 @@ mod tests {
     ///
     /// WHY a real overlay rather than a raw sub-SCALE mint: `Snapshot::is_working`
     /// is true for a legacy raw value too, so only `advance_working_set` produces
-    /// the row a committed pin's band clause actually excludes — and only the
-    /// legacy arm separates a correct band rule from one that also hides
-    /// committed-answerable content.
+    /// a genuinely in-flight row — and only the legacy arm separates a correct
+    /// band rule from one that also hides committed-answerable content.
+    ///
+    /// WHAT THIS FIXTURE DOES AND DOES NOT ISOLATE: the caveat is decided by the
+    /// PIN's seq alone, never by the rows, so the committed arm's silence is a
+    /// property of the pin. On the READ side at `committed(1)` the overlay sits
+    /// ABOVE the pin, so ordinary window ordering excludes it and the band clause
+    /// is not the arm under test here — `band_fixture`'s band-2 pin is what
+    /// isolates that clause.
     async fn check_band_fixture(artifact: &ArtifactRef) -> (HyllaServer, Node, Snapshot) {
         let scope = Scope::Artifact(artifact.clone());
         let func = tier2_node(artifact, "open_reader", "code.function_item", "a.rs", 2);
@@ -2142,7 +2782,8 @@ mod tests {
         );
         assert!(
             !caveats_check_read(&committed_pin),
-            "a committed pin excludes the working band, so no caveat is due: {:?}",
+            "the caveat tracks the PIN's seq, and a committed pin is not a working one, so none \
+             is due — the read here excludes the overlay by window ordering anyway: {:?}",
             committed_pin.unknowns
         );
         assert!(
@@ -2213,11 +2854,17 @@ mod tests {
             "a working-pinned check run must disclose that it resolved the overlay: {:?}",
             in_session.unknowns
         );
+        // The WHOLE sentence, spelled by hand from head clause to tail. Every
+        // other lock here keys on the production constant and therefore MOVES
+        // with a rewording; this one does not, so the words a consumer actually
+        // reads cannot drift unnoticed.
+        let expected_caveat = format!(
+            "checks resolve rows whose window contains the pin (version_pin=snapshot:{}) — \
+             committed and working alike, so an in-flight edit is part of what it saw",
+            working.value()
+        );
         assert!(
-            in_session.unknowns.iter().any(|u| u.contains(
-                "committed and working alike, so an in-flight edit is part of what it \
-                           saw"
-            )),
+            in_session.unknowns.contains(&expected_caveat),
             "the caveat names what the working read resolves — rows whose window contains the \
              pin, of either band: {:?}",
             in_session.unknowns
