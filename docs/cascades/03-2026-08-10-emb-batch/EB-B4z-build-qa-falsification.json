@@ -1,0 +1,43 @@
+{
+  "id": "EB-B4z-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4z build falsification: is either docstring still a false universal",
+  "objective": "Attack the EB-B4z commit (git log -1 -- crates/hylla-cli/src/cmd/serve.rs). Docstring-only. Hunt: (1) serve.rs's claim that NO argument can route to serve with records aimed at stdout - is there any argv shape, feature, or env by which main.rs's seam install is skipped, fails open, or installs a stdout sink before serve runs (read main.rs and cmd/mod.rs dispatch); (2) hylla-log's claim that every dep is one each host already carries - for EACH normal dep in crates/hylla-log/Cargo.toml, name the manifest line in hylla-cli, hylla-fe-api and app/src-tauri (or their transitive tree) that carries it, and state which host would gain a crate if hylla-log added a fifth dep tomorrow (is the property guarded by anything, or only by the sentence); (3) any remaining sentence in either docstring that names a symbol, file, or count that does not exist at HEAD (rg each). Mutation table analytic. Sizing via node.py sizing --by build-qa-falsification on EB-B4z. Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4z"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/serve.rs",
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-cli",
+    "hylla-log"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; each finding with file:line and a concrete refuting observation."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "everything analytic; no suite required (docstring-only), the proof twin runs the suites"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4z",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,43 @@
+{
+  "id": "EB-B4z-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4z build proof: are the two docstrings now true",
+  "objective": "Verify the EB-B4z commit (git log -1 -- crates/hylla-cli/src/cmd/serve.rs). Docstring-only droplet. Verify every added line is a //! docstring line (git show -U0, rg -v on the added lines). Verify serve.rs's module docstring describes the TRUE mechanism against crates/hylla-cli/src/main.rs (init_logging_to with LogSink::Stderr strictly before Cli::parse) and names no deleted symbol (rg init_tracing over crates/ and app/ exits 1). Verify hylla-log's crate docstring makes no false enumeration: read crates/hylla-log/Cargo.toml normal deps (four) and confirm the stated property (each dep is one every host already carries) against hylla-cli, hylla-fe-api and app/src-tauri manifests - name any host that does NOT already carry one of them. Re-run the validation_plan verbatim (hylla-log 14, hylla-cli 144). Section-8 over added lines. Sizing via node.py sizing --by build-qa-proof on EB-B4z (planner 0/4/0/2). Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4z"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/serve.rs",
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-cli",
+    "hylla-log"
+  ],
+  "acceptance": [
+    "Verdict token first line; every claim with file:line re-derived; suite counts pasted verbatim; the per-host dependency check pasted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log -p hylla-cli --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-log -p hylla-cli --all-targets -- -D warnings; cargo fmt -p hylla-log -p hylla-cli -- --check; rg -n init_tracing crates/ app/"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4z",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
