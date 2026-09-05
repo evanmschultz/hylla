@@ -89,8 +89,12 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
         id: &NodeId,
         at: Option<hylla_model::SnapshotPredicate>,
     ) -> Result<Vec<hylla_model::Edge>, Self::Error> {
-        let edges: Vec<hylla_model::Edge> = self
-            .0
+        // Storage owns the band rule: a committed `At` pin already excludes the
+        // scaled in-flight overlay in SQL while KEEPING legacy band-0 raw rows,
+        // and a working pin resolves the overlay deliberately. A Rust-side band
+        // test can only disagree with that — it drops legacy raw content the
+        // committed read is answerable from.
+        self.0
             .edges(EdgeQuery {
                 scope: Some(scope.clone()),
                 from: Some(id.clone()),
@@ -98,16 +102,7 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
                 ..Default::default()
             })
             .try_collect()
-            .await?;
-        // Drop working-band edges (an in-flight GDD edit's open row): its window
-        // straddles a committed `At` pin, so an authority-bounded traversal must
-        // never traverse it — mirrors `tools::search::read_node_at`'s is_working
-        // skip (B3 hydration class). Committed reads only ever surface committed
-        // graph structure.
-        Ok(edges
-            .into_iter()
-            .filter(|e| !e.version.version_start.is_working())
-            .collect())
+            .await
     }
 
     async fn node_exists_at(
@@ -117,18 +112,16 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
         at: Option<hylla_model::SnapshotPredicate>,
     ) -> Result<bool, Self::Error> {
         // Point-read via the snapshot-honoring `nodes` stream (the trait exposes
-        // no id filter on it) — mirrors `tools::search::read_node_at`. Detects an
-        // endpoint whose window closed at the pin even though the incident edge's
-        // window is still open. A committed pin (`Some`) skips working-band rows;
-        // HEAD (`None`) counts them, matching `get_node`.
-        let skip_working = at.is_some();
+        // no id filter on it). Detects an endpoint whose window closed at the pin
+        // even though the incident edge's window is still open. Storage owns the
+        // band rule, so existence is exactly presence in the read at this pin.
         let mut nodes = self.0.nodes(NodeQuery {
             scope: Some(scope.clone()),
             snapshot: at,
             ..Default::default()
         });
         while let Some(node) = nodes.try_next().await? {
-            if &node.core.id == id && !(skip_working && node.version.version_start.is_working()) {
+            if &node.core.id == id {
                 return Ok(true);
             }
         }
@@ -141,8 +134,9 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// checks are snapshot-unaware — they read the raw `nodes`/`edges` streams at
 /// HEAD (`snapshot: None`), which would otherwise surface an in-flight GDD
 /// edit's working-band rows in a committed-pinned skill run. This borrowing
-/// newtype filters them out so a check reads only COMMITTED graph structure,
-/// mirroring [`StorageSource`]'s `is_working` skip on the pull side.
+/// newtype filters them out so a check reads only COMMITTED graph structure.
+/// The pull side ([`StorageSource`]) needs no such filter: it reads AT the pin,
+/// where storage's own band rule applies.
 ///
 /// Only `nodes`/`edges` are overridden (the sole reads the tier-2 checks
 /// perform); every other method delegates verbatim, and the working-band WRITE
@@ -1101,46 +1095,196 @@ mod tests {
         );
     }
 
-    /// AC (B3 hydration class): a working-band edge (its open window straddles a
-    /// committed `At` pin) never traverses in a committed-pinned skill —
-    /// mirrors `read_node_at`'s is_working skip. Built with a real `Snapshot::new`
-    /// working-shaped edge `apply` accepts (band-0, sub-SCALE).
+    /// A `region_hash` anchor for the located working-overlay row.
+    const REGION_HEX: &str = "ea797be75ac87c05";
+
+    /// The three-arm band fixture every band test here reads: legacy band-0 raw
+    /// content (`Snapshot::new(1)`, applied first — `apply` is forward-only),
+    /// committed band 1, and a SCALED in-flight overlay minted through the
+    /// production `advance_working_set` leg. Returns the seed `a`, the committed
+    /// endpoint `b`, the legacy endpoint, the overlay node `w`, and the working
+    /// snapshot the overlay opened at.
+    ///
+    /// WHY a real overlay and not a raw sub-SCALE mint: `Snapshot::is_working` is
+    /// true for a legacy raw value too, so a `Snapshot::new` "working" edge tests
+    /// the LEGACY class while claiming to test the working band. Only
+    /// `advance_working_set` produces the row storage's committed-pin guard
+    /// actually excludes.
+    async fn band_fixture(
+        artifact: &ArtifactRef,
+    ) -> (LibsqlStorage, Node, Node, Node, Node, Snapshot) {
+        let scope = Scope::Artifact(artifact.clone());
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+
+        let a = node_at(artifact, "a.rs", 1);
+        let b = node_at(artifact, "b.rs", 1);
+        let legacy = Node {
+            version: SnapshotWindow::open(Snapshot::new(1)),
+            ..node_at(artifact, "legacy.rs", 1)
+        };
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![legacy.clone()],
+                edges: vec![edge_with_snapshot(artifact, &a, &legacy, Snapshot::new(1))],
+            })
+            .await
+            .expect("apply legacy raw band");
+        storage
+            .apply(ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![a.clone(), b.clone()],
+                edges: vec![imports_edge_at(artifact, &a, &b, 1)],
+            })
+            .await
+            .expect("apply committed band 1");
+
+        let working = Snapshot::working(1, 1).unwrap();
+        let w = hylla_test_support::fixtures::make_located_node(
+            artifact,
+            "w.rs",
+            working.value(),
+            REGION_HEX,
+        );
+        storage
+            .advance_working_set(vec![
+                hylla_storage::WorkingSetOp::Open(hylla_storage::WorkingOpen { node: w.clone() }),
+                hylla_storage::WorkingSetOp::EdgeOpen(hylla_storage::WorkingEdgeOpen {
+                    edge: edge_with_snapshot(artifact, &a, &w, working),
+                }),
+            ])
+            .await
+            .expect("advance working set");
+
+        (storage, a, b, legacy, w, working)
+    }
+
+    /// AC (B3 hydration class): another session's in-flight edge — a SCALED
+    /// working overlay opened through `advance_working_set` — never surfaces in a
+    /// committed-pinned skill, because storage's committed-pin guard excludes it.
+    /// The legacy arm is the other half of that same rule: a band-0 raw edge IS
+    /// visible at a committed pin, so the traversal must yield its endpoint.
     #[tokio::test]
     async fn hylla_skill_run_working_band_edge_never_surfaces() {
         let artifact = artifact();
-        let scope = Scope::Artifact(artifact.clone());
-        let a = node_at(&artifact, "a.rs", 1);
-        let b = node_at(&artifact, "b.rs", 1);
-        let c = node_at(&artifact, "c.rs", 1);
-        // Committed edge a->b (band 1) + a WORKING-band edge a->c (version_start
-        // is_working): both windows contain committed(1), so only the guard drops c.
-        let committed_edge = imports_edge_at(&artifact, &a, &b, 1);
-        let working_edge = edge_with_snapshot(&artifact, &a, &c, Snapshot::new(1));
-        assert!(
-            working_edge.version.version_start.is_working(),
-            "the fixture's a->c edge must be working-band for this guard test"
-        );
-        let server = server_with_bands(vec![(
-            scope,
-            vec![a.clone(), b.clone(), c.clone()],
-            vec![committed_edge, working_edge],
-        )])
-        .await;
+        let (storage, a, b, legacy, w, _working) = band_fixture(&artifact).await;
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
         let pin = format!("snapshot:{}", Snapshot::committed(1).unwrap().value());
         let out = server
             .run_skill_run(run_params(&artifact, &pin, vec![a.core.id.to_string()]))
             .await
             .expect("committed-pinned skill");
-        assert_eq!(
-            out.group.nodes,
-            vec![a.core.id.to_string(), b.core.id.to_string()],
-            "only the committed edge traverses; the working-band a->c is dropped"
+
+        assert!(
+            !out.group.nodes.contains(&w.core.id.to_string()),
+            "another session's in-flight endpoint must never surface in a committed traversal"
         );
         assert!(
-            !out.group.nodes.contains(&c.core.id.to_string()),
-            "a working-band endpoint must never surface in a committed traversal"
+            out.group.nodes.contains(&b.core.id.to_string()),
+            "the committed edge still traverses"
         );
+        assert!(
+            out.group.nodes.contains(&legacy.core.id.to_string()),
+            "a legacy band-0 raw edge IS visible at a committed pin, so its endpoint traverses"
+        );
+    }
+
+    /// Whether the storage node read at `at` yields `id` — the reference answer
+    /// [`hylla_skill::GraphSource::node_exists_at`] must equal.
+    async fn storage_has_node(
+        storage: &LibsqlStorage,
+        scope: &Scope,
+        id: &NodeId,
+        at: Option<hylla_model::SnapshotPredicate>,
+    ) -> bool {
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: at,
+            ..Default::default()
+        });
+        while let Some(row) = rows.try_next().await.expect("node row") {
+            if &row.core.id == id {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The storage edge read at `at` — the reference answer
+    /// [`hylla_skill::GraphSource::outgoing_edges`] must equal.
+    async fn storage_edges_from(
+        storage: &LibsqlStorage,
+        scope: &Scope,
+        id: &NodeId,
+        at: Option<hylla_model::SnapshotPredicate>,
+    ) -> Vec<Edge> {
+        storage
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                from: Some(id.clone()),
+                snapshot: at,
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .expect("edge rows")
+    }
+
+    /// Storage owns the band rule, so both [`StorageSource`] answers must equal
+    /// the storage read at the SAME pin — over the three fixture arms and all
+    /// three pins, where that rule differs: the overlay resolves at its own
+    /// working pin and at HEAD and is excluded at the committed pin, while legacy
+    /// band-0 raw content is kept at every one of them.
+    #[tokio::test]
+    async fn storage_source_answers_exactly_what_the_storage_read_yields_at_each_pin() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let (storage, a, _b, legacy, w, working) = band_fixture(&artifact).await;
+        let source = StorageSource(&storage);
+
+        let committed_pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
+        let working_pin = hylla_model::SnapshotPredicate::at(working);
+        // Positive control on the fixture itself: without these the three arms
+        // could agree everywhere and the equality below would hold vacuously.
+        assert!(
+            storage_has_node(&storage, &scope, &w.core.id, Some(working_pin)).await,
+            "the overlay must resolve at its own working pin"
+        );
+        assert!(
+            !storage_has_node(&storage, &scope, &w.core.id, Some(committed_pin)).await,
+            "the overlay must be excluded at the committed pin"
+        );
+        assert!(
+            storage_has_node(&storage, &scope, &legacy.core.id, Some(committed_pin)).await,
+            "legacy band-0 raw content must survive the committed pin"
+        );
+
+        for (label, at) in [
+            ("working pin", Some(working_pin)),
+            ("committed pin", Some(committed_pin)),
+            ("HEAD", None),
+        ] {
+            for id in [&a.core.id, &w.core.id, &legacy.core.id] {
+                assert_eq!(
+                    hylla_skill::GraphSource::node_exists_at(&source, &scope, id, at)
+                        .await
+                        .expect("node_exists_at"),
+                    storage_has_node(&storage, &scope, id, at).await,
+                    "at the {label}, node_exists_at must equal the storage node read for {id}"
+                );
+                assert_eq!(
+                    hylla_skill::GraphSource::outgoing_edges(&source, &scope, id, at)
+                        .await
+                        .expect("outgoing_edges"),
+                    storage_edges_from(&storage, &scope, id, at).await,
+                    "at the {label}, outgoing_edges must equal the storage edge read for {id}"
+                );
+            }
+        }
     }
 
     /// AC1/AC6: a partial authority tuple (empty `artifact_id`) fails loud as a

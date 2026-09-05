@@ -61,11 +61,14 @@ pub trait GraphSource: Send + Sync {
     /// otherwise leak into the group). This point-read detects that.
     ///
     /// `at` threads straight into the storage read's snapshot predicate exactly
-    /// like [`outgoing_edges`]; `None` reads HEAD (current open windows) so CLI
-    /// behavior is unchanged — at HEAD a working-band open row DOES count
-    /// (matching `get_node`). A committed pin (`Some`) additionally skips
-    /// working-band rows (another session's in-flight edits must not surface in
-    /// a committed traversal) — mirrors `read_node_at`'s `is_working` skip.
+    /// like [`outgoing_edges`]; `None` reads HEAD (current open windows).
+    ///
+    /// STORAGE OWNS THE BAND RULE, and an implementation MUST NOT re-apply it in
+    /// Rust: a committed `At` pin already excludes the scaled in-flight overlay
+    /// in SQL while KEEPING legacy band-0 raw rows, and a working pin resolves
+    /// the overlay deliberately. A Rust-side band test cannot reproduce that
+    /// asymmetry — `Snapshot::is_working` is true for a legacy raw value too — so
+    /// it can only make this answer disagree with the read it is derived from.
     fn node_exists_at(
         &self,
         scope: &Scope,

@@ -384,17 +384,15 @@ mod tests {
             at: Option<SnapshotPredicate>,
         ) -> Result<bool, Self::Error> {
             // Point-read via the snapshot-honoring `nodes` stream (no id filter
-            // on it) — mirrors `read_node_at`. A committed pin (`Some`) skips
-            // working-band rows; HEAD (`None`) counts them, like `get_node`.
-            let skip_working = at.is_some();
+            // on it). Storage owns the band rule, so existence is exactly
+            // presence in the read at this pin.
             let mut stream = self.nodes(hylla_model::NodeQuery {
                 scope: Some(scope.clone()),
                 snapshot: at,
                 ..Default::default()
             });
             while let Some(node) = stream.try_next().await? {
-                if &node.core.id == id && !(skip_working && node.version.version_start.is_working())
-                {
+                if &node.core.id == id {
                     return Ok(true);
                 }
             }
@@ -448,6 +446,18 @@ mod tests {
         to: &hylla_model::Node,
         band: i64,
     ) -> Edge {
+        edge_opened_at(artifact, from, to, Snapshot::committed(band).unwrap())
+    }
+
+    /// An `imports` edge opened at an ARBITRARY snapshot — the band-rule fixture
+    /// needs legacy band-0 raw and scaled working starts `imports_edge` cannot
+    /// spell.
+    fn edge_opened_at(
+        artifact: &ArtifactRef,
+        from: &hylla_model::Node,
+        to: &hylla_model::Node,
+        version_start: Snapshot,
+    ) -> Edge {
         Edge {
             from: from.core.id.clone(),
             to: to.core.id.clone(),
@@ -458,7 +468,7 @@ mod tests {
             confidence: 0.9,
             confidence_tier: ConfidenceTier::Extracted,
             veracity: None,
-            version: SnapshotWindow::open(Snapshot::committed(band).unwrap()),
+            version: SnapshotWindow::open(version_start),
         }
     }
 
@@ -588,6 +598,145 @@ mod tests {
             vec![a.core.id, b.core.id, c.core.id],
             "HEAD sees the band-2 edge's endpoint c too"
         );
+    }
+
+    /// A `region_hash` anchor for the located working-overlay row.
+    const REGION_HEX: &str = "ea797be75ac87c05";
+
+    /// Whether the storage node read at `at` yields `id` — the reference answer
+    /// [`GraphSource::node_exists_at`] must equal.
+    async fn storage_has_node(
+        storage: &LibsqlStorage,
+        scope: &Scope,
+        id: &NodeId,
+        at: Option<SnapshotPredicate>,
+    ) -> bool {
+        let mut rows = storage.nodes(hylla_model::NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: at,
+            ..Default::default()
+        });
+        while let Some(row) = rows.try_next().await.expect("node row") {
+            if &row.core.id == id {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The storage edge read at `at` — the reference answer
+    /// [`GraphSource::outgoing_edges`] must equal.
+    async fn storage_edges_from(
+        storage: &LibsqlStorage,
+        scope: &Scope,
+        id: &NodeId,
+        at: Option<SnapshotPredicate>,
+    ) -> Vec<Edge> {
+        storage
+            .edges(EdgeQuery {
+                scope: Some(scope.clone()),
+                from: Some(id.clone()),
+                snapshot: at,
+                ..Default::default()
+            })
+            .try_collect()
+            .await
+            .expect("edge rows")
+    }
+
+    /// Storage owns the band rule, so both [`GraphSource`] answers must equal the
+    /// storage read at the SAME pin. Three fixture arms — legacy band-0 raw
+    /// content, a committed row, and a scaled in-flight overlay opened through
+    /// production `advance_working_set` — read at the working pin, the committed
+    /// pin and HEAD, where the storage rule differs: the overlay resolves at its
+    /// own working pin and at HEAD and is excluded at the committed pin, while
+    /// legacy raw content is kept at every one of them.
+    #[tokio::test]
+    async fn graph_source_answers_exactly_what_the_storage_read_yields_at_each_pin() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let artifact = ArtifactRef::new("github.com/me/bands", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // Legacy band-0 raw content (below SCALE, off a boundary). Applied first:
+        // `apply` is forward-only per artifact+branch.
+        let legacy_src = make_node(&artifact, "legacysrc", 7);
+        let legacy_dst = make_node(&artifact, "legacydst", 7);
+        let mut legacy =
+            make_changeset(scope.clone(), vec![legacy_src.clone(), legacy_dst.clone()]);
+        legacy.edges = vec![edge_opened_at(
+            &artifact,
+            &legacy_src,
+            &legacy_dst,
+            Snapshot::new(7),
+        )];
+        storage.apply(legacy).await.expect("apply legacy");
+
+        let a = committed_node(&artifact, "a", 1);
+        let b = committed_node(&artifact, "b", 1);
+        let mut committed = make_changeset(scope.clone(), vec![a.clone(), b.clone()]);
+        committed.edges = vec![imports_edge(&artifact, &a, &b, 1)];
+        storage.apply(committed).await.expect("apply committed");
+
+        // What ANOTHER session holds in flight: a fresh working node plus an edge
+        // reaching it, both minted through the production working-band leg at the
+        // artifact's session band.
+        let working = Snapshot::working(1, 1).unwrap();
+        let w = hylla_test_support::fixtures::make_located_node(
+            &artifact,
+            "w",
+            working.value(),
+            REGION_HEX,
+        );
+        storage
+            .advance_working_set(vec![
+                hylla_storage::WorkingSetOp::Open(hylla_storage::WorkingOpen { node: w.clone() }),
+                hylla_storage::WorkingSetOp::EdgeOpen(hylla_storage::WorkingEdgeOpen {
+                    edge: edge_opened_at(&artifact, &a, &w, working),
+                }),
+            ])
+            .await
+            .expect("advance working set");
+
+        let committed_pin = SnapshotPredicate::at(Snapshot::committed(1).unwrap());
+        let working_pin = SnapshotPredicate::at(working);
+        // Positive control on the fixture itself: without these the three arms
+        // could agree everywhere and the equality below would hold vacuously.
+        assert!(
+            storage_has_node(&storage, &scope, &w.core.id, Some(working_pin)).await,
+            "the overlay must resolve at its own working pin"
+        );
+        assert!(
+            !storage_has_node(&storage, &scope, &w.core.id, Some(committed_pin)).await,
+            "the overlay must be excluded at the committed pin"
+        );
+        assert!(
+            storage_has_node(&storage, &scope, &legacy_src.core.id, Some(committed_pin)).await,
+            "legacy band-0 raw content must survive the committed pin"
+        );
+
+        for (label, at) in [
+            ("working pin", Some(working_pin)),
+            ("committed pin", Some(committed_pin)),
+            ("HEAD", None),
+        ] {
+            for id in [&a.core.id, &w.core.id, &legacy_src.core.id] {
+                assert_eq!(
+                    GraphSource::node_exists_at(&storage, &scope, id, at)
+                        .await
+                        .expect("node_exists_at"),
+                    storage_has_node(&storage, &scope, id, at).await,
+                    "at the {label}, node_exists_at must equal the storage node read for {id}"
+                );
+                assert_eq!(
+                    GraphSource::outgoing_edges(&storage, &scope, id, at)
+                        .await
+                        .expect("outgoing_edges"),
+                    storage_edges_from(&storage, &scope, id, at).await,
+                    "at the {label}, outgoing_edges must equal the storage edge read for {id}"
+                );
+            }
+        }
     }
 
     /// A real-data check provider (not a behavioral storage mock): it answers
