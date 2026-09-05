@@ -122,7 +122,8 @@ impl IntoResponse for FeError {
             // Missing declaration = CALLER omission; 500 would misreport a user
             // configuration error as a server fault.
             FeError::MissingEmbeddingDeclaration { .. }
-            | FeError::UnresolvableContentEmbedding(_) => StatusCode::BAD_REQUEST,
+            | FeError::UnresolvableContentEmbedding(_)
+            | FeError::IngestRootMissing { .. } => StatusCode::BAD_REQUEST,
             // Retained checkpoint this build cannot read: the REQUEST is
             // well-formed and the server is healthy, so neither 400 nor 500
             // names the fix. The conflict is with the artifact's persisted
@@ -524,6 +525,26 @@ impl FeApi for LiveFeApi {
     }
 
     async fn ingest_start(&self, req: IngestRequest) -> Result<IngestSummary, FeError> {
+        // The root is user-typed FE input. Reaching the walk turns an absent
+        // path into an opaque storage-backend error the mapper answers 500,
+        // reporting a caller mistake as a server fault. Only ABSENCE and
+        // wrong-type are claimed: every other io kind (PermissionDenied, IO) is
+        // a real environment fault and keeps its existing path.
+        match std::fs::metadata(req.repo.as_std_path()) {
+            Ok(meta) if !meta.is_dir() => {
+                return Err(FeError::IngestRootMissing {
+                    root: req.repo.clone(),
+                    cause: "exists but is not a directory".to_owned(),
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(FeError::IngestRootMissing {
+                    root: req.repo.clone(),
+                    cause: error.to_string(),
+                });
+            }
+            _ => {}
+        }
         // Deferred refusal, BEFORE any write: a declaration that failed to
         // resolve surfaces its OWN cause here. Falling through would run the
         // pipeline's no-declaration guard and name a missing declaration that is
@@ -1867,6 +1888,102 @@ mod tests {
             }
             other => panic!("expected FeError::MissingEmbeddingDeclaration, got {other:?}"),
         }
+    }
+
+    /// The root is user-typed FE input, so a 500 sends an operator to file a
+    /// bug instead of fixing the path. The STATUS is the assertion that
+    /// matters — the message alone reads the same under the catch-all 500 this
+    /// replaces. The OS cause is asserted because the desktop IPC boundary
+    /// flattens the error to its `Display` and shows nothing else.
+    #[tokio::test]
+    async fn ingest_start_refuses_an_absent_root_as_caller_input() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage);
+
+        let dir = TempDir::new().expect("tempdir");
+        let missing = dir.path().join("never-created");
+        assert!(!missing.exists(), "fixture root must not exist");
+        let repo = Utf8PathBuf::from_path_buf(missing).expect("utf8 tempdir");
+
+        let error = api
+            .ingest_start(IngestRequest {
+                repo: repo.clone(),
+                artifact: ArtifactRef::new("github.com/hylla-io/absent-root", "main").unwrap(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect_err("an absent ingest root is refused");
+
+        match &error {
+            FeError::IngestRootMissing { root, .. } => {
+                assert_eq!(root, &repo, "the refusal echoes the root it read");
+            }
+            other => panic!("expected FeError::IngestRootMissing, got {other:?}"),
+        }
+        let message = error.to_string();
+        assert!(
+            message.contains(repo.as_str()),
+            "Display names the root, got {message}"
+        );
+        assert!(
+            message.contains("No such file or directory"),
+            "Display keeps the OS cause, got {message}"
+        );
+        assert_eq!(
+            error.into_response().status(),
+            StatusCode::BAD_REQUEST,
+            "a user-typed path that does not exist is caller input, never a server fault"
+        );
+    }
+
+    /// The 400 arm must claim ONLY absence. An unreadable root is a real
+    /// environment fault, and widening the arm to it would hide a server
+    /// problem behind a caller-input status.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ingest_start_still_answers_500_for_an_unreadable_root() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let storage = store().await;
+        let api = LiveFeApi::new(storage);
+
+        let dir = TempDir::new().expect("tempdir");
+        let root = dir.path().join("unreadable");
+        std::fs::create_dir(&root).expect("mkdir");
+        std::fs::write(root.join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
+        if std::fs::read_dir(&root).is_ok() {
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755))
+                .expect("restore");
+            eprintln!(
+                "SKIP ingest_start_still_answers_500_for_an_unreadable_root: this process reads a \
+                 mode-0o000 directory (running as root), so PermissionDenied cannot be provoked"
+            );
+            return;
+        }
+        let repo = Utf8PathBuf::from_path_buf(root.clone()).expect("utf8 tempdir");
+
+        let outcome = api
+            .ingest_start(IngestRequest {
+                repo,
+                artifact: ArtifactRef::new("github.com/hylla-io/unreadable-root", "main").unwrap(),
+                version: "0.0.1".into(),
+            })
+            .await;
+        // Restored before any assertion can unwind, so TempDir cleanup works.
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).expect("restore");
+
+        let error = outcome.expect_err("an unreadable root fails the walk");
+        assert!(
+            !matches!(error, FeError::IngestRootMissing { .. }),
+            "PermissionDenied must not be reclassified as caller input, got {error:?}"
+        );
+        assert_eq!(
+            error.into_response().status(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "an unreadable root is a real environment fault"
+        );
     }
 
     /// NOT `HYLLA_`-prefixed: that namespace rejects as an invalid NAME before

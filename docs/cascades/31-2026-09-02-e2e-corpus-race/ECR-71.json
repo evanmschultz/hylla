@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a failing ingest_start is logged once at the fe-api boundary for every host",
   "objective": "SUCCESSOR from the ECR-68 probe, repaired per its falsification. rg tracing::(error|warn) over crates/hylla-fe-api/src/api.rs and bin/devserver.rs exits 1: an ingest that fails is answered to the caller and never logged, on the devserver (whose sink is LogSink::Stdout via hylla-log lib.rs:255-257, installed at devserver.rs:493) and on the desktop (app/src-tauri/src/hylla.rs to_wire_err), so no operator sees it. tracing is already a non-optional dependency of hylla-fe-api (Cargo.toml near :35). ONE SEAM: LiveFeApi::ingest_start in api.rs (near :526-558), which holds the IngestRequest (artifact, branch, repo) and is the one path BOTH hosts call: on Err, emit exactly one tracing::warn! carrying artifact_id, branch, root and the error Display, then return the error unchanged; no emit in into_response (which sees only the error) and none per storage call. A named test installs a capturing tracing subscriber (tracing-subscriber is available to the crate; use with_default so nothing global is installed) around a failing ingest_start and asserts one WARN event naming the root; a second assertion in the same test shows a successful ingest_start emits no WARN-or-above event. Refuse and report the auto-mode block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; Edit only; no git mutation; do not run node.py.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-70"

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "an absent ingest root answers 400 naming the root and the OS cause",
   "objective": "SUCCESSOR from the ECR-68 probe, repaired per its falsification. The ingest root is CALLER input (dto.rs IngestRequest.repo near :324-328, typed by the user in GraphPage.tsx near :59-62, passed straight to ingest_with_publication at api.rs near :556). A root that does not exist fails the walk at pipeline.rs near :894, renders as \"storage backend error: walk <root>: ... No such file or directory (os error 2)\" and falls to the catch-all 500 at api.rs near :134, while the docstring at :102-108 and the 400 arms at :121-125 say caller input must not be reported as a server fault. ONE SEAM: FeError (dto.rs near :39; InvalidInput at :48 is a transparent wrapper over ModelError, so a NEW FeError variant is needed, e.g. IngestRootMissing { root, cause } carrying the io::ErrorKind Display) minted in LiveFeApi::ingest_start (api.rs near :526-558) from a std::fs::metadata check on req.repo BEFORE the storage call, ONLY when the kind is NotFound (or NotADirectory); every other kind (PermissionDenied, IO) still reaches the existing path and the catch-all 500, so no server fault is downgraded. The variant maps to 400 in into_response (api.rs near :115-135) and its Display names the root AND the OS cause so the desktop (app/src-tauri/src/hylla.rs to_wire_err near :71-73, which shows the Display string) loses nothing. Declared residual: the metadata check is a TOCTOU window; a root removed between the check and the walk still answers 500, accepted because the input is a user-typed path. devserver.rs holds an exhaustive match over FeError, so run cargo check --workspace --all-targets --all-features and the tauri check before reporting green. Refuse and report the auto-mode block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; Edit only; no git mutation; do not run node.py.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "ECR-68-build-qa-proof"
@@ -39,5 +39,38 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "COMPLETE (RISKY) on three lenses: proof SUPPORTED (70/70 all-features, both named oracles PASS, workspace check, clippy, fmt and tauri check clean, guard precedes every storage call, only NotFound and a stat-able non-directory mint the variant, sizing 2/43/96/2 with recorded drift); falsification SUPPORTED with 1 MAJOR and 5 MINOR (OPUS FALLBACK LENS, the DL-140 Sol pass is OWED on this node); executed probe hypothesis-supported against the real devserver built from this tree: POST /ingest for a never-created root -> HTTP 400 {\"error\":\"ingest root <root> is not an ingestable directory: No such file or directory (os error 2)\"}; a root that is a file -> 400 \"exists but is not a directory\"; a real directory -> 200 with 19/19 files, 4718 nodes, 1610 embedded; the PermissionDenied leg was not reached over HTTP (chmod refused to the persona, refusal disclosed and not routed around) and stands on the in-process test, which provoked EACCES without hitting its self-skip; devserver and fixture killed by exact PID, ports free. The orchestrator re-ran the crate suite (70/70) and workspace fmt after the probe's denied calls. Builder conduct: 59-row stream, git mutations 0, attachment PRESENT and REFUSED; falsifier RED at both the mint site and the mapping site. Orchestrator clause defects: the \"exhaustive match in devserver.rs\" premise (conflated with SettingsError) and the chmod instruction to a persona that cannot chmod. Carried MAJOR-1 to successor ECR-72: widen the arm to NotADirectory, FilesystemLoop and InvalidFilename (or narrow dto.rs:144), make the root-skip in the unreadable-root test visible, drop the prior-version narrative at api.rs:1896. Sol pass still owed."
+    ],
+    "ts": "2026-09-05T22:31:00-07:00"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T00:00:00Z",
+      "by": "ECR-70-build-qa-proof",
+      "basis": "measured from git diff",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 43,
+        "test_loc": 96,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 43
+        },
+        "test_loc": {
+          "recorded": 40,
+          "measured": 96
+        },
+        "prod_files": {
+          "recorded": 1,
+          "measured": 2
+        }
+      }
+    }
+  ]
 }

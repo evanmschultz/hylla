@@ -141,6 +141,27 @@ pub enum FeError {
     #[error("content-embedding declaration unresolvable: {0}")]
     #[non_exhaustive]
     UnresolvableContentEmbedding(Arc<ContentRuntimeError>),
+    /// The ingest ROOT does not name a directory. CALLER input — the FE user
+    /// types this path — so letting it reach the walk renders it as an opaque
+    /// storage-backend error the response mapper answers `500`, sending an
+    /// operator to file a bug instead of correcting the path. Refused BEFORE
+    /// any storage call, so nothing is stranded.
+    ///
+    /// CLAIMS ONLY ABSENCE AND WRONG-TYPE: a `PermissionDenied`/IO root is a
+    /// real environment fault and keeps its `500`, so no server fault is
+    /// downgraded to caller input. The check races the walk — a root removed
+    /// in between still answers `500` — accepted for a user-typed path.
+    ///
+    /// `cause` is carried because the desktop IPC boundary flattens this error
+    /// to its `Display` alone; dropping it would leave the operator with no
+    /// OS-level signal at all.
+    #[error("ingest root {root} is not an ingestable directory: {cause}")]
+    IngestRootMissing {
+        /// The caller-supplied root, echoed so the operator sees what was read.
+        root: Utf8PathBuf,
+        /// OS-level cause, verbatim from `std::io::Error` where one exists.
+        cause: String,
+    },
     /// A FE-supplied identifier did not resolve to a known entity.
     ///
     /// NOTE (U8): this variant's name is a historical artifact of the

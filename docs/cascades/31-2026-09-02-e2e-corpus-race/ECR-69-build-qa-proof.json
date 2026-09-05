@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "ECR-69 build proof",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: NEW OBSERVATION from the ECR-66 falsification: the ECR-66 run log (scratchpad ecr66-run.log, lines 285 onward) carries 22 lines of the shape [vite] (client) [Unhandled error] TypeError: Cannot read properties of undefined (reading metadata), followed by An error occurred in the ForwardRef(FileExplorer) component, during a run that reported 180 passed and 0 failed. EXPERIMENT (cas_probe, Playwright slot, no Rust builder in flight): from the retained ECR-66 traces (app/test-results/run-2026-09-05T13-21-26-153Z) find every test whose console entries carry that TypeError and list test title and project; from the trace stack or the forwarded line derive the source location (the FileExplorer component and the expression reading .metadata); Read that component and state which value is undefined and on what data shape; then run ONLY the spec(s) those tests belong to with --trace on to confirm reproducibility and whether the error is rendered as an error boundary the user sees (a role=alert or data-tone=error) or swallowed; report whether any assertion in those specs SHOULD have caught it (a console-error collector exists in app/tests/e2e/console-collectors.ts, read it and say why it did not fire). No fix. Refuse and report the auto-mode block (report absence too). No sed/awk/tail/cat/python3 -c in any spelling; scripts via Write then python3 -B file; no unzip; no git mutation; do not run node.py; report HEAD only from a git log you ran.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "ECR-69"
@@ -31,5 +31,11 @@
   "target_id": "ECR-69",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "VERDICT REFUTED (1 BLOCKING, 1 MAJOR, 2 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, no cargo or Playwright, one node.py sizing call; attachment ABSENT). BLOCKING-1, byte-verified by the orchestrator against ecr66-run.log: the twenty metadata lines attribute five each to watch.ts:714, useWindowFocus.ts:12, useTerminalFileDrop.ts:33 and app/src/main.tsx:36 (getCurrentWindow inside showWindow), which the probe never named; agentActivity.ts:17 is a DIFFERENT class, five Unhandled rejection lines reading transformCallback via event.js:79 and core.js:72, so the record's four-hook set is wrong for five of twenty and the record's own refuting observation (an attribution not backed by a quoted trace) is met. MAJOR-1: the silent surface is understated: fifteen further unhandled rejections (agentActivity transformCallback x5; settings/store.ts:361 store.entries via theme/ThemeProvider.tsx:280 reading invoke x10) ride the same membership-only sinks, so an unstubbed root mount produces 35 unhandled errors across six sites. MINOR-1: ecr69_dom.py samples one of the five affected dirs and matches data-tone as a bare attribute. MINOR-2: ecr69_scan.py counts across .trace and .network without de-dup (reconciles here). SURVIVED: the library read at @tauri-apps/api 2.11.1 window.js:85; the collector's pageerror listener at console-collectors.ts:72-74 and the deliberate no-stub comment at console-errors.spec.ts:175-177 with membership-only assertions; only console-errors.spec.ts mounts / unstubbed (smoke stubs; transport-timeout loads /graph.html); only feature-local error boundaries exist; 21 zips in the re-run and 258 retained; specs unmodified. Sizing 0/0/0/0."
+    ],
+    "ts": "2026-09-05T20:50:00-07:00"
+  }
 }

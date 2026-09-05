@@ -106,6 +106,16 @@
       "ts": "2026-09-05T17:57:00-07:00",
       "author": "orchestrator",
       "body": "DECLARED RESIDUALS from ECR-65-build-qa-falsification (comment-only, lsp.rs test docstring, next comment pass on that file): (1) :416 says the unclamped hint dies \"before a row is read\"; retry.rs:173 fetches the first row inside query_cursor_with_lock_retry before util.rs:120 preallocates, so the true phrasing is \"before any row is reconstructed\". (2) :423-424 relies on lang{i:07} staying fixed width, i.e. PREALLOC_CAP + 2 < 10^7, and states no bound; raising PREALLOC_CAP past that silently breaks the ordered compare while the length assert still holds. The same two apply by shape to event_log.rs:463-469 (ECR-67), which uses e{i:07}."
+    },
+    {
+      "ts": "2026-09-05T20:21:00-07:00",
+      "author": "orchestrator",
+      "body": "DECLARED RESIDUAL from the ECR-69 probe (design call for the developer, not built this wave): outside a Tauri webview the shell throws from four hooks that call @tauri-apps/api window accessors (explorer/lib/watch.ts:714, agents/lib/useWindowFocus.ts:12, terminal/lib/useTerminalFileDrop.ts:33, terminal/lib/agentActivity.ts:17), FileExplorer unmounts, and the page renders blank with no role=alert or data-tone surface. Every spec but console-errors.spec.ts stubs __TAURI_INTERNALS__, so the tier never sees it. Options: (1) guard the four hooks behind a Tauri-presence check so the browser surface degrades with a visible notice; (2) a shell-level error boundary that renders role=alert; (3) rule the browser surface out of scope and make console-errors.spec.ts stub the global like its siblings. Option 3 hides a fail-loud gap; options 1 or 2 are product changes in app/src. Ruling owed before a droplet is minted."
+    },
+    {
+      "ts": "2026-09-05T21:07:00-07:00",
+      "author": "orchestrator",
+      "body": "REPLACES the earlier residual on the unstubbed shell (per the ECR-69 twins). Fact: loading / in a plain browser without a __TAURI_INTERNALS__ stub throws four uncaught metadata reads (explorer/lib/watch.ts:714, agents/lib/useWindowFocus.ts:12, terminal/lib/useTerminalFileDrop.ts:33, src/main.tsx:36, the last outside React) plus two unhandled rejections (terminal/lib/agentActivity.ts:17 transformCallback; theme/ThemeProvider.tsx:280 -> settings/store.ts:361 invoke), and React unmounts the ROOT (react-dom 19.2.7 createRootErrorUpdate, element null). Only smoke.spec.ts (stubbed) and console-errors.spec.ts (deliberately unstubbed, membership-only assertions) load / at all. Framing: this is NOT a HYLLA.md \u00a79 violation; smoke.spec.ts:38-45 documents the shell as Tauri-only, README.md names only the backend-less hazard, and Hylla's own browser surfaces (graph.html, kanban) carry error boundaries. No droplet is owed. Open ruling for the developer: whether the plain-browser terminal shell should ever be a supported surface; if yes, the fix set is the six sites above behind the existing isTauriRuntime() at app/src/lib/hylla/transport.ts:109-111, not a boundary and not the \"four hooks\"."
     }
   ],
   "outcome": null

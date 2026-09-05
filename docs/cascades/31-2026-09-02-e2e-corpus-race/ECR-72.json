@@ -1,0 +1,42 @@
+{
+  "id": "ECR-72",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "every caller-fault io kind on the ingest root answers 400",
+  "objective": "SUCCESSOR from ECR-70 (falsification MAJOR-1, MINORs 1, 2 and 6). api.rs near :533-547 mints FeError::IngestRootMissing only for NotFound and a stat-able non-directory, so ENOTDIR (a non-final component is a file, io::ErrorKind::NotADirectory), ELOOP (FilesystemLoop) and ENAMETOOLONG (InvalidFilename) roots still fall to the catch-all 500 while dto.rs:144 says the ingest root does not name a directory, a docstring broader than the arm. ONE SEAM: widen the Err arm to a match over those caller-fault kinds (NotFound, NotADirectory, FilesystemLoop, InvalidFilename), keep PermissionDenied and every other kind falling through, and make the dto.rs docstring say exactly which kinds it names; rename nothing. Also: the unreadable-root test near api.rs:1942-1987 returns silently under root because its SKIP reason goes to eprintln, which nextest hides on a passing test; make the skip loud (panic with the reason unless an explicit env opt-out is set, or assert the precondition) so a vacuous pass cannot hide; and drop the prior-version narrative at api.rs near :1896 (\"the catch-all 500 this replaces\"). Blocked behind ECR-71 (same file, same function). Refuse and report the auto-mode block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; Edit only; no git mutation; do not run node.py.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-71"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs",
+    "crates/hylla-fe-api/src/dto.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE (named test): a root whose parent component is a regular file (mkdtemp, write a file, request file/child) answers Err(IngestRootMissing) with a Display naming the root and the NotADirectory cause, and into_response maps it to 400. EXECUTED FALSIFIER (paste, then restore): narrow the arm back to NotFound only -> the new test RED on the variant match. GUARDS: the absent-root and unreadable-root tests stay green; the unreadable-root test fails loudly rather than skipping silently when its precondition does not hold; rg -n -F \"this replaces\" crates/hylla-fe-api/src/api.rs exits 1; cargo nextest run -p hylla-fe-api --all-features green plus one; clippy; fmt; workspace check. REFUTING OBSERVATION: PermissionDenied mapped to 400, or a docstring naming a kind the arm does not match."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 8,
+    "test_loc": 40,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features; the falsifier; clippy; fmt; workspace check. Serial after ECR-71 (same file)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
