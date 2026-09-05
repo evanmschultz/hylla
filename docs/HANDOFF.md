@@ -90,7 +90,13 @@
 >   docstring still describe `WorkingBandApply` on that route and no contract case covers it, so
 >   `MD-27v2` moves the clobber-remedy vocabulary into hylla-storage and adds the contract case on
 >   both backends) · `8159e9b7` (`D25-SPECCITE5` COMPLETE, the cite chain's fifth and final round:
->   both guarantees deleted rather than reworded, both lenses SUPPORTED; residuals on the record).
+>   both guarantees deleted rather than reworded, both lenses SUPPORTED; residuals on the record) ·
+>   `33717450` (`MD-27v2` COMPLETE: `REMEDY_MARKER` and `ClobberRemedy` live in hylla-storage as
+>   the only definitions, libsql and mcp consume them with byte-identical wire text, the in-memory
+>   double raises the same `CasDrift`, one contract case runs on both backends; residuals routed to
+>   `MD-27p`) · `ea4bd5c2` (`EB-B4k3` COMPLETE, the env-lock scan's fourth and final round: a
+>   per-line lexer in the shape of `xtask/src/env_guard.rs` with eleven shape tests, so a helper
+>   revert reds a named test; the open-body residual is named first in the module doc).
 >   **Shipped, all twin-graded — five of the seven settings/e2e units landed `failed`-with-work-kept
 >   under the refuting-twin rule (`ECR-58`, `ECR-60`, `ECR-61`, `ECR-62`, `ECR-63`), each refutation
 >   owned by a successor:** `crates/hylla-log` is the ONE process-wide log seam
