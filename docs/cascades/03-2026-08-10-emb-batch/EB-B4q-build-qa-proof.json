@@ -1,0 +1,39 @@
+{
+  "id": "EB-B4q-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4q build proof: the two impostors now redden",
+  "objective": "Grade bfd4fc53 (lib.rs 49/1) against EB-B4q acceptance: the widened info binding and assertion, the separator-space test, the hollow-segment equivalence test and its byte-justified deviation (Directive Ord ignores level, DirectiveSet::add replaces), the one docstring sentence; both falsifier REDs re-derived analytically; 73 to 75; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-fe-api --all-features 75 passed; clippy, fmt -p clean; every clause verified at bfd4fc53 with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 4,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check; git show bfd4fc53"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4q",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

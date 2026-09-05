@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the trim oracle distinguishes per-segment trimming from its two cheaper impostors",
   "objective": "SUCCESSOR TO EB-B4p falsification MAJOR-1 and MINOR-2, test module of crates/hylla-fe-api/src/lib.rs plus one docstring sentence. Two production mutations leave 73/73 green: (A) discarding any whitespace-carrying declaration for the compiled default - the padded-target case at ~:360 binds (_, warn, debug) and throws away the info slot, and a global info filter admits WARN and denies DEBUG exactly like guard-at-WARN; (B) whole-value trim instead of per-segment - 'info, warn' passes because the first segment's global info masks the second becoming target ' warn' at TRACE. THE SEAM, test-only: (a) at the padded-target case bind info and assert it is NOT admitted (guard-at-WARN admits no INFO; any fallback to the compiled default does); (b) add Some('info, hylla_llm::guard=warn') expecting Ok with WARN admitted for the guard and INFO not (under whole-value trim the second segment yields target ' hylla_llm::guar' and from_str('=warn') Err at directive.rs:230); (c) MINOR-2: a whitespace-only segment BESIDE real directives ('info, ,warn') is dropped by the seam before the parser sees it (the parser would have rejected it at directive.rs:234) - add the case asserting Ok with info and warn admitted, and ONE docstring sentence on default_log_filter_from declaring that widening as WHY (a segment carrying no directive is not a declaration, whichever side of the parser drops it). WHY-only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B4p"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "landed",
+    "evidence": [
+      "LANDED (test(fe-api): lock per-segment RUST_LOG trimming against its two cheaper impostors), crates/hylla-fe-api/src/lib.rs only, 49/1; production diff = ONE docstring sentence (~:112-115: a segment carrying no directive is not a declaration, so a whitespace-only one beside real directives is dropped here rather than reaching a parser that keeps it - builder.rs:175 drops only the EMPTY segment - and then fails the whole value on it at directive.rs:234; byte-verified at the registry). (a) the padded-target case (~:364-373) binds info and asserts it is NOT admitted; (b) new test a_separator_space_is_not_part_of_the_next_targets_name (~:394-413): 'info, hylla_llm::guard=warn' -> Ok, guard admits WARN, not INFO, not DEBUG; (c) new test a_hollow_segment_beside_real_directives_is_dropped_not_an_error (~:415-432): 'info, ,warn' -> Ok, not blank, and guard_admits EQUAL to 'info,warn'. DEVIATION, byte-justified by the builder: the brief expected 'info and warn admitted' for (c), but two target-less directives compare Equal under Ord for Directive (directive.rs:300-328 never compares level) and DirectiveSet::add (filter/directive.rs:94-97) REPLACES the first, so 'info,warn' collapses to one global WARN and asserting info would have been a false oracle; the equivalence form is strictly stronger (reddens under both falsifiers where assert warn alone survives A). FALSIFIERS executed: A (discard any whitespace-carrying value for the compiled default) -> 3 RED (the widened padded-target case on the info assertion plus both new tests); B (whole-value trim) -> 2 RED (the two new tests, the separator case with Directive error parsing level filter); both restored. Orchestrator re-ran: nextest -p hylla-fe-api --all-features 75 passed 0 skipped (73 -> 75); clippy clean; fmt -p clean; section-8 filter exit 1; numstat scope lib.rs only; audit zero denied calls. Attachment PRESENT and refused per builder. NOTE for EB-B4 residuals: the parser's directive set is keyed without level, so 'info,warn' is one WARN directive - the operator's last global level wins silently; the operator's own declaration, recorded here, not minted."
+    ],
+    "ts": "2026-09-04T22:10:00Z"
+  }
 }

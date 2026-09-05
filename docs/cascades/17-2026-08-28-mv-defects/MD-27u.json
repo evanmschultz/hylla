@@ -12,7 +12,8 @@
   "blocked_by": [
     "MD-27t",
     "MD-27v",
-    "MD-27w"
+    "MD-27w",
+    "MD-27x"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/enrich.rs"

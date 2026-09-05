@@ -1,0 +1,39 @@
+{
+  "id": "EB-B4q-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4q build falsification: is there a third impostor the oracle still admits",
+  "objective": "Refute bfd4fc53: construct a production implementation of the Some arm that differs from per-segment trim and passes all 75 (e.g. trim only the first and last segment; trim then collapse interior spaces; treat a segment with interior whitespace as a target); verify the level-less Directive Ord claim at the pinned bytes and whether the hollow-segment equivalence oracle is really stronger than the brief's form; the docstring sentence against builder.rs:175 and directive.rs:234; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Analytic mutation table; every impostor traced at the pinned parser bytes; verdict SUPPORTED or REFUTED with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 4,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features -E 'test(separator_space|hollow_segment|surrounding_whitespace)' only."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4q",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

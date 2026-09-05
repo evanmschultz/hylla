@@ -1,0 +1,39 @@
+{
+  "id": "SE-B36-build-qa-proof",
+  "cascade": "SE",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "SE-B36 build proof: the any-run camel rule binds names and silences tags",
+  "objective": "Grade 2de1d3ec against SE-B36 acceptance: the lookahead-plus-body _CAMEL, the bind and silence lists, the four-disjunct universals, the scope sentence, the reversed-range declaration, 215 to 231, exit vector 0,0,1,1,1, corpus 420 unchanged with no record changing advisory set. Derive exit codes from RESULT tokens in printed output (no harness files).",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "EXECUTED: check_nodes_test.py 231/231; every clause verified at 2de1d3ec with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 20,
+    "test_loc": 58,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py; git show 2de1d3ec"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B36",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

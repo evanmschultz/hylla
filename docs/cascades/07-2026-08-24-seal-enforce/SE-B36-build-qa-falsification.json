@@ -1,0 +1,39 @@
+{
+  "id": "SE-B36-build-qa-falsification",
+  "cascade": "SE",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "SE-B36 build falsification: what does the any-run rule now bind that is not a name",
+  "objective": "Refute 2de1d3ec: the ANY rule with the lookahead - construct English or tag tokens that now bind (capitalised words with a digit run, e.g. Version2Beta; SQLite-shaped proper nouns; two-word titles like McDonald; acronym-plus-word like HTTPServer, XMLParser - do they bind, and should they); measure over docs/cascades whether any record now gains an advisory (the builder claims zero); attack the four-disjunct universal and the scope sentence again; the lookahead's interaction with fullmatch; ReDoS on the lookahead; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Analytic mutation table; constructed tokens with their measured verdicts; verdict SUPPORTED or REFUTED with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 20,
+    "test_loc": 58,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py only."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B36",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -37,12 +37,37 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T22:10:00Z",
+      "author": "orchestrator",
+      "body": "MD-27w VERDICT: proof SUPPORTED (INFO: the 'only one' gloss holds against apply.rs:8230-8268's disjunctive matches!), falsification REFUTED (MAJOR-1, re-verified by the orchestrator: the two SHARED clauses are positively locked elsewhere - storage-libsql apply.rs:8094 asserts the frontier clause, and hylla-ingest retraction/apply.rs:79 duplicates the clobber clause as a production constant string-matched at :1007 and locked at :2182/:2221 - so 'no positive assertion' is true only of the enrichment-submit route's own label). Work KEPT. Successors: MD-27x (prose, same module: the sentence scoped to the route's label, the race-guard referent bound, the frontier filter named as live containment children out of the target) and MD-27y (hylla-ingest's copied clobber constant shares the producer's declaration instead of a second copy - cross-crate prose coupling with silent drift polarity, the same class as MD-27r MINOR-2 but in PRODUCTION)."
+    }
+  ],
   "outcome": {
     "verdict": "landed",
     "evidence": [
       "LANDED (docs(mcp): name the frontier scope, both hidden states and the missing lock in the clobber test), enrich.rs test module, comments only, 20/14; non-comment diff EMPTY (orchestrator's filter exit 1). Docstring (~:1623-1636): the one fixed string hides TWO states - a row CLOSED at a working end refused ahead of the CAS transaction by the submit batch validator (WorkingBandApply, apply.rs:1230-1237), and a PURE working open row with no committed row refused earlier because the pinned read skips working starts and returns NotFound (handlers/context.rs:199, :203) - and a context-builder failure renders the same string (enrich.rs:688-695); the race paragraph unchanged; 'deleting it drops the guard' replaced by the WHY: no test in the workspace reddens if the test goes - both producer labels carry an absence needle and no positive assertion (rg 'enrichment submit CAS' = apply.rs:2649, :2742, enrich.rs:1720). Contains-edge comment (~:1656-1662): a working-band edge on the TARGET'S frontier at any band refuses through the frontier producer first - that query filters from_id = the target (apply.rs:2694, bound at :2696) - so only the target's own children reach it. Orchestrator re-ran: nextest -p hylla-mcp 499 passed 0 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls. Attachment PRESENT and refused per builder."
     ],
     "ts": "2026-09-04T21:30:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T22:20:00Z",
+      "by": "MD-27w-build-qa-proof",
+      "basis": "measured from 246bf5cb: 20 added / 14 removed, all comment lines in the enrich.rs test module; planner declared test_loc 8",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 20,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 8,
+          "measured": 20
+        }
+      }
+    }
+  ]
 }
