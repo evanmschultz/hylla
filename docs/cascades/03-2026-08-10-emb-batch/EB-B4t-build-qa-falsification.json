@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EB-B4t build falsification: can the desktop refusal still vanish",
   "objective": "OPUS FALLBACK LENS on a RISKY unit (Sol usage-limited; the cross-family pass is owed and must be declared first line). Attack commit f6d2d2e7. Hunt: (1) resolve_data_dirs over an env-only cascade - which operator configurations (TOML data_dir, storage.db_path override, HYLLA_DATA_DIR unset on a first launch, a read-only data dir, a data dir that is a file) make delivery fail, and does the stderr fallback still carry the Display; (2) the -dev leaf: does a release build write beside the RELEASE settings db and a debug build beside the -dev one, and is that the dir the operator will look in; (3) exit(1) before Builder::run - any Tauri-side state already initialised (plugin setup, single-instance locks) left dangling; (4) windows_subsystem: does eprintln itself fail or panic on Windows with no console (stderr handle invalid) BEFORE the file write - order of operations; (5) the oracle drives the fn, not the seam: which mutation of the call site (e.g. writing the file to cwd, or swallowing the io error and exiting 0) survives the suite; (6) the residual paragraph's claims. Mutation table analytic. Sizing via node.py sizing --by build-qa-falsification on EB-B4t. Report plain text; NEVER outcome/comment/set.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EB-B4t"
@@ -38,5 +38,11 @@
   "target_id": "EB-B4t",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS on a RISKY unit (Sol usage-limited; the cross-family pass stays OWED). VERDICT REFUTED (1 BLOCKING, 2 MAJOR, 4 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (digest errors 0, git mutations 0, out of scope 0; one node.py sizing call; no outcome written; binary not executed; attachment ABSENT). Baseline 364/364. BLOCKING-1 CONVERGES with the proof twin: the named oracle calls deliver_log_refusal directly (~:386) and the delivery seam ~:161-179 (cascade, root resolution, stderr line, exit(1)) has zero coverage; reverting to the bare panic leaves the test green because the helper stays alive in the test target and app/src-tauri has no [lints] block and the tauri tier is check plus nextest - the behaviour is proven once by the orchestrator's probe and locked by nothing (M6 write to cwd, M7 exit(0), M8 swallow the error, M9 revert, M10 drop the env layer, M11 swap the stderr arms all GREEN). EB-B4y owns the end-to-end lock. MAJOR-1: hylla-log ~:194-197 states unconditionally that the desktop host writes the file, while lib.rs ~:174-177 has an Err arm writing nothing (read-only or file-shaped HYLLA_DATA_DIR, HYLLA_DATA_DIR=42 -> ConfigError::Deserialize at data_dir.rs ~:159, blank -> EmptyPathValue ~:162-166, NoPlatformDataDir ~:182) - on a Finder launch the operator then gets the pre-fix experience while the docstring asserts delivery; fold: the sentence must carry its condition. MAJOR-2: the oracle's docstring ~:376-379 claims a padded, newline-carrying fixture but the literal has backslash-n (not a newline) and no leading or trailing whitespace, so trim() and newline-replace mutations of the write survive (M4, M5); fold: a real newline and real padding. MINOR-1: the path assertion joins the same const as production (tautology; the leaf name is unlocked). MINOR-2: the comment ~:163-165 justifies env-only resolution by a non-sequitur; true today only because the desktop cascade pushes no TOML layer (hylla.rs ~:215-233) - declared residual. MINOR-3: no expiry on log-refusal.txt after a later successful init - declared residual. MINOR-4: a real stderr write error under panic = abort dies SIGABRT not 1, the file already written - declared residual. SURVIVED: the -dev leaf lands beside the same settings.db the app opens (both pass fed_base None); no Tauri state dangles before exit (parse_launch_dir, init_launch_cwd and Builder all follow); the write precedes the eprintln; both stderr arms carry the Display; the fold landed in the right file. SIZING 2/24/26/2 recorded. Work KEPT; successor EB-B4y carries BLOCKING-1, MAJOR-1, MAJOR-2, MINOR-1."
+    ],
+    "ts": "2026-09-05T17:50:00Z"
+  }
 }

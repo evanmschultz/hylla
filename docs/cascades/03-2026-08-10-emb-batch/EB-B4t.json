@@ -75,6 +75,31 @@
           "measured": 35
         }
       }
+    },
+    {
+      "ts": "2026-09-05T08:30:49Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show f6d2d2e7: app/src-tauri/src/lib.rs +79/-4 = 24 added prod code lines (use std::path 1, LOG_REFUSAL_FILE 1, deliver_log_refusal body 6, call site 16; 3 code lines removed) + 26 test code lines; 2 prod symbols (const + fn). crates/hylla-log/src/lib.rs +7/-2 is DOC-ONLY (zero code lines), counted in prod_files but not prod_loc. Planner figures 1/30/40/2.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 24,
+        "test_loc": 26,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 24
+        },
+        "test_loc": {
+          "recorded": 40,
+          "measured": 26
+        }
+      }
     }
   ]
 }

@@ -38,6 +38,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T17:50:00Z",
+      "author": "orchestrator",
+      "body": "FOLDED from the EV-3q proof MINOR-1 and MINOR-2 (same file skill.rs): the CommittedOnlyReads docstring names 26 overrides and claims every name is checkable, but seven trait methods sit in no set (record_external_facts, list_external_facts, record_doi_binding, doi_bindings, record_activation, activations, max_working_seq_in_band) - all inherit fail-loud Err defaults today; (a) name them in the docstring as INHERITED fail-loud; (b) add one test asserting each of the seven returns Err on the view (so a future hylla-storage default flipped from Err to a fabricating Ok - the shape EV-3q closed for the two band reads - reddens). Guards, riding with the mapping seam."
+    }
+  ],
   "outcome": null
 }

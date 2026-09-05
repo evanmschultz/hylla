@@ -64,5 +64,32 @@
       "body": "LANDED by the orchestrator after re-running every gate (the builder's self-report is void: two rg commands refused by the classifier for their quoting, re-issued; git mutations 0; out of scope 0 beyond sibling WIP it did not touch; attachment PRESENT bare and REFUSED). RE-RUN: nextest -p hylla-mcp 508/508 (504 -> 508, four tests added none removed); clippy -p hylla-mcp -p hylla-cli clean; cargo fmt --all --check clean; cargo check --workspace --all-targets --all-features clean; numstat skill.rs 703/56, DEFERRED.md 1/1; section-8 filter exit 1. POLICY AS BUILT (the builder widened 'nothing writes' to EVERY write door, correctly - a view titled writes-nothing cannot enumerate open doors): ensure_schema, upsert_artifact, delete_artifact, apply_ingest_candidate, finalize_ingest_candidate, abandon_ingest_candidate, advance_artifact_latest_version, record_snapshot_version, apply, apply_cas, and the two fabricating band reads reconcile_working_band and working_band_state all return Err(ReadOnlyView { method }); get_node drains the pinned stream and refuses a second id match with ReadOnlyView { get_node } (NodeNotFound would deny rows that exist, DuplicateBatchIdentity is an apply-batch contract, Backend is unbranchable); graph_head recomputed off the view's own pinned streams; vector() -> None; dep_drift verbatim and NAMED as the one residual (no snapshot argument, empty on the shipped adapter). Docstring ~:146-173 enumerates PINNED / REFUSED / VERBATIM sets with no universal. RENAME NOT DONE per the fold's condition: CommittedOnlyReads appears in hylla-storage traits.rs ~:1588 and error.rs ~:544 rustdoc and HANDOFF - the misnomer stays the declared residual on EV-3i. FOLDS landed: DEFERRED.md AF13 why_deferred names the policy and the dep_drift residual; the working-pin lock asserts the FULL caveat sentence; the check_band_fixture docstring and the committed-pin reason string attribute the silence to the pin's seq and the exclusion to window ordering; the mentions_head history sentence confirmed gone. TESTS: committed_only_reads_refuses_every_write_and_pins_the_head_marker (oracle; the row-set-unchanged assertion moved AHEAD of the typed-refusal asserts after falsifier (c) reddened on the wrong assertion first - the precondition-before-assertion hazard, caught), get_node_refuses_a_duplicate_identity_at_the_pin (the adapter cannot mint a duplicate, so a deterministic-fault DoubledNodes input with unimplemented! elsewhere and a positive control on the injector), committed_only_reads_pages_truncate_and_drain_to_the_pinned_set, committed_only_reads_pins_edges_page_and_search. FALSIFIERS executed RED with output pasted: (a) vector verbatim - first GREEN because open_in_memory is vector-less (a real oracle defect the builder caught and fixed by configuring an 8-dim index and asserting the raw store's vector() is Some); (b) graph_head verbatim 5 vs 3; (c) apply verbatim leaks policy_probe.rs into the raw row set."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T18:05:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show -U0 1345ae7e: prod hunks (new-start < 974, the cfg(test) boundary) sum 155 added / 48 removed; test hunks 548 added / 8 removed; 155+548=703 and 48+8=56 match numstat. prod_symbols = 15 CommittedOnlyReads methods added or materially rewritten (2 new: reconcile_working_band, working_band_state; 10 flipped forward-to-refusal; get_node, graph_head, vector rewritten) against the parent's 24-method impl. planner stated 60 prod / 90 test.",
+      "derived": {
+        "prod_symbols": 15,
+        "prod_loc": 155,
+        "test_loc": 548,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 15
+        },
+        "prod_loc": {
+          "recorded": 60,
+          "measured": 155
+        },
+        "test_loc": {
+          "recorded": 90,
+          "measured": 548
+        }
+      }
+    }
+  ]
 }

@@ -7,14 +7,16 @@
   "lens": null,
   "title": "the desktop refusal path is locked end to end by spawning the built binary",
   "objective": "SUCCESSOR TO the EB-B4t proof BLOCKING-1: the EB-B4t oracle drives the helper deliver_log_refusal, so reverting the call site (app/src-tauri/src/lib.rs ~:161-179) to a bare panic leaves the suite green. THE SEAM: an integration test in app/src-tauri/tests (the crate already holds three; re-derive their shape and the harness they use) spawns env!(CARGO_BIN_EXE_terax) (no [[bin]] block, src/main.rs exists, so the auto bin is terax - re-derive) with RUST_LOG=hylla_llm::guard=offf and HYLLA_DATA_DIR at a tempdir, with stdio piped and a bounded wait (the refusal exits at ~:178 BEFORE tauri::Builder ~:184 so no window opens), and asserts exit code 1, stderr carrying the Display and 'refusal written to <path>', and the file holding the Display byte-identical. CONTROL: the same spawn with a VALID declaration must NOT exit 1 within a short bounded wait (it would proceed to Builder::run and try to open a window - kill it by its own Child handle after the wait; assert no log-refusal.txt was written). If the control cannot be made safe headless (a window flashing on the developer's desktop during a test run is unacceptable), drop the control, say so, and keep the single-arm oracle plus the existing helper test. TESTS ONLY - zero production change. WHY-only; section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B4t-build-qa-proof",
     "EB-B4t-build-qa-falsification"
   ],
   "paths": [
-    "app/src-tauri/tests/log_refusal.rs"
+    "app/src-tauri/tests/log_refusal.rs",
+    "app/src-tauri/src/lib.rs",
+    "crates/hylla-log/src/lib.rs"
   ],
   "crates": [],
   "acceptance": [
@@ -36,6 +38,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T17:50:00Z",
+      "author": "orchestrator",
+      "body": "FOLDED from the EB-B4t falsification (same files, EB-B4y adds crates/hylla-log/src/lib.rs and app/src-tauri/src/lib.rs test lines to its paths): (1) MAJOR-1 - the hylla-log residual paragraph ~:194-197 states delivery unconditionally; make it conditional: the file is written when the data root resolves and is writable, otherwise only stderr carries the refusal (which a windowless launch cannot read) - name that as the remaining residual. (2) MAJOR-2 - the helper test's fixture ~:379 must carry a REAL newline and real leading/trailing whitespace so trim() and newline-replace mutations of the write redden; fix the docstring to match. (3) MINOR-1 - assert the written path's file name literally (log-refusal.txt) rather than joining the same const. The integration oracle stays the seam; these ride as guards."
+    }
+  ],
   "outcome": null
 }
