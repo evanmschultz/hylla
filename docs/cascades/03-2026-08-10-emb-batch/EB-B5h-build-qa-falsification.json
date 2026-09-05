@@ -1,0 +1,39 @@
+{
+  "id": "EB-B5h-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B5h build falsification: does any touched docstring still predict a field set the ladder does not read",
+  "objective": "Attack EB-B5h prose: construct bodies (analytic) for each sentence in the two touched docstrings and check the ladder answer matches; check classify_length_fault production docstring still states the precedence correctly so the deferral points at a true statement; check the not-infallible sentence against Option::<Discriminant>::deserialize; sweep for any remaining ladder restatement elsewhere in guard.rs that drifts. OPUS FALLBACK LENS declared first line.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "REFUTED only on a touched sentence that predicts a different outcome than the ladder for a constructible body, or a deferral target that is itself false."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 9,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5h",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

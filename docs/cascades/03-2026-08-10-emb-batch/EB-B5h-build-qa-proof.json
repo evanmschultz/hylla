@@ -1,0 +1,39 @@
+{
+  "id": "EB-B5h-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B5h build proof: the two restated docstrings are byte-consistent with the ladder",
+  "objective": "Grade EB-B5h (prose-only, guard.rs 9/8). Verify the test docstring on typed_evidence_outranks_prose_in_both_arms defers envelope precedence to classify_length_fault and names arm (ii) as the outer-fields case, consistent with the any(Option::is_some) predicate and arm (ii) bytes; the de_discriminant docstring no longer says infallible and correctly describes the ? path; zero code tokens changed; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-llm --all-features 67 passed 2 skipped; clippy, fmt -p clean; the diff at the landing commit is doc lines only."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 9,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features --no-fail-fast; git show HEAD -- crates/hylla-llm/src/guard.rs"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5h",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

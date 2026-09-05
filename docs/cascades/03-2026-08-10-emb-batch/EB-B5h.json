@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the EB-B5d oracle docstring states the relay-precedence condition the ladder implements",
   "objective": "SUCCESSOR TO EB-B5g (complete; falsification REFUTED on prose, proof MINOR-1 converges) in crates/hylla-llm/src/guard.rs (re-derive every line). PROSE-ONLY. (1) MAJOR-1: the test docstring near :963-965 says the fields read are the RELAYED envelope whenever message nests one; the ladder near :470-474 reads the relayed fields only when the relayed envelope TYPES anything (any(Option::is_some)); its own arm (ii) near :979-983 nests a message-only envelope and reads the OUTER fields. Restate to: the relayed fields whenever the relayed envelope types anything, else the outer fields; match the production docstring near :443-445 rather than restating the ladder a third time (point at it). (2) MINOR-1: near :318-321 INFALLIBLE by construction overstates; Option::<Discriminant>::deserialize keeps a ?. Say the third arm makes an unreadable VALUE SHAPE cost one field rather than the envelope; drop the word infallible. No production code change; no test body change; WHY only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (docs(llm): state which envelope the length-fault ladder reads), guard.rs only, 9/8, every touched line a /// doc line (non-doc filter empty). (1) Test docstring on typed_evidence_outranks_prose_in_both_arms (~:962-966) no longer restates the ladder: WHICH envelope supplies the fields (relayed when it types anything, else outer) is stated once on classify_length_fault (fn at :454, predicate :470 any(Option::is_some)) and arm (ii) is named as the ELSE case. (2) de_discriminant docstring (~:318-321) drops INFALLIBLE; says the third arm absorbs every other VALUE SHAPE as ABSENT so an unreadable discriminant costs one field, and that no-value bytes still error through the ?. Orchestrator re-ran: nextest -p hylla-llm --all-features 67 passed 2 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls, zero shell-write spellings. Attachment PRESENT and refused per builder."
+    ],
+    "ts": "2026-09-05T02:12:32Z"
+  }
 }
