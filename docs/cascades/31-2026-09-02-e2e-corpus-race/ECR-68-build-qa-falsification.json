@@ -1,0 +1,35 @@
+{
+  "id": "ECR-68-build-qa-falsification",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "ECR-68 build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: NEW OBSERVATION from the ECR-66 probe (run-2026-09-05T13-21-26-153Z, gitignored, retained under RETAINED_RUNS 5 so it reaps after four more runs). Two tablet-768x1024 trust-gate tests (second attempt is silent; not persisted, reload re-asks) carry a network entry POST http://127.0.0.1:4952/ingest answered 500 Internal Server Error by the REAL devserver, mirrored unchanged by the spec transparent proxy at app/tests/e2e/trust-gate.spec.ts near :25-36, and both tests pass because they assert dialog silence, not ingest success. The HAR retained no response body. EXPERIMENT (cas_probe, Playwright slot, no Rust builder in flight): FIRST read the retained trace network entries for those two tests and record status, headers and timing; THEN run ONLY app/tests/e2e/trust-gate.spec.ts with --trace on and DEBUG=pw:webserver, capturing devserver stderr, and pair each /ingest 500 with the devserver log line that produced it (the devserver logs at INFO on stderr under the declared RUST_LOG); classify the cause (a duplicate ingest of the same artifact and version rejected as forward-only, a locked settings.db, a missing embedding declaration, or something else) from the log line, not from inference; report whether the 500 is deterministic on that project or intermittent, and whether the spec SHOULD assert the ingest outcome (an assertion the product contract owes) or the 500 is the expected refusal for a second attempt. No fix in this node. Refuse and report the auto-mode block (report absence too). No sed/awk/tail/cat/python3 -c in any spelling; scripts via Write then python3 -B file; no unzip; no git mutation; do not run node.py.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-68"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (probe): for every /ingest 500 in the trust-gate run, a quoted devserver stderr line names its cause, and the report states deterministic or intermittent from at least two runs of that spec. GUARDS: the two retained ECR-66 trace entries are quoted before any new run; git status shows no tracked change; the spec is run unmodified. REFUTING OBSERVATION: a cause asserted without a quoted log line, or a run that modified the spec."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-68",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

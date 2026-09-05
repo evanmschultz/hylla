@@ -23,6 +23,12 @@
 >   THE `hylla-log` CHAIN (`e909973a`…`8e5c668e`) AND `EV-3s/3t/3u` (`6fc5d1d5`, `fa53133b`,
 >   `a3266745`).** Re-derive HEAD and the push state with `git log --oneline -1` and
 >   `git status -sb`; this bullet records what LANDED, not whether it is pushed.
+>   **PUSHED AND HOSTED-CI GREEN at `247703e0`** (local §2.1 gate at `1b6c1649`: `GATE_RESULT: PASS`,
+>   e2e 180/0; hosted run `33967294722`, all three jobs green — which covers ONLY the six Rust
+>   commands and the frontend static tier, per HYLLA.md §2.1). Landed after that push, unpushed:
+>   `bcd6604b` (`ECR-64` failed-with-work-kept, `ECR-67` complete: the saturating-limit event test
+>   seeds `PREALLOC_CAP + 2` so a LIMIT clamp reddens on either side of its `saturating_add`) and
+>   `5a96f986` (records).
 >   **Shipped, all twin-graded — five of the seven settings/e2e units landed `failed`-with-work-kept
 >   under the refuting-twin rule (`ECR-58`, `ECR-60`, `ECR-61`, `ECR-62`, `ECR-63`), each refutation
 >   owned by a successor:** `crates/hylla-log` is the ONE process-wide log seam
@@ -54,15 +60,32 @@
 >   `console.log` the client never forwards, so a drop between tests or on an idle page is
 >   unobservable in everything that run produced; the two runs were not load-comparable; and the
 >   probe's own run reaped the evidence dir. `ECR-59` reads `complete/supported` but its true state
->   is FAILED, run kept. Trigger unknown; the corrected experiment is `ECR-66` (pending): one full
->   run with `--trace on`, then check whether the line appears at one instant across all three
->   projects (a server-side close) or in a subset (connection-scoped).
->   **OWED:** `ECR-66`; `ECR-64`/`ECR-65` (two saturating-limit tests whose `!truncated` half is a
->   tautology);
->   nine bare single-row `settings.db` gets still answer `Backend` under a rival lock (successor set on
->   the `ECR` root); Sol passes on `ECR-58`, `EB-B4h`, `EB-B4o`, `EB-B4t` (Sol usage-limited until
->   2026-09-06 20:35 PT, every falsification this wave was an Opus fallback and says so); one
->   test-only droplet on `hylla-log` (two false comment lines + the `hylla_probe_foreign_host` literal).
+>   is FAILED, run kept. **`ECR-66` RAN (`run-2026-09-05T13-21-26-153Z`, gitignored, reaps after four
+>   more runs): one full tier with `--trace on` + `DEBUG=pw:webserver`, 180 passed / 78 skipped / 0
+>   failed; every executed test retained a trace; of those, 122 carried a live Vite client (141
+>   `[vite] connected.` console entries, a valid control because that line is `console.debug` while
+>   the lost line is `console.log`) and NONE carried `server connection lost`.** Its falsification
+>   bounded the claim (1 BLOCKING on the "258/258" denominator): the absence is total over live-page
+>   in-test time only, since `client.mjs` suppresses the line when `willUnload` is set, so a drop
+>   during context teardown is silent at SOURCE. One non-recurrence over 122 page-bearing tests does
+>   not bound a fault that produced five drops in one run; the next experiment is N ≥ 5 `--trace on`
+>   repeats reading per-project coincidence of any hit. Same run, newly OBSERVED: two tablet
+>   `trust-gate` tests drive a real `POST /ingest` at a never-created path, get 500 on every run, and
+>   pass because they assert dialog state only (`ECR-68`, probing); 22 forwarded client
+>   `TypeError: Cannot read properties of undefined (reading 'metadata')` lines from `FileExplorer`
+>   under a green suite (`ECR-69`, pending). Trigger of the drop still unknown.
+>   **LANDED AFTER THE PUSH (unpushed):** `bcd6604b`/`8436092f` (`ECR-64` failed-kept → `ECR-67`
+>   complete, `ECR-65` complete: both saturating-limit tests seed `PREALLOC_CAP + 2`, which reddens a
+>   LIMIT clamp on either side of its `saturating_add`; a seed of cap + 1 did not) · `1701dc08`/
+>   `9d280737` (`EB-B4ah`/`ai`/`aj` failed-kept → `EB-B4ak` complete: the Capture-sink oracle's comments
+>   name the three writer-visible targets, `FOREIGN_TARGET` is `rmcp::service`, the sibling-denial
+>   guard ranges all five levels). Four comment rounds on ONE test: two of the four refutations were
+>   the orchestrator's own brief wording (recorded on the nodes).
+>   **OWED:** `ECR-68`/`ECR-69` probes; the `truncated == false` direction on the explicit-limit arms
+>   (declared on the `ECR` root); nine bare single-row `settings.db` gets still answer `Backend` under
+>   a rival lock (successor set on the `ECR` root); Sol passes on `ECR-58`, `EB-B4h`, `EB-B4o`,
+>   `EB-B4t` (Sol usage-limited until 2026-09-06 20:35 PT, every falsification this wave was an Opus
+>   fallback and says so); one-word `which` at `hylla-log` `lib.rs:851` (declared on `EB-B4`).
 >   **READ THESE TWO EVIDENCE SETS BEFORE PLANNING:** `docs/evidence/state-audit-2026-09-05/` (seven
 >   parallel audits of THIS file, HYLLA.md, the records and the hooks — §0-START measured 49% true,
 >   18% false, 22% stale, HYLLA.md 16 false claims, 105 of 162 enforced hook rules undocumented; the
