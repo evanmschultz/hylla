@@ -1,0 +1,39 @@
+{
+  "id": "EB-B5l-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B5l build falsification: can a null code regression still pass",
+  "objective": "Attack EB-B5l: derive whether the widened arm is discriminating for every plausible regression (null rejected at the Option read; null routed to the untagged enum; serde(default) short-circuit on a present null; a null type instead of code); whether the WHY comment states the route serde actually takes; section 8. OPUS FALLBACK LENS first line.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "REFUTED only on a null-code regression the arm cannot see, or a comment misstating the route."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 6,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5l",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

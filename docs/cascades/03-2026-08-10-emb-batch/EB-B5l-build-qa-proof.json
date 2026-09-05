@@ -1,0 +1,39 @@
+{
+  "id": "EB-B5l-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B5l build proof: the null arm is a real lock",
+  "objective": "Grade EB-B5l (guard.rs 6/2 test-only, commit test(llm): lock a null provider code as a degraded field). Verify the loop enumerates null with the others; ANALYTIC: a mutation rejecting a present null fails the arm and passed the unwidened loop; production untouched; 67 -> 67; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-llm --all-features 67 passed 2 skipped; clippy, fmt -p clean; test-only diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 6,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features --no-fail-fast; git show HEAD -- crates/hylla-llm/src/guard.rs"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5l",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

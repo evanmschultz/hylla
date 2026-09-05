@@ -1,0 +1,39 @@
+{
+  "id": "SE-B33-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "SE-B33 build falsification: does the shape predicate still accuse a correct citation or silence a real drift",
+  "objective": "Attack SE-B33: sweep the persisted corpus advisories after the change for any remaining accusation of a byte-correct citation (read the cited lines); list true positives lost by the narrowing (bare lowercase names, single-capital Pascal) with live counts; probe _CAMEL and _NOT_A_NAME against shapes like URLs, version strings, paths with ::, generics Foo<T>, macros foo!, lifetimes; check the fixture minting/unlinking for leak or unowned-state reliance; FORMAT.md universals; section 8. OPUS FALLBACK LENS first line.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "REFUTED only on a remaining accusation of a byte-correct citation on a live record, a byte-false universal, or a lost true positive the record did not declare."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 37,
+    "test_loc": 70,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py; per-dir runs through a subprocess harness; read-only"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B33",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

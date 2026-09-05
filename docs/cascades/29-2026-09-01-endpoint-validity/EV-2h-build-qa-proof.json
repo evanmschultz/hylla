@@ -1,0 +1,39 @@
+{
+  "id": "EV-2h-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-2h build proof: the top-level WHERE cut and the null boundary hold",
+  "objective": "Grade EV-2h (HEAD commit test(storage-libsql): cut the close recogniser at the top-level WHERE; 100/11 test file only; the builder self-report is VOID after two denied calls, so every claim is re-derived here). Verify set_list depth/quote walk, reopens_window boundary, admitted_close composition; the five new controls and which predicate each locks (predicate_literal is the cut s falsifier); the exclusions block incl. the EV-2g key paragraph; the ANALYTIC oracle (subquery-where close: old predicate green, new red); every header universal re-swept; EV-2e/2f/2g controls intact; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-storage-libsql --no-fail-fast 421 passed; sweep binary 2 passed; clippy, fmt -p clean; section-8 zero hits."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 100,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast; git show HEAD -- crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-2h",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

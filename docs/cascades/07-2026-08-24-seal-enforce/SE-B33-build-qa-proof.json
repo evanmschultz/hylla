@@ -1,0 +1,39 @@
+{
+  "id": "SE-B33-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "SE-B33 build proof: the code-shape predicate silences the wolves and keeps the true positives",
+  "objective": "Grade SE-B33 (commit feat(cascade): require a code shape before a prose citation is accused; check_nodes.py 37/22, check_nodes_test.py 70/0, FORMAT.md 22/13). Verify _code_shaped bytes and that every candidate route (bare, backticked, formerly DECL) passes through it; the seven new cases and their one-word controls; the SE-B28 true positive still fires; the exit vector 0,0,1,1,1 through a subprocess harness; the five named live records no longer draw the wolf advisory; FORMAT.md universals byte-true; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "EXECUTED: check_nodes_test.py 207/207; per-directory exit vector unchanged; advisory count on the five named records as stated."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 37,
+    "test_loc": 70,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py; per-dir runs through a subprocess harness Written to the scratchpad"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B33",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
