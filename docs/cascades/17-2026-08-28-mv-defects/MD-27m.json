@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the concept-submit compile-guarantee docstring names exactly the enums it covers",
   "objective": "SUCCESSOR TO MD-27l (kept work), from its falsification MAJOR-1 and MINOR-2: crates/hylla-mcp/src/tools/concepts.rs storage_source docstring (~:206-211, re-derive) claims MintError, ConceptSenseRefError, ConceptSenseIdError, ConceptSenseMatchError are reached only through the opaque arm and would be capped silently; MintError is consumed by the TYPED Mint arm (~:265) and ConceptSenseIdError by the typed SenseId arm (~:266), whose message renders the transparent inner Display - a storage field there ships to the wire MIS-TAGGED as a caller fault, not capped. Rewrite to: only ConceptSenseRefError and ConceptSenseMatchError are opaque-arm-only and capped; MintError and ConceptSenseIdError would render their text as a caller fault instead; and for ResolveSenseError the compile stop is single-site (storage_source), so a new caller-fault Resolve variant lands on the opaque literal once the classifier is updated - announced, not prevented. Prose-only; no code change; WHY only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -35,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (docs(mcp): bound the storage_source compile guarantee by what it matches), concepts.rs only, 11/4, every changed line ///. Docstring (~:206-218) now states: the compile guarantee is bounded by the enums matched here (SubmitConceptsError, ResolveSenseError); for ResolveSenseError this is the ONLY site, so a new caller-fault variant is compiler-announced here and, until the wire classifier names it, ships through the opaque arm with data None - announced, not prevented; a StorageError field added to an enum reaching the wire only through the opaque arm (ConceptSenseRefError, ConceptSenseMatchError) is capped silently; MintError, and ConceptSenseIdError on its Submit::SenseId path, fail differently - a typed caller-fault arm renders their transparent inner Display, so a storage refusal there ships MIS-TAGGED as invalid_params. Builder pasted the arm table: MintError only via Submit::Mint (submit.rs:144) -> typed arm :265 -> invalid_params concept-candidate-invalid; ConceptSenseIdError via Submit::SenseId (:147) -> typed :266 -> invalid-concept-sense-id, and via Resolve::SenseId (resolve.rs:59) -> tail :305 -> storage_source None -> opaque; ConceptSenseRefError via Submit::SenseRef (:150) and Resolve::SenseRef (resolve.rs:56) -> tail only -> capped; ConceptSenseMatchError only via Resolve::CandidateCorruption (resolve.rs:62) -> tail -> capped; submit_error_data names only Resolve::ExactNotLive (:267) so storage_source :219-237 (17/17, no wildcard) is the single exhaustive site. Orchestrator re-ran: nextest -p hylla-mcp 497 passed 0 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls, zero shell-write spellings. Attachment PRESENT and refused per builder."
+    ],
+    "ts": "2026-09-05T02:56:09Z"
+  }
 }

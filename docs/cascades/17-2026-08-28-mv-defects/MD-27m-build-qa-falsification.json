@@ -1,0 +1,39 @@
+{
+  "id": "MD-27m-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "MD-27m build falsification: does any docstring sentence misstate an enum s wire path",
+  "objective": "Attack MD-27m: for each of the four enums enumerate EVERY variant across crates/hylla-concept/src that carries it (including nested carriers such as ConceptSenseRefError::InvalidIdentity) and every arm in concepts.rs that consumes it, then check each docstring sentence (capped silently; mis-tagged as invalid_params; single-site compile stop; announced not prevented) against the wire; also the From<ConceptToolError> wildcard at ~:194 and whether the docstring s scope statement is honest about it. OPUS FALLBACK LENS first line.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/concepts.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "REFUTED only on a docstring sentence that is byte-false against the arms or the enum reachability."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 11,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E test(storage_refusal)"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27m",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

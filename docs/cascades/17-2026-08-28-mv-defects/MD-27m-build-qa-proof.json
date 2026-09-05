@@ -1,0 +1,39 @@
+{
+  "id": "MD-27m-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "MD-27m build proof: every reachability claim in the storage_source docstring is byte-true",
+  "objective": "Grade MD-27m (prose-only, concepts.rs 11/4, HEAD commit docs(mcp): bound the storage_source compile guarantee by what it matches). Re-derive the arm table (four enums -> carrying variants under crates/hylla-concept/src -> arm in submit_error_data -> wire tag) and confirm every universal in the restated docstring; single-site claim for ResolveSenseError; doc-only diff; 497 green; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/concepts.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-mcp --no-fail-fast 497 passed; clippy, fmt -p clean; doc-only diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 11,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; git show HEAD -- crates/hylla-mcp/src/tools/concepts.rs"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27m",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
