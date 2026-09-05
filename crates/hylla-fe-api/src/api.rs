@@ -531,11 +531,19 @@ impl FeApi for LiveFeApi {
     }
 
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, FeError> {
-        // Weighted rank (INV-117), identical to the MCP KEYWORD leg; MCP vector
-        // mode bypasses the blend entirely, so it is not the leg this matches.
-        // Unweighted, a retracted node (veracity 0) the keyword leg suppresses
-        // would stay visible here, and retraction is a correctness feature the
-        // UI would silently defeat.
+        // Weighted rank (INV-117): `search_weighted` over BlendWeights the host
+        // resolved through hylla-config. That call and those weights are the
+        // half shared with the MCP KEYWORD leg (hylla-mcp `tools/search.rs`,
+        // the unset-`mode` arm); MCP vector mode reaches `vector_search` and
+        // never enters the blend. The legs diverge around the rank: MCP filters
+        // hits to what the caller's scope may see, reinforces the served ids,
+        // and takes its recency origin from the resolved authority pin, while
+        // this leg returns the ranked page as it comes back.
+        // Ranking unweighted would order a retracted node (veracity 0) on
+        // relevance alone; the veracity factor damps its score so it sorts
+        // below live hits instead — suppression by rank, not removal from the
+        // page — and retraction is a correctness feature the UI would
+        // otherwise silently defeat.
         // Recency is measured from the query's OWN upper bound wherever it has
         // one: decaying a fixed historical read from live HEAD would re-rank it
         // every time anyone ingests. Lower-bounded and unpinned reads have no

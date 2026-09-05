@@ -1,5 +1,6 @@
-//! Enrichment state — the 6 flat `enrichment_*` predicates every enriched
-//! node carries (DES-101), plus the summary prose itself.
+//! Enrichment state — the 6 flat `enrichment_*` predicates an enriched node
+//! carries, plus the summary prose itself. DES-101 designs their storage
+//! shape; what of that shape is indexed today is INV-217's, stated below.
 //!
 //! Modeled as flat scalar fields on a struct, NOT a JSON blob: the Go MVP's
 //! rejected `enrichment_metadata` JSON-blob predicate made these fields

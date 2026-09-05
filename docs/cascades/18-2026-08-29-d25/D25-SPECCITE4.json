@@ -7,7 +7,7 @@
   "lens": null,
   "title": "three comment sentences made true of the bytes they cite, with no dictated wording",
   "objective": "SUCCESSOR OF D25-SPECCITE3 (FAILED, work KEPT). THREE SENTENCES, comment-only, and this record dictates NO wording: the builder writes what is true of the cited bytes and the lens grades against those bytes. (1) crates/hylla-settings/src/harness.rs near :33-34 says a new harness needs no recompile for output_mode, but OutputMode (near :36-43) is a closed enum whose parse (near :56-65) rejects unknown modes as a corrupt row. (2) crates/hylla-fe-api/src/api.rs near :533-538 says the rank is identical to the MCP KEYWORD leg and that a retracted node would stay visible unweighted; the MCP keyword leg also scope-filters served hits (crates/hylla-mcp/src/tools/search.rs near :556-559) and records activation (near :575-578) while this leg does neither, and weighting suppresses a retracted node BY RANK (crates/hylla-search/src/rank.rs near :240; DL-245), never by removal. (3) crates/hylla-model/src/enrichment.rs near :2 presents DES-101, a design, as if shipped; the shipped asymmetry is stated near :13-15. Comment-only. Rides the next code wave. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-SPECCITE3"
@@ -39,5 +39,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT (three sentences rewritten with no dictated wording, every cite resolving, both rg -F guards and the oracle at exit 1, comment-only across three files, fmt and the orchestrator's workspace check clean; the builder refused a false claim in the orchestrator's own brief, that the two legs share a now derivation, and wrote the divergence instead), on the build-QA twins: proof SUPPORTED (2 NIT) and falsification REFUTED (OPUS FALLBACK LENS; 1 MAJOR: \"sorts below live hits\" is an ordering guarantee true only at the shipped default veracity weight; 3 MINOR: the \"code change here\" locus understated because a second OutputMode enum in hylla-harness dispatches the parser, the unchanged trait docstring at api.rs:66-70 contradicts the new comment, and reinforcement is gated on params.reinforce; 2 NIT). The lenses converge on every cite and on the vector-mode universal, and diverge only on the severity of the ordering clause (the proof called it NIT-1 at the default weight; the falsifier showed a declared weight where it is false). Fourth prose-truth refutation in this chain. Successor D25-SPECCITE5: DELETE the ordering guarantee (the rank-not-removal clause is the safe true form), repair api.rs:66-70 to say the same weighted rank as MCP keyword mode, name the reinforce gate, and name both enums at harness.rs:36-37; comment-only, no dictated wording, deletion preferred over rewording. Declared residuals: the enrichment_* prefix wording; the three-divergence contrast clause; the app/src TypeScript cites and the single-digit SPEC class from earlier rounds."
+    ],
+    "ts": "2026-09-05T19:05:15Z"
+  }
 }

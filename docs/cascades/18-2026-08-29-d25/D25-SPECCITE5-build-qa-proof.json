@@ -1,0 +1,35 @@
+{
+  "id": "D25-SPECCITE5-build-qa-proof",
+  "cascade": "18-2026-08-29-d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "D25-SPECCITE5 build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF D25-SPECCITE4 (FAILED, work KEPT). No wording is dictated; delete rather than reword wherever a clause is a guarantee. (1) crates/hylla-fe-api/src/api.rs near :542-544 promises a retracted hit sorts below live hits; rank.rs veracity_factor is (1-w)+w*v over a DECLARED weight (devserver.rs near :2114 declares w = 0 in a live test), so the ordering guarantee is false below w = 1; keep only that suppression is by rank, never removal. (2) api.rs near :66-70, the trait docstring, says one corpus cannot answer two ways by surface; MCP vector mode does answer another way (search.rs vector arm never enters the blend), so say only what is shared with MCP KEYWORD mode. (3) api.rs near :539 says MCP reinforces the served ids; it is gated on params.reinforce (search.rs near :575, default on, pinnable false). (4) crates/hylla-settings/src/harness.rs near :36-37 says a fourth framing needs a code change here; hylla-harness/src/profile.rs carries the parser-side OutputMode and hylla-runtime/src/routes.rs lowers between them, so name both or drop the locus clause. Comment-only on two files. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-SPECCITE5"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (four sites, each true of the bytes it cites, no wording dictated; DELETION of a clause is an acceptable and preferred outcome): (1) crates/hylla-fe-api/src/api.rs near :542-544 carries NO ordering guarantee between a retracted hit and live hits (rank.rs veracity_factor is (1-w)+w*v over a DECLARED veracity_weight, so any such guarantee is false at w below 1); the rank-not-removal statement stays. (2) crates/hylla-fe-api/src/api.rs near :66-70, the trait docstring, no longer says one corpus cannot answer two ways by surface; what it says about the shared rank is true of MCP KEYWORD mode only and true of the bytes at search.rs. (3) the reinforcement sentence near api.rs:539 names that MCP reinforcement is gated on the caller's reinforce parameter (search.rs near :575, default on, pinnable). (4) crates/hylla-settings/src/harness.rs near :36-37 does not locate a fourth framing's change in this file alone: either name that hylla-harness/src/profile.rs carries the parser-side OutputMode and hylla-runtime/src/routes.rs lowers between them, or drop the locus clause. GUARDS: comment-only on exactly these two files; rg -n -F \"sorts below live hits\" crates/hylla-fe-api/src/api.rs exits 1; rg -n -F \"cannot answer two ways\" crates/hylla-fe-api/src/api.rs exits 1; the SPEC-cite oracle over crates app/src-tauri/src xtask exits 1; no new single-digit SPEC section cite; cargo fmt --all -- --check; the builder's quantifier sweep over added lines reported, each survivor justified by named bytes; WHY-only, no history. REFUTING OBSERVATION: a sentence at any of the four sites a lens can contradict from the cited bytes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-SPECCITE5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

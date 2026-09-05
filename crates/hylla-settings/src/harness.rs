@@ -30,8 +30,11 @@ use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing};
 use crate::{SettingsDb, SettingsError};
 
-/// How a spawned harness parses its own stdout — declared per profile, never
-/// inferred from the harness, so a new harness needs no recompile.
+/// How a spawned harness parses its own stdout — a declared per-profile
+/// column, not sniffed from the harness at spawn time. The framing vocabulary
+/// itself is compiled: `parse` admits the three discriminants below and
+/// rejects an unrecognised stored value as a corrupt row, so a harness
+/// framing its output some fourth way needs a code change here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputMode {
     /// One JSON document on stdout (e.g. claude `-p` json).
