@@ -90,6 +90,31 @@
           "measured": 548
         }
       }
+    },
+    {
+      "ts": "2026-09-05T18:20:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show 1345ae7e: skill.rs gross +155/-48 above the tests module (5 newly-added Storage method overrides), +548 test lines; DEFERRED.md 1/1. Plan said 60/90 - reported telemetry per DL-241, not a veto.",
+      "derived": {
+        "prod_symbols": 5,
+        "prod_loc": 155,
+        "test_loc": 548,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 5
+        },
+        "prod_loc": {
+          "recorded": 60,
+          "measured": 155
+        },
+        "test_loc": {
+          "recorded": 90,
+          "measured": 548
+        }
+      }
     }
   ]
 }

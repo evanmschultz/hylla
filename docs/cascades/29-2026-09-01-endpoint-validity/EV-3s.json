@@ -7,14 +7,15 @@
   "lens": null,
   "title": "the read-only-view refusal reaches an MCP client as a tagged invalid-params refusal",
   "objective": "SUCCESSOR TO the EV-3q-a falsification MAJOR-2 and MAJOR-3. crates/hylla-mcp/src/tools/skill.rs (re-derive): the skill tool's From<SkillToolError> for rmcp::ErrorData (~:67-76) sends every non-authority storage error through internal_error(-32603) with data None, so a StorageError::ReadOnlyView raised by the pinned view (EV-3q) reaches an MCP client untagged and its only branch surface is the Display sentence - which error.rs ~:4-9 renounces. THE SEAM: the mapping gains an arm that matches StorageError::ReadOnlyView { method } FROM THE OTHER CRATE (this is the external branchability lock EV-3q-a's in-crate test could not provide) and renders invalid_params with a data object {hylla_error: read-only-view, refused_method: <method>}, following the variant_tag precedent at crates/hylla-mcp/src/error.rs ~:183-199 and the hylla-search vector refusal shape (HYLLA section 10). Re-derive whether the storage error surfaces through SkillToolError::Skill or a nested hylla_skill error type - the arm must sit where the variant is still visible, never string-matched. WHY-only; section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3q"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/skill.rs",
-    "crates/hylla-mcp/src/error.rs"
+    "crates/hylla-mcp/src/error.rs",
+    "docs/DEFERRED.md"
   ],
   "crates": [
     "hylla-mcp"
@@ -43,6 +44,11 @@
       "ts": "2026-09-05T17:50:00Z",
       "author": "orchestrator",
       "body": "FOLDED from the EV-3q proof MINOR-1 and MINOR-2 (same file skill.rs): the CommittedOnlyReads docstring names 26 overrides and claims every name is checkable, but seven trait methods sit in no set (record_external_facts, list_external_facts, record_doi_binding, doi_bindings, record_activation, activations, max_working_seq_in_band) - all inherit fail-loud Err defaults today; (a) name them in the docstring as INHERITED fail-loud; (b) add one test asserting each of the seven returns Err on the view (so a future hylla-storage default flipped from Err to a fabricating Ok - the shape EV-3q closed for the two band reads - reddens). Guards, riding with the mapping seam."
+    },
+    {
+      "ts": "2026-09-05T18:20:00Z",
+      "author": "orchestrator",
+      "body": "FOLDED GUARDS from the EV-3q falsification (same file skill.rs; the mapping is still the ORACLE, these may only say NO): (1) MAJOR-1 - the search lock uses a query string the fixture nodes actually index and asserts expected_hits non-empty before the equality, so dropping the search override reddens. (2) MAJOR-2 - the PolicyCheck (or a sibling) opens EVERY ReadOnlyView door (ensure_schema, upsert_artifact, delete_artifact, apply_ingest_candidate, finalize_ingest_candidate, abandon_ingest_candidate, advance_artifact_latest_version, record_snapshot_version, apply, apply_cas, working_band_state, reconcile_working_band) and asserts the typed refusal for each; and the row-set guard widens to artifact rows and snapshot_versions rows (list_artifacts and snapshot_versions before/after on the RAW store) so an artifact or mapping write is visible. (3) MAJOR-3 (converging with the proof MINOR-1/2): the docstring names all 37 methods across PINNED / REFUSED / VERBATIM / INHERITED-fail-loud, with the inherited eleven named individually and their categories right (external-fact and activation side stores; working-band writes; max_working_seq_in_band a read); a test asserts each of the eleven returns Err on the view. (4) MINOR-1 - reword the duplicate-guard control comment to what it asserts and cite the sibling. (5) MINOR-2 - DEFERRED.md AF13 names the four HEAD-answering non-content doors (get_artifact latest_version, snapshot_versions, ingest_checkpoint, artifact_mutation_epoch) beside dep_drift and says the fail-loud reads fail with their own *Unsupported variants. Add docs/DEFERRED.md to paths."
     }
   ],
   "outcome": null
