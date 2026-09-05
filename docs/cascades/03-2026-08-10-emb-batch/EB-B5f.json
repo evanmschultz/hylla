@@ -1,0 +1,40 @@
+{
+  "id": "EB-B5f",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the provider envelope parses a numeric code and a relayed inner envelope is classified by its own typed fields",
+  "objective": "SUCCESSOR TO EB-B5e (kept work), from its falsification MAJOR-2/MAJOR-3/MAJOR-1. On the canonical OpenRouter relay (docs/evidence/EB_P1_CAPTURE.txt:237, byte-copy at guard.rs ~:722) the OUTER error.code is the JSON NUMBER 400, but ProviderErrorBody.code (~:305) is Option<String> with serde(default), which covers only a MISSING key, so the whole envelope fails to parse and tier 1 (typed-field equality) is unreachable by construction on the route we ship against; the relay's real evidence is the INNER envelope nested as JSON text in error.message. THE SEAM, one oracle: (1) ProviderErrorBody.code (and kind) deserialise from a string OR a number (an untagged helper rendering the number as its decimal text), so the canonical body parses; (2) classify_length_fault UNWRAPS a relay: when the parsed message contains a nested envelope (find the first '{' and try from_str on the remainder, bounded to one level), the INNER envelope's typed fields are the tier-1 evidence and the outer fields are consulted only if the inner has none; the raw-body tiers 2 and 3 are unchanged. (3) Lock M2: a test asserting {code: max_tokens_per_request, message: context_length_exceeded} classifies Aggregate (message equality must NOT open Item). (4) Prose: correct the ':333-334 only evidence' universal to name tier 3 as the second Item door; correct the EB-B5d oracle doc comment (~:898-902) and its assert message (~:948) to the ruled order; delete '(finding Em2-5#2)' from the marks_input_length docstring. WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "ORACLE, one named test: the byte-exact EB_P1 relay body (outer code 400, inner type max_tokens_per_request) classifies Aggregate THROUGH TIER 1 OF THE INNER ENVELOPE - assert via a probe helper or an ordering-sensitive fixture that the raw-body tiers are not what decided it (e.g. the same body with the raw aggregate token masked outside the inner envelope still classifies Aggregate); control: a relay whose inner envelope carries code context_length_exceeded and whose outer bytes ALSO mention max_tokens_per_request classifies Item (the EB-B5e regression restored to Item because the inner TYPED field decides); control: {code: max_tokens_per_request, message: context_length_exceeded} -> Aggregate (M2 lock). REFUTING OBSERVATION, executed BEFORE the fix: the canonical body failing to parse (typed [None;2]) and the relay-with-aggregate-mention control classifying Aggregate.",
+    "GUARDS: EB-B5 through EB-B5e oracles green; the EB-B5d oracle's doc comment and assert message now state the ruled order; the '(finding Em2-5#2)' reference is gone; llm suite +1 or +2; embed_bisect untouched; clippy, fmt clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 35,
+    "test_loc": 50,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features --no-fail-fast (65 -> 66/67); cargo clippy -p hylla-llm --all-targets --all-features -- -D warnings; cargo fmt --all -- --check. FALSIFIER, RUN AND OBSERVE RED: (a) restore code: Option<String> strict - the canonical-body arm fails to parse; (b) skip the inner unwrap - the relay-with-aggregate-mention control reads Aggregate. Restore. SERIALIZER: hylla-llm mutated; no agent may run ingest, concept, search, mcp, fe-api or cli suites, or Playwright, meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
