@@ -23,7 +23,7 @@ use libsql::{Row, Value};
 use serde_json::Value as Json;
 
 use crate::retry::{execute_with_lock_retry, query_cursor_with_lock_retry};
-use crate::util::Listing;
+use crate::util::{Listing, PREALLOC_CAP};
 use crate::{SettingsDb, SettingsError};
 
 /// One `workflow_events` row — the primitive-column form of a workflow event
@@ -107,12 +107,16 @@ impl SettingsDb {
     /// The extra bound params rule out reusing the shared `list_drained` helper
     /// (which reserves `?1` for its own limit probe), so the drain + `limit + 1`
     /// truncation probe are inlined here with the same no-silent-cap semantics.
-    /// What is NOT re-invented is the budget: the statement and its first step
+    /// What is NOT re-invented: the budget — the statement and its first step
     /// ride [`query_cursor_with_lock_retry`], the same executor that helper uses,
     /// because a rival's EXCLUSIVE lock refuses this READ with the busy/locked
-    /// family too — and a lock that clears must reach a caller as an exhausted
-    /// budget, never as [`SettingsError::Backend`], the variant every transport
-    /// above answers as a server fault.
+    /// family too, and a lock that clears must reach a caller as an exhausted
+    /// budget rather than as [`SettingsError::Backend`], which the devserver leg
+    /// answers as a 500. (The tauri command flattens both variants to a `String`
+    /// and `hylla-workflow` answers no status at all, so neither distinguishes
+    /// them.) Nor the allocation guard — the prealloc hint is clamped to the
+    /// same `PREALLOC_CAP`, because an unvalidated `limit` reaches this arm from
+    /// the transports above.
     ///
     /// # Errors
     /// [`SettingsError::LockRetryExhausted`] when contention outlasts the budget,
@@ -178,7 +182,14 @@ impl SettingsDb {
                     on_retry,
                 )
                 .await?;
-                let mut items = Vec::with_capacity(n);
+                // Clamp only the PREALLOCATION hint (never the LIMIT / result
+                // count): reserving `n` elements unclamped lets a
+                // caller-supplied `limit` of `usize::MAX` request a
+                // `usize::MAX`-elem allocation and ABORT the process. The
+                // `LIMIT` above still honors the full `n`, and the push loop
+                // still collects every real row up to `n`, so the Vec grows on
+                // demand past this hint — no result is truncated.
+                let mut items = Vec::with_capacity(n.min(PREALLOC_CAP));
                 let mut count = 0usize;
                 let mut next = first;
                 while let Some(row) = next {
@@ -442,6 +453,38 @@ mod tests {
         // None cursor is equivalent to "0" (full log).
         let none = db.events_after(None, None, None).await.expect("none");
         assert_eq!(none.items, all.items);
+    }
+
+    /// A `limit` at the top of `usize` must answer the whole log, not abort the
+    /// process: the devserver and the tauri settings command pass a
+    /// caller-supplied `limit` through unvalidated, so
+    /// `GET /workflow_events?limit=18446744073709551615` reaches this arm
+    /// directly. Reserving the limit unclamped asks the allocator for a
+    /// `usize::MAX`-element Vec and dies before a row is read — a capacity
+    /// overflow, not a typed error any transport can map.
+    ///
+    /// Truncation is the other half of the oracle: the probe `n + 1` saturates
+    /// back to `usize::MAX` and binds as `LIMIT -1` (SQLite: unlimited), so the
+    /// drain sees every row and `count > n` stays false. A clamp that touched
+    /// the LIMIT instead of the hint would cut rows here and report `truncated`.
+    #[tokio::test]
+    async fn events_after_with_a_saturating_limit_returns_the_whole_log() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        for id in ["a", "b", "c"] {
+            db.event_append(&row(id, "r", "step_started"))
+                .await
+                .expect("append");
+        }
+        let page = db
+            .events_after(None, None, Some(usize::MAX))
+            .await
+            .expect("a saturating limit must answer, not abort");
+        let ids: Vec<_> = page.items.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c"], "every row, in id order");
+        assert!(
+            !page.truncated,
+            "nothing was cut, so nothing may be reported"
+        );
     }
 
     /// `events_after(cursor)` is strictly monotonic (only rows past the cursor).

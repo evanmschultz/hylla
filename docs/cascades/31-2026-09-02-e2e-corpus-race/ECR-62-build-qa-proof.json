@@ -1,0 +1,41 @@
+{
+  "id": "ECR-62-build-qa-proof",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "ECR-62 build proof: the docstrings name what each test drives",
+  "objective": "Is the ECR-62 claim SUPPORTED at the landed commit (git log for the docs(settings) commit after 8938a785)? Re-derive: the diff on util.rs is comment-only (every changed line begins with ///); the LIMITS docstring and the clears-inside docstring each name exactly the function their test calls; the seven other list_drained callers named in the docstring are the real caller set (rg list_drained across the crate); no universal over surfaces, no history; the retained sentence at ~:57 in the production docstring is a reachability rationale, not a coverage claim; rg -F for the removed phrases exits 1; hylla-settings suite green at the count of the tree you are on (the tree may carry ECR-63 too - report the count you observe and why). Do NOT run node.py at all; sizing by hand from git show --numstat.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-62"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/util.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "SUPPORTED only if every clause is re-derived at the bytes with the suite executed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "git show of the landed commit; rg list_drained across the crate; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-62",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

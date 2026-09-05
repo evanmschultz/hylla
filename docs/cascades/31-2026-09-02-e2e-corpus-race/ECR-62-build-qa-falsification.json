@@ -1,0 +1,41 @@
+{
+  "id": "ECR-62-build-qa-falsification",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "ECR-62 build falsification: does any rewritten sentence still over-claim",
+  "objective": "Can the ECR-62 claim be FALSE? Hunt: (1) any sentence in the two rewritten docstrings that asserts coverage of a surface the test does not call; (2) the caller list is stale or wrong (rg list_drained; name any caller missing or any named one that does not exist); (3) the sentence that no public list surface can carry the observer - is it true (could harness_list_with_retry_observer exist or be trivially added), and is it a universal that a future caller falsifies silently; (4) the retained ~:57 production sentence (every list surface in this crate races another handle commit) - true, or a universal the crate does not lock; (5) history or narration in any changed line; (6) whether comment-only is byte-true (every +/- line begins with ///). Analytic only; you may run the suite. Do NOT run node.py; sizing by hand. Declare OPUS FALLBACK LENS in line one.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-62"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/util.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "REFUTED if any hunt yields a byte-verified defect; SUPPORTED otherwise with each hunt reported as survived and why."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read util.rs at the landed commit; rg list_drained and the observer variants across the crate."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-62",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -22,14 +22,20 @@ pub(crate) fn parse_rfc3339(raw: &str) -> Result<OffsetDateTime, SettingsError> 
     OffsetDateTime::parse(raw, &Rfc3339).map_err(SettingsError::time_parse)
 }
 
-/// Upper bound on the [`list_drained`] PREALLOCATION hint (NOT a result cap):
+/// Upper bound on a limited read's PREALLOCATION hint (NOT a result cap):
 /// caps how many elements `Vec::with_capacity` reserves up front for an
 /// explicit-`limit` read so a pathological `limit` (e.g. `usize::MAX`) cannot
 /// request a giant allocation that aborts the process. The Vec still grows on
 /// demand past this hint, so no row is dropped — this only bounds the initial
-/// reserve. `settings.db` list tables are small (LSP servers, harness profiles,
-/// prompt templates), so a real page is far under this.
-const PREALLOC_CAP: usize = 1024;
+/// reserve. `settings.db` tables read this way are small (LSP servers, harness
+/// profiles, prompt templates, one page of the event log), so a real page is
+/// far under this.
+///
+/// Shared with [`event_log`]'s inlined probe rather than duplicated: two values
+/// would let one arm drift into the abort the other one designed out.
+///
+/// [`event_log`]: crate::event_log
+pub(crate) const PREALLOC_CAP: usize = 1024;
 
 /// The result of a list read: the rows plus whether an explicit `limit`
 /// truncated the full set.
