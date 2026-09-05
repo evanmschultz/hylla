@@ -1,12 +1,28 @@
-//! The process-wide logging seam, in a leaf crate so every host can hold it.
+//! The process-wide logging seam, in a leaf crate every host depends on.
 //!
-//! Three hosts install logging — the devserver, the Tauri desktop app and the
-//! CLI — and a per-host filter drifts, so the seam must be ONE. It cannot live
-//! in the FE contract crate: that crate pulls `axum`, which the CLI has no
-//! business linking to reach a `RUST_LOG` parser. `hylla-config`, `thiserror`
-//! and `tracing` are already in every host's tree, and `tracing-subscriber`
-//! enters those graphs HERE and nowhere else — which is the point: one crate
-//! owns the subscriber, so no host can install a rival filter.
+//! ONE crate holds it because a per-host filter drifts, and each host still
+//! needs a different arm: `LogSink::Stderr` for the CLI, whose `serve` speaks
+//! JSON-RPC on stdout (`the_stderr_sink_writes_no_record_to_stdout`), and
+//! `LogBridge::Leave` for the desktop, which yields `log` to `tauri-plugin-log`
+//! — `the_tauri_seam_installs_over_an_already_claimed_log_logger` claims `log`
+//! first and asserts the install still succeeds.
+//!
+//! A leaf crate rather than the FE contract crate:
+//! `cargo tree -e normal -i axum --workspace` puts `axum` under `hylla-fe-api`,
+//! and a `RUST_LOG` parser is a poor reason to link a web stack into the CLI.
+//! `cargo tree -e normal -i tracing-subscriber --workspace` reports `hylla-log`
+//! as the sole workspace parent on the NORMAL edge — `hylla-cli` carries a dev
+//! edge of its own, and `app/src-tauri` sits outside this workspace. That
+//! command is the whole check: the shape is measured, not gate-enforced.
+//!
+//! What the seam guarantees is narrower than exclusive ownership — it is
+//! fail-loud refusal on a slot already taken. A host holding the tracing
+//! dispatcher first makes both bridges refuse by type
+//! (`the_devserver_seam_refuses_when_the_tracing_dispatcher_is_already_claimed`,
+//! `the_desktop_seam_refuses_when_the_tracing_dispatcher_is_already_claimed`);
+//! a host holding `log` first refuses the `Capture` bridge while the declared
+//! filter stays live
+//! (`the_devserver_seam_refuses_when_the_log_logger_is_already_claimed`).
 
 /// Floor that keeps a NO-SILENT-CAPS report visible.
 ///
