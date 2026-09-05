@@ -1,0 +1,42 @@
+{
+  "id": "EB-B4aa-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4aa build falsification: is any sentence still a claim the tree contradicts",
+  "objective": "Attack the EB-B4aa commit (git log -1 -- crates/hylla-log/src/lib.rs). Docstring-only; everything analytic plus cargo tree. Hunt: (1) 'hylla-config, thiserror and tracing are already in every host's tree' - measure it per host with cargo tree -i (hylla-cli, hylla-fe-api, app/src-tauri via --manifest-path), including whether thiserror reaches the tauri host through a NORMAL edge; (2) 'tracing-subscriber enters those graphs HERE and nowhere else' - is there any other normal-edge parent in the workspace OR in app/src-tauri's lock (tauri plugins, libsql) that would make 'nowhere else' false; (3) 'no host can install a rival filter' - is that a guarantee or a wish (can a host still depend on tracing-subscriber directly and call fmt().init(); what stops it); (4) serve.rs: is 'no argument-derived value' true for every argv shape including --json and env-driven config; (5) any symbol, file, or count in either docstring that does not resolve. Report plain text; NEVER outcome/comment/set. Sizing via node.py sizing --by build-qa-falsification on EB-B4aa. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4aa"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs",
+    "crates/hylla-cli/src/cmd/serve.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; each finding with file:line and a concrete refuting observation (a cargo tree line or an rg result)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo tree -e normal -i tracing-subscriber --workspace; per-host cargo tree -i for the three deps; everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4aa",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

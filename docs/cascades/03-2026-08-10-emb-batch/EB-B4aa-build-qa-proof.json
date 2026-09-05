@@ -1,0 +1,42 @@
+{
+  "id": "EB-B4aa-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4aa build proof: do the two docstrings state only measured facts",
+  "objective": "Verify the EB-B4aa commit (git log -1 -- crates/hylla-log/src/lib.rs). Docstring-only. Verify every added line is //! (git show -U0). Run cargo tree -e normal -i tracing-subscriber --workspace and confirm hylla-log is the sole reverse dependency; confirm hylla-config, thiserror and tracing are in the normal tree of hylla-cli, hylla-fe-api and app/src-tauri (cargo tree -i per crate; for tauri use --manifest-path app/src-tauri/Cargo.toml) - name any host where one is missing. Verify serve.rs's docstring against main.rs: LogSink::Stderr is a literal with no argument-derived value, installed before Cli::parse. Confirm no sentence in either docstring names a symbol, file or count that does not exist at HEAD. Run the validation_plan verbatim (hylla-log 14, fmt, cargo doc). Section-8 over added lines. Sizing via node.py sizing --by build-qa-proof on EB-B4aa (planner 0/6/0/2). Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4aa"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs",
+    "crates/hylla-cli/src/cmd/serve.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "Verdict token first line; every claim with file:line re-derived; the cargo tree outputs pasted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log --no-fail-fast; cargo fmt -p hylla-log -p hylla-cli -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo doc -p hylla-log --no-deps; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo tree -e normal -i tracing-subscriber --workspace"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4aa",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
