@@ -329,12 +329,25 @@ enum LengthFault {
 /// captured bodies — never guess.
 const LENGTH_CODES: [&str; 1] = ["context_length_exceeded"];
 
-/// True iff `text` carries a TYPED per-input length code. Matched the same way
-/// as the aggregate code — lowercased substring — so one rule covers a code read
-/// from an envelope field and the same code surviving only as relayed bytes.
-fn marks_input_code(text: &str) -> bool {
-    let t = text.to_ascii_lowercase();
-    LENGTH_CODES.iter().any(|c| t.contains(c))
+/// True iff the typed envelope field `field` IS a per-input length code.
+/// EQUALITY, never substring: this is the only evidence allowed to open the
+/// silent per-item arm, so `batch_context_length_exceeded` — a different code
+/// we have never seen — must not pass as the one we know.
+fn is_input_code(field: &str) -> bool {
+    LENGTH_CODES
+        .iter()
+        .any(|c| field.trim().eq_ignore_ascii_case(c))
+}
+
+/// True iff lowercased `text` names `token` as a whole identifier. An adjacent
+/// `[a-z0-9_]` means a DIFFERENT identifier borrowed our spelling, and reading
+/// it as ours would classify an unknown code.
+fn mentions_code_token(text: &str, token: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(token).any(|(i, _)| {
+        !text[..i].chars().next_back().is_some_and(ident)
+            && !text[i + token.len()..].chars().next().is_some_and(ident)
+    })
 }
 
 /// True iff `text` carries the provider's TYPED per-request code, quoted from
@@ -351,21 +364,22 @@ fn marks_aggregate_request(text: &str) -> bool {
     text.to_ascii_lowercase().contains(AGGREGATE_CODE)
 }
 
-/// True iff `text` carries an INPUT-length marker. Deliberately input-specific:
-/// bare `"too long"` / `"reduce the length"` are EXCLUDED because they also
-/// match output/`max_tokens` rejections (e.g. `"output too long; reduce the
-/// length of max_tokens"`), which would misclassify a config fault as a
-/// per-item `TooLong` and swallow the real error (finding Em2-5#2).
+/// True iff `text` MENTIONS an input-length refusal — prose wording, or a
+/// per-input code surviving only as text, which is a report of a refusal rather
+/// than the provider's own discriminant. Deliberately input-specific: bare
+/// `"too long"` / `"reduce the length"` are EXCLUDED because they also match
+/// output/`max_tokens` rejections (e.g. `"output too long; reduce the length of
+/// max_tokens"`), which would misclassify a config fault as a per-item
+/// `TooLong` and swallow the real error (finding Em2-5#2).
 fn marks_input_length(text: &str) -> bool {
     let t = text.to_ascii_lowercase();
-    const MARKERS: [&str; 5] = [
+    const MARKERS: [&str; 4] = [
         "maximum context length",
-        "context_length_exceeded",
         "maximum input length",
         "input is too large",
         "reduce the length of your input",
     ];
-    MARKERS.iter().any(|m| t.contains(m))
+    MARKERS.iter().any(|m| t.contains(m)) || LENGTH_CODES.iter().any(|c| mentions_code_token(&t, c))
 }
 
 /// Classifies a 400/413 by which length bound it blames, or `None` when length
@@ -373,15 +387,18 @@ fn marks_input_length(text: &str) -> bool {
 /// (see `tests/fixtures`); the env-gated live test asserts the real provider
 /// path end-to-end.
 ///
-/// FOUR TIERS, in this order over every evidence source — typed envelope fields
-/// first, then the raw body, which is where a relayed upstream code survives
-/// when no field lookup reaches it: (1) a per-item length code → `Item`;
-/// (2) the per-request code → `Aggregate`; (3) an input-length PROSE marker →
-/// `Item`; (4) `None`. Typed evidence outranks prose because relayed text
-/// carries the WORDING of an upstream refusal while the code identifies it, and
-/// the per-item code outranks the per-request one because the aggregate arm is
-/// batch-fatal. Locked by
-/// `tests::typed_evidence_outranks_prose_in_both_arms`.
+/// FOUR TIERS, asymmetric by consequence: `Item` silently flags one node
+/// rejected, `Aggregate` fails the batch loudly, so the silent arm demands the
+/// strongest evidence and every ambiguity below it falls to the loud one.
+/// (1) a typed envelope field (`code`, `type`) EQUAL to a per-item length code
+/// → `Item` — equality, and fields only, because a code quoted in prose or
+/// buried in a longer identifier is not the provider's discriminant;
+/// (2) the per-request code anywhere, fields or raw body, substring, so a
+/// relayed upstream code no field lookup reaches still counts → `Aggregate`;
+/// (3) an input-length mention anywhere — prose, or a per-item code token
+/// surviving only as text → `Item`; (4) `None`. One ladder: an unparseable
+/// envelope contributes no fields and is decided by the same tiers. Locked by
+/// `tests::typed_code_equality_opens_item_and_ambiguity_resolves_to_aggregate`.
 fn classify_length_fault(err: &LlmError) -> Option<LengthFault> {
     let LlmError::Status { status, body } = err else {
         return None;
@@ -390,33 +407,27 @@ fn classify_length_fault(err: &LlmError) -> Option<LengthFault> {
         return None;
     }
     let envelope = serde_json::from_str::<ProviderError>(body).ok();
-    // Decoded fields first, raw body last; the body is scanned unconditionally
-    // because a gateway may relay the upstream JSON as escaped message text.
-    let fields: [Option<&str>; 3] = match envelope.as_ref() {
-        Some(pe) => [
-            pe.error.code.as_deref(),
-            pe.error.kind.as_deref(),
-            pe.error.message.as_deref(),
-        ],
-        None => [None; 3],
+    let typed: [Option<&str>; 2] = match envelope.as_ref() {
+        Some(pe) => [pe.error.code.as_deref(), pe.error.kind.as_deref()],
+        None => [None; 2],
     };
-    // One ladder, one source sequence: an unparseable envelope contributes no
-    // fields and is decided by the same tiers as a parsed one.
-    let sources = || {
-        fields
-            .into_iter()
-            .flatten()
-            .chain(std::iter::once(body.as_str()))
-    };
-    if sources().any(marks_input_code) {
+    if typed.into_iter().flatten().any(is_input_code) {
         return Some(LengthFault::Item);
     }
-    if sources().any(marks_aggregate_request) {
+    // The raw body is scanned unconditionally below because a gateway may relay
+    // the upstream JSON as escaped message text.
+    let message = envelope.as_ref().and_then(|pe| pe.error.message.as_deref());
+    let text = || {
+        typed
+            .into_iter()
+            .flatten()
+            .chain(message)
+            .chain(std::iter::once(body.as_str()))
+    };
+    if text().any(marks_aggregate_request) {
         return Some(LengthFault::Aggregate);
     }
-    sources()
-        .any(marks_input_length)
-        .then_some(LengthFault::Item)
+    text().any(marks_input_length).then_some(LengthFault::Item)
 }
 
 /// True iff `err` is a provider rejection attributable to a single over-length
@@ -932,9 +943,75 @@ mod tests {
                 Some(LengthFault::Aggregate),
                 Some(LengthFault::Item),
                 Some(LengthFault::Item),
-                Some(LengthFault::Item),
+                Some(LengthFault::Aggregate),
             ],
             "one ordering for both arms: typed per-item code, then typed per-request code, then prose"
+        );
+    }
+
+    /// A per-item classification silently flags one node `TooLong`, while an
+    /// aggregate one is batch-fatal and loud, so only the provider's own typed
+    /// discriminant — an envelope field EQUAL to a known code — may open the
+    /// silent arm, and every ambiguity below it resolves to the loud one.
+    #[test]
+    fn typed_code_equality_opens_item_and_ambiguity_resolves_to_aggregate() {
+        // (1) The typed field is the aggregate code; the per-item code is only
+        // MENTIONED in prose. A mention is not a discriminant.
+        let aggregate_code_mentioning_item_code = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"Requested 8359489 tokens; this is not context_length_exceeded, reduce the number of inputs","type":"max_tokens_per_request","code":"max_tokens_per_request"}}"#
+                .to_string(),
+        };
+
+        // (2) A DIFFERENT code that merely contains the known one as a
+        // substring, with no length prose anywhere: unknown, so no fault.
+        let superstring_code_without_prose = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"request rejected by the gateway","type":"invalid_request_error","code":"batch_context_length_exceeded"}}"#
+                .to_string(),
+        };
+
+        // (3) The typed field IS the per-item code; aggregate-sounding prose
+        // beside it cannot lower it into the batch-fatal arm.
+        let item_code_with_aggregate_prose = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"Requested 8359489 tokens, max 300000 tokens per request","code":"context_length_exceeded"}}"#
+                .to_string(),
+        };
+
+        // (4) No envelope at all: both tokens are raw bytes, neither is a typed
+        // field, so the fail-loud reading wins.
+        let raw_body_naming_both_codes = LlmError::Status {
+            status: 400,
+            body: "upstream refused: context_length_exceeded and max_tokens_per_request"
+                .to_string(),
+        };
+
+        // (5) A relay whose outer prose is per-item while it nests the typed
+        // aggregate code: the nested code is evidence, the outer wording is not.
+        let per_item_prose_relaying_typed_aggregate = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"HTTP 400: {\"error\":{\"message\":\"This model's maximum context length is 8192 tokens\",\"type\":\"max_tokens_per_request\"}}","code":"upstream_error"}}"#
+                .to_string(),
+        };
+
+        let observed = [
+            classify_length_fault(&aggregate_code_mentioning_item_code),
+            classify_length_fault(&superstring_code_without_prose),
+            classify_length_fault(&item_code_with_aggregate_prose),
+            classify_length_fault(&raw_body_naming_both_codes),
+            classify_length_fault(&per_item_prose_relaying_typed_aggregate),
+        ];
+        assert_eq!(
+            observed,
+            [
+                Some(LengthFault::Aggregate),
+                None,
+                Some(LengthFault::Item),
+                Some(LengthFault::Aggregate),
+                Some(LengthFault::Aggregate),
+            ],
+            "only a typed field EQUAL to a per-item code opens the silent arm"
         );
     }
 
