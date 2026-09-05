@@ -44,5 +44,24 @@
       "LANDED (test(storage-libsql): key the enforced sweep owners by file and name), 30/25 tests/sweep_wiring_coverage.rs only; src diff empty; no temporary residue (rg ev2g_exempt / fn promote_working shows only lib.rs:1256 forwarder and promote.rs:91). Set loop (~:709-725): required owners are (file basename, name) pairs matched whole-string on both halves via rsplit_once (apply.rs apply, apply.rs apply_cas, ingest_checkpoint.rs apply_ingest_candidate, promote.rs promote_working); comment (~:702-708) states the file half is part of the key because crate homonyms (lib.rs forwarders) exist. Count floor DELETED, its WHY folded into the set-loop comment (~:693-700): the owners_checked floor ranges over recogniser reach, the named set floors enforcement, and four distinct keys cannot be met by fewer than four entries. Header counts re-derived: 25 commit sites, FIVE inside cfg(test) items (apply.rs:640 cfg(test) impl; lib.rs:1426; promote.rs:1846; vector.rs:5007; vector.rs:1745 inside the cfg(test) fn upsert_node_embedding at :1586 which the EV-2e lens missed), 20 production; :3-4 and :130 restated. ORACLE executed with two temporary src edits (a cfg-free homonym promote_working in reads.rs that closes and sweeps; an inert working-band-shaped literal inside the real promote_working to exempt it): BEFORE 2 passed (masking proved GREEN); AFTER FAIL naming promote.rs promote_working with owners_enforced showing reads.rs:996 promote_working present and promote.rs:91 absent. EV-2e falsifier (homonym removed, real owner exempted alone) still RED naming promote.rs promote_working. EV-2f trailing control passed in every run. Both temporary edits reverted with Edit. Orchestrator re-ran: nextest -p hylla-storage-libsql 421 passed 0 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; audit: one Edit ERR (mismatched span, retried), zero denied calls, zero shell-write spellings. Attachment PRESENT and refused per builder. EV-2h (top-level where cut, null boundary) and MD-27n (shared marker const) unblocked, serial on this crate."
     ],
     "ts": "2026-09-05T02:52:05Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T03:20:00Z",
+      "by": "EV-2g-build-qa-proof",
+      "basis": "re-derived from git show --numstat 5866cd80: 30 insertions 25 deletions, one file tests/sweep_wiring_coverage.rs, zero src files; planner stated test_loc 25, actual added 30, net +5 (telemetry, not a finding per DL-241)",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 30,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 25,
+          "measured": 30
+        }
+      }
+    }
+  ]
 }
