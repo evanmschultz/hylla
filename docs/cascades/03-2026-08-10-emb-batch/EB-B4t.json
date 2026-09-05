@@ -18,10 +18,10 @@
   ],
   "paths": [
     "app/src-tauri/src/lib.rs",
-    "crates/hylla-fe-api/src/lib.rs"
+    "crates/hylla-log/src/lib.rs"
   ],
   "crates": [
-    "hylla-fe-api"
+    "hylla-log"
   ],
   "acceptance": [
     "ORACLE, one named test in app/src-tauri (the crate has its own suite; re-derive the harness): the refusal path produces the operator-visible artifact (the dialog request or the durable file carrying the Display text) and the process exit is non-zero; going RED when the delivery is reverted to a bare panic. REFUTING OBSERVATION: a release-shaped run (no console) with no readable artifact.",

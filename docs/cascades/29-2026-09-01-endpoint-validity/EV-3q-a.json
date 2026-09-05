@@ -7,7 +7,7 @@
   "lens": null,
   "title": "StorageError carries a typed read-only-view refusal",
   "objective": "RE-CUT from EV-3q's BLOCKED return. crates/hylla-storage/src/error.rs (re-derive): StorageError has no variant that honestly says a storage VIEW refuses a call because it is read-only and answers only at its pin; every existing *Unsupported variant states an adapter capability fact that is false for a view over the libsql adapter, WorkingBandApply asserts a working version_start, and Backend is documented non-branchable. THE SEAM: add StorageError::ReadOnlyView { method: &'static str } with a Display of the shape '<method> is refused: this storage view is read-only and answers only at its pin', a WHY docstring (a view that pins reads must fail loud on writes and on reads it cannot pin, never fabricate), placed beside the other refusal variants. StorageError is NOT non_exhaustive (~:83-84) and is matched in many crates including hylla-fe-api/src/api.rs, so the workspace --all-features check is the guard that matters (HYLLA section 2.1: a per-crate command is blind to the devserver bin). No caller changes; no other file. WHY-only; section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [

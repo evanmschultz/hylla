@@ -1,0 +1,45 @@
+{
+  "id": "EB-B4x-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4x build proof: the seam moved byte-for-byte and both hosts compile unchanged",
+  "objective": "Grade the EB-B4x commit (git log -1 -- crates/hylla-log) against EB-B4x acceptance and the landing comment. Re-run the validation_plan: nextest -p hylla-log -p hylla-fe-api --all-features (80: 68 + 12), cargo test -p hylla-log --lib (12) plain and with HYLLA_FE_API_LOG_TEST_CHILD=1, clippy both, fmt --all, workspace check --all-features, tauri check, env-guard, test-doubles-guard, and the cargo tree subset (hylla-log normal-dep names minus hylla-cli's = hylla-log only). Byte-verify the MOVE: diff the moved seam and test module between HEAD~1's fe-api lib.rs and hylla-log lib.rs and report every non-path/use/visibility difference (the two folded guards and the crate docstring are the only permitted additions); the re-export set equals what devserver.rs and app/src-tauri/src/lib.rs name; those two files unchanged; fe-api dropped tracing-subscriber and log deps with no remaining user; thiserror justified. Re-derive the falsifier analytically. Section 8 (the :862 moved-line hit is not new). Sizing via node.py sizing --by build-qa-proof on EB-B4x. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4x"
+  ],
+  "paths": [
+    "crates/hylla-log/Cargo.toml",
+    "crates/hylla-log/src/lib.rs",
+    "crates/hylla-fe-api/Cargo.toml",
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log",
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Every EB-B4x acceptance clause byte-verified or refuted with file:line at the target commit; the move diff reported; gates re-run verbatim; verdict token first line."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "as EB-B4x validation_plan"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4x",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

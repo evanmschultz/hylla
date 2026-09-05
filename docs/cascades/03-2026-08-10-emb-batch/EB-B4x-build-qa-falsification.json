@@ -1,0 +1,45 @@
+{
+  "id": "EB-B4x-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4x build falsification: did anything change in the move, and is the re-export set honest",
+  "objective": "OPUS FALLBACK LENS (Sol usage-limited; EB-B4x not RISKY). Attack the EB-B4x commit. Hunt: (1) a semantic change hidden in the move - compare HEAD~1 fe-api lib.rs against hylla-log lib.rs token by token outside paths/use/visibility; any changed literal, changed visibility that widens or narrows a public item, a dropped cfg, a changed derive; (2) the re-export set: is anything the hosts or their tests name NOT re-exported (compile the tauri crate's tests too: cargo nextest run --manifest-path app/src-tauri/Cargo.toml with CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri, and report); is anything re-exported that no host names (dead surface); (3) fe-api's removed deps - any remaining tracing_subscriber or log use in fe-api under any feature (rg with --all-features reasoning); (4) the new crate's manifest: the dev-dep log = 0.4 is a bare version, not workspace = true - does the workspace pin log elsewhere and does this create a second resolution or a policy violation (HYLLA section 2 dependency policy); the description string; lints; (5) the type_name strip in the new crate - the crate prefix hylla_log vs hylla-log, and whether an integration-test target (tests/) would break the derivation; (6) both lockfiles - only hylla-log added, no other version movement; (7) the residual paragraph and the DL/history filter on the moved text (the :862 line is moved, but is any OTHER moved line history that the sweep should now own). Mutation table analytic. Sizing via node.py sizing --by build-qa-falsification on EB-B4x. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4x"
+  ],
+  "paths": [
+    "crates/hylla-log/Cargo.toml",
+    "crates/hylla-log/src/lib.rs",
+    "crates/hylla-fe-api/Cargo.toml",
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log",
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; the move diff; each finding with file:line and a concrete refuting observation; mutation table."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log -p hylla-fe-api --all-features --no-fail-fast (once); CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast (once); everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4x",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
