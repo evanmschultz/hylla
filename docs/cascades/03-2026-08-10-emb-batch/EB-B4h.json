@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the host log seam never claims the log crate's global logger on Tauri and never silently accepts an empty RUST_LOG (re-run)",
   "objective": "RE-RUN OF EB-B4f (BLOCKED on scope) with its enablers landed: hylla-fe-api now has log as a dev-dependency and hylla-config exposes resolve_log_directive() (EB-B4g). Everything in EB-B4f.json's objective, the ORCHESTRATOR RULING and its BINDING comment (F3/F4/F5) applies verbatim; read EB-B4f.json and EB-B4e-build-qa-falsification.json first. The env read in fe-api is replaced by the hylla-config accessor so env-guard passes. Re-derive every line number.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": true,
   "blocked_by": [
     "EB-B4g",
