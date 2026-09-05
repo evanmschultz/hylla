@@ -92,6 +92,35 @@
           "measured": 2
         }
       }
+    },
+    {
+      "ts": "2026-09-05T02:18:21Z",
+      "by": "SE-B28-build-qa-falsification",
+      "basis": "re-derived from git show bf7f5143: check_nodes.py +152/-2 = 4 fns (_shown, _named_token, _prose_claim, rule_prose_ref_matches_its_claim) + 6 module constants, ~79 non-comment LOC; check_nodes_test.py +77/-4 = ~46 test LOC over 11 new cases; FORMAT.md counted as the second file",
+      "derived": {
+        "prod_symbols": 10,
+        "prod_loc": 79,
+        "test_loc": 46,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 10
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 79
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 46
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 2
+        }
+      }
     }
   ]
 }

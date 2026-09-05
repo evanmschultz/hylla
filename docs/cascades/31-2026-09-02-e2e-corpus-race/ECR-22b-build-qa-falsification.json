@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for ECR-22b",
   "objective": "DL-213 droplet QA of ECR-22b: the exact-count gate's four count terms and both readiness signals come from ONE page.evaluate; no read primitive between it and the gate; the failure is a FINDING naming readiness; the settled wait stays; the executed falsifier (defineProperty shadowing the seam's ready accessor after the settled wait) reddens the gate; no production line.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-22b"
@@ -31,5 +31,11 @@
   "target_id": "ECR-22b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited) \u2014 same family as the builder, unit not risky. VERDICT: SUPPORTED. Target daf461f2, graph-scale.spec.ts only (34/17). 0 BLOCKING, 0 MAJOR, 2 MINOR, 3 INFO. ONE-READ verified mechanically: read-primitive scan over 1050-1159 shows the last pre-gate read at :1091 and the next read at :1152, with only the single evaluate :1105-1115 between \u2014 zero reads feed the gate from a second call; parseSummary :267, parseCountLine :1184 are pure string fns; hudCount :1189 retains three non-gate callers :1786/:1789/:1793. Evaluate body is a non-async arrow with no await, so no React commit can interleave. Readiness finding :1133-1137 names seam and summary, sits outside the try (:1052-:1100), and the enclosing catch :1655 rethrows at :1683; no test.skip on the path. Settled wait :1082-1086 and :1091-1093 unchanged (absent from every diff hunk). Scope: one file, app/src byte-clean. Section-8 sweep clean, 'again' narrative gone, no temp-falsifier residue. Falsifier route re-derived valid: GraphCanvas.tsx:618-620 get ready() on an object literal is configurable, seam installed :896. MINOR M1: the one-read property has NO retained executable lock \u2014 every type-correct regression (re-split the evaluate, drop the !observed.ready conjunct, make the evaluate async) passes tsc and the default tier, since graph-scale skips without the dogfood corpus and the builder's probe was deleted; declared as CONSTRUCTION-PROVEN in the record, so not refuting. MINOR M2: the executed defineProperty red proves the gate now CONSULTS seam.ready (pre-22b's summary-only gate would have stayed green), NOT atomicity; the discriminating falsifier for atomicity is a nodeCount getter that changes value BETWEEN accesses, and it was not constructed. INFO: querySelector drops locator strict-match, shadow piercing and testIdAttribute indirection (no override configured; one render site each at GraphCanvas.tsx:920 / GraphPage.tsx:295); auto-wait loss is fail-closed and unreachable; DEV-only seam (GraphCanvas.tsx:615) is fail-closed. EXECUTED: playwright graph.spec + graph-data.spec 16 passed / 20 skipped (58.1s) exit 0 against the real devserver (--seed-fixture, log-confirmed, not standalone Vite); graph-scale NOT run, dogfood execution owed. SIZING re-derived 0/0/34/0, DRIFT test_loc 30 -> 34. CONDUCT: graphify-first; git read-only; one denied rg escaped-quote segment, re-issued plain; no Edit/Write; Playwright tore down its own webServers; attachment ABSENT."
+    ],
+    "ts": "2026-09-05T02:23:24Z"
+  }
 }

@@ -1,0 +1,41 @@
+{
+  "id": "SE-B34",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a range citation whose end is past EOF is reported by the resolution rule",
+  "objective": "SUCCESSOR TO SE-B28 falsification MINOR-4 (proof MINOR-2 converges), same files as SE-B33 (blocked_by SE-B33). rule_prose_refs_resolve (~:1012) tests only the START line of a citation against the file length and PROSE_REF (~:901-903) captures only the first number, while rule_prose_ref_matches_its_claim (~:1334) skips any citation whose LAST line is past EOF as the resolution rule s business - so x.rs:10-99999 on a 50-line file is reported by neither rule. THE SEAM: the resolution rule owns the whole range - capture the end line and report a past-EOF END as the existing past-EOF problem. Keep the claim rule s skip. Also declare the :: tail retry (~:1343-1344, Bar::new() satisfies Foo::new()) in the docstring as accept-more. Section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B33"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE, executed: a fixture record citing <file>:10-99999 on a short file yields exactly ONE problem from rule_prose_refs_resolve naming the range end, and zero from the claim rule; RED before (zero problems), GREEN after. REFUTING OBSERVATION: zero problems after, or two.",
+    "GUARDS: a citation with START past EOF still yields exactly one problem; the existing bounds GUARD case unchanged; check_nodes_test grows by at least one, none removed; exit vector re-measured (a real corpus record with a past-EOF range END would now flip a directory red - list any such record in the report); section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 8,
+    "test_loc": 15,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py; per-directory check_nodes.py runs through the subprocess harness. SERIALIZER: check_nodes.py executed by every QA persona - no QA twin in flight."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

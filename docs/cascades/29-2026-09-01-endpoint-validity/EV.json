@@ -83,6 +83,11 @@
       "ts": "2026-09-05T01:21:49Z",
       "author": "orchestrator",
       "body": "PARKED DEVELOPER DECISION (EV-3m): EV-3d's falsification found the deleted read_node_at docstring stated a product isolation property (a bound R spawn never surfaces another session's in-flight rows) that now has no enforcer - an explicit working-band snapshot pin reaches read_node_at verbatim through authority_gate. Recommendation: keep storage band-free and REFUSE working-band pins for session-less R tools at the authority layer (EV-3m, minted RISKY). Alternative: a dated ruling repealing the property, which closes EV-3m by ruling. Also carried: MINOR false precision 'that session's overlay' in search.rs ~:180 and endpoint.rs; no positive control in the EV-3d oracle fixture."
+    },
+    {
+      "ts": "2026-09-05T02:23:24Z",
+      "author": "orchestrator",
+      "body": "EV-2e (887ac652) landed; proof SUPPORTED, falsification REFUTED on docs (dead count floor with a stale comment; admitted_close anchors version_end as the FIRST assignment so SET kind = ?1, version_end = ?2 escapes the guard; the by-name set discards the file half while four homonym forwarders exist in lib.rs; header commit counts 22/3 are 21/4). Work KEPT; successors EV-2f (position-agnostic close, oracle executed on a temporary src owner) then EV-2g (file-qualified set, dead floor, counts; blocked_by EV-2f, one file). Planner defect on EV-2e acceptance clause 1 recorded (sweep removal cannot exercise the set assertion; builder substituted the right discriminator). Both lenses Opus fallback; EV-2 chain routine."
     }
   ],
   "outcome": null

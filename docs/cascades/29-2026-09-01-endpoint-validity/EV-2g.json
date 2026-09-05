@@ -1,0 +1,42 @@
+{
+  "id": "EV-2g",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the enforced-owner set is file-qualified and the dead count floor is gone",
+  "objective": "SUCCESSOR TO EV-2e from its falsification MAJOR-1, MAJOR-3 and MINOR-1, same file as EV-2f (blocked_by EV-2f: one file). (1) MAJOR-3: the set loop (~:651-664) matches the fn NAME only, discarding the file:line half built at ~:621; homonym forwarders exist at HEAD (lib.rs apply/apply_cas/apply_ingest_candidate/promote_working), so a same-named helper that closes and sweeps plus an exemption of the real owner passes set and count. Key each required owner as (file basename, name) - apply.rs apply, apply.rs apply_cas, ingest_checkpoint.rs apply_ingest_candidate, promote.rs promote_working - and say so in the comment. (2) MAJOR-1: the count floor (~:665-673) is subsumed by the set loop (four distinct names imply len >= 4) and its comment now points at the wrong floor; delete the count assertion and fold its WHY into the set loop comment, or keep it with a comment that says it is a message-only floor - say which. (3) MINOR-1: header ~:3-4 and ~:114-115 count 22 production commits and 3 cfg(test); re-derive (falsification measured 25 total, 4 in cfg(test) items incl. apply.rs cfg(test) impl, 21 production) and state the re-derived numbers or drop the count. Test-only; WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-2f"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE, executed: a temporary same-named helper fn promote_working in a different src file that opens a transaction, closes with an admitted close and sweeps, together with the real promote_working temporarily exempted, makes the guard RED naming promote.rs; before the change the same pair leaves it GREEN (paste both). Temporary src edits reverted with Edit. REFUTING OBSERVATION: GREEN after the change.",
+    "GUARDS, may only say NO: 421 -> 421 (or 421 -> 421 with one assertion fewer inside the same test); the EV-2e set loop and the EV-2f position-agnostic close both still red under their own falsifiers (executed); header counts match rg; clippy, fmt -p clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 25,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E binary(sweep_wiring_coverage) and the full suite; cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings; cargo fmt -p hylla-storage-libsql -- --check. All temporary src edits reverted with Edit. SERIALIZER: storage-libsql src temporarily mutated; no dependent suites, no workspace check, no Playwright meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

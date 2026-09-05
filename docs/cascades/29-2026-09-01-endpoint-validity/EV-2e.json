@@ -60,6 +60,23 @@
           "measured": 82
         }
       }
+    },
+    {
+      "ts": "2026-09-04T00:00:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show --numstat 887ac652: 82 insertions / 21 deletions, one file, crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs; git diff --numstat 887ac652^..887ac652 -- crates/*/src empty, so prod 0/0/0",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 82,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 30,
+          "measured": 82
+        }
+      }
     }
   ]
 }

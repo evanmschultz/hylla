@@ -1,0 +1,40 @@
+{
+  "id": "SE-B33",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the prose-claim rule stays silent on English words and paths that are not names",
+  "objective": "SUCCESSOR TO SE-B28 (complete; falsification REFUTED clause 3, proof SUPPORTED; work kept) in .claude/skills/cascade/check_nodes.py, check_nodes_test.py and docs/cascades/FORMAT.md (re-derive every line). The rule FALSELY ACCUSES byte-correct citations: _named_token binds any word following a _DECL keyword (~:1280, e.g. struct opens, enum docstring, trait body, mod rs from a preceding mod.rs:109 fragment) and any backticked run with no shape test (~:1271-1272, e.g. a backticked path TP-2-A.json:51 or the word now); the right-side fallback after a parenthetical citation binds camelCase proper nouns and plural verbs (SQLite, INSERTs, POSTs). Live floor 11 of 436 advisories, at least 4 on demonstrably correct citations (ES-WIRE-SPLITCOUNT ingest.rs:496 beside opens; TR-FILTER-OVERLAP; CW TP-2.json:31; PT 233-247). THE SEAM: a DECL-introduced word and a backticked run must both pass the same code-shape test as a bare token (snake_case, ::, (), or camel with a lowercase letter; a run containing / or : or a space is a path or a phrase, never a name), and a citation fragment such as mod.rs must never seed a name for the NEXT citation. DOCS: name the false-accusation class explicitly in the _named_token docstring and FORMAT.md (the rule can accuse a correct citation only when a code-shaped English word sits beside it) and delete the two false universals (FORMAT.md ~:367 English words; ~:1261-1262 ALL-CAPS excluded on the same ground - state the real mechanism or drop the sentence). Also repair FORMAT.md ~:293 (unknowns is NOT validated by any ref rule; say which fields are) and ~:43-44 (the non-recursive glob is at ~:87, not :33). Advisory-only; exit vector unchanged; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE, executed: a new check_nodes_test case whose record objective reads exactly like ES-WIRE-SPLITCOUNT (The IngestOutput struct opens at <fixture path>:<line>, with the fixture line reading pub struct IngestOutput {) produces ZERO advisories from rule_prose_ref_matches_its_claim; RED before the change (paste), GREEN after. REFUTING OBSERVATION: the case green before the change, or any advisory on it after.",
+    "GUARDS, may only say NO: the SE-B28 true-positive case (assemble_report beside a line that lacks it) still fires; a backticked genuine symbol beside a wrong line still fires; check_nodes_test 200 -> at least 203 (DECL-English, backticked-path, mod.rs-fragment cases), none removed; per-directory exit vector 0,0,1,1,1 unchanged (02, 04, 07, 18, 14); corpus-wide new-rule advisory count drops and every remaining advisory on the five named live records (ES-WIRE-SPLITCOUNT, TR-FILTER-OVERLAP, CW TP-2 cite, TR-FILTER-SEARCH now, PT POSTs) is gone; FORMAT.md universals re-swept true; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 20,
+    "test_loc": 40,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py; python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/<dir> for 02, 04, 07, 18, 14 reading the RESULT token and exit through a subprocess harness (shell exit codes are masked by the rtk wrapper); rg -c the advisory needle over the persisted runs before and after. SERIALIZER: check_nodes.py is EXECUTED by every QA persona - no cascade QA twin may run while this edit is in flight."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -59,6 +59,23 @@
           "measured": 34
         }
       }
+    },
+    {
+      "ts": "2026-09-05T02:20:00Z",
+      "by": "ECR-22b-build-qa-falsification",
+      "basis": "git show daf461f2 --numstat: 34 added / 17 deleted, app/tests/e2e/graph-scale.spec.ts only; zero production files",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 34,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 30,
+          "measured": 34
+        }
+      }
     }
   ]
 }

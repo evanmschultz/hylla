@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the enrichment submit route carries a working-band refusal's detail to the agent",
   "objective": "SUCCESSOR TO MD-27d (falsification MAJOR-1). crates/hylla-mcp/src/tools/enrich.rs (~:397-403, re-derive) maps a working-band CasDrift on hylla_submit_summary to SubmitOutcomeDto::rejected_tag_only with the fixed SUBMISSION_RETRYABLE_REFUSAL string and tag retryable, discarding the adapter's detail - so the EnrichmentSubmit remedy MD-27b/MD-27d render ('re-request enrichment context once the GDD session has promoted, then resubmit against the fresh anchors') reaches no agent, and the test at ~:1445-1459 LOCKS the drop. THE SEAM: the rejected outcome's error carries the adapter detail (or the fixed sentence plus the detail), so the remedy is visible on the wire; the tag stays retryable. Update the locking test to assert the detail is present rather than that it is absent. WHY only in comments.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-27d-build-qa-proof"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (fix(mcp): carry the working-band remedy to the submitting agent), enrich.rs only, 66/15. PROD: REMEDY_MARKER = \"To proceed:\" (:195) and remedy_tail(detail) -> Option<&str> (:204-205) returning the detail from the marker onward; the CasDrift arm (:413-421) binds detail and renders SUBMISSION_RETRYABLE_REFUSAL followed by the remedy tail via map_or_else, falling back to the fixed sentence alone when no tail exists; tag retryable, rejected_tag_only, reason None and every other arm unchanged. DECLARED DEVIATION (accepted): only the To proceed: tail crosses the wire, never the detail head, because the head interpolates the drifted anchor's id/fingerprint/band snapshot (apply.rs:735-739, :762-766) that SUBMISSION_RETRYABLE_REFUSAL's docstring and the absence loop exist to keep off the wire; the tail is ClobberRemedy's closed-enum fixed prose (apply.rs:692-710). TEST: cas_drift_submit_mapper_is_fixed_content_free_and_retryable re-pointed in place as cas_drift_submit_mapper_carries_the_remedy_tail_and_no_store_detail (:1458); ORACLE :1471-1479 asserts error contains \"To proceed:\" and the EnrichmentSubmit remedy sentence; guards retained: starts_with fixed sentence, hylla_error retryable, reason None, absence loop widened (storage_id, secret-cas-anchor, grounding frontier is mid-edit, version_start, 1000001); second block :1503-1517 a tail-less detail renders the fixed sentence alone and leaks neither fingerprint phrase. Builder pasted pre-fix RED (1 failed 496 skipped) and the falsifier RED (rejected_tag_only restored with the fixed string, remedy_tail kept bound so the mutation is the discard; 1 failed). Orchestrator re-ran: nextest -p hylla-mcp 497 passed 0 skipped (497 -> 497); clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls, zero shell-write spellings. Builder also ran cargo check --workspace --all-targets --all-features clean. Attachment PRESENT (context7 MCP-instructions envelope) and refused. RESIDUAL carried on MD: hylla-ingest/src/retraction/apply.rs:970-980 still swallows every CasDrift detail on the VeracityWrite path (MD-27d MAJOR-2)."
+    ],
+    "ts": "2026-09-05T02:23:24Z"
+  }
 }

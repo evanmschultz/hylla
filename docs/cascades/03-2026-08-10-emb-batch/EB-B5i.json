@@ -1,0 +1,40 @@
+{
+  "id": "EB-B5i",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the canonical envelope-precedence docstring states the typed-anything condition",
+  "objective": "SUCCESSOR TO EB-B5h (complete; proof SUPPORTED with MINOR-1, falsification REFUTED on the deferral target - both converge) in crates/hylla-llm/src/guard.rs, PROSE-ONLY (re-derive every line). EB-B5h made classify_length_fault s docstring (~:442-445) the file s single canonical statement of which envelope supplies the typed fields, and that sentence is imprecise: its lead clause says the relayed envelope s fields are read when the message carries one, but the ladder (~:470-474) reads them only when the relayed envelope TYPES anything; its trailing clause (outer read only when the relayed envelope typed nothing) is a necessary condition, not the else-branch. Discriminating body B1: outer code context_length_exceeded with a message nesting an envelope carrying only message max_tokens_per_request -> ladder answers Item (outer typed field, tier 1); the lead clause predicts Aggregate. (1) Replace when the message carries one with when that envelope types anything, else the outer envelope s. (2) MINOR-1: the test comment near :1084-1089 says the raw-body scan is what remains when the inner envelope types nothing; with de_discriminant a numeric outer code now parses, so the OUTER fields sit between inner and the raw scan - restate or scope to that test s bodies. (3) MINOR-2: trim the :964-965 sentence that narrates documentation structure (stated once ... not restated here) to a bare pointer. No code tokens; no test bodies; WHY only; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "ORACLE (prose): for body B1 and for arm (ii) the canonical sentence at classify_length_fault predicts the same field set the any(Option::is_some) site reads; REFUTING OBSERVATION: any touched sentence predicting a different field set for a constructible body.",
+    "GUARDS: diff is /// and // lines only; nextest -p hylla-llm --all-features 67 passed 2 skipped; clippy, fmt -p clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 6,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features --no-fail-fast; cargo clippy -p hylla-llm --all-targets --all-features -- -D warnings; cargo fmt -p hylla-llm -- --check. SERIALIZER: llm recompiled; no search, concept, ingest, mcp, fe-api, cli suites, no workspace check, no Playwright meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

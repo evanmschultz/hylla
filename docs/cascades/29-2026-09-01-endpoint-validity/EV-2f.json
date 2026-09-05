@@ -1,0 +1,40 @@
+{
+  "id": "EV-2f",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the sweep guard admits a node-window close wherever version_end sits in the SET list",
+  "objective": "SUCCESSOR TO EV-2e (complete; falsification REFUTED on docs, work kept) from its MAJOR-2, in crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs (re-derive every line). The header (~:16-19) promises the guard admits an UPDATE nodes setting version_end to anything but NULL, but admitted_close (~:462-467) requires the literal to START with update nodes set version_end =, so a committed closer spelled UPDATE nodes SET kind = ?1, version_end = ?2 is not an admitted close, never enters owners_checked or owners_enforced, and the guard stays GREEN over a real unswept close; the exclusions block (~:82-108) does not declare it. THE SEAM: admitted_close recognises a version_end assignment at ANY position of the SET list of an update nodes literal (not followed by null), with the same reach for the residue carve-out; the header states exactly what is admitted; working_inplace_advance and accounts_for_embedding_windows keep their first-column anchor only if the doc says so (they sit in the safe direction). Test-only; WHY only; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE, executed: a temporary committed transaction owner under src whose close literal is UPDATE nodes SET kind = ?1, version_end = ?2 and that never sweeps makes the guard RED naming that owner as an unswept closer; before the predicate change the same temporary owner leaves the guard GREEN (paste both). Temporary src edit reverted with Edit. REFUTING OBSERVATION: GREEN after the change.",
+    "GUARDS, may only say NO: 421 -> 421; the four named owners still enforced; positive control still passes; every header universal about admitted forms re-swept and true; clippy, fmt -p clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 25,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E binary(sweep_wiring_coverage) and the full suite; cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings; cargo fmt -p hylla-storage-libsql -- --check. All temporary src edits reverted with Edit before reporting. SERIALIZER: storage-libsql src temporarily mutated; no search, ingest, mcp, fe-api, cli suites, no workspace check and no Playwright meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
