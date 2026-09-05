@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4v-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4v build falsification: can the child-process harness pass for the wrong reason",
+  "objective": "OPUS FALLBACK LENS (Sol usage-limited; EB-B4v not RISKY). Attack the EB-B4v commit in crates/hylla-fe-api/src/lib.rs (git log -1 -- that path). Hunt: (1) the harness: can the parent pass while the body never ran - the sentinel is printed BEFORE the body, so a body that panics after the sentinel is caught by exit status, but is a body that returns early or is empty caught; can --exact match more than one test (module prefixes) and does the child run the parent branch recursively (env inherited); what happens under cargo test --test-threads=1, under nextest with --no-capture, and when current_exe is unavailable; (2) type_name derivation: enumerate rustc formats for closure type names (stable, nightly, --edition changes) and whether the strips fail loud or produce a filter that matches nothing (then the sentinel guard is the only barrier - is it sufficient); (3) the per-exit text assertions: are the asserted literals the shipped ones or paraphrases; would a log or tracing-core patch bump change them (Cargo.lock pins); (4) the TRACE discriminator: which hardcoded filter shapes still survive (a compiled trace-everything filter admits hylla_other at INFO - asserted denied - good; what about a compiled filter equal to the declaration string itself); (5) the dispatcher test's DEBUG assertion wording; (6) does the harness leave child processes or temp state behind on a panic. Mutation table analytic (no Edit). Sizing via node.py sizing --by build-qa-falsification on EB-B4v. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4v"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; each finding with file:line re-derived at the target commit and a concrete refuting observation; mutation table names for each mutation which assertion reddens or that none does."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast and cargo test -p hylla-fe-api --all-features --lib (once each, baseline); everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4v",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

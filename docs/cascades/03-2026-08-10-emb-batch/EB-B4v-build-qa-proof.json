@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4v-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4v build proof: the global-slot tests own their process and the refusal text is locked",
+  "objective": "Grade the EB-B4v commit (crates/hylla-fe-api/src/lib.rs only; git log -1 -- that path) against EB-B4v acceptance and the landing comment. Execute BOTH runners: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo test -p hylla-fe-api --all-features --lib (expect 55 passed) and nextest -p hylla-fe-api --all-features (79); clippy --all-features -D warnings; fmt -p; tauri cargo check. Byte-verify in_its_own_process: name derivation from type_name with fail-loud strips, the sentinel guard against a silent zero-test child, the three users, and that no other test in the file mutates a global slot (rg set_global_default, set_logger, set_boxed_logger, init_logging_with with Capture). Verify the per-exit text assertions against log 0.4.33 lib.rs ~:462-463 and tracing-core 0.1.36 dispatcher.rs ~:368 with Read. Verify the trace discriminator and the second target. Re-derive the two falsifiers analytically. Section 8. Sizing via node.py sizing --by build-qa-proof on EB-B4v. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4v"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Every EB-B4v acceptance clause byte-verified or refuted with file:line at the target commit; both runners re-run verbatim; verdict token first line."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo test -p hylla-fe-api --all-features --lib; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; cargo clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4v",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
