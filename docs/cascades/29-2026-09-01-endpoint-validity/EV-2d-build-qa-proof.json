@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for EV-2d",
   "objective": "DL-213 droplet QA of EV-2d: the sweep-wiring guard's working-band discriminator now requires a payload rewrite (multi-column SET) so promote_working is ENFORCED (removing promote.rs sweep -> RED naming it), an enforcement floor >= 4 ranges over owners that reached the sweep check, the embeddings carve-out rejects the NULL reopen, eleven declared exclusions plus out-of-crate writers, the swept reach-based limit is declared; falsifiers 1 and 2 still red.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-2d"
@@ -31,5 +31,11 @@
   "target_id": "EV-2d",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT: SUPPORTED. Target e1470705, test-only, 110/21 sweep_wiring_coverage.rs.\n(1) working_inplace_advance :475-483 strip_prefix + truncate at ' where ' + split(',').skip(1).any('='): advance.rs:801-806 TRUE (exempt), promote.rs:302-305 FALSE (enforced); vector.rs:3419 blanked by strip_cfg_test (:265-287). (2) promote_working ENFORCED, re-derived independently: tx :135, commit :497, sweep :386, cfg(test) :517; only single-column version_start literal, so not exempt at :573-578, reaches owners_enforced :579 and the swept arm :580-583; with :386 deleted no reach edge to apply_cas/write_prevalidated_batch exists (promote.rs:166 is a masked comment), so RED. Not exempted via advance (promote.rs advance_working hits are comments or cfg(test)). (3) enforcement floor >= 4 at :607-612 counts AFTER the continue; the four are apply, apply_cas, apply_ingest_candidate (inherited from EV-2c's byte-verified enumeration), promote_working (verified here). (4) accounts_for_embedding_windows :459-464 rejects '= NULL'; ingest_checkpoint.rs:617 now rejected while the closer keeps its carve-out via :610 DELETE FROM node_embeddings - behaviour preserved. (5) positive control :503-533 executed PASS, each predicate NO on one real shape and YES on another. (6) exclusions eight at :65-71 plus three by shape :73-80 plus out-of-crate :82; zero-instance rg re-verified; swept reach limit declared :59-63; by_name widening declared :53-57. (7) byte-false sentences gone (rg exit 1); replacement :28-43 states the SQL-shape property and both misjudged shapes; section 8 clean. (8) EV-2c falsifiers 1 and 2 still red analytically (the change only narrows exemptions; advance.rs's sole sweep mention is a masked //! doc line).\nEXECUTED: -E 'binary(sweep_wiring_coverage)' 2 selected 2 passed; full suite Summary [1.548s] 421 tests run: 421 passed, 0 skipped; clippy exit 0; fmt -p clean; numstat one file.\nINFO: the control's two UPDATE literals are hand-transcribed copies of advance.rs/promote.rs (fixture drift note); the ingest_checkpoint closer's carve-out now rests on a single literal. No BLOCKING/MAJOR/MINOR. SIZING recorded 0/0/110/0.\nCONDUCT: two DENIED calls (an awk pipe; an unparseable multi-command line) re-issued as plain rg; graphify-first; git read-only; no Edit/Write; attachment ABSENT."
+    ],
+    "ts": "2026-09-05T01:45:30Z"
+  }
 }

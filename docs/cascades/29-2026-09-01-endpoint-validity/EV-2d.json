@@ -48,5 +48,24 @@
       "LANDED e1470705 (test(storage-libsql): enforce the promote sweep and floor the enforced owners), 110/21 tests/sweep_wiring_coverage.rs only. Discriminator working_inplace_advance now requires a payload rewrite after version_start in the SET list (a further comma-separated assignment before WHERE): holds for execute_plan (advance.rs ~:801-806), not for promote_working's single-column re-stamp (promote.rs ~:302); the module doc states it is a property of SQL shape, names the two shapes it would misjudge, and drops the byte-false sentences. ORACLE executed: promote.rs:386 sweep removed -> RED 'promote.rs:91 promote_working ... commits without vector::sweep_orphan_embedding_windows' (test :581); restored GREEN. Falsifier 1 RED naming apply.rs:134 ev2d_falsifier_unswept_owner; falsifier 2 RED naming advance_working_set via execute_plan. Floors: reach >= 5; new enforcement floor >= 4 measured exactly [apply, apply_cas, apply_ingest_candidate, promote_working]. accounts_for_embedding_windows no longer admits the NULL reopen; new positive control carve_out_predicates_separate_the_shapes_they_exist_to_separate. Declared exclusions now eleven plus out-of-crate writers (three owner spellings added by shape, zero HEAD instances re-verified); swept reach-based limit and by_name homonym widening DECLARED, not tightened (no CFG). Orchestrator re-ran: nextest -p hylla-storage-libsql 421 passed 0 skipped (420 before); clippy clean; fmt -p clean; section-8 filter exit 1; src diff empty; audit zero denied calls, no sed/perl/python3 -c. Attachment PRESENT and refused."
     ],
     "ts": "2026-09-05T01:40:44Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T01:44:04Z",
+      "by": "EV-2d-build-qa-proof",
+      "basis": "re-derived from git show --numstat e1470705: 110 test insertions, 21 deletions, one test file, zero production bytes",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 110,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 40,
+          "measured": 110
+        }
+      }
+    }
+  ]
 }
