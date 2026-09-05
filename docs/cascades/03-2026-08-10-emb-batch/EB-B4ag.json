@@ -45,5 +45,41 @@
       "body": "LANDED by the orchestrator after re-running every gate (builder stream: zero ERR, git mutations 0, out of scope 0, no node.py, no cargo add, no python3 in any spelling; attachment PRESENT bare-appended and REFUSED). RE-RUN: hylla-log 17/17 (count unchanged, none removed); clippy -D warnings clean; fmt clean; numstat 76/38 in fifteen hunks all at old-side >= 364 against the cfg(test) boundary at ~:259, zero production lines; section-8 filter over added lines exit 1; installed_admits(& appears four times in the file = the helper's pair once plus the desktop test's different pair. AS BUILT: the Capture sink oracle (~:820) emits ELEVEN records - five tracing levels, five log-crate levels, each with a per-source per-level needle plus the minted target, and one under the compiled foreign target hylla_probe_foreign_host - with the declaration '<minted>=trace,<module_path>=trace,<foreign>=trace' so all are admitted; the parent loops all eleven presence-on-stderr then absence-from-stdout; all eleven observed on stderr in the green run (positive control for the bridged DEBUG/TRACE end, tracing-log's max level defaulting to max). Shared helper the_installed_filter_is_the_minted_declaration(&Minted, context) at ~:369-381 used by the three restating sites. Both Leave sink messages state the observed absence. FALSIFIERS executed RED with output pasted and restored: (a) target-prefix writer (hylla_log to stderr, else stdout) - the foreign-target record AND every bridged log record landed on stdout, 16/17, both Leave sink tests green - the dump shows make_writer_for receives tracing-log's UN-NORMALIZED static metadata whose target is not hylla_log even though fmt renders the normalized one, an axis the previous oracle could not see; (b) stdout.with_max_level(ERROR).or_else(stderr) - RED on the error record, 16/17, both Leave sink tests green. Twins minted; the verdict is theirs."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T23:55:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show --numstat 8e5c668e: 76 added / 38 removed, one file, all eight hunks old-side >= 362 against the cfg(test) boundary at lib.rs:259; zero production lines, zero production symbols. test_loc 76 = added test lines (net 38); planner stated 40, which matches the NET rather than the added count.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 76,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 40,
+          "measured": 76
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T23:55:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show --numstat 8e5c668e: 76 added / 38 removed, all fifteen hunks at old-side >= 362 against the cfg(test) boundary at lib.rs:259, so zero production lines; test_loc recorded as added lines (net +38).",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 76,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 40,
+          "measured": 76
+        }
+      }
+    }
+  ]
 }

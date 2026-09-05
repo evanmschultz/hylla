@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EB-B4ag build proof: does the eleven-record sink lock hold over every level and a foreign target",
   "objective": "Verify the EB-B4ag commit 8e5c668e (git show 8e5c668e; read the LANDED comment). Re-run the validation_plan verbatim (hylla-log 17). Verify the Capture sink oracle emits five tracing levels, five log-crate levels and one foreign-target record, each with a distinct needle and the minted target, under a declaration admitting all three targets at trace, and the parent loops all eleven presence-on-stderr then absence-from-stdout. Verify the shared admits helper is called from the three restating sites and the pair literal appears once (the desktop test's different pair excluded). Verify both Leave sink messages state the observed absence. Re-derive both falsifiers analytically: the target-prefix writer reddens on the foreign-target record (and explain why the bridged records also went to stdout - tracing-log's un-normalized metadata reaching make_writer_for; byte-check against tracing-log 0.2.0 in the cargo registry if needed, one permitted read, state the path); the ERROR-split writer reddens on the error record; both Leave sink tests stay green under each. Zero production lines (hunks below the cfg(test) boundary). Section-8. Sizing via node.py sizing --by build-qa-proof on EB-B4ag (planner 0/0/40/0). Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B4ag"
@@ -37,5 +37,11 @@
   "target_id": "EB-B4ag",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 0 MINOR, 1 INFO), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, out of scope 0, one node.py sizing call, no outcome written, attachment ABSENT). EXECUTED at 8e5c668e: hylla-log 17/17; clippy clean; fmt clean; one file, all hunks old-side >= 362 against the cfg(test) boundary at ~:259, zero production lines, no test removed. ORACLE re-derived: eleven emitters ~:866-876 (five tracing levels, five log levels, one foreign target hylla_probe_foreign_host ~:841 which starts hylla_ but not hylla_log), distinct needles ~:825-842 all formatted with the minted target, declaration ~:853-857 admits all three targets at trace, parent loop ~:888-911 presence then absence for all eleven. HELPER: the_installed_filter_is_the_minted_declaration ~:372-381 called from three sites (~:579, ~:639, ~:861); the pair literal appears once, the desktop test's different pair excluded. Leave sink messages ~:764 and ~:791 state the observed absence. FALSIFIERS re-derived: (a) the target-prefix writer sends the foreign record to stdout - and the five bridged records too, because tracing-log 0.2.0 mints one static callsite per level whose metadata target is the literal 'log' (registry tracing-log-0.2.0/src/lib.rs ~:278-320) and only the formatter normalizes it (~:461-476), so make_writer_for sees 'log' while fmt renders the module target - the axis the previous oracle could not see; both Leave tests emit one WARN at the module target and stay green; (b) the ERROR-split writer routes both error records to stdout, Leave tests green. Section 8 clean. SIZING 0/0/76/0 recorded (planner tracked net). INFO-1 resolved by the orchestrator: the twin counted eight hunks under git show's default context; the LANDED comment's fifteen is the -U0 count (git diff -U0 8e5c668e^ 8e5c668e re-run by the orchestrator = 15); both are correct for their context setting, no record edit needed."
+    ],
+    "ts": "2026-09-05T23:50:00Z"
+  }
 }
