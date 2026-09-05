@@ -4,6 +4,9 @@ Every case asserts a verdict. A case that only prints is not a test — that is
 the exact defect docs/cascades/FORMAT.md records about the node checker.
 """
 import importlib.util
+import os
+import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -18,20 +21,36 @@ from pathlib import Path
 # it was invoked under, and a link's directory is one a write-confined persona
 # may create. Resolving pins the import to this file's real directory, which
 # holds independently of how the gate spells its exemption.
-HOOK = Path(__file__).resolve().with_name("agent_audit.py")
+SELF = Path(__file__).resolve()
+HOOK = SELF.with_name("agent_audit.py")
 
 # The child half of the link case below, and it must answer BEFORE the import:
 # the whole question is which file the import would reach, and reaching it is
 # how the wrong answer executes.
 #
-# ARGV, not the environment: an inherited variable would exit this suite green
-# before a single case ran, and the exit would be decided by whatever the
-# operator happened to export. An argument is supplied by the one caller that
-# means it.
+# TWO KEYS, and neither half suffices. An ARGV marker alone is persona-reachable
+# — arguments after the pinned operand are the persona's to write — and turned
+# this exempt suite into an exit-0 no-op that grades nothing. An ENVIRONMENT
+# variable alone is whatever the operator happened to export, so a stray
+# inherited name would end the run before a case ran. So the parent mints a
+# per-run token, delivers it BOTH ways, and the child exits only on equality:
+# the environment half is what a persona cannot supply, since the gate refuses
+# a `VAR=val` assignment before an exempt script.
 CHILD_SENTINEL = "--report-hook-path"
-if CHILD_SENTINEL in sys.argv[1:]:
+CHILD_KEY_FLAG = "--child-key="
+CHILD_KEY_VAR = "AGENT_AUDIT_TEST_CHILD_KEY"
+_argv_key = next((a[len(CHILD_KEY_FLAG):] for a in sys.argv[1:]
+                  if a.startswith(CHILD_KEY_FLAG)), None)
+if (CHILD_SENTINEL in sys.argv[1:] and _argv_key
+        and _argv_key == os.environ.get(CHILD_KEY_VAR)):
     print(HOOK)
     raise SystemExit(0)
+
+# The marker-alone case below re-runs this suite, which would re-run that case.
+RESPAWN_VAR = "AGENT_AUDIT_TEST_NO_RESPAWN"
+# The tally line is the oracle for "the cases ran": one line of hook path is
+# what the no-op printed instead.
+TALLY = re.compile(r"^\d+/\d+ passed$")
 
 _spec = importlib.util.spec_from_file_location("agent_audit", HOOK)
 audit = importlib.util.module_from_spec(_spec)
@@ -140,16 +159,43 @@ def _hook_under_a_link():
     unresolved __file__ imports the file beside the LINK, and a link's directory
     is one a write-confined persona may create.
     """
+    key = secrets.token_hex(16)
+    env = dict(os.environ, **{CHILD_KEY_VAR: key})
     with tempfile.TemporaryDirectory() as d:
         link = Path(d) / "linked_suite.py"
-        link.symlink_to(Path(__file__).resolve())
+        link.symlink_to(SELF)
         (Path(d) / "agent_audit.py").write_text(
             "raise SystemExit('decoy')\n", encoding="utf-8")
-        r = subprocess.run([sys.executable, "-B", str(link), CHILD_SENTINEL],
-                           capture_output=True, text=True)
+        r = subprocess.run([sys.executable, "-B", str(link), CHILD_SENTINEL,
+                            CHILD_KEY_FLAG + key],
+                           capture_output=True, text=True, env=env)
     got = r.stdout.strip()
     return ("RESOLVED" if got == str(HOOK) else got or "NO-OUTPUT",
             r.stderr.strip())
+
+
+def _marker_alone_still_runs():
+    """The argv marker WITHOUT the parent's per-run key must GRADE, not exit.
+
+    The exempt suites are what a QA persona runs to prove this gate's own bytes,
+    so a sentinel a persona can spell is a green no-op wearing the suite's name:
+    exit 0, one line of output, not one case run.
+
+    The child would reach this case too, so it carries a respawn guard. Set, the
+    case FAILS rather than skipping: the guard is an ordinary variable name that
+    can be inherited, and a skip is indistinguishable from the case not being
+    here at all.
+    """
+    if os.environ.get(RESPAWN_VAR):
+        return "RESPAWN-GUARD-INHERITED", RESPAWN_VAR
+    env = {k: v for k, v in os.environ.items() if k != CHILD_KEY_VAR}
+    env[RESPAWN_VAR] = "1"
+    r = subprocess.run([sys.executable, "-B", str(SELF), CHILD_SENTINEL],
+                       capture_output=True, text=True, env=env)
+    lines = [ln.strip() for ln in r.stdout.strip().splitlines()]
+    if any(TALLY.match(ln) for ln in lines):
+        return "RAN", ""
+    return "EXITED-EARLY", r.stdout.strip()[-200:] or r.stderr.strip()[-200:]
 
 
 fails = 0
@@ -195,6 +241,15 @@ print(f"{'ok  ' if ok else 'FAIL'}  [RESOLVED] LINK: "
 if not ok:
     print(f"        got={got} stderr={detail}")
 
-total = len(GIT_CASES) + len(DIGEST_CASES) + len(PARSE_MISS_CASES) + 1
+got, detail = _marker_alone_still_runs()
+ok = got == "RAN"
+if not ok:
+    fails += 1
+print(f"{'ok  ' if ok else 'FAIL'}  [RAN     ] SENTINEL: "
+      "the argv marker alone runs the cases, it does not exit green")
+if not ok:
+    print(f"        got={got} detail={detail}")
+
+total = len(GIT_CASES) + len(DIGEST_CASES) + len(PARSE_MISS_CASES) + 2
 print(f"\n{total - fails}/{total} passed")
 sys.exit(1 if fails else 0)

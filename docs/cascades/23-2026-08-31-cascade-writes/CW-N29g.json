@@ -1,0 +1,40 @@
+{
+  "id": "CW-N29g",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the guard docstrings claim their real reach and the sentinel env half is locked",
+  "objective": "SUCCESSOR OF CW-N29f (FAILED, work KEPT and committed; no hole). Three items with exact text from the lens: (1) .claude/hooks/subagent_gate.py _string_mutates docstring (near :1942, RE-DERIVE) claims it decides whether ANY part of the string can change the filesystem; a carrier payload (eval, bash -c) is judged by the segment that runs it after the exemption is decided, so say the guard reads the mutations it can see in the string and name the carrier exclusion. (2) _paren_words docstring (near :1935-1936) says quoted text keeps its shape; inside a segment carrying an unquoted paren a quoted paren splits too (executed: an unquoted paren beside a quoted paren-wrapped cp costs the exemption), so say that and call it the cheap direction. (3) .claude/hooks/agent_audit_test.py: add a case spawning the suite with the child marker and an argv key while the env key variable is removed from the child environment, asserting the anchored tally line, so dropping the env-equality half of the two-key exit reds it. Hook lane: builds ALONE; every Edit leaves each hook importable.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "CW-N29f"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/agent_audit_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE, in .claude/hooks/agent_audit_test.py: a case spawning the suite with the child marker AND an argv key while the env key variable is removed from the child environment, asserting the anchored tally line (the cases ran), so that dropping the env-equality half of the two-key exit reds it. REFUTING OBSERVATION: that mutation keeping the audit suite green. GUARDS, may only say NO: the _string_mutates docstring in .claude/hooks/subagent_gate.py no longer claims to decide whether ANY part of the string can change the filesystem; it says the guard reads the mutations it can see in the string and that a carrier payload (eval, bash -c) is judged by the segment that runs it after the exemption is decided; the _paren_words docstring no longer says quoted text keeps its shape; it says that inside a segment carrying an unquoted paren a quoted paren splits too, costing the exemption on inert text, the cheap direction; both suites green (696 and 21); every existing case keeps its verdict; WHY-only, no history."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 4,
+    "test_loc": 15,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py (696 unchanged); python3 -B .claude/hooks/agent_audit_test.py (20 to 21). FALSIFIER, RUN AND OBSERVED RED then reverted: drop the env-equality half of the child exit and show the new case fails."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

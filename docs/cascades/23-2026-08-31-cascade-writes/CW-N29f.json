@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the sibling-mutation guard ranges over the segment grammar and the child sentinel needs two keys",
   "objective": "SUCCESSOR OF CW-N29e (FAILED, work KEPT and committed: the exact-string pin survived an executed escalation hunt). Refuted on the defence-in-depth layer: (1) _string_mutates (.claude/hooks/subagent_gate.py near :1924-1949, RE-DERIVE) iterates raw tokens without _word_break while command_verdict re-splits parens elsewhere (near :2005-2006 and :1861), and command_verdict computes the flag over the MASKED string (near :1971-1972) without propagating a substitution body mutation upward; EXECUTED: `<suite> && (cp a b)`, `<suite> && case x in x)cp a b;; esac`, and `<suite> $(cp a b)` all ALLOWED and ran cp, while the docstring at :1925 and the refusal at :1347-1353 claim the guard ranges over the whole string. Word-break and scan substitution bodies, and lock the three spellings plus a redirection sibling. (2) agent_audit_test.py:31-34: the argv sentinel --report-hook-path is persona-reachable (trailing non-.py args are unexamined), EXECUTED as an allowed green no-op; make the child exit require BOTH an environment value the parent sets per run and the argv marker, lock with a case. (3) :1052 and :1057 strip quote characters from the operand; compare verbatim. Hook lane: builds ALONE; every Edit must leave each hook importable; edit subagent_gate.py in one complete Edit and run its suite immediately.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "CW-N29e"
@@ -37,5 +37,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT and COMMITTED (the sibling-mutation guard word-breaks on every paren and ranges over substitution bodies, locked by four cause-pinned DENY cases beside the same-cwd ALLOW controls; the operand compare is verbatim; the audit suite's child exit needs two keys, locked by a marker-alone case; 696/696 and 20/20 on the orchestrator's re-run after the builder's denied python3 -B -c fragment voided its self-report), on the build-QA twins: proof SUPPORTED (2 MINOR) and falsification REFUTED (OPUS FALLBACK LENS; 3 MAJOR, all prose or lock: the guard docstring claims a reach it lacks over carrier payloads, the paren helper docstring claims quoted text keeps its shape while an unquoted-paren segment splits quoted parens too, and the sentinel's env-key half has no case). Every executed sibling spelling refused on the race marker or died on the allowlist; nothing escalates. Sixth round on this lane; the pin and the guard are settled, and what remains are two sentences and one case with exact text supplied by the lens. Successor CW-N29g, hook lane, alone. Builder conduct: one denied python3 -B -c no-op, disclosed; attachment PRESENT and REFUSED."
+    ],
+    "ts": "2026-09-05T21:43:39Z"
+  }
 }

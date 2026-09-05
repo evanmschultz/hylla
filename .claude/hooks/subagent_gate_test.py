@@ -69,6 +69,16 @@ HOOKS_LINK = FAKE_ROOT / "docs" / "cascades" / "gf_n29e_hooks_link"
 # shell resolves it.
 ABSENT_FIRST = "gf_n29e_absent"
 
+# A copy SOURCE that does not exist, so the mutating word in a race case names
+# nothing real. The gate decides a string and runs none of it, but a fixture
+# that could create a file if it ever did is a fixture that hides its own
+# failure.
+ABSENT_SRC = "gf_n29f_absent_src"
+# The within-string race has its own refusal, and these cases exist to prove
+# THAT one fires: the allowlist refusal would satisfy a bare DENY while the
+# exemption was still being granted.
+RACE_MARKER = "sharing a command string with a filesystem change"
+
 
 def _seed_fake_root():
     """On-disk state for every fixture-bearing case, all of it outside the repo."""
@@ -1967,6 +1977,43 @@ EXTRA = [
      lambda: _linked_verdict(
          "python3 -B .claude/hooks/agent_audit_test.py | tail -1"),
      "ALLOW"),
+    # The GRAMMAR of the mutating segment, not its verb. Each spelling below put
+    # a `cp` somewhere `split_segments` plus shlex could not form a command word:
+    # glued to a paren, behind a case-arm terminator, inside a substitution the
+    # mask erases. All three ran the copy while the exemption stood.
+    ("an exempt run beside a SUBSHELL mutation is refused",
+     lambda: _linked_verdict(
+         "python3 -B .claude/hooks/agent_audit_test.py && "
+         f"(cp {ABSENT_SRC} docs/cascades/gf_n29f_race)",
+         RACE_MARKER),
+     "DENY"),
+    ("an exempt run beside a CASE-ARM mutation is refused",
+     lambda: _linked_verdict(
+         "python3 -B .claude/hooks/agent_audit_test.py && "
+         f"case x in x)cp {ABSENT_SRC} docs/cascades/gf_n29f_race;; esac",
+         RACE_MARKER),
+     "DENY"),
+    ("an exempt run beside a SUBSTITUTION mutation is refused",
+     lambda: _linked_verdict(
+         "python3 -B .claude/hooks/agent_audit_test.py "
+         f"$(cp {ABSENT_SRC} docs/cascades/gf_n29f_race)",
+         RACE_MARKER),
+     "DENY"),
+    # A redirection creates its target with no mutating word anywhere in the
+    # string, so it is the same race reached without a command at all.
+    ("an exempt run carrying a REDIRECTION is refused",
+     lambda: _linked_verdict(
+         "python3 -B .claude/hooks/agent_audit_test.py "
+         "> docs/cascades/gf_n29f_race",
+         RACE_MARKER),
+     "DENY"),
+    # The pin is a STRING comparison, so a quote character surviving shlex is a
+    # character of the filename. Stripping it matched a path the shell cannot
+    # open.
+    ("an operand literally carrying quotes is not the pinned string",
+     lambda: _linked_verdict(
+         'python3 -B "\'.claude/hooks/agent_audit_test.py\'"'),
+     "DENY"),
     # The guard: a persona outside the repo root keeps the exemption by naming
     # the pinned path outright. Denying this would leave it no way to validate.
     ("the pinned path stays exempt from any cwd",

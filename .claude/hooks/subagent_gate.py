@@ -1049,12 +1049,14 @@ def _is_validator_run(cmd: str, args) -> bool:
     """
     if cmd not in ("python", "python3"):
         return False
-    if len([a for a in args if a.strip("'\"").endswith(".py")]) != 1:
+    # VERBATIM, quote characters included. shlex has already removed every quote
+    # the shell removes, so one surviving inside a token is a character of the
+    # FILENAME — stripping it compared a string the shell will never open.
+    if len([a for a in args if a.endswith(".py")]) != 1:
         return False
     script = _python_script_operand(args)
     if script is None:
         return False
-    script = script.strip("'\"")
     if script.startswith("./"):
         script = script[2:]
     # The ONE path this function consults the filesystem for, and it is the
@@ -1921,6 +1923,21 @@ def _git_command_verdict(tokens, i: int) -> str | None:
             "orchestrator with what you needed.")
 
 
+def _paren_words(tokens):
+    """Re-split tokens on EVERY paren, not only a leading or trailing one.
+
+    Stronger than `_word_break`, and deliberately so: an interior `)` is a
+    metacharacter that opens a command position shlex glued shut, so
+    `case x in x)cp a b;; esac` hid its command word from a leading/trailing
+    break. The git and write arms cannot break there — inventing a command word
+    out of ordinary text would deny work the persona may do, which teaches
+    route-around — but a GUARD that can only cost an exemption can, and the
+    caller asks it only of a segment whose parens are UNQUOTED, so quoted text
+    keeps its shape.
+    """
+    return [p for t in tokens for p in re.split(r"([()])", t) if p]
+
+
 def _string_mutates(command: str) -> bool:
     """True if ANY part of this command string can change the filesystem.
 
@@ -1931,10 +1948,19 @@ def _string_mutates(command: str) -> bool:
     mutate closes that by construction, and costs nothing legitimate — an
     exempt suite run alone, or piped into a reader, still runs.
 
-    FAIL CLOSED on anything unreadable: a segment no tokenizer resolves and a
-    command word with no nameable position both hide whatever they would do.
+    A command SUBSTITUTION is part of the string that runs, so its body is asked
+    the same question. The masked text carries none of it — the body is erased
+    from what the segment loop reads — so `suite $(cp a b)` had no mutation
+    anywhere in view.
+
+    FAIL CLOSED on anything unreadable: a segment no tokenizer resolves, and a
+    command word with no nameable position — which is what a substitution
+    standing in command position leaves — both hide whatever they would do.
     """
-    for segment in split_segments(command):
+    masked, bodies = _mask_substitutions(command)
+    if any(_string_mutates(body) for body in bodies):
+        return True
+    for segment in split_segments(masked):
         tokens = split_tokens(segment)
         if tokens is None:
             return True
@@ -1943,6 +1969,8 @@ def _string_mutates(command: str) -> bool:
         if any(kind in ("FILE", "DANGLING")
                for kind, _target in _redirections(segment)):
             return True
+        if _has_unquoted_paren(segment):
+            tokens = _paren_words(tokens)
         for i in command_word_indices(tokens):
             if i is None or os.path.basename(tokens[i]) in MUTATING_CMDS:
                 return True
@@ -1969,7 +1997,11 @@ def command_verdict(command: str, write_confined: bool, depth: int = 0,
     reaches whatever the payload names.
     """
     command, substitutions = _mask_substitutions(_prerender(command))
-    sibling_mutation = sibling_mutation or _string_mutates(command)
+    # The bodies are asked SEPARATELY because `command` no longer holds them:
+    # masking is what lets the outer segment stay honest, and it is also what
+    # hid a mutating body from the guard. The body's mutation is the string's.
+    sibling_mutation = (sibling_mutation or _string_mutates(command)
+                        or any(_string_mutates(b) for b in substitutions))
     for body in substitutions:
         if depth >= MAX_SHELL_DEPTH:
             return (f"nested command substitution past depth "
