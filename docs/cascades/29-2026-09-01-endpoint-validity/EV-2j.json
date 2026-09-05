@@ -60,6 +60,23 @@
           "measured": 31
         }
       }
+    },
+    {
+      "ts": "2026-09-05T04:05:00Z",
+      "by": "EV-2j-build-qa-falsification",
+      "basis": "re-derived at 9f7d3eb8: 31 added / 15 removed, all comment lines (added-non-comment filter exit 1); planned test_loc 10",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 31,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 10,
+          "measured": 31
+        }
+      }
     }
   ]
 }
