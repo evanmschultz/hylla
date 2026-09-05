@@ -1,0 +1,42 @@
+{
+  "id": "EB-B5n",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a non-string provider type is locked as a typed discriminant",
+  "objective": "SUCCESSOR TO EB-B5l (complete, both twins SUPPORTED) from its falsification MAJOR-CARRIED-1, same file (blocked_by EB-B5m). ProviderErrorBody.kind (~:306) carries deserialize_with = de_discriminant and no test observes it: no body in guard.rs spells a non-string type, so deleting that attribute leaves the suite green while a gateway sending \"type\":400 would reject the whole envelope - the loss the de_discriminant docstring (~:312-325) exists to prevent. THE SEAM: one body {\"error\":{\"code\":\"context_length_exceeded\",\"type\":400,\"message\":\"m\"}} asserting kind == Some(\"400\") (and code intact), added as an arm of the existing numeric-code test or the non-scalar loop test - no new test. Test-only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B5m"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "ORACLE, executed: with the deserialize_with attribute temporarily removed from kind, the new arm is RED (parse error on \"type\":400) and the rest of the suite stays GREEN (proving the lock was missing); restored with Edit, GREEN. REFUTING OBSERVATION: the arm green under the removal.",
+    "GUARDS: 67 -> 67; clippy, fmt -p clean; production diff empty at report time; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 4,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features --no-fail-fast; cargo clippy -p hylla-llm --all-targets --all-features -- -D warnings; cargo fmt -p hylla-llm -- --check. SERIALIZER: llm mutated; no dependent suites, no workspace check, no Playwright meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

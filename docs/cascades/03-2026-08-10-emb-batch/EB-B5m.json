@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the null-resolution and cap-0 comments state the path serde and the pre-flight actually take",
   "objective": "SUCCESSOR TO EB-B5k (complete, both twins SUPPORTED) from its falsification MAJOR-CARRIED-1 and MINOR-1/3/4, PROSE-ONLY in crates/hylla-llm/src/guard.rs (blocked_by EB-B5l: same file). (1) MAJOR-CARRIED-1 ~:1425-1426: the comment says cap 0 disables pre-flight rejection; effective_cap 0 makes tokens > cap true for every non-empty input (the file says so at ~:1287) and what disables rejection is the |_| 0 counter (~:1436, stated correctly at ~:1434-1435) - restate. (2) MINOR-1 ~:319-320: the field s Option<String> decides nothing is false on a MISSING key (serde(default) supplies the default without calling de_discriminant; live at ~:995, ~:1200) - scope the clause to a present value. (3) MINOR-3 ~:394-396: the typed-first half is not a reason for substring; give the real reason (message and raw-body ends). (4) MINOR-4 ~:292-293: fallback also happens for an unknown discriminant, not only an omitted one. No code tokens; WHY only; section 8. After this droplet the EB-B5 comment chain is CLOSED: further prose findings on guard.rs are declared residuals on EB unless they state a wrong mechanism for a shipped path.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B5l"
