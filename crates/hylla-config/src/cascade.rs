@@ -213,20 +213,12 @@ mod tests {
         std::fs::write(&path, "[storage]\nbackend = \"file-backend\"\n").unwrap();
 
         let key = "HYLLA_STORAGE__BACKEND";
-        // SAFETY: serialized on the crate-wide env lock; see `layers::tests`
-        // for the full edition-2024 `set_var`/`remove_var` rationale.
-        unsafe {
-            std::env::set_var(key, "env-backend");
-        }
+        let _restore = crate::RestoreVar::set(key, "env-backend");
         let cascade = Cascade::standard(
             "[storage]\nbackend = \"default-backend\"\n",
             Some(path.as_path()),
-        );
-        // SAFETY: see above.
-        unsafe {
-            std::env::remove_var(key);
-        }
-        let cascade = cascade.expect("real defaults + real file + real env all parse");
+        )
+        .expect("real defaults + real file + real env all parse");
 
         // env is most specific and wins over both the file and the defaults.
         let resolved: Resolved<String> = cascade.resolve("storage.backend").unwrap();

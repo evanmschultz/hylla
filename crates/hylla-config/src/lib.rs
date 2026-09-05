@@ -424,7 +424,8 @@ pub enum ConfigError {
     NonUtf8EnvVar { var: String },
 }
 
-/// The ONE lock every env-touching test in this crate takes.
+/// The ONE lock every env-touching test in this crate takes — readers as well
+/// as writers, since a read concurrent with `set_var` is the race.
 ///
 /// `std::env::set_var`/`remove_var` mutate process-global state shared by
 /// every test in this lib binary, and a module-local mutex cannot exclude a
@@ -433,12 +434,81 @@ pub enum ConfigError {
 #[cfg(test)]
 pub(crate) static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Takes [`ENV_MUTEX`], ignoring poisoning: a panicking env test leaves the
-/// environment restored by its own drop guard, so a poisoned lock carries no
-/// corruption worth failing every later test over.
+/// Takes [`ENV_MUTEX`], ignoring poisoning: every mutation goes through
+/// [`RestoreVar`], so a panicking env test still leaves the environment as it
+/// found it and a poisoned lock carries no corruption worth failing every
+/// later test over.
 #[cfg(test)]
 pub(crate) fn lock_env() -> std::sync::MutexGuard<'static, ()> {
     ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The ONLY place this crate mutates the process environment: one variable's
+/// prior declaration, put back on drop so a panicking test cannot leak a
+/// value into whichever test runs next.
+///
+/// `OsString`, not `String`: an ambient non-UTF-8 value must survive a test
+/// that reads one deliberately as an error.
+///
+/// Callers hold [`lock_env`] for the guard's whole lifetime — that is the
+/// caller-supplied synchronization edition 2024 makes `set_var`/`remove_var`
+/// `unsafe` to demand, and it is what the SAFETY comments below rest on.
+#[cfg(test)]
+pub(crate) struct RestoreVar {
+    key: &'static str,
+    prior: Option<std::ffi::OsString>,
+}
+
+#[cfg(test)]
+impl RestoreVar {
+    /// Records the current declaration without changing it.
+    pub(crate) fn capture(key: &'static str) -> Self {
+        Self {
+            key,
+            prior: std::env::var_os(key),
+        }
+    }
+
+    /// Captures, then sets — the shape a test wants when it declares a value.
+    pub(crate) fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+        let guard = Self::capture(key);
+        guard.overwrite(value);
+        guard
+    }
+
+    /// Captures, then unsets — for a test whose subject is absence.
+    pub(crate) fn unset(key: &'static str) -> Self {
+        let guard = Self::capture(key);
+        guard.clear();
+        guard
+    }
+
+    /// Re-declares while the guard lives, for a test walking several values of
+    /// one variable; the capture from construction still governs restoration.
+    pub(crate) fn overwrite(&self, value: impl AsRef<std::ffi::OsStr>) {
+        // SAFETY: the caller holds `lock_env`, so this crate has no concurrent
+        // env access; see the type docs.
+        unsafe { std::env::set_var(self.key, value) };
+    }
+
+    /// Unsets while the guard lives; restoration is still from construction.
+    pub(crate) fn clear(&self) {
+        // SAFETY: as in `overwrite`.
+        unsafe { std::env::remove_var(self.key) };
+    }
+}
+
+#[cfg(test)]
+impl Drop for RestoreVar {
+    fn drop(&mut self) {
+        // SAFETY: as in `RestoreVar::overwrite`.
+        unsafe {
+            match self.prior.take() {
+                Some(prior) => std::env::set_var(self.key, prior),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -479,5 +549,178 @@ mod error_render_tests {
             display.contains("bytes"),
             "the ceiling must read as a length, not a bare number: {display}"
         );
+    }
+}
+
+/// Locks the two claims the `unsafe` env blocks rest on, over this crate's own
+/// sources: nothing but [`RestoreVar`] mutates the environment, and no test
+/// touches it without [`lock_env`].
+///
+/// A convention cannot be checked by the tests that follow it — a new test
+/// reading `env::var` unlocked is exactly the case a passing suite would not
+/// notice, which is why the oracle reads the bytes instead.
+#[cfg(test)]
+mod env_lock_scan_tests {
+    /// Every process-environment call shape, as spelled in this crate — the
+    /// guard's own constructors included, since they read and write it just as
+    /// directly and carry the same lock precondition.
+    const ENV_CALLS: [&str; 9] = [
+        "env::var(",
+        "env::var_os(",
+        "env::vars(",
+        "env::vars_os(",
+        "env::set_var(",
+        "env::remove_var(",
+        "RestoreVar::capture(",
+        "RestoreVar::set(",
+        "RestoreVar::unset(",
+    ];
+
+    /// [`super::RestoreVar`] methods that touch the environment ON BEHALF of a
+    /// caller already holding the lock. Nothing else may skip it.
+    const GUARD_FNS: [&str; 4] = ["capture", "overwrite", "clear", "drop"];
+
+    struct Site {
+        file: String,
+        line: usize,
+        call: &'static str,
+        enclosing: String,
+        /// `lock_env()` appears between the enclosing `fn` header and the call.
+        locked: bool,
+        /// At or after the file's first `#[cfg(test)]`, i.e. test-only code.
+        in_test_region: bool,
+    }
+
+    impl Site {
+        fn mutates(&self) -> bool {
+            self.call.contains("set_var") || self.call.contains("remove_var")
+        }
+
+        fn is_guard_internal(&self) -> bool {
+            self.file == "lib.rs" && GUARD_FNS.contains(&self.enclosing.as_str())
+        }
+
+        /// A failure must be navigable to the offending line, not merely counted.
+        fn describe(&self) -> String {
+            format!(
+                "{}:{} {} in fn {}",
+                self.file, self.line, self.call, self.enclosing
+            )
+        }
+    }
+
+    fn describe_all(sites: &[&Site]) -> Vec<String> {
+        sites.iter().map(|s| s.describe()).collect()
+    }
+
+    /// An env call in code, not in a comment and not quoted — `providers.rs`
+    /// keeps these very spellings as string literals for its own scanner.
+    fn code_env_call(line: &str) -> Option<&'static str> {
+        if line.trim_start().starts_with("//") {
+            return None;
+        }
+        ENV_CALLS.iter().copied().find(|marker| {
+            line.match_indices(marker)
+                .any(|(at, _)| !matches!(line[..at].chars().next_back(), Some('"' | '`')))
+        })
+    }
+
+    fn fn_name(header: &str) -> String {
+        header
+            .split_once("fn ")
+            .map(|(_, rest)| {
+                rest.split(['(', '<', ' '])
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .unwrap_or_default()
+    }
+
+    fn scan_file(path: &std::path::Path, sites: &mut Vec<Site>) {
+        let src = std::fs::read_to_string(path).expect("crate source is readable");
+        let lines: Vec<&str> = src.lines().collect();
+        let test_start = lines
+            .iter()
+            .position(|l| l.trim_start().starts_with("#[cfg(test)]"));
+        let file = path
+            .file_name()
+            .expect("source file has a name")
+            .to_string_lossy()
+            .into_owned();
+
+        for (i, line) in lines.iter().enumerate() {
+            let Some(call) = code_env_call(line) else {
+                continue;
+            };
+            let header = (0..=i)
+                .rev()
+                .find(|&j| {
+                    let t = lines[j].trim_start();
+                    !t.starts_with("//")
+                        && (t.starts_with("fn ")
+                            || ["pub", "unsafe", "async", "const", "extern"]
+                                .iter()
+                                .any(|kw| t.starts_with(kw) && t.contains(" fn ")))
+                })
+                .unwrap_or_else(|| panic!("{file}:{} has no enclosing fn", i + 1));
+            sites.push(Site {
+                file: file.clone(),
+                line: i + 1,
+                call,
+                enclosing: fn_name(lines[header]),
+                locked: lines[header..=i].iter().any(|l| l.contains("lock_env()")),
+                in_test_region: test_start.is_some_and(|start| i >= start),
+            });
+        }
+    }
+
+    fn scan_crate() -> Vec<Site> {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut sites = Vec::new();
+        let mut files = 0usize;
+        for entry in std::fs::read_dir(&dir).expect("src is readable") {
+            let path = entry.expect("entry is readable").path();
+            if path.extension().is_some_and(|e| e == "rs") {
+                files += 1;
+                scan_file(&path, &mut sites);
+            }
+        }
+        // A walk that found nothing would pass every assertion below.
+        assert!(files >= 16, "src shrank unexpectedly: {files} files");
+        assert!(
+            sites.len() >= 8,
+            "the scan found almost nothing: {} sites",
+            sites.len()
+        );
+        sites
+    }
+
+    #[test]
+    fn no_env_call_in_test_code_runs_without_the_crate_env_lock() {
+        let sites = scan_crate();
+        let unlocked: Vec<&Site> = sites
+            .iter()
+            .filter(|s| s.in_test_region && !s.locked && !s.is_guard_internal())
+            .collect();
+        assert!(
+            unlocked.is_empty(),
+            "env access in test code outside `lock_env`: {:#?}",
+            describe_all(&unlocked)
+        );
+    }
+
+    #[test]
+    fn the_restore_guard_is_the_only_env_mutator_in_this_crate() {
+        let sites = scan_crate();
+        let mutators: Vec<&Site> = sites.iter().filter(|s| s.mutates()).collect();
+        let rendered = describe_all(&mutators);
+        assert!(
+            mutators.iter().all(|s| s.is_guard_internal()),
+            "env mutation outside `RestoreVar`: {rendered:#?}"
+        );
+        // `overwrite`, `clear`, and both arms of `drop` — a fifth is a new
+        // mutation path, and one fewer is a guard that stopped restoring.
+        assert_eq!(mutators.len(), 4, "{rendered:#?}");
     }
 }

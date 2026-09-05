@@ -341,28 +341,14 @@ mod tests {
         );
     }
 
+    /// Proves the real `std::env::vars()` wiring rather than the pure
+    /// translation `from_pairs` already covers.
     #[test]
     fn from_env_reads_real_hylla_prefixed_process_env_vars() {
-        // Regression coverage: `Layer::from_env` was previously only
-        // exercised indirectly through `from_pairs` (its own unit tests)
-        // and `Cascade::standard` (untested) — this proves the real
-        // `std::env::vars()` wiring, not just the pure translation logic.
         let _guard = crate::lock_env();
         let key = "HYLLA_TEST_FROM_ENV__BACKEND";
-        // SAFETY: serialized on the crate-wide env lock, which every
-        // env-touching test in this lib binary takes, so no other test
-        // observes a torn read while this one is set; edition 2024 requires
-        // `set_var`/`remove_var` to be `unsafe` because they are not
-        // thread-safe against concurrent reads, and that lock is exactly the
-        // caller-provided synchronization the call needs.
-        unsafe {
-            env::set_var(key, "from-real-env");
-        }
+        let _restore = crate::RestoreVar::set(key, "from-real-env");
         let layer = Layer::from_env();
-        // SAFETY: same justification as the `set_var` call above.
-        unsafe {
-            env::remove_var(key);
-        }
 
         assert_eq!(
             layer.entries["test_from_env.backend"].value,
@@ -381,16 +367,9 @@ mod tests {
         // turned into a stray "test_from_env_unrelated..." entry.
         let key = "HYLLA_TEST_FROM_ENV_UNRELATED_NOT_OURS";
         let unprefixed_key = "TEST_FROM_ENV_UNRELATED_NOT_HYLLA";
-        // SAFETY: see `from_env_reads_real_hylla_prefixed_process_env_vars`.
-        unsafe {
-            env::remove_var(key);
-            env::set_var(unprefixed_key, "ignored");
-        }
+        let _absent = crate::RestoreVar::unset(key);
+        let _present = crate::RestoreVar::set(unprefixed_key, "ignored");
         let layer = Layer::from_env();
-        // SAFETY: see above.
-        unsafe {
-            env::remove_var(unprefixed_key);
-        }
 
         assert!(
             !layer

@@ -42,32 +42,8 @@ pub fn resolve_log_directive() -> Result<Option<String>, ConfigError> {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsString;
-
     use super::*;
-
-    /// Restores whatever the surrounding process declared, as an `OsString` so
-    /// a non-UTF-8 ambient value survives the test that reads it as an error.
-    struct RestoreRustLog(Option<OsString>);
-
-    impl RestoreRustLog {
-        fn capture() -> Self {
-            Self(std::env::var_os(RUST_LOG))
-        }
-    }
-
-    impl Drop for RestoreRustLog {
-        fn drop(&mut self) {
-            // SAFETY: every env test in this crate holds `crate::lock_env`, so
-            // no concurrent read of the environment is in flight.
-            unsafe {
-                match self.0.take() {
-                    Some(prior) => std::env::set_var(RUST_LOG, prior),
-                    None => std::env::remove_var(RUST_LOG),
-                }
-            }
-        }
-    }
+    use crate::RestoreVar;
 
     /// The whole reason this accessor exists: an empty declaration parses to
     /// zero directives and drops every event, so a caller that cannot tell it
@@ -76,26 +52,22 @@ mod tests {
     #[test]
     fn empty_unset_and_set_rust_log_stay_three_distinct_answers() {
         let _guard = crate::lock_env();
-        let _restore = RestoreRustLog::capture();
+        let restore = RestoreVar::unset(RUST_LOG);
 
-        // SAFETY: as in `RestoreRustLog::drop`.
-        unsafe { std::env::remove_var(RUST_LOG) };
         assert_eq!(
             resolve_log_directive().expect("unset is not an error"),
             None,
             "unset must read as absent"
         );
 
-        // SAFETY: as in `RestoreRustLog::drop`.
-        unsafe { std::env::set_var(RUST_LOG, "") };
+        restore.overwrite("");
         assert_eq!(
             resolve_log_directive().expect("empty is not an error"),
             Some(String::new()),
             "set-but-empty must NOT collapse into unset"
         );
 
-        // SAFETY: as in `RestoreRustLog::drop`.
-        unsafe { std::env::set_var(RUST_LOG, "info,hylla=debug") };
+        restore.overwrite("info,hylla=debug");
         assert_eq!(
             resolve_log_directive().expect("a valid filter is not an error"),
             Some("info,hylla=debug".to_owned()),
@@ -114,12 +86,10 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
 
         let _guard = crate::lock_env();
-        let _restore = RestoreRustLog::capture();
 
         let bytes: &[u8] = &[0x69, 0x6e, 0x66, 0x6f, 0xff, 0xfe];
         let value = std::ffi::OsStr::from_bytes(bytes);
-        // SAFETY: as in `RestoreRustLog::drop`.
-        unsafe { std::env::set_var(RUST_LOG, value) };
+        let _restore = RestoreVar::set(RUST_LOG, value);
 
         let err = resolve_log_directive()
             .expect_err("a present non-unicode declaration must not read as unset");

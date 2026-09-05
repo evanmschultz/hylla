@@ -695,10 +695,12 @@ mod tests {
 
     /// Locks the sole-env-reader escape hatch: names the VARIABLE on failure,
     /// returns the VALUE on success, and leaks no value into either rendering.
-    /// `PATH` stands in for a set secret so nothing mutates process env (racy,
-    /// and `set_var` is unsafe in this edition).
+    /// `PATH` stands in for a set secret so nothing has to mutate the process
+    /// environment; the read still takes `lock_env`, because a sibling test's
+    /// `set_var` racing this read is what the lock excludes.
     #[test]
     fn secret_resolution_returns_the_value_but_only_ever_names_the_variable() {
+        let _guard = crate::lock_env();
         const ABSENT: &str = "HYLLA_CONFIG_TEST_ABSENT_SECRET";
         assert!(std::env::var_os(ABSENT).is_none(), "{ABSENT} must be unset");
 
@@ -745,6 +747,7 @@ mod tests {
     /// must be refused by the SAME rule the cascade path applies.
     #[test]
     fn declared_name_parses_into_the_resolver_and_invalid_names_are_refused() {
+        let _guard = crate::lock_env();
         let declared = EnvVarName::parse("claude_code", "PATH".to_owned())
             .expect("canonical uppercase name is accepted");
         assert_eq!(declared.as_str(), "PATH");
