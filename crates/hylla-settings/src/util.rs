@@ -113,12 +113,10 @@ where
                 on_retry,
             )
             .await?;
-            // Clamp only the PREALLOCATION hint (never the LIMIT / result count):
-            // a caller-supplied `limit` of `usize::MAX` would make
-            // `Vec::with_capacity(n)` request a `usize::MAX`-elem allocation and
-            // ABORT the process. The `LIMIT ?1` above still honors the full `n`,
-            // and the push loop still collects every real row up to `n`, so the
-            // Vec grows on demand past this hint — no result is truncated.
+            // Clamp only the PREALLOCATION hint (never the LIMIT / result
+            // count): reserving `n` elements unclamped lets a
+            // caller-supplied `limit` of `usize::MAX` request a
+            // `usize::MAX`-elem allocation and ABORT the process.
             let mut items = Vec::with_capacity(n.min(PREALLOC_CAP));
             let mut count = 0usize;
             let mut next = first;

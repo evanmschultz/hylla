@@ -96,6 +96,11 @@
       "ts": "2026-09-05T15:05:00-07:00",
       "author": "orchestrator",
       "body": "CORRECTION to the 13:50 residual comment: the count of planner clause defects in wave 4 is FOUR, not three. ECR-58 (busy_timeout rg guard not executed against the tree), ECR-60 (falsifier landing site named a file the twin could not write), ECR-61 (conn().query exit-1 guard cannot fire on the tree as written), ECR-62 (the phrase \"every list surface\" was demanded inside a production docstring, a universal no rg can decide). All four are recorded as comments on their nodes. Gate at 1b6c1649: GATE_RESULT: PASS, e2e 180 passed / 0 failed, workspace 3321 passed / 17 skipped, tauri 365 passed."
+    },
+    {
+      "ts": "2026-09-05T16:52:00-07:00",
+      "author": "orchestrator",
+      "body": "DECLARED RESIDUAL from ECR-67-build-qa-falsification MINOR-1: no test in hylla-settings asserts truncated == false on event_log.rs's explicit-limit arm (the Some(n) arm, truncated: count > n). The mutation truncated: true stays green crate-wide. This is the false-alarm direction; the silent-cap direction (truncated must be true when rows were cut) stays locked by the run_filter_and_truncation true-direction asserts. Cheapest lock: one assert!(!page.truncated) on a test whose limit exceeds the seed by at least one but is finite (a saturating limit cannot decide it). Candidate fold into ECR-65's lsp.rs sibling only if that test keeps a finite explicit limit; otherwise its own test-only droplet."
     }
   ],
   "outcome": null

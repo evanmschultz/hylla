@@ -1,0 +1,41 @@
+{
+  "id": "ECR-67-build-qa-falsification",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "ECR-67 build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR TO ECR-64 (falsification MAJOR-1, MINOR-1, MINOR-2). crates/hylla-settings/src/event_log.rs test events_after_with_a_saturating_limit_returns_the_whole_log seeds PREALLOC_CAP + 1 rows, which reddens a clamp spelled probe.min(PREALLOC_CAP) on the LIMIT binding but NOT one spelled n.min(PREALLOC_CAP).saturating_add(1), which answers CAP + 1 rows and leaves the test green while a caller asking for 5000 rows silently gets 1025 with truncated false. ONE SEAM: seed PREALLOC_CAP + 2 rows (1026), assert ids.len() == seeded.len() ahead of the full ordered vector equality, and rewrite the docstring to say the seed exceeds the cap by two so a clamp on the LIMIT probe reddens whichever side of the saturating_add it lands on; state no universal beyond that. Also trim the paired comment at util.rs ~:116-121 to the same WHY-only shape as event_log.rs ~:185-188 (comment lines only; util.rs:34-35 declares the sites paired). Test and comments only; no production code line changes. Rust only; no e2e run may compile the devserver while this edits hylla-settings. Refuse and report the auto-mode shell-I/O block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; edits via Edit only; no git mutation; do not run node.py.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "ECR-67"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (named test): events_after_with_a_saturating_limit_returns_the_whole_log seeds PREALLOC_CAP + 2 rows and asserts length then ordered id equality. EXECUTED FALSIFIERS (paste, then restore): (A) LIMIT bound as probe.min(PREALLOC_CAP) as i64 -> RED on the length assertion (1024 vs 1026); (B) let probe = n.min(PREALLOC_CAP).saturating_add(1) -> RED on the length assertion (1025 vs 1026); (C) hint clamp removed -> capacity overflow. GUARDS: rg -n -F \"answers exactly\" crates/hylla-settings/src/event_log.rs exits 1; cargo nextest run -p hylla-settings green with count 192; clippy -D warnings; fmt; git diff --numstat shows two files and no production code line changed. REFUTING OBSERVATION: a LIMIT-clamp spelling under which the test passes, or a docstring claiming a universal the seed does not decide."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-67",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited; ECR-67 not RISKY, same-family review). VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 1 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, out of scope 0, no node.py; attachment ABSENT). Hunt 1: nine LIMIT-path clamp candidates traced analytically from event_log.rs:175-177/:189/:194/:201; probe.min(CAP) -> 1024, n.min(CAP).saturating_add(1) -> 1025, count-bound clamp at :194 -> 1024 with truncated false, post-drain truncate, SQL-literal LIMIT 1024 and early break all RED against the 1026 seed; only a clamp whose constant is at or above the seed stays green, which :469 (and nothing wider) scopes out. Hunt 2: every docstring sentence at :463-469 re-derived TRUE, the counterfactual at :466-467 checked at seeds 1024 and 1025. Hunt 4: util.rs:116-119 now matches event_log.rs:185-188 and is true against util.rs:109-129; the :34-35 pairing claim stands. Hunt 5: e{i:07} stays fixed width below 10^7, ORDER BY id at :170 precedes LIMIT at :177; named test 0.016s. Hunt 6 executed: 192 tests run: 192 passed, 0 skipped; rg -F 'answers exactly' exit 1; git diff --stat 2 files 20/20, comment-and-test only. MINOR-1: no test in the crate asserts truncated == false on the Some(n) arm at :201 (:368/:449/:533 read the None arm, :373/:536 are the true direction), so the mutation truncated: true stays GREEN; false-alarm direction only, the silent-cap direction stays locked by :373/:536; restoration is one assert!(!page.truncated) after :489. Declared as a residual on the ECR root."
+    ],
+    "ts": "2026-09-05T16:50:00-07:00"
+  }
+}

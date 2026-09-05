@@ -185,10 +185,7 @@ impl SettingsDb {
                 // Clamp only the PREALLOCATION hint (never the LIMIT / result
                 // count): reserving `n` elements unclamped lets a
                 // caller-supplied `limit` of `usize::MAX` request a
-                // `usize::MAX`-elem allocation and ABORT the process. The
-                // `LIMIT` above still honors the full `n`, and the push loop
-                // still collects every real row up to `n`, so the Vec grows on
-                // demand past this hint — no result is truncated.
+                // `usize::MAX`-elem allocation and ABORT the process.
                 let mut items = Vec::with_capacity(n.min(PREALLOC_CAP));
                 let mut count = 0usize;
                 let mut next = first;
@@ -463,14 +460,18 @@ mod tests {
     /// `usize::MAX`-element Vec and dies before a row is read — a capacity
     /// overflow, not a typed error any transport can map.
     ///
-    /// Truncation is the other half of the oracle: the probe `n + 1` saturates
-    /// back to `usize::MAX` and binds as `LIMIT -1` (SQLite: unlimited), so the
-    /// drain sees every row and `count > n` stays false. A clamp that touched
-    /// the LIMIT instead of the hint would cut rows here and report `truncated`.
+    /// The seed EXCEEDS `PREALLOC_CAP` BY TWO so that a clamp misapplied to the
+    /// LIMIT binding reddens on either side of the `saturating_add`: clamping
+    /// the probe yields `PREALLOC_CAP` rows, clamping `n` first yields
+    /// `PREALLOC_CAP + 1`, and both are short of the seed. A seed at or one past
+    /// the cap leaves one of those two spellings green. The length assertion
+    /// fires first so a short answer localises to a count rather than to a
+    /// vector diff. This seed decides those clamp sites and nothing wider.
     #[tokio::test]
     async fn events_after_with_a_saturating_limit_returns_the_whole_log() {
         let db = SettingsDb::open_in_memory().await.expect("open");
-        for id in ["a", "b", "c"] {
+        let seeded: Vec<String> = (0..PREALLOC_CAP + 2).map(|i| format!("e{i:07}")).collect();
+        for id in &seeded {
             db.event_append(&row(id, "r", "step_started"))
                 .await
                 .expect("append");
@@ -479,12 +480,13 @@ mod tests {
             .events_after(None, None, Some(usize::MAX))
             .await
             .expect("a saturating limit must answer, not abort");
-        let ids: Vec<_> = page.items.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["a", "b", "c"], "every row, in id order");
-        assert!(
-            !page.truncated,
-            "nothing was cut, so nothing may be reported"
+        let ids: Vec<String> = page.items.iter().map(|e| e.id.clone()).collect();
+        assert_eq!(
+            ids.len(),
+            seeded.len(),
+            "every seeded row, none clamped away"
         );
+        assert_eq!(ids, seeded, "every row, in id order");
     }
 
     /// `events_after(cursor)` is strictly monotonic (only rows past the cursor).

@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "ECR-64"
+    "ECR-64",
+    "ECR-67"
   ],
   "paths": [
     "crates/hylla-settings/src/lsp.rs"
@@ -36,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T15:52:00-07:00",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR, from the ECR-64 falsification: a seed of PREALLOC_CAP + 1 does NOT discriminate the clamp spelling n.min(PREALLOC_CAP).saturating_add(1) on the LIMIT probe (it answers CAP + 1 rows and the test stays green). ECR-65 must seed PREALLOC_CAP + 2 rows in lsp.rs and assert the full ordered id vector (with a length assertion ahead of it), and its docstring must say the seed exceeds the cap by two so that BOTH clamp-before-probe and probe-before-clamp reddens. ECR-65 is blocked_by ECR-67 (the ECR-64 successor on event_log.rs and util.rs) because both run the hylla-settings suite and ECR-67 also touches util.rs."
+    }
+  ],
   "outcome": null
 }

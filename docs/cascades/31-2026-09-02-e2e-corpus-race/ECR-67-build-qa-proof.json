@@ -1,0 +1,41 @@
+{
+  "id": "ECR-67-build-qa-proof",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "ECR-67 build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR TO ECR-64 (falsification MAJOR-1, MINOR-1, MINOR-2). crates/hylla-settings/src/event_log.rs test events_after_with_a_saturating_limit_returns_the_whole_log seeds PREALLOC_CAP + 1 rows, which reddens a clamp spelled probe.min(PREALLOC_CAP) on the LIMIT binding but NOT one spelled n.min(PREALLOC_CAP).saturating_add(1), which answers CAP + 1 rows and leaves the test green while a caller asking for 5000 rows silently gets 1025 with truncated false. ONE SEAM: seed PREALLOC_CAP + 2 rows (1026), assert ids.len() == seeded.len() ahead of the full ordered vector equality, and rewrite the docstring to say the seed exceeds the cap by two so a clamp on the LIMIT probe reddens whichever side of the saturating_add it lands on; state no universal beyond that. Also trim the paired comment at util.rs ~:116-121 to the same WHY-only shape as event_log.rs ~:185-188 (comment lines only; util.rs:34-35 declares the sites paired). Test and comments only; no production code line changes. Rust only; no e2e run may compile the devserver while this edits hylla-settings. Refuse and report the auto-mode shell-I/O block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; edits via Edit only; no git mutation; do not run node.py.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "ECR-67"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (named test): events_after_with_a_saturating_limit_returns_the_whole_log seeds PREALLOC_CAP + 2 rows and asserts length then ordered id equality. EXECUTED FALSIFIERS (paste, then restore): (A) LIMIT bound as probe.min(PREALLOC_CAP) as i64 -> RED on the length assertion (1024 vs 1026); (B) let probe = n.min(PREALLOC_CAP).saturating_add(1) -> RED on the length assertion (1025 vs 1026); (C) hint clamp removed -> capacity overflow. GUARDS: rg -n -F \"answers exactly\" crates/hylla-settings/src/event_log.rs exits 1; cargo nextest run -p hylla-settings green with count 192; clippy -D warnings; fmt; git diff --numstat shows two files and no production code line changed. REFUTING OBSERVATION: a LIMIT-clamp spelling under which the test passes, or a docstring claiming a universal the seed does not decide."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-67",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED, landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, out of scope 0, one node.py sizing call only; attachment ABSENT). Executed: cargo nextest run -p hylla-settings -> Summary 192 tests run: 192 passed, 0 skipped; -E oracle 1 passed; clippy -p hylla-settings -D warnings exit 0; cargo fmt -p hylla-settings --check exit 0; rg -F 'answers exactly' exit 1; numstat hylla-settings rows event_log.rs 16/14 and util.rs 4/6, no production code line changed (util.rs:120 and :109 are context lines). Bytes: event_log.rs:473 seeds (0..PREALLOC_CAP + 2) = 1026 zero-padded ids so ORDER BY id equals seed order; length assertion :484-488 precedes ordered equality :489; docstring :455-469 WHY-only, closes with a bounded claim. Arithmetic traced from :175-176/:189/:194/:201: HEAD binds -1 (unlimited) -> 1026; spelling A probe.min(CAP) -> 1024 vs 1026 RED; spelling B n.min(CAP).saturating_add(1) -> 1025 vs 1026 RED. Sizing re-derived 0/0/13/0, DRIFT test_loc 12 -> 13 (telemetry)."
+    ],
+    "ts": "2026-09-05T16:40:00-07:00"
+  }
+}
