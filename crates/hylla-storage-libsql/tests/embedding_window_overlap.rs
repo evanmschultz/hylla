@@ -1,0 +1,625 @@
+//! ROUTE-RANGING oracle for the `node_embeddings` non-overlap property.
+//!
+//! Nothing in the schema forbids overlapping windows: the primary key includes
+//! `version_start`, so two rows for one identity at different starts are legal
+//! storage, and `node_embeddings_vec_idx` is an ANN expression index rather than
+//! an integrity constraint. The property is produced by writers — a close paired
+//! with an open inside one `IMMEDIATE` transaction, anchored to the node's open
+//! window start — so a route added by someone who has not read those writers can
+//! break it with nothing structural to catch them.
+//!
+//! What this file supplies is the check that route would have to survive. The
+//! oracle is stated over the WHOLE table, grouped by identity and compared
+//! PAIRWISE, so it is quantified rather than sampled: no fixture id is named in
+//! it and any identity a route touches is covered. Each `#[tokio::test]` drives
+//! ONE production route and hands its resulting database to that one oracle, so
+//! a regression names the route it belongs to instead of a shared setup.
+//!
+//! WHY PAIRWISE OVER THE WHOLE TABLE, NOT A HEAD CHECK: the hazard is a closed
+//! window and a later window sharing snapshots, which a "one open row per
+//! identity" check cannot see. A row whose `version_end` is NEGATIVE is
+//! corruption rather than a terminated window and the production reads treat it
+//! as still open, so the oracle does too — otherwise corruption would read as
+//! disjointness.
+//!
+//! WHAT THIS FILE DOES NOT COVER, stated so the gap is not mistaken for
+//! coverage: the oracle observes STATES a route leaves behind, never the
+//! interleavings a route could produce under a scheduler it was not driven with.
+//! It carries no concurrency stress and no crash injection, and it cannot
+//! observe a route that does not exist yet. Verification reads enumerate ordered
+//! rows through a real libsql connection; no `count(*)` and no bare `SELECT 1`
+//! existence probe is used as evidence about this table (DL-192 misplan hazard).
+
+use std::num::NonZeroU32;
+
+use hylla_model::{
+    ArtifactRef, ChangeSet, HashHex, Locator, Node, NodeCore, NodeIdBuilder, Scope, Snapshot,
+    SnapshotWindow,
+};
+use hylla_storage::{
+    EmbeddingOutcome, EmbeddingWrite, INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply,
+    IngestDigest, IngestFinalize, PromoteWorking, StorageError, VectorIndex, WorkingClose,
+    WorkingSetOp,
+};
+use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
+
+const DIM: usize = 8;
+const REGION_A: &str = "ef46db3751d8e999";
+const FILE_PATH: &str = "src/lib.rs";
+
+fn probe_vec() -> Vec<f32> {
+    let mut v = vec![0.0_f32; DIM];
+    v[0] = 1.0;
+    v
+}
+
+fn located_node(a: &ArtifactRef, segment: &str, snapshot: Snapshot) -> Node {
+    Node {
+        core: NodeCore {
+            id: NodeIdBuilder::new(a).segment(segment).build(),
+            scope: Scope::Artifact(a.clone()),
+            kind: "code.Function".into(),
+            name: segment.into(),
+            locator: Some(Locator {
+                file_path: String::from(FILE_PATH).into(),
+                start_byte: 0,
+                end_byte: 10,
+                start_line: 1,
+                start_col: 0,
+                end_line: 1,
+                end_col: 10,
+                region_hash: HashHex::parse(REGION_A).expect("region hash"),
+                file_raw_hash: HashHex::parse("ea797be75ac87c05").expect("raw hash"),
+                file_norm_hash: HashHex::parse("eff696b098387009").expect("norm hash"),
+            }),
+            content: Some(format!("eligible content for {segment}")),
+            veracity: None,
+            embedding_rejected: false,
+        },
+        version: SnapshotWindow::open(snapshot),
+        enrichment: None,
+    }
+}
+
+fn embedded_write(node: &Node) -> EmbeddingWrite {
+    EmbeddingWrite {
+        node_id: node.core.id.clone(),
+        expected_version_start: node.version.version_start,
+        expected_content_fingerprint: node.core.content_fingerprint(),
+        outcome: EmbeddingOutcome::Embedded(probe_vec()),
+    }
+}
+
+fn changeset(scope: Scope, nodes: Vec<Node>) -> ChangeSet {
+    ChangeSet {
+        scope,
+        evict_file_paths: Vec::new(),
+        nodes,
+        edges: Vec::new(),
+    }
+}
+
+/// A 64-character lowercase-hex token, the only shape [`IngestDigest`] accepts.
+fn digest(seed: char) -> IngestDigest {
+    IngestDigest::new(std::iter::repeat_n(seed, 64).collect::<String>()).expect("hex digest")
+}
+
+async fn open_store(path: &std::path::Path) -> LibsqlStorage {
+    let storage = LibsqlStorage::open_local(path).await.expect("open_local");
+    storage
+        .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
+        .expect("configure dim");
+    storage.ensure_schema().await.expect("ensure_schema");
+    storage
+}
+
+async fn second_conn(path: &std::path::Path) -> libsql::Connection {
+    libsql::Builder::new_local(path)
+        .build()
+        .await
+        .expect("second libsql handle")
+        .connect()
+        .expect("second connection")
+}
+
+/// Drives one candidate application at the artifact's current mutation epoch.
+///
+/// The epoch is read rather than assumed: candidate application refuses a stale
+/// one, and a hardcoded zero would make every fixture past the first a refusal
+/// this file could mistake for the property holding.
+async fn apply_candidate(
+    storage: &LibsqlStorage,
+    artifact: &ArtifactRef,
+    fixture: CandidateFixture,
+) -> Result<(), LibsqlError> {
+    let epoch = storage
+        .artifact_mutation_epoch(artifact)
+        .await
+        .expect("mutation epoch");
+    storage
+        .apply_ingest_candidate(IngestCandidateApply {
+            artifact: artifact.clone(),
+            expected_base: fixture.expected_base,
+            expected_mutation_epoch: epoch,
+            candidate: fixture.candidate,
+            publication_mapping: None,
+            request_digest: fixture.request_digest,
+            write_digest: digest('f'),
+            changes: ChangeSet {
+                scope: Scope::Artifact(artifact.clone()),
+                evict_file_paths: fixture
+                    .evict_file_paths
+                    .into_iter()
+                    .map(Into::into)
+                    .collect(),
+                nodes: fixture.nodes,
+                edges: Vec::new(),
+            },
+            embeddings: fixture.embeddings,
+            payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
+            receipt_seed: vec![1, 2, 3],
+        })
+        .await
+        .map(|_| ())
+}
+
+/// The per-fixture half of one candidate application.
+///
+/// Carried as one value because the epoch and artifact are read rather than
+/// chosen, and separating what a fixture DECIDES from what the route resolves
+/// keeps a caller from pinning an epoch it should not know.
+struct CandidateFixture {
+    expected_base: Option<Snapshot>,
+    candidate: Snapshot,
+    evict_file_paths: Vec<String>,
+    nodes: Vec<Node>,
+    embeddings: Vec<EmbeddingWrite>,
+    request_digest: IngestDigest,
+}
+
+/// Seeds a first committed generation THROUGH the ingest routes, so the
+/// published artifact head matches committed state.
+///
+/// A plain `apply` writes committed rows without publishing a head, and a later
+/// candidate refuses that combination as unpublished-state drift — so the seed
+/// has to publish, or the route under test never runs.
+async fn seed_published_generation(
+    storage: &LibsqlStorage,
+    artifact: &ArtifactRef,
+    node: &Node,
+    at: Snapshot,
+    request_digest: IngestDigest,
+) {
+    apply_candidate(
+        storage,
+        artifact,
+        CandidateFixture {
+            expected_base: None,
+            candidate: at,
+            evict_file_paths: Vec::new(),
+            nodes: vec![node.clone()],
+            embeddings: vec![embedded_write(node)],
+            request_digest: request_digest.clone(),
+        },
+    )
+    .await
+    .expect("seed candidate application");
+    storage
+        .finalize_ingest_candidate(IngestFinalize {
+            artifact: artifact.clone(),
+            candidate: at,
+            publication_mapping: None,
+            request_digest,
+            payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
+            result_receipt: vec![7, 8, 9],
+        })
+        .await
+        .expect("publish the seed candidate");
+}
+
+/// One stored `node_embeddings` row, keyed by its full identity so the pairwise
+/// comparison groups by the SAME key the writers key on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StoredWindow {
+    identity: (String, String, String, String),
+    start: i64,
+    end: Option<i64>,
+}
+
+impl StoredWindow {
+    /// The endpoint the comparison uses. A negative stored endpoint does not
+    /// terminate a window — it is corruption, and reading it as a terminator
+    /// would let a corrupt row present as disjoint.
+    fn terminator(&self) -> i64 {
+        self.end.filter(|value| *value >= 0).unwrap_or(i64::MAX)
+    }
+}
+
+/// Every `node_embeddings` row, enumerated in identity-then-start order through
+/// a real libsql connection.
+///
+/// Enumeration rather than an aggregate: this table carries the expression
+/// index that makes a counting or existence probe answer from an empty b-tree.
+async fn stored_windows(path: &std::path::Path) -> Vec<StoredWindow> {
+    let conn = second_conn(path).await;
+    let mut rows = conn
+        .query(
+            "SELECT scope_kind, artifact_id, branch, node_id, version_start, version_end \
+             FROM node_embeddings \
+             ORDER BY scope_kind, artifact_id, branch, node_id, version_start",
+            (),
+        )
+        .await
+        .expect("enumerate embedding windows");
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().await.expect("row read") {
+        out.push(StoredWindow {
+            identity: (
+                row.get(0).expect("scope_kind"),
+                row.get(1).expect("artifact_id"),
+                row.get(2).expect("branch"),
+                row.get(3).expect("node_id"),
+            ),
+            start: row.get(4).expect("version_start"),
+            end: row.get(5).expect("version_end"),
+        });
+    }
+    out
+}
+
+/// THE ORACLE: no two windows sharing an identity may share a snapshot.
+///
+/// Ranges over every identity present and every PAIR within it, so a route
+/// leaving an overlap on an identity no fixture named is still caught.
+/// `expected_rows` is a positive control on the oracle itself: over an empty
+/// table the pairwise check passes vacuously, so a route that silently wrote
+/// nothing would otherwise read as a clean run.
+async fn assert_windows_disjoint(path: &std::path::Path, route: &str, expected_rows: usize) {
+    let windows = stored_windows(path).await;
+
+    // The pairwise check runs BEFORE the row-count control: a coarse count
+    // asserted first fails on any shape change and would mask which property
+    // actually broke.
+    let mut overlaps = Vec::new();
+    for (index, left) in windows.iter().enumerate() {
+        for right in windows.iter().skip(index + 1) {
+            if left.identity != right.identity {
+                continue;
+            }
+            if left.start < right.terminator() && right.start < left.terminator() {
+                overlaps.push((left.clone(), right.clone()));
+            }
+        }
+    }
+    assert!(
+        overlaps.is_empty(),
+        "{route}: overlapping embedding windows for one identity: {overlaps:?}"
+    );
+    assert_eq!(
+        windows.len(),
+        expected_rows,
+        "{route}: expected {expected_rows} embedding rows, enumerated {windows:?}"
+    );
+}
+
+/// MIGRATION. A pre-WG6 table carries no window columns; the rebuild backfills
+/// each legacy identity into the committed band. The route's own primary key
+/// cannot express the hazard, so the check has to be made downstream of it.
+#[tokio::test]
+async fn migration_leaves_disjoint_embedding_windows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("migration.sqlite3");
+
+    {
+        let conn = second_conn(&path).await;
+        conn.execute_batch(
+            "CREATE TABLE node_embeddings (
+                 scope_kind TEXT NOT NULL,
+                 artifact_id TEXT NOT NULL,
+                 branch TEXT NOT NULL,
+                 node_id TEXT NOT NULL,
+                 embedding F32_BLOB(8) NOT NULL,
+                 PRIMARY KEY (scope_kind, artifact_id, branch, node_id)
+             )",
+        )
+        .await
+        .expect("seed a clean pre-WG6 table");
+        for node_id in ["legacy/one", "legacy/two"] {
+            conn.execute(
+                "INSERT INTO node_embeddings VALUES \
+                 ('artifact', 'github.com/hylla-io/overlap-migration', 'main', ?1, \
+                  vector('[1,0,0,0,0,0,0,0]'))",
+                libsql::params![node_id],
+            )
+            .await
+            .expect("seed a legacy embedding");
+        }
+    }
+
+    let _storage = open_store(&path).await;
+
+    let windows = stored_windows(&path).await;
+    assert!(
+        windows.iter().all(|window| window.end.is_none()),
+        "the rebuild opens each legacy identity at HEAD: {windows:?}"
+    );
+    assert_windows_disjoint(&path, "migration", 2).await;
+}
+
+/// CANDIDATE APPLICATION. Structural close, embedding open and checkpoint write
+/// share one transaction, so a second generation for a live identity is the
+/// shape where a mis-stamped open row would overlap its predecessor.
+#[tokio::test]
+async fn candidate_application_leaves_disjoint_embedding_windows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("candidate.sqlite3");
+    let storage = open_store(&path).await;
+
+    let artifact =
+        ArtifactRef::new("github.com/hylla-io/overlap-candidate", "main").expect("artifact");
+    let base = Snapshot::committed(2).expect("committed(2)");
+    let candidate = Snapshot::committed(3).expect("committed(3)");
+
+    let first = located_node(&artifact, "target", base);
+    seed_published_generation(&storage, &artifact, &first, base, digest('a')).await;
+
+    // A candidate batch opens every row it carries at the candidate snapshot,
+    // so the prior generation is closed by EVICTING its file rather than by a
+    // pre-closed row.
+    let second = located_node(&artifact, "target", candidate);
+    apply_candidate(
+        &storage,
+        &artifact,
+        CandidateFixture {
+            expected_base: Some(base),
+            candidate,
+            evict_file_paths: vec![FILE_PATH.to_string()],
+            nodes: vec![second.clone()],
+            embeddings: vec![embedded_write(&second)],
+            request_digest: digest('c'),
+        },
+    )
+    .await
+    .expect("candidate application");
+
+    assert_windows_disjoint(&path, "candidate application", 2).await;
+}
+
+/// CHECKPOINT ABANDONMENT. The inverse deletes candidate-opened rows and
+/// reopens the rows that candidate closed. Reopening is the write that can
+/// restore an endpoint the deleted row still overlaps.
+#[tokio::test]
+async fn checkpoint_abandonment_leaves_disjoint_embedding_windows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("abandon.sqlite3");
+    let storage = open_store(&path).await;
+
+    let artifact =
+        ArtifactRef::new("github.com/hylla-io/overlap-abandon", "main").expect("artifact");
+    let base = Snapshot::committed(2).expect("committed(2)");
+    let candidate = Snapshot::committed(3).expect("committed(3)");
+
+    let first = located_node(&artifact, "target", base);
+    seed_published_generation(&storage, &artifact, &first, base, digest('a')).await;
+
+    let second = located_node(&artifact, "target", candidate);
+    apply_candidate(
+        &storage,
+        &artifact,
+        CandidateFixture {
+            expected_base: Some(base),
+            candidate,
+            evict_file_paths: vec![FILE_PATH.to_string()],
+            nodes: vec![second.clone()],
+            embeddings: vec![embedded_write(&second)],
+            request_digest: digest('c'),
+        },
+    )
+    .await
+    .expect("candidate application");
+
+    storage
+        .abandon_ingest_candidate(&artifact, candidate)
+        .await
+        .expect("abandon the applied candidate");
+
+    let windows = stored_windows(&path).await;
+    assert_eq!(
+        windows.iter().filter(|window| window.end.is_none()).count(),
+        1,
+        "the inverse restores exactly one open generation: {windows:?}"
+    );
+    assert_windows_disjoint(&path, "checkpoint abandonment", 1).await;
+}
+
+/// PROMOTION. A GDD commit re-stamps working state and sweeps embeddings in the
+/// same transaction; the sweep stamps endpoints, which is where a wrong endpoint
+/// would land inside a neighbouring window.
+#[tokio::test]
+async fn promotion_leaves_disjoint_embedding_windows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("promote.sqlite3");
+    let storage = open_store(&path).await;
+
+    let artifact =
+        ArtifactRef::new("github.com/hylla-io/overlap-promote", "main").expect("artifact");
+    let scope = Scope::Artifact(artifact.clone());
+    let base = Snapshot::committed(2).expect("committed(2)");
+
+    let node = located_node(&artifact, "target", base);
+    storage
+        .apply(changeset(scope.clone(), vec![node.clone()]))
+        .await
+        .expect("seed the committed generation");
+    storage
+        .apply_embedding_outcomes(&scope, vec![embedded_write(&node)])
+        .await
+        .expect("seed the embedding generation");
+
+    storage
+        .advance_working_set(vec![WorkingSetOp::Close(WorkingClose {
+            scope: scope.clone(),
+            id: node.core.id.clone(),
+            expected_snapshot: base,
+            expected_region_hash: HashHex::parse(REGION_A).expect("region hash"),
+        })])
+        .await
+        .expect("working close");
+    storage
+        .promote_working(PromoteWorking {
+            artifact: artifact.clone(),
+            band: 2,
+            version: None,
+            label: None,
+            git_hash: Some("deadbeef".into()),
+        })
+        .await
+        .expect("promote the working close");
+
+    let windows = stored_windows(&path).await;
+    assert!(
+        windows.iter().all(|window| window.end.is_some()),
+        "the promoted close retires the embedding window: {windows:?}"
+    );
+    assert_windows_disjoint(&path, "promotion", 1).await;
+}
+
+/// ERROR ROLLBACK, and the live re-derivation of the construction attempt the
+/// property rests on: a closed embedding window leaves no open head, so the
+/// write that could overlap it needs the node open STRICTLY INSIDE that window.
+/// `nodes` refuses that, and the refusal must leave the embedding table exactly
+/// as it found it. Reopening at the endpoint is the earliest legal start, which
+/// abuts rather than overlaps.
+#[tokio::test]
+async fn a_refused_reopen_rolls_back_and_the_legal_reopen_only_abuts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("rollback.sqlite3");
+    let storage = open_store(&path).await;
+
+    let artifact =
+        ArtifactRef::new("github.com/hylla-io/overlap-rollback", "main").expect("artifact");
+    let scope = Scope::Artifact(artifact.clone());
+    let opened = Snapshot::committed(1).expect("committed(1)");
+    let inside = Snapshot::committed(2).expect("committed(2)");
+    let closed_at = Snapshot::committed(3).expect("committed(3)");
+
+    let node = located_node(&artifact, "target", opened);
+    storage
+        .apply(changeset(scope.clone(), vec![node.clone()]))
+        .await
+        .expect("seed the committed generation");
+    storage
+        .apply_embedding_outcomes(&scope, vec![embedded_write(&node)])
+        .await
+        .expect("seed the embedding generation");
+
+    let mut closing = node.clone();
+    closing.version = SnapshotWindow::open(opened)
+        .close(closed_at)
+        .expect("closable window");
+    storage
+        .apply(changeset(scope.clone(), vec![closing]))
+        .await
+        .expect("close the generation and retire its embedding");
+    assert_eq!(
+        stored_windows(&path)
+            .await
+            .iter()
+            .map(|window| (window.start, window.end))
+            .collect::<Vec<_>>(),
+        vec![(opened.value(), Some(closed_at.value()))],
+        "the close must leave one retired window and no open head"
+    );
+
+    let refused = storage
+        .apply(changeset(
+            scope.clone(),
+            vec![located_node(&artifact, "target", inside)],
+        ))
+        .await;
+    // Read the table BEFORE unwrapping: a rollback that wrote is observed by the
+    // window assertion rather than by a panic that never reaches it.
+    assert_windows_disjoint(&path, "error rollback", 1).await;
+    let error = refused.expect_err("reopening strictly inside the closed window must be refused");
+    assert!(
+        matches!(&error, LibsqlError::CasDrift { id, detail }
+            if *id == node.core.id
+                && detail.contains(&format!("[{},HEAD)", inside.value()))
+                && detail.contains(&format!("[{},{})", opened.value(), closed_at.value()))),
+        "the refusal names the identity and BOTH node windows: {error:?}"
+    );
+
+    let reopened = located_node(&artifact, "target", closed_at);
+    storage
+        .apply(changeset(scope.clone(), vec![reopened.clone()]))
+        .await
+        .expect("reopening at the endpoint is legal");
+    storage
+        .apply_embedding_outcomes(&scope, vec![embedded_write(&reopened)])
+        .await
+        .expect("re-embedding an identity whose history is closed");
+    assert_eq!(
+        stored_windows(&path)
+            .await
+            .iter()
+            .map(|window| (window.start, window.end))
+            .collect::<Vec<_>>(),
+        vec![
+            (opened.value(), Some(closed_at.value())),
+            (closed_at.value(), None)
+        ],
+        "half-open windows abut at the endpoint"
+    );
+    assert_windows_disjoint(&path, "legal boundary reopen", 2).await;
+}
+
+/// INDEPENDENT HANDLES. Two `LibsqlStorage` handles on one file are separate
+/// writers with separate gates; only SQLite's write lock orders them. The
+/// interleaving that could overlap is a close committed between another handle's
+/// anchor read and its embedding write, which must be refused on the stale
+/// anchor rather than opening a row inside the window just closed.
+#[tokio::test]
+async fn independent_handle_close_and_embed_leave_disjoint_windows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("interleave.sqlite3");
+    let writer = open_store(&path).await;
+    let closer = open_store(&path).await;
+
+    let artifact =
+        ArtifactRef::new("github.com/hylla-io/overlap-interleave", "main").expect("artifact");
+    let scope = Scope::Artifact(artifact.clone());
+    let opened = Snapshot::committed(1).expect("committed(1)");
+    let closed_at = Snapshot::committed(2).expect("committed(2)");
+
+    let node = located_node(&artifact, "target", opened);
+    writer
+        .apply(changeset(scope.clone(), vec![node.clone()]))
+        .await
+        .expect("seed the committed generation");
+    writer
+        .apply_embedding_outcomes(&scope, vec![embedded_write(&node)])
+        .await
+        .expect("seed the embedding generation");
+
+    let mut closing = node.clone();
+    closing.version = SnapshotWindow::open(opened)
+        .close(closed_at)
+        .expect("closable window");
+    closer
+        .apply(changeset(scope.clone(), vec![closing]))
+        .await
+        .expect("the second handle commits the close");
+
+    // The first handle still holds the pre-close anchor, and the close has
+    // already retired the row that anchor points at.
+    let stale = writer
+        .apply_embedding_outcomes(&scope, vec![embedded_write(&node)])
+        .await;
+    assert_windows_disjoint(&path, "independent-handle interleaving", 1).await;
+    let error =
+        stale.expect_err("a stale node anchor must be refused, not opened behind the close");
+    assert!(
+        matches!(&error, StorageError::CasDrift { id, .. } if *id == node.core.id),
+        "the stale anchor is a typed per-node refusal: {error:?}"
+    );
+}
