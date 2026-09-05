@@ -7,7 +7,7 @@
   "lens": null,
   "title": "MD-27z build proof: the three replacement sentences are byte-true",
   "objective": "Grade 49fa66f6 (enrich.rs comments only, 10/10): the three sentences verified at storage-libsql apply.rs ~:8236-8299 (case b typed CasDrift + zero-write probe), ~:735-739 (the movable pieces) against the mcp needles ~:1714-1734, and lib.rs ~:1368-1373 (scope_columns); 'sole cover' and 'never this one' absent; non-comment diff empty; 499 to 499; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -35,5 +35,11 @@
   "target_id": "MD-27z",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 0 MINOR, 1 NIT), landed by the orchestrator from the twin's plain-text report after auditing its stream (zero denied calls, git read-only, graphify-first, zero node.py calls, attachment ABSENT). EXECUTED by the twin at 49fa66f6: nextest -p hylla-mcp 499 passed 0 skipped; clippy no issues; fmt exit 0; non-comment filter exit 1; section-8 filter exit 1. PER-SENTENCE, all re-derived: the label has three hits (apply.rs:2649, :2742 the child superstring, enrich.rs:1733 the absence needle) - sole assertion, absence-only; case (b) at apply.rs:8270 matches typed at :8291-8293 on the CHILD's id after expect_err at :8290, with the zero-write probe :8295-8299 after the refusal; the hylla-ingest-matched clause is the :1730 absence needle living in the head that remedy_tail (:206-207) drops, so a reword stays green; each of the three movable pieces of the format! at apply.rs:735-739 has a reddening move (kind -> :1733, snapshot -> :1734, marker out -> :1714-1720); 'in this scope' matches scope_columns lib.rs:1368-1373 feeding the six-conjunct frontier query :2690-2696 via :1582; 'sole cover' and 'never this one' absent workspace-wide. NIT-1: 'into or out of' distributes over six combinations of which three are no-ops; no false behavioural claim; not worth a round under the CLOSED ruling. SIZING measured 0/0/10/0 vs recorded 6 (the twin declined to write it), telemetry."
+    ],
+    "ts": "2026-09-05T00:30:00Z"
+  }
 }

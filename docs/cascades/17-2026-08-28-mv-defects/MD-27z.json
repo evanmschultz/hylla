@@ -44,5 +44,24 @@
       "LANDED (docs(mcp): claim only the absence needle the clobber test holds), enrich.rs test module, comments only, 10/10; non-comment diff EMPTY (orchestrator's filter exit 1). Docstring tail (~:1638-1644): the only assertion on this route's label is the absence needle below; the arm itself is locked typed in hylla-storage-libsql (enrichment_submit_rejects_working_band_rows_and_edges_without_writes, case b: a CasDrift naming the child plus a zero-write probe - apply.rs:8236, :8270, :8292, :8295-8299); rewording the hylla-ingest-matched clause alone leaves this test green; moving the kind label, the band snapshot, or the To proceed marker into or out of the tail reddens it (the three movable pieces of the format! at apply.rs:735-739 against the needles :1730/:1733/:1734 and the marker assertion :1714-1720). Contains-edge comment (~:1663-1668): 'in this scope' (scope_columns lib.rs:1368-1373 derives kind, artifact and branch from one Scope). rg for 'sole cover' and 'never this one' exits 1. Orchestrator re-ran: nextest -p hylla-mcp 499 passed 0 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls. Attachment PRESENT and refused per builder. PLANNER RULING carried on MD-27x: this is the last prose round on the docstring; after these twins the MD-27t/w/x/z chain is CLOSED."
     ],
     "ts": "2026-09-05T00:05:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T00:40:00Z",
+      "by": "MD-27z-build-qa-falsification",
+      "basis": "re-derived at 49fa66f6: 10 insertions/10 deletions, all rustdoc+line comments inside mod tests in crates/hylla-mcp/src/tools/enrich.rs; zero production lines, zero production files",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 10,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 6,
+          "measured": 10
+        }
+      }
+    }
+  ]
 }

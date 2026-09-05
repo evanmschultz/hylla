@@ -98,6 +98,11 @@
       "ts": "2026-09-05T04:07:01Z",
       "author": "orchestrator",
       "body": "MD-27q (9b7bd79f) landed; proof SUPPORTED; falsification REFUTED: (1) the head-absence assertions read only the error field while the serialized SubmitOutcomeDto also carries a pub reason field, so a one-line mapper change leaks the head green -> MD-27r (assert over the serialized DTO); (2) reject_working_clobber is reached twice on the submit route and never provoked by a real-producer test -> MD-27s (blocked_by MD-27r). MD-27p (shared const, sole cargo user) follows MD-27s on enrich.rs. The retryable-tag developer fork stands. Records commit deferred: commit_fmt_guard holds while EB-B4h s fe-api WIP is rustfmt-dirty."
+    },
+    {
+      "ts": "2026-09-05T00:40:00Z",
+      "author": "orchestrator",
+      "body": "MD-27 CLOBBER PROSE CHAIN CLOSED (MD-27t, MD-27w, MD-27x, MD-27z; each proof SUPPORTED, falsifications REFUTED x3 then SUPPORTED with one MINOR). DECLARED RESIDUALS on MD, not droplets: (1) enrich.rs ~:1643-1644 claims 'into or out of the tail'; only the INTO direction reddens for the kind label and the band snapshot (:1733/:1734 are absence-only). Accurate form, verbatim from the MD-27z lens: 'moving the kind label or the band snapshot INTO the tail, or moving the To proceed marker in either direction, reddens it.' (2) The child-arm lock in storage-libsql (apply.rs:8291-8294) is fixture-plus-typed: three sibling child-loop arms mint CasDrift with the child id (:2746, :2757, :2767) and are excluded only by the fixture's matching anchors. (3) The mcp absence needles at :1730/:1733/:1734 are second copies of producer prose with silent drift polarity (MD-27r MINOR-2 class). (4) hylla-test-support/tests/self_test.rs:1950 mirrors the frontier clause as a fixture literal. Still OPEN as droplets: MD-27v (the validator refuses a working-stamped submit payload through the clobber producer, storage-libsql, alone), MD-27u (the real-producer target-arm test, after MD-27v), MD-27y (hylla-ingest shares the clobber clause with its producer, after MD-27v), MD-27p (shared const in hylla-storage error.rs, alone)."
     }
   ],
   "outcome": null,
