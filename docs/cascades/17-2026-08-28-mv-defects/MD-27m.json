@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the concept-submit compile-guarantee docstring names exactly the enums it covers",
   "objective": "SUCCESSOR TO MD-27l (kept work), from its falsification MAJOR-1 and MINOR-2: crates/hylla-mcp/src/tools/concepts.rs storage_source docstring (~:206-211, re-derive) claims MintError, ConceptSenseRefError, ConceptSenseIdError, ConceptSenseMatchError are reached only through the opaque arm and would be capped silently; MintError is consumed by the TYPED Mint arm (~:265) and ConceptSenseIdError by the typed SenseId arm (~:266), whose message renders the transparent inner Display - a storage field there ships to the wire MIS-TAGGED as a caller fault, not capped. Rewrite to: only ConceptSenseRefError and ConceptSenseMatchError are opaque-arm-only and capped; MintError and ConceptSenseIdError would render their text as a caller fault instead; and for ResolveSenseError the compile stop is single-site (storage_source), so a new caller-fault Resolve variant lands on the opaque literal once the classifier is updated - announced, not prevented. Prose-only; no code change; WHY only; section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [
