@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the provider envelope parses a numeric code and a relayed inner envelope is classified by its own typed fields",
   "objective": "SUCCESSOR TO EB-B5e (kept work), from its falsification MAJOR-2/MAJOR-3/MAJOR-1. On the canonical OpenRouter relay (docs/evidence/EB_P1_CAPTURE.txt:237, byte-copy at guard.rs ~:722) the OUTER error.code is the JSON NUMBER 400, but ProviderErrorBody.code (~:305) is Option<String> with serde(default), which covers only a MISSING key, so the whole envelope fails to parse and tier 1 (typed-field equality) is unreachable by construction on the route we ship against; the relay's real evidence is the INNER envelope nested as JSON text in error.message. THE SEAM, one oracle: (1) ProviderErrorBody.code (and kind) deserialise from a string OR a number (an untagged helper rendering the number as its decimal text), so the canonical body parses; (2) classify_length_fault UNWRAPS a relay: when the parsed message contains a nested envelope (find the first '{' and try from_str on the remainder, bounded to one level), the INNER envelope's typed fields are the tier-1 evidence and the outer fields are consulted only if the inner has none; the raw-body tiers 2 and 3 are unchanged. (3) Lock M2: a test asserting {code: max_tokens_per_request, message: context_length_exceeded} classifies Aggregate (message equality must NOT open Item). (4) Prose: correct the ':333-334 only evidence' universal to name tier 3 as the second Item door; correct the EB-B5d oracle doc comment (~:898-902) and its assert message (~:948) to the ruled order; delete '(finding Em2-5#2)' from the marks_input_length docstring. WHY only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (fix(llm): parse numeric provider codes and classify a relay by its inner envelope), 164/17 guard.rs only. ProviderErrorBody.code/kind deserialize_with de_discriminant (~:317-334, untagged Text|Number rendering a number as decimal text); relayed_envelope (~:426-429) finds the first '{' in message and parses ONE level; ladder (~:444-471) typed = inner fields if any else outer; tiers 2/3 unchanged. Oracle relayed_envelope_decides_by_its_own_typed_fields_and_a_numeric_code_still_parses (~:1071-1167): numeric-code envelope parses to [Some(400), Some(invalid_request_error)]; byte-exact EB_P1 body -> Aggregate; aggregate token masked inside the inner envelope -> None (positive control); inner typed context_length_exceeded under outer bytes naming max_tokens_per_request -> Item (the discriminating arm; the EB-B5e regression restored); M2 lock -> Aggregate; builder notes honestly that masking OUTSIDE the inner envelope is a no-op on the canonical bytes. Builder pasted the pre-fix RED (parse failure 'invalid type: integer 400, expected a string'; arm 4 Aggregate) and both falsifier REDs (strict Option<String>; unwrap skipped). Prose: 'only evidence' universal corrected to name tier 3; Em2-5#2 reference removed; EB-B5d oracle doc and assert message restated to the ruled order. Orchestrator re-ran: nextest -p hylla-llm --all-features 66 passed 2 skipped (65 before); clippy clean; fmt -p clean; section-8 filter (incl. Em2-5) exit 1; audit zero denied calls. Attachment PRESENT and refused."
+    ],
+    "ts": "2026-09-05T01:42:07Z"
+  }
 }

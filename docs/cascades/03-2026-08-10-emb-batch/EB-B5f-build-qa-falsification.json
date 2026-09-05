@@ -1,0 +1,35 @@
+{
+  "id": "EB-B5f-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build falsification for EB-B5f",
+  "objective": "DL-213 droplet QA of EB-B5f: the provider envelope parses a numeric code; a relayed inner envelope in error.message is classified by its own typed fields (one level); message equality never opens Item (M2 lock); the canonical EB_P1 body classifies Aggregate and its inner-per-item variant classifies Item despite outer aggregate mentions; both falsifiers red; the three prose fixes landed.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B5f"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "verdict on the target's own acceptance clauses, every line number re-derived at HEAD"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5f",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
