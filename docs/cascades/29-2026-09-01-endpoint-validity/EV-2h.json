@@ -1,0 +1,42 @@
+{
+  "id": "EV-2h",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the close recogniser cuts the SET list at the top-level WHERE and bounds the null test",
+  "objective": "SUCCESSOR TO EV-2f (complete; falsification REFUTED on two constructible closes the header claims admitted; work kept), same file as EV-2g (blocked_by EV-2g). admitted_close (~:486-497, re-derive) cuts at the FIRST \" where \" in the normalised text, so a SET element carrying where inside a subquery or a string literal (kind = (select k from t where id = ?1), version_end = ?2 where ...) truncates the list before version_end and the close is silently unrecognised; and the reopen test is a prefix match on the value (starts_with(\"null\")) with no boundary, so version_end = nullif(?1, ?2) or a column named null_end_col is refused as a reopen. THE SEAM: the list ends at the top-level WHERE (depth-0 outside parentheses and quotes), and a reopen is the bare value null at a token boundary (null followed by end, whitespace, comma or a closing paren). Declare in the exclusions block what stays out (prefix spellings main.nodes, nodes AS n, UPDATE OR REPLACE; escaped \\n inside a normal string literal), and give the where-cut a discriminating control (a SET element containing where inside a subquery). The dead unwrap_or(rest) goes. Test-only; WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-2g"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE, executed: a temporary committed owner under src whose close literal is UPDATE nodes SET kind = (SELECT k FROM t WHERE id = ?1), version_end = ?2 WHERE node_id = ?3 and that never sweeps makes the guard RED naming it; before the change the same owner leaves the guard GREEN (paste both). Temporary src edit reverted with Edit. REFUTING OBSERVATION: GREEN after.",
+    "GUARDS, may only say NO: the positive control asserts version_end = nullif(?1, ?2) ADMITTED and kind = ?1, version_end = null REFUSED and the subquery-where close ADMITTED; 421 -> 421; EV-2e/EV-2f/EV-2g controls still pass; every header universal re-swept true; clippy, fmt -p clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 30,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E binary(sweep_wiring_coverage) and the full suite; cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings; cargo fmt -p hylla-storage-libsql -- --check. Temporary src edits reverted with Edit. SERIALIZER: storage-libsql src temporarily mutated; no dependent suites, no workspace check, no Playwright meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
