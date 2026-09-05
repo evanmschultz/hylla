@@ -3,10 +3,10 @@
 //! Three hosts install logging — the devserver, the Tauri desktop app and the
 //! CLI — and a per-host filter drifts, so the seam must be ONE. It cannot live
 //! in the FE contract crate: that crate pulls `axum`, which the CLI has no
-//! business linking to reach a `RUST_LOG` parser. Every dep here is one each
-//! host already carries, so depending on this crate pulls in no external crate
-//! a host does not already link — keep it that way, or the leaf stops being
-//! free to install and a host starts wanting its own filter again.
+//! business linking to reach a `RUST_LOG` parser. `hylla-config`, `thiserror`
+//! and `tracing` are already in every host's tree, and `tracing-subscriber`
+//! enters those graphs HERE and nowhere else — which is the point: one crate
+//! owns the subscriber, so no host can install a rival filter.
 
 /// Floor that keeps a NO-SILENT-CAPS report visible.
 ///

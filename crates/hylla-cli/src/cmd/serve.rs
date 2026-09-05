@@ -2,9 +2,11 @@
 //!
 //! **STDOUT PROTOCOL PURITY** (this build unit's acceptance criterion):
 //! while serving, stdout must carry ONLY the MCP JSON-RPC stream `rmcp`'s
-//! stdio transport writes. `main.rs` installs `hylla-log`'s seam with
-//! `LogSink::Stderr` BEFORE it parses the CLI, so no argument can
-//! route here with `tracing` records still aimed at stdout. This is why
+//! stdio transport writes. The sink is not a decision any argument reaches:
+//! `main.rs` passes a compiled `LogSink::Stderr` literal, so there is no
+//! argument-derived value that could name stdout. It installs the seam before
+//! it parses the CLI, which is also why records emitted DURING parse land on
+//! stderr rather than ahead of a subscriber. This is why
 //! [`run`] returns `Result<(), anyhow::Error>` rather than a
 //! [`crate::report::Report`]: `cmd::run`'s dispatcher (see its doc) never
 //! calls `Report::print` for `serve`, so nothing this crate writes can ever
