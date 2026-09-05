@@ -67,7 +67,14 @@
 >   failed-kept: the oracle over `crates`, `app/src-tauri/src` and `xtask` is at ZERO survivors,
 >   69 files re-cited across the three sweeps; three sentences the lens contradicted from the cited bytes are
 >   `D25-SPECCITE4`, comment-only, next code wave; four `SPEC §14.3` cites in `app/src`
->   TypeScript and the single-digit `SPEC §n.n` class are declared residuals).
+>   TypeScript and the single-digit `SPEC §n.n` class are declared residuals) ·
+>   `1315553f` (`TG-F7` failed-kept, `MD-32` closed by reference: `subagent_gate.py` denies an
+>   undecodable, unparseable or non-object payload through the decision JSON instead of passing it
+>   as the main session; the outer handler's pre-identity arm and empty stdin still allow, so
+>   `TG-F7b` closes those with an executed deep-nesting fixture; hook lane, builds alone) ·
+>   `bbadfdfb` (`CW-N29` premise corrected: the audit digest that arrives with an async `Agent`
+>   launch is rendered over an EMPTY transcript, so its totals are 0 by construction and are not
+>   evidence; the post-completion `.toon` is).
 >   **Shipped, all twin-graded — five of the seven settings/e2e units landed `failed`-with-work-kept
 >   under the refuting-twin rule (`ECR-58`, `ECR-60`, `ECR-61`, `ECR-62`, `ECR-63`), each refutation
 >   owned by a successor:** `crates/hylla-log` is the ONE process-wide log seam
