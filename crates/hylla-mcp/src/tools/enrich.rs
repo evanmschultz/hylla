@@ -189,6 +189,22 @@ const TARGET_INELIGIBLE_REFUSAL: &str =
 const SUBMISSION_RETRYABLE_REFUSAL: &str =
     "submission not applied: retry this item with fresh enrichment context";
 
+/// Opens the adapter's remedy clause. Everything before it interpolates the
+/// drifted anchor's id, fingerprint or band snapshot; the clause itself is
+/// closed-enum fixed prose and is always the detail's tail.
+const REMEDY_MARKER: &str = "To proceed:";
+
+/// The remedy clause of a CAS-drift detail, when the adapter rendered one.
+///
+/// Carried across the boundary because a working-band refusal stays refused
+/// until the GDD session promotes: a bare "retryable" makes the agent retry
+/// forever against a condition that is not transient. The head is still
+/// dropped — the scope gate's content-free property is why only the tail
+/// crosses.
+fn remedy_tail(detail: &str) -> Option<&str> {
+    detail.find(REMEDY_MARKER).map(|at| &detail[at..])
+}
+
 /// The fixed public error for a context failure after the visible target has
 /// been pinned. It deliberately excludes all child and store details.
 const CONTEXT_UNAVAILABLE_ERROR: &str = "enrichment context unavailable";
@@ -394,13 +410,16 @@ fn submit_handler_rejection(
                 ineligible_reason_str(reason),
             )
         }
-        hylla_enrich::HandlerError::Store(hylla_storage::StorageError::CasDrift { .. }) => {
-            SubmitOutcomeDto::rejected_tag_only(
-                node_id,
-                SUBMISSION_RETRYABLE_REFUSAL.to_string(),
-                "retryable",
-            )
-        }
+        hylla_enrich::HandlerError::Store(hylla_storage::StorageError::CasDrift {
+            detail, ..
+        }) => SubmitOutcomeDto::rejected_tag_only(
+            node_id,
+            remedy_tail(&detail).map_or_else(
+                || SUBMISSION_RETRYABLE_REFUSAL.to_string(),
+                |tail| format!("{SUBMISSION_RETRYABLE_REFUSAL}. {tail}"),
+            ),
+            "retryable",
+        ),
         // A containment Gate can name an unsummarized child; every other
         // handler/store error is likewise untrusted nested diagnostic data.
         _ => SubmitOutcomeDto::rejected(node_id, CONTEXT_UNAVAILABLE_REFUSAL.to_string()),
@@ -1431,11 +1450,12 @@ mod tests {
         );
     }
 
-    /// A CAS can fail because any anchored child drifted. The externally
-    /// supplied target id is retained for correlation, but no storage id,
-    /// detail, or fingerprint is allowed through the retryable outcome.
+    /// A working-band refusal is retryable only AFTER the session promotes, so
+    /// the adapter's remedy must reach the agent or the retry never terminates.
+    /// The detail's head still may not: it interpolates the drifted anchor's id
+    /// and fingerprint.
     #[test]
-    fn cas_drift_submit_mapper_is_fixed_content_free_and_retryable() {
+    fn cas_drift_submit_mapper_carries_the_remedy_tail_and_no_store_detail() {
         let artifact = artifact();
         let storage_id = NodeIdBuilder::new(&artifact)
             .segment("secret-cas-anchor")
@@ -1444,23 +1464,54 @@ mod tests {
             "caller-supplied-target-id".into(),
             hylla_enrich::HandlerError::Store(hylla_storage::StorageError::CasDrift {
                 id: storage_id.clone(),
-                detail: "changed content fingerprint deadbeefdeadbeef".into(),
+                detail: "the grounding frontier is mid-edit: a live contains edge sits in a GDD \
+                         working band (version_start 1000001), so no committed grounding claim \
+                         can be made about this frontier. To proceed: re-request enrichment \
+                         context once the GDD session has promoted, then resubmit against the \
+                         fresh anchors."
+                    .into(),
             }),
+        );
+
+        let error = outcome.error.as_deref().expect("rejected carries an error");
+        assert!(
+            error.contains("To proceed:")
+                && error.contains(
+                    "re-request enrichment context once the GDD session has promoted, then \
+                     resubmit against the fresh anchors"
+                ),
+            "{error}"
         );
 
         assert_eq!(outcome.node_id, "caller-supplied-target-id");
         assert!(!outcome.accepted);
-        assert_eq!(outcome.error.as_deref(), Some(SUBMISSION_RETRYABLE_REFUSAL));
+        assert!(error.starts_with(SUBMISSION_RETRYABLE_REFUSAL), "{error}");
         assert_eq!(outcome.hylla_error.as_deref(), Some("retryable"));
         assert_eq!(outcome.reason, None);
         let rendered = serde_json::to_string(&outcome).expect("serialize outcome");
         for forbidden in [
             storage_id.to_string(),
             "secret-cas-anchor".to_string(),
-            "changed content fingerprint".to_string(),
-            "deadbeefdeadbeef".to_string(),
+            "grounding frontier is mid-edit".to_string(),
+            "version_start".to_string(),
+            "1000001".to_string(),
         ] {
             assert!(!rendered.contains(&forbidden), "{rendered}");
+        }
+
+        // GUARD: a detail with no remedy tail adds nothing to the fixed prose.
+        let bare = submit_handler_rejection(
+            "caller-supplied-target-id".into(),
+            hylla_enrich::HandlerError::Store(hylla_storage::StorageError::CasDrift {
+                id: storage_id,
+                detail: "changed content fingerprint deadbeefdeadbeef".into(),
+            }),
+        );
+        assert_eq!(bare.error.as_deref(), Some(SUBMISSION_RETRYABLE_REFUSAL));
+        assert_eq!(bare.hylla_error.as_deref(), Some("retryable"));
+        let bare_rendered = serde_json::to_string(&bare).expect("serialize outcome");
+        for forbidden in ["changed content fingerprint", "deadbeefdeadbeef"] {
+            assert!(!bare_rendered.contains(forbidden), "{bare_rendered}");
         }
     }
 
