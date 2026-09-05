@@ -377,6 +377,11 @@ const CI_WORKFLOW_EXPOSURE_CHECK: &str = "deps/ci-workflow-exposure";
 /// target belongs to — the JOIN slice [`CI_WORKFLOW_EXPOSURE_CHECK`] keeps.
 const CI_SURFACE: &str = "ci";
 
+/// The fixed opening of the working-pin check-read caveat, shared with the tests
+/// so both the emission and its SILENCE are locked on the same bytes: a lock
+/// spelled out by hand drifts from the sentence and then guards nothing.
+const CHECK_READ_CAVEAT_PREFIX: &str = "checks resolve rows whose window contains the pin";
+
 /// The concrete [`hylla_skill::CheckRegistry`] wiring the MCP check-pack names
 /// to their producers (FORK-A: the port trait is provider-pure in
 /// `hylla-skill`; the impls — which alone link `hylla-checks`/`hylla-deps`/
@@ -795,23 +800,28 @@ impl HyllaServer {
         .await?;
 
         // The check pack reads at the SAME pin the pull does, so a pinned run
-        // needs no caveat — except at a WORKING pin, where the read has no band
-        // clause below the pin and the checks therefore see that session's
-        // in-flight overlay. A consumer reading a finding as a statement about
-        // committed content would be wrong there, so say it (NO SILENT CAPS).
-        // This describes what the read YIELDS; it pins no policy a declaration
-        // could vary. Gated on the RESOLVED read point, not the pin's spelling:
+        // needs no caveat — except at a GDD WORKING pin, where the read drops the
+        // band clause and the checks therefore also see that session's in-flight
+        // overlay. A consumer reading a finding as a statement about committed
+        // content would be wrong there, so say it (NO SILENT CAPS). This
+        // describes what the read YIELDS; it pins no policy a declaration could
+        // vary. Gated on the RESOLVED read point, not the pin's spelling:
         // `snapshot:`, `release:` and `git_hash:` all reach the same predicate.
+        //
+        // BAND-AWARE, not bare `is_working`: a legacy raw pin (`1..SCALE`) also
+        // reports `is_working`, yet it addresses committed band-0 content that no
+        // scaled overlay can sit below — `push_exclude_working_band` keeps exactly
+        // that content — so the caveat would be false there.
         let mut unknowns = result.unknowns;
         let working_pin = matches!(
             bounded.at,
-            hylla_model::SnapshotPredicate::At(s) if s.is_working()
+            hylla_model::SnapshotPredicate::At(s)
+                if s.is_working() && s.value() >= hylla_model::Snapshot::SCALE
         );
         if working_pin && !skill_def.checks.is_empty() {
             unknowns.push(format!(
-                "checks resolve every working row at or below the pin \
-                 (version_pin={}) — the check pack reads at this call's pin, so an \
-                 in-flight edit is part of what it saw",
+                "{CHECK_READ_CAVEAT_PREFIX} (version_pin={}) — committed and \
+                 working alike, so an in-flight edit is part of what it saw",
                 params.version_pin
             ));
         }
@@ -1805,26 +1815,27 @@ mod tests {
         // The pull still happened alongside the checks.
         assert_eq!(out.group.nodes, vec![func.core.id.to_string()]);
         assert!(
-            !mentions_head(&out),
-            "the checks answered AT this committed pin, so nothing may caveat a HEAD read: {:?}",
+            !caveats_check_read(&out),
+            "the checks answered AT this committed pin, so no working-read caveat is due: {:?}",
             out.unknowns
         );
     }
 
-    /// Every unknown mentioning `head` in ANY casing — the two shipped spellings
-    /// were `HEAD-committed` and `COMMITTED HEAD`, so a substring assertion on
-    /// either passes while the other is live.
-    fn mentions_head(out: &SkillRunOutput) -> bool {
+    /// True when a run disclosed the working-pin check-read caveat. Keyed on the
+    /// production constant the sentence is built from, so a rewording moves the
+    /// lock with it instead of leaving one that passes against bytes nobody
+    /// emits. Asserted in BOTH directions below, so a constant-`false` body
+    /// cannot satisfy the suite.
+    fn caveats_check_read(out: &SkillRunOutput) -> bool {
         out.unknowns
             .iter()
-            .any(|u| u.to_ascii_lowercase().contains("head"))
+            .any(|u| u.contains(CHECK_READ_CAVEAT_PREFIX))
     }
 
-    /// ORACLE: a check-pack run at a COMMITTED pin reads at that pin, so it may
-    /// caveat no HEAD read at all — in any casing, and whether or not the pin
-    /// happens to be the newest band.
+    /// A check-pack run at a COMMITTED pin reads at that pin, so no working-read
+    /// caveat is due — whether or not the pin happens to be the newest band.
     #[tokio::test]
-    async fn check_pack_at_a_committed_pin_caveats_no_head_read() {
+    async fn check_pack_at_a_committed_pin_caveats_no_working_read() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let func = tier2_node(&artifact, "open_reader", "code.function_item", "a.rs", 2);
@@ -1868,8 +1879,8 @@ mod tests {
             "the check pack must have produced findings for the absence to mean anything"
         );
         assert!(
-            !mentions_head(&out),
-            "a committed-pinned check-pack run may not caveat a HEAD read: {:?}",
+            !caveats_check_read(&out),
+            "a committed-pinned check-pack run may not caveat a working read: {:?}",
             out.unknowns
         );
     }
@@ -1978,25 +1989,29 @@ mod tests {
         );
     }
 
-    /// §14.1 hygiene, and the other half of the same rule: a check run reads AT
-    /// the call's pin, so a `code.ResourceAcquisition` living in another
-    /// session's SCALED working overlay yields NO finding at a committed pin,
-    /// while a LEGACY band-0 raw site at the same pin DOES — exactly what the
-    /// storage read yields there.
+    /// The three-band check-pack fixture: a seed `code.function_item`, a LEGACY
+    /// band-0 raw `code.ResourceAcquisition` (`Snapshot::new(1)`, line 3) and a
+    /// SCALED in-flight overlay acquisition (`working(1,1)`, line 9) minted
+    /// through the production `advance_working_set` leg. Returns the bound
+    /// server, the seed and the working snapshot.
     ///
-    /// WHY both arms: a Rust-side `is_working` filter passes the overlay half
-    /// and fails the legacy half (`Snapshot::is_working` is true for a legacy raw
-    /// value too), so the overlay assertion alone cannot tell a correct band rule
-    /// from a filter that hides committed-answerable content.
-    #[tokio::test]
-    async fn hylla_skill_run_check_pack_ignores_working_band_sites() {
-        let artifact = artifact();
+    /// WHY the seed lands in BOTH bands: the pairing check is
+    /// containment-presence, so an acquisition whose container is absent at the
+    /// pin yields nothing — a legacy-pin run would then be silent for the wrong
+    /// reason and could not witness the caveat's silence at all.
+    ///
+    /// WHY a real overlay rather than a raw sub-SCALE mint: `Snapshot::is_working`
+    /// is true for a legacy raw value too, so only `advance_working_set` produces
+    /// the row a committed pin's band clause actually excludes — and only the
+    /// legacy arm separates a correct band rule from one that also hides
+    /// committed-answerable content.
+    async fn check_band_fixture(artifact: &ArtifactRef) -> (HyllaServer, Node, Snapshot) {
         let scope = Scope::Artifact(artifact.clone());
-        let func = tier2_node(&artifact, "open_reader", "code.function_item", "a.rs", 2);
+        let func = tier2_node(artifact, "open_reader", "code.function_item", "a.rs", 2);
         let legacy = Node {
             version: SnapshotWindow::open(Snapshot::new(1)),
             ..tier2_node(
-                &artifact,
+                artifact,
                 "Legacy_open",
                 "code.ResourceAcquisition",
                 "a.rs",
@@ -2007,7 +2022,7 @@ mod tests {
         let overlay = Node {
             version: SnapshotWindow::open(working),
             ..tier2_node(
-                &artifact,
+                artifact,
                 "Overlay_open",
                 "code.ResourceAcquisition",
                 "a.rs",
@@ -2022,13 +2037,14 @@ mod tests {
             .apply(ChangeSet {
                 scope: scope.clone(),
                 evict_file_paths: Vec::new(),
-                nodes: vec![legacy.clone()],
-                edges: vec![contains_edge_at(
-                    &artifact,
-                    &func,
-                    &legacy,
-                    Snapshot::new(1),
-                )],
+                nodes: vec![
+                    Node {
+                        version: SnapshotWindow::open(Snapshot::new(1)),
+                        ..func.clone()
+                    },
+                    legacy.clone(),
+                ],
+                edges: vec![contains_edge_at(artifact, &func, &legacy, Snapshot::new(1))],
             })
             .await
             .expect("apply legacy raw band");
@@ -2047,12 +2063,109 @@ mod tests {
                     node: overlay.clone(),
                 }),
                 hylla_storage::WorkingSetOp::EdgeOpen(hylla_storage::WorkingEdgeOpen {
-                    edge: contains_edge_at(&artifact, &func, &overlay, working),
+                    edge: contains_edge_at(artifact, &func, &overlay, working),
                 }),
             ])
             .await
             .expect("advance working set");
-        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        (
+            HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage)),
+            func,
+            working,
+        )
+    }
+
+    /// Runs the check-bearing pairing skill over [`check_band_fixture`] at `pin`.
+    async fn run_pairing_at(
+        server: &HyllaServer,
+        artifact: &ArtifactRef,
+        func: &Node,
+        pin: &str,
+    ) -> SkillRunOutput {
+        server
+            .run_skill_run(SkillRunParams {
+                skill_name: "audit-resource-pairing".into(),
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                version_pin: pin.to_string(),
+                version_range: None,
+                seeds: vec![func.core.id.to_string()],
+            })
+            .await
+            .expect("pinned check-pack skill run")
+    }
+
+    /// ORACLE: the caveat tracks the READ POINT'S BAND, not `is_working`. A
+    /// LEGACY RAW pin addresses committed band-0 content — the same content a
+    /// committed pin answers from — so it emits no caveat and yields the same
+    /// findings; only a SCALED working pin, whose read also resolves the in-flight
+    /// overlay, emits it.
+    #[tokio::test]
+    async fn check_pack_caveat_tracks_the_bands_not_is_working() {
+        let artifact = artifact();
+        let (server, func, working) = check_band_fixture(&artifact).await;
+
+        let legacy_pin = run_pairing_at(&server, &artifact, &func, "snapshot:1").await;
+        let committed_pin = run_pairing_at(
+            &server,
+            &artifact,
+            &func,
+            &format!("snapshot:{}", Snapshot::committed(1).unwrap().value()),
+        )
+        .await;
+        let working_pin = run_pairing_at(
+            &server,
+            &artifact,
+            &func,
+            &format!("snapshot:{}", working.value()),
+        )
+        .await;
+
+        // The pack really ran at the silent pins, so their silence is a decision
+        // rather than an empty run.
+        assert!(
+            !leak_lines(&legacy_pin).is_empty(),
+            "the legacy-pin run must produce findings for its silence to mean anything: {:?}",
+            legacy_pin.findings
+        );
+        assert_eq!(
+            leak_lines(&legacy_pin),
+            leak_lines(&committed_pin),
+            "a legacy raw pin answers from the same committed content as a committed pin"
+        );
+        assert!(
+            !caveats_check_read(&legacy_pin),
+            "a legacy raw pin (1..SCALE) is committed content — no overlay can sit below it, so \
+             the caveat would be false: {:?}",
+            legacy_pin.unknowns
+        );
+        assert!(
+            !caveats_check_read(&committed_pin),
+            "a committed pin excludes the working band, so no caveat is due: {:?}",
+            committed_pin.unknowns
+        );
+        assert!(
+            caveats_check_read(&working_pin),
+            "a SCALED working pin resolves the in-flight overlay and must disclose it: {:?}",
+            working_pin.unknowns
+        );
+    }
+
+    /// §14.1 hygiene, and the other half of the same rule: a check run reads AT
+    /// the call's pin, so a `code.ResourceAcquisition` living in another
+    /// session's SCALED working overlay yields NO finding at a committed pin,
+    /// while a LEGACY band-0 raw site at the same pin DOES — exactly what the
+    /// storage read yields there.
+    ///
+    /// WHY both arms: a Rust-side `is_working` filter passes the overlay half
+    /// and fails the legacy half (`Snapshot::is_working` is true for a legacy raw
+    /// value too), so the overlay assertion alone cannot tell a correct band rule
+    /// from a filter that hides committed-answerable content.
+    #[tokio::test]
+    async fn hylla_skill_run_check_pack_ignores_working_band_sites() {
+        let artifact = artifact();
+        let (server, func, working) = check_band_fixture(&artifact).await;
 
         let committed = server
             .run_skill_run(SkillRunParams {
@@ -2096,16 +2209,22 @@ mod tests {
         // where the overlay is visible, so its absence at a committed pin is a
         // decision rather than dead code.
         assert!(
-            in_session
-                .unknowns
-                .iter()
-                .any(|u| u.contains("checks resolve every working row at or below the pin")),
+            caveats_check_read(&in_session),
             "a working-pinned check run must disclose that it resolved the overlay: {:?}",
             in_session.unknowns
         );
         assert!(
-            !mentions_head(&committed),
-            "the committed arm reads at its pin, so it caveats no HEAD read: {:?}",
+            in_session.unknowns.iter().any(|u| u.contains(
+                "committed and working alike, so an in-flight edit is part of what it \
+                           saw"
+            )),
+            "the caveat names what the working read resolves — rows whose window contains the \
+             pin, of either band: {:?}",
+            in_session.unknowns
+        );
+        assert!(
+            !caveats_check_read(&committed),
+            "the committed arm reads at its pin, so it caveats no working read: {:?}",
             committed.unknowns
         );
     }
@@ -2533,8 +2652,8 @@ version = "1.0.0"
         // This run is PINNED (committed band 1) AND composes checks, and the
         // checks answered at that pin — so there is no read point to caveat.
         assert!(
-            !mentions_head(&out),
-            "a committed-pinned check run over an ingested corpus caveats no HEAD read: {:?}",
+            !caveats_check_read(&out),
+            "a committed-pinned check run over an ingested corpus caveats no working read: {:?}",
             out.unknowns
         );
 
@@ -2551,8 +2670,8 @@ version = "1.0.0"
             .await
             .expect("unpinned skill run");
         assert!(
-            !mentions_head(&unpinned),
-            "an @LATEST run caveats no HEAD read either: {:?}",
+            !caveats_check_read(&unpinned),
+            "an @LATEST run caveats no working read either: {:?}",
             unpinned.unknowns
         );
     }
