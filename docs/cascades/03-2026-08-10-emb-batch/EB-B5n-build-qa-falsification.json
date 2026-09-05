@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EB-B5n build falsification: can the type reader regress unseen",
   "objective": "Attack EB-B5n: derive whether the arm catches every regression of the kind attribute (deserialize_with removed; serde(default) removed; rename dropped; a reader that stringifies numbers differently, e.g. 400.0 or 4e2; a numeric type under a numeric code together); whether the WHY comment is exact; new false universals; section 8. OPUS FALLBACK LENS first line.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -35,5 +35,14 @@
   "target_id": "EB-B5n",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED. OPUS FALLBACK LENS (Sol usage-limited; routine). Target 6767a5bf, guard.rs 14/0, one hunk :1122-1135 inside mod tests; git show --stat 1 file 14 insertions 0 deletions; production diff empty (deserialize_with at :305 and :307). 0 REFUTING, 0 MAJOR, 1 MINOR, 2 INFO.",
+      "MUTATION TABLE (analytic; no Edit in this persona). (a) deserialize_with removed from kind: integer 400 Errs, from_str Err, expect :1129 panics. CAUGHT and UNIQUELY - re-derived rg for a non-string type over crates/hylla-llm returns exactly :290 (docstring) and :1127; the relayed bodies :792/:895 spell a quoted string type and tests/fixtures/openai_input_too_long_400.json types invalid_request_error as a string. So pre-droplet the suite was green under (a): the lock was genuinely missing. (b) serde(default) removed from kind: every type-less body Errs at the outer parse. CAUGHT ELSEWHERE, not here - :962-971 has no type key and its raw bytes carry max_tokens_per_request, so envelope None, typed empty, body scan gives Aggregate against an asserted Item. Near misses counter-checked: :770 :858 :1005 :1060 reclassify to the SAME verdict via marks_input_length and :1177 to the same Aggregate, so :964 is the sole detector. (c) rename dropped: kind missing, default None, :1130 RED but NON-UNIQUELY - arm (0) at :1116 and the loop :1231-1239 also go RED. (d) Number arm re-rendered: INVISIBLE to both (0) and (0-prime) and not claimed - both spell the INTEGER 400 where Number::to_string and an as_f64 route agree; they diverge only on a non-integer literal (4e2) that no body spells. INFO-1. (e) numeric type plus numeric code together: unexercised, and no regression class lives only there - de_discriminant is ONE shared fn with no field-specific branch, and the code side is locked by (0) at :1113-1115. The arm asserting a STRING code is blind to a code-side regression by CORRECT scope, not a hole. INFO-2.",
+      "COMMENT :1122-1125 clause by clause: code and type share one reader TRUE (:305,:307); a gateway putting its status in type would otherwise reject the whole envelope and take code down with it TRUE (Err propagates to ProviderError). Only a non-string type observes the second attribute - the ONLY direction holds (observes implies non-string), so not a false universal; a present null type is non-string yet does NOT observe (Option visit_none gives None, byte-identical to a strict Option on null) and no test spells a null type, correctly, since that element would be vacuous. MINOR-1: the singular the second field attribute is loose - kind carries three (default, rename, deserialize_with) and only the third is uniquely observed here. NEW FALSE UNIVERSALS: none; the assertion is array equality of Option, never substring. ONE ORACLE: one assert_eq, one observable. Section 8 clean in the hunk - no date, no DL number, no round reference, no prior-version narrative. ORDERING: under every mutation above, arm (0) either passes or fails alongside, so the new arm is never masked by an earlier panic.",
+      "EXECUTED: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features gives 67 tests run 67 passed 2 skipped (matches 67 to 67). Builder three-state falsifier CORROBORATED analytically by the uniqueness derivation in (a). SIZING re-derived from git show: 0/0/14/0, identical to the record; zero node.py writes on EB-B5n. CONDUCT: graphify-first (graph_stats, query_graph); Read for all content; rg to locate; git read-only; no Edit/Write; one cargo invocation, -p hylla-llm only; shell-IO attachment ABSENT."
+    ],
+    "ts": "2026-09-05T04:05:00Z"
+  }
 }
