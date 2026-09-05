@@ -58,11 +58,16 @@
 >   what dispatches through the trait; deleting the override reds only that test) · `4870edad`
 >   + `ca059506` (`EV-3w`/`EV-3z` failed-kept, scan green: two-colon helper detection, recursive
 >   walk, `mod.rs` scanned, attributed and visibility-qualified test modules blanked, twenty-nine
->   executed trial rows on the records; `EV-3z2` in flight adds unit tests over string inputs so
->   the blanker's call site cannot be deleted green, and corrects the `edges_page` sentence) ·
->   `7f50c310` (`EV-3y` failed-kept: `CommittedOnlyReads`' guard now derives the inherited set
->   from an `include_str!` scan of the trait and the impl block, so a new defaulted method reds
->   it; `EV-3y2` in flight deletes one surviving count and renames the guard truthfully).
+>   executed trial rows on the records) · `76bb8626` (`EV-3z2` COMPLETE: six unit tests over
+>   string inputs lock the blanker, so deleting its call site reds; declared residuals on the
+>   scan record) · `7f50c310` + `b6b9df9d` (`EV-3y` failed-kept, `EV-3y2` COMPLETE:
+>   `CommittedOnlyReads`' guard derives the inherited set from an `include_str!` scan of the trait
+>   and the impl block, so a new defaulted method reds it; the view prose claims only what that
+>   guard checks) · `ec60c2aa` + `a41b06b4` (`D25-SPECCITE2` failed-kept, `D25-SPECCITE3`
+>   failed-kept: the oracle over `crates`, `app/src-tauri/src` and `xtask` is at ZERO survivors,
+>   69 files re-cited across the three sweeps; three sentences the lens contradicted from the cited bytes are
+>   `D25-SPECCITE4`, comment-only, next code wave; four `SPEC §14.3` cites in `app/src`
+>   TypeScript and the single-digit `SPEC §n.n` class are declared residuals).
 >   **Shipped, all twin-graded — five of the seven settings/e2e units landed `failed`-with-work-kept
 >   under the refuting-twin rule (`ECR-58`, `ECR-60`, `ECR-61`, `ECR-62`, `ECR-63`), each refutation
 >   owned by a successor:** `crates/hylla-log` is the ONE process-wide log seam
