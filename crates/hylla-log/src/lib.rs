@@ -362,6 +362,24 @@ mod logging_tests {
         tracing::dispatcher::get_default(|dispatch| dispatch.enabled(&probe))
     }
 
+    /// The INSTALLED filter is the one this run declared, both halves.
+    ///
+    /// Neither half alone discriminates: admission is also what a
+    /// trace-everything filter answers, and denial is also what an install of
+    /// nothing answers. Shared rather than restated per test because a restated
+    /// pair drifts to one half. `context` is what the caller observed this claim
+    /// against, so a failure carries the evidence the caller already holds.
+    fn the_installed_filter_is_the_minted_declaration(minted: &Minted, context: &str) {
+        assert!(
+            installed_admits(&minted.target, tracing::Level::TRACE),
+            "the installed filter denies the target this run declared, so it is a filter built from something other than the declaration: {context}"
+        );
+        assert!(
+            !installed_admits(&minted.sibling, tracing::Level::INFO),
+            "the installed filter admits a target the declaration never named, so it is wider than the declaration and the admission above holds whatever was installed: {context}"
+        );
+    }
+
     /// The child's half of [`in_its_own_process`].
     struct OwnProcess {
         minted: Minted,
@@ -556,17 +574,9 @@ mod logging_tests {
             )
             .expect("the body runs in its own process, so the global slot is free here");
 
-            assert!(
-                installed_admits(&run.minted.target, tracing::Level::TRACE),
-                "the installed filter denies the target this run declared, so the declaration never reached the arm under test and `log` was never offered one"
-            );
-            // The other half of that control: admission alone is also what a
-            // trace-everything filter answers, so a Leave arm rebuilt on one
-            // would satisfy the assertion above without the declaration.
-            assert!(
-                !installed_admits(&run.minted.sibling, tracing::Level::INFO),
-                "the installed filter admits a target the declaration never named, so it is wider than the declaration and the admission above holds whatever was installed"
-            );
+            // Control on the arm under test: without it the `log` claim below
+            // says nothing about a declaration ever reaching the arm.
+            the_installed_filter_is_the_minted_declaration(&run.minted, &run.minted.declaration());
 
             log::set_boxed_logger(Box::new(NoopLogger)).expect(
                 "the Leave bridge took `log` once a directive was declared, which tauri-plugin-log owns: its setup returns Err and Tauri turns that into a startup panic",
@@ -626,14 +636,7 @@ mod logging_tests {
                 "the appended source does not carry `log`'s own refusal, so nothing in the text says WHICH slot was taken: {rendered}"
             );
 
-            assert!(
-                installed_admits(&run.minted.target, tracing::Level::TRACE),
-                "the installed filter denies the target this run declared, so it is a filter built from something other than the declaration: {rendered}"
-            );
-            assert!(
-                !installed_admits(&run.minted.sibling, tracing::Level::INFO),
-                "the installed filter admits a target the declaration never named, so it is wider than the declaration: {rendered}"
-            );
+            the_installed_filter_is_the_minted_declaration(&run.minted, &rendered);
 
             run.finished();
         });
@@ -758,7 +761,8 @@ mod logging_tests {
             |minted, out, err| {
                 assert!(
                     err.contains(&minted.target),
-                    "the record reached neither stream, so the stdout assertion below holds whatever the sink did:\nstdout:\n{out}\nstderr:\n{err}"
+                    "{} is absent from stderr, the stream this install named, so the stdout assertion below holds whatever the sink did:\nstdout:\n{out}\nstderr:\n{err}",
+                    minted.target
                 );
                 assert!(
                     !out.contains(&minted.target),
@@ -784,7 +788,8 @@ mod logging_tests {
             |minted, out, err| {
                 assert!(
                     out.contains(&minted.target),
-                    "the record reached neither stream, so the stderr assertion below holds whatever the sink did:\nstdout:\n{out}\nstderr:\n{err}"
+                    "{} is absent from stdout, the stream this install named, so the stderr assertion below holds whatever the sink did:\nstdout:\n{out}\nstderr:\n{err}",
+                    minted.target
                 );
                 assert!(
                     !err.contains(&minted.target),
@@ -804,20 +809,37 @@ mod logging_tests {
     /// converts the first into the second: bridged records routed elsewhere
     /// damage the peer just as surely as the sink would.
     ///
-    /// The claim ranges over LEVEL and over declaration state, so each source
-    /// emits above and below WARN and the install is DECLARED. A writer split
-    /// on level routes only the quieter record to the protocol stream, and a
-    /// writer chosen from `declared.is_some()` routes every record there only
-    /// when a directive is present — neither is visible to an oracle that
-    /// samples one level under no declaration.
+    /// The claim ranges over LEVEL, over SOURCE and over TARGET, because a
+    /// writer is handed each record's metadata and may key on any of them: each
+    /// source emits at every level, so a split at either end of the range has
+    /// nowhere to hide, and one record carries a target this crate does not
+    /// own, so a writer keyed on a `hylla_log` prefix — which routes every
+    /// other record in this suite correctly — reddens here. The install is
+    /// DECLARED, so a writer chosen from `declared.is_some()` is visible too.
     #[test]
     fn the_capture_bridge_on_the_stderr_sink_writes_no_record_to_stdout() {
         // One needle per (source, level): a single needle cannot tell a writer
-        // that split on level from one that routed everything correctly.
+        // that split on level from one that routed everything correctly, and a
+        // split at either END of the range is invisible to a sample taken in
+        // its middle.
+        const TRACING_ERROR: &str = "capture-tracing-error";
         const TRACING_WARN: &str = "capture-tracing-warn";
         const TRACING_INFO: &str = "capture-tracing-info";
+        const TRACING_DEBUG: &str = "capture-tracing-debug";
+        const TRACING_TRACE: &str = "capture-tracing-trace";
+        const BRIDGED_ERROR: &str = "capture-log-error";
         const BRIDGED_WARN: &str = "capture-log-warn";
         const BRIDGED_INFO: &str = "capture-log-info";
+        const BRIDGED_DEBUG: &str = "capture-log-debug";
+        const BRIDGED_TRACE: &str = "capture-log-trace";
+
+        // A target this crate does not own, standing in for the `hylla_mcp` and
+        // `rmcp` records the CLI's stdout carries in production: every record a
+        // test in this module emits carries this module's compiled target, so a
+        // writer keyed on a `hylla_log` target prefix routes the whole suite
+        // correctly and the protocol stream still takes every foreign record.
+        const FOREIGN_TARGET: &str = "hylla_probe_foreign_host";
+        const FOREIGN_NEEDLE: &str = "capture-foreign-warn";
 
         in_its_own_process_checking(
             |run| {
@@ -828,26 +850,30 @@ mod logging_tests {
                 // sees it and its absence would read as a sink failure. The
                 // MINTED half is what proves the declaration reached the
                 // install; the compiled half only keeps the records alive.
-                let declared = format!("{},{}=trace", run.minted.declaration(), module_path!());
+                let declared = format!(
+                    "{},{}=trace,{FOREIGN_TARGET}=trace",
+                    run.minted.declaration(),
+                    module_path!()
+                );
                 init_logging_with(Some(&declared), LogBridge::Capture, LogSink::Stderr)
                     .expect("the body runs in its own process, so both global slots are free here");
 
-                assert!(
-                    installed_admits(&run.minted.target, tracing::Level::TRACE),
-                    "the installed filter denies the target this run declared, so the records below say nothing about a writer chosen from the declaration"
-                );
-                assert!(
-                    !installed_admits(&run.minted.sibling, tracing::Level::INFO),
-                    "the installed filter admits a target the declaration never named, so it is wider than the declaration and the admission above holds whatever was installed"
-                );
+                the_installed_filter_is_the_minted_declaration(&run.minted, &declared);
 
                 // The minted target rides in the MESSAGE: a record's own target
                 // is a compiled literal, and a literal this crate could name is
                 // one an unrelated line of output could carry too.
+                tracing::error!("{} {}", TRACING_ERROR, run.minted.target);
                 tracing::warn!("{} {}", TRACING_WARN, run.minted.target);
                 tracing::info!("{} {}", TRACING_INFO, run.minted.target);
+                tracing::debug!("{} {}", TRACING_DEBUG, run.minted.target);
+                tracing::trace!("{} {}", TRACING_TRACE, run.minted.target);
+                log::error!("{} {}", BRIDGED_ERROR, run.minted.target);
                 log::warn!("{} {}", BRIDGED_WARN, run.minted.target);
                 log::info!("{} {}", BRIDGED_INFO, run.minted.target);
+                log::debug!("{} {}", BRIDGED_DEBUG, run.minted.target);
+                log::trace!("{} {}", BRIDGED_TRACE, run.minted.target);
+                tracing::warn!(target: FOREIGN_TARGET, "{} {}", FOREIGN_NEEDLE, run.minted.target);
 
                 // Positive control on the bridge: `Capture` must have TAKEN
                 // `log`, or the records above reached the sink by some route
@@ -860,7 +886,19 @@ mod logging_tests {
                 run.finished();
             },
             |minted, out, err| {
-                for token in [TRACING_WARN, TRACING_INFO, BRIDGED_WARN, BRIDGED_INFO] {
+                for token in [
+                    TRACING_ERROR,
+                    TRACING_WARN,
+                    TRACING_INFO,
+                    TRACING_DEBUG,
+                    TRACING_TRACE,
+                    BRIDGED_ERROR,
+                    BRIDGED_WARN,
+                    BRIDGED_INFO,
+                    BRIDGED_DEBUG,
+                    BRIDGED_TRACE,
+                    FOREIGN_NEEDLE,
+                ] {
                     let needle = format!("{token} {}", minted.target);
                     assert!(
                         err.contains(&needle),
