@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the committed-only check reads run at the pin, so storage decides their band",
   "objective": "RE-CUT OF EV-3d's blocked site 3. crates/hylla-mcp/src/tools/skill.rs CommittedOnlyReads (~:139-174, re-derive): the tier-2 check pack is snapshot-unaware and reads HEAD (snapshot None), then drops working rows in Rust (~:159-174); the locking test hylla_skill_run_check_pack_ignores_working_band_sites (~:1424-1477) opens its ResourceAcquisition at Snapshot::new(1) - the legacy raw class - and asserts no finding. With HEAD reads there is no SQL band guard to inherit, so the Rust filter is the only guard and it is wrong for legacy rows. THE FIX, one seam: CommittedOnlyReads carries the caller's committed pin and issues its node and edge reads At(pin) so push_exclude_working_band applies; the Rust filters go; the locking test's fixture becomes a genuine working overlay via advance_working_set (still asserting no finding at a committed pin) plus a legacy arm (a Snapshot::new(1) site IS checked). If the checks' inputs cannot carry a pin without a signature change in hylla-checks, STOP and report BLOCKED naming the signature. Serial after EV-3h (same file). WHY only in comments.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3h-build-qa-proof",
