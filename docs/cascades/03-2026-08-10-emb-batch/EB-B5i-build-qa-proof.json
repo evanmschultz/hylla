@@ -1,0 +1,39 @@
+{
+  "id": "EB-B5i-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B5i build proof: the canonical precedence sentence matches the ladder on B1 and arm (ii)",
+  "objective": "Grade EB-B5i (prose-only, guard.rs 9/8, commit at HEAD titled docs(llm): state the envelope precedence as an exact if/else). Verify the classify_length_fault docstring states an exact if/else (relayed when it types anything, else outer) consistent with the any(Option::is_some) site; the :1084-1090 comment places the outer typed step between inner and raw scan; the :962-965 pointer carries no structure narration; diff doc lines only; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-llm --all-features 67 passed 2 skipped; clippy, fmt -p clean; doc-only diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 9,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features --no-fail-fast; git show HEAD -- crates/hylla-llm/src/guard.rs"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5i",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

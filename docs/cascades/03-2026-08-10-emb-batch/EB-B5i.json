@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the canonical envelope-precedence docstring states the typed-anything condition",
   "objective": "SUCCESSOR TO EB-B5h (complete; proof SUPPORTED with MINOR-1, falsification REFUTED on the deferral target - both converge) in crates/hylla-llm/src/guard.rs, PROSE-ONLY (re-derive every line). EB-B5h made classify_length_fault s docstring (~:442-445) the file s single canonical statement of which envelope supplies the typed fields, and that sentence is imprecise: its lead clause says the relayed envelope s fields are read when the message carries one, but the ladder (~:470-474) reads them only when the relayed envelope TYPES anything; its trailing clause (outer read only when the relayed envelope typed nothing) is a necessary condition, not the else-branch. Discriminating body B1: outer code context_length_exceeded with a message nesting an envelope carrying only message max_tokens_per_request -> ladder answers Item (outer typed field, tier 1); the lead clause predicts Aggregate. (1) Replace when the message carries one with when that envelope types anything, else the outer envelope s. (2) MINOR-1: the test comment near :1084-1089 says the raw-body scan is what remains when the inner envelope types nothing; with de_discriminant a numeric outer code now parses, so the OUTER fields sit between inner and the raw scan - restate or scope to that test s bodies. (3) MINOR-2: trim the :964-965 sentence that narrates documentation structure (stated once ... not restated here) to a bare pointer. No code tokens; no test bodies; WHY only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (docs(llm): state the envelope precedence as an exact if/else), guard.rs only, 9/8, every changed line a /// line (non-doc filter empty). (1) classify_length_fault docstring (~:442-444): the fields read are the RELAYED envelope's when that envelope types anything, and the OUTER envelope's otherwise \u2014 checked against body B1 (outer code context_length_exceeded over a message-only nested envelope -> outer typed field -> Item) and arm (ii) (~:980-983, field-less nest -> outer -> tier 3 -> Item). (2) test docstring (~:1084-1090) now places the OUTER typed step between the inner fields and the raw-body scan, which a numeric outer code makes reachable. (3) ~:962-965 narration of documentation structure replaced by a bare pointer (see classify_length_fault). Orchestrator re-ran: nextest -p hylla-llm --all-features 67 passed 2 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls, zero shell-write spellings. Attachment PRESENT (MCP-instructions envelope) and refused per builder."
+    ],
+    "ts": "2026-09-05T02:26:43Z"
+  }
 }

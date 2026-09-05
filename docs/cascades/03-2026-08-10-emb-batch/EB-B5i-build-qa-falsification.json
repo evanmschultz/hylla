@@ -1,0 +1,39 @@
+{
+  "id": "EB-B5i-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B5i build falsification: does any precedence sentence in guard.rs still diverge from the ladder",
+  "objective": "Attack EB-B5i: derive the ladder answer for B1, arm (ii), arm (i), an inner envelope typing only kind, an inner typing an unknown code, and no relayed envelope; compare each touched sentence and every remaining precedence-bearing doc line in guard.rs (rg relayed|outer|inner over comment lines). OPUS FALLBACK LENS declared first line.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "REFUTED only on a doc sentence predicting a different field set than the ladder reads for a constructible body."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 9,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5i",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
