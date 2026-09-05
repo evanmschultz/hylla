@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4u-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4u build proof: the global slot proves the refusal and both try_init exits are true",
+  "objective": "Grade commit 52b5ad71 (crates/hylla-fe-api/src/lib.rs only) against EB-B4u acceptance and the landing comment. Re-run nextest -p hylla-fe-api --all-features (79), clippy --all-features -D warnings, fmt -p, tauri cargo check. Byte-verify: the refusal test asserts set_global_default(registry()).is_err() after the Capture refusal plus WARN-enabled/INFO-denied under a warn declaration; the new dispatcher-claimed test asserts AlreadyInstalled with WARN enabled (control) and DEBUG denied; the Capture payload disjunction is true on both util.rs:61-77 exits and the two source Displays differ (dispatcher.rs ~:368 vs log's SetLoggerError text); the parser sentence at ~:99-101 is true (builder.rs:175, env/directive.rs:143/:234); the desktop claim is conditional; the quoting test loops a trailing-newline input; the bare-substring assertion is gone. Re-derive the two falsifiers analytically. Section 8. Sizing via node.py sizing --by build-qa-proof on EB-B4u. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4u"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Every EB-B4u acceptance clause byte-verified or refuted with file:line at 52b5ad71; gates re-run verbatim; verdict token first line."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; cargo clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4u",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
