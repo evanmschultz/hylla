@@ -1,0 +1,35 @@
+{
+  "id": "ECR-22b-build-qa-falsification",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build falsification for ECR-22b",
+  "objective": "DL-213 droplet QA of ECR-22b: the exact-count gate's four count terms and both readiness signals come from ONE page.evaluate; no read primitive between it and the gate; the failure is a FINDING naming readiness; the settled wait stays; the executed falsifier (defineProperty shadowing the seam's ready accessor after the settled wait) reddens the gate; no production line.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-22b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "verdict on the target's own acceptance clauses, every line number re-derived at HEAD; one Playwright agent at a time"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-22b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

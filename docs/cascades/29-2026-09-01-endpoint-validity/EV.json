@@ -78,6 +78,11 @@
       "ts": "2026-09-04T23:25:41Z",
       "author": "orchestrator",
       "body": "DECLARED RESIDUALS on crates/hylla-search/src/analytics/god_nodes.rs after three prose rounds (EV-5, EV-5b, EV-5c; the last two refuted on prose only, work kept): (1) the EV-5b test docstring (~:730-735, ~:802) still says 'Widening the scope', the remedy EV-5c removed from the fn rustdoc; (2) the fn rustdoc says scope None ranks the corpus sense but None is necessary not sufficient - the kind filter (~:121-134) must also admit concept kinds; (3) 'NOT Scope::Corpus' is over-general: hylla-concept link.rs (~:163-195) mints corpus-scoped edges a Corpus rank would match; (4) the rustdoc states a hylla-mcp fact (GodNodesParams mandatory artifact) that hylla-search cannot detect. All four are docstring corrections to take in the next droplet that touches this file; recorded for the handoff, no further prose rounds here."
+    },
+    {
+      "ts": "2026-09-05T01:21:49Z",
+      "author": "orchestrator",
+      "body": "PARKED DEVELOPER DECISION (EV-3m): EV-3d's falsification found the deleted read_node_at docstring stated a product isolation property (a bound R spawn never surfaces another session's in-flight rows) that now has no enforcer - an explicit working-band snapshot pin reaches read_node_at verbatim through authority_gate. Recommendation: keep storage band-free and REFUSE working-band pins for session-less R tools at the authority layer (EV-3m, minted RISKY). Alternative: a dated ruling repealing the property, which closes EV-3m by ruling. Also carried: MINOR false precision 'that session's overlay' in search.rs ~:180 and endpoint.rs; no positive control in the EV-3d oracle fixture."
     }
   ],
   "outcome": null

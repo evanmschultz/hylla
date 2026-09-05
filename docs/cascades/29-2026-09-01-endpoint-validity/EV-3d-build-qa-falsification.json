@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for EV-3d",
   "objective": "Attack the duplicated predicate and any remaining presence-based skip in hylla-mcp.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EV-3d",
@@ -30,5 +30,11 @@
   "target_id": "EV-3d",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "VERDICT: REFUTED. OPUS FALLBACK LENS (Sol usage-limited). The deletion is CORRECT at the storage seam; the refutation is that it silently repealed a docstring-stated isolation property the droplet's own STOP clause named. Work KEPT; successor EV-3m (authority layer).\nEXECUTED: -E test(read_node_at_answers_exactly_what_the_storage_read_yields_at_each_pin) 1 selected 1 passed; full -p hylla-mcp Summary [13.155s] 497 tests run: 497 passed, 0 skipped.\n(a) FIXTURE AXES SURVIVE: under the pin bypass (Some(at) -> None) only the overlay row is open at HEAD, so the committed-pin arm expects 'committedname' and reddens; the axes cannot co-move because the pinned entity IS the node (no hydration indirection); the legacy arm is the live lock on the deleted filter. (b) INFO: storage_row_at issues the same NodeQuery as production, so the oracle catches only Rust-side divergence, never a wrong push_snapshot_predicate - correct-but-narrow; a scope bypass is undetectable with one artifact (MINOR, hypothetical). (c) remaining presence skips: skill.rs :109/:124/:131/:161/:171 BLOCKED and untouched (EV-3h/3i); authority_gate.rs:211 is a band classifier for the @LATEST ceiling; gdd.rs :4837/:4848/:4905/:4924/:4991 are session-residue detection over an unpinned drain - legitimate. (d) docstring universals: three of four true (no band test; committed At keeps legacy band-0 via reads.rs:740-744; inequalities committed-only, exhaustively, match :643 has no wildcard); MINOR :180 'that session's overlay' is false precision (reads.rs:686-689 has no band restriction and no session identity). (e) HEAD arm INEXPRESSIBLE verified (five variants, non-Option parameter) - acceptance clause 1's third arm is unsatisfiable as written; disclosed.\nMAJOR (VERIFIED by trace): the removed docstring (old :175-179) stated 'a bound R spawn must never surface another session's in-flight keystrokes, even where an open working window would otherwise straddle the pin'; EV-3d's objective said STOP on any site whose skip is stated deliberate by a test OR DOCSTRING; the builder reported BLOCKED on the three skill.rs test-locked sites but deleted this docstring-stated rule without reporting it. Reachable: VersionPin parses snapshot:<i64> with no band validation (authority.rs:51-63), resolve_pin passes it through verbatim (authority_gate.rs:176), so snapshot:1000001 yields BoundedRead.at = At(working(1,1)) (:157-161); hylla_read_node (read.rs:129) and the link tools (link.rs:190, :216) feed it to read_node_at, which now returns another session's overlay row (name, region, content). A bound spawn is exposed whenever its ceiling band exceeds the band holding the overlay (:147-155); unbound serves have no ceiling. No test locks it (hylla_search_working_row_never_surfaces pins @LATEST and never calls read_node_at). No DL repeals the property; skill.rs's surviving skips mean the two halves of the MCP read surface now disagree. Disposition: reinstate the refusal at the AUTHORITY layer (reject a working-band version_pin for session-less R tools) - storage's working-At semantics are correct and must not be re-filtered in Rust - OR a dated ruling repealing the property.\n(f) section 8 clean; BLOCKED disposition honest (one file, 120/8). SIZING recorded 0/11/109/1.\nCONDUCT: zero denied calls; graphify-first; git read-only; no Edit/Write; attachment ABSENT."
+    ],
+    "ts": "2026-09-05T01:21:49Z"
+  }
 }

@@ -102,6 +102,35 @@
           "measured": 2
         }
       }
+    },
+    {
+      "ts": "2026-09-05T01:19:05Z",
+      "by": "SE-B27a-build-qa-falsification",
+      "basis": "independent re-derivation from numstat: 53757ee2 check_nodes.py +71/-6 and check_nodes_test.py +66/-2, plus FORMAT.md +6/-1 swept into 8e23541e; prod = 71+6, symbols _REF_SHOWN/_INVISIBLE/_bare/rule_existing_line_ref_is_anchored, prod_files check_nodes.py+FORMAT.md, suite is test",
+      "derived": {
+        "prod_symbols": 4,
+        "prod_loc": 77,
+        "test_loc": 66,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 4
+        },
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 77
+        },
+        "test_loc": {
+          "recorded": 15,
+          "measured": 66
+        },
+        "prod_files": {
+          "recorded": 3,
+          "measured": 2
+        }
+      }
     }
   ]
 }

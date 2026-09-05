@@ -7,7 +7,7 @@
   "lens": null,
   "title": "every exact-count gate term and readiness come from one browser-side observation",
   "objective": "SUCCESSOR TO ECR-22 (kept work), from its falsification F1/F2/F3: in app/tests/e2e/graph-scale.spec.ts the exact-count gate (~:1120-1131, re-derive) binds readiness to the summary snapshot (:1102) but two of its four terms are read LATER - hudRendered via a second DOM textContent (hudCount ~:1172, testid graph-rendered-count) and runtimeNodeCount via a separate page.evaluate of __hyllaCosmos.nodeCount (~:1105-1107) - so a renderer that flips not-ready after :1102 still passes; and the record's falsifier ('delay readiness') cannot discriminate because the settled-summary wait at ~:1091 cannot release until readiness is true, so only a NON-MONOTONIC flip can make :1102 read not-ready. THE SEAM: ONE page.evaluate returns {summaryText, hudText, ready: __hyllaCosmos.ready, nodeCount: __hyllaCosmos.nodeCount} in a single JS task (the event loop cannot interleave a state change inside one synchronous evaluate), the gate parses readiness from that summaryText AND requires seam.ready, and all four count terms derive from that one object; the :1091 settled wait stays. Correct the docstrings ~:260-266 and ~:1116-1119 to state what is bound and remove the 'again' narrative. Re-derive every coordinate; no production line; app/src byte-clean.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -35,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (test(e2e): read every scale gate term from one browser observation), 34/17 app/tests/e2e/graph-scale.spec.ts only, app/src byte-clean. Gate region ~:1102-1149: ONE page.evaluate returns {summaryText, hudText, ready, nodeCount}; all four count terms and both readiness signals derive from it; the :1091 settled wait and :1082 seam wait stay; readiness failure is a finding() with FINDING_PREFIX naming readiness (seam and summary) outside the try; rg shows no read primitive between the evaluate and the gate (next is :1190 inside hudCount, no longer called by the gate; hudCount kept for three other callers via a shared parseCountLine). Falsifier EXECUTED by the builder via a temporary top-level test against the default seed: seam.ready is an accessor (GraphCanvas.tsx ~:618 get ready(), configurable), shadowed with Object.defineProperty after the settled wait released -> RED 'renderer readiness gate unavailable ... seam=false, summary=... renderer: ready' (the non-monotonic flip ECR-22 could not construct); control with value true -> 1 passed; temporary test removed. Docstrings rewritten (parseSummary ~:260, gate comment ~:1128, hudCount split) with the 'again' narrative gone. Builder self-report VOID after one denied awk pipe, so the orchestrator re-ran: tsc --noEmit -p tsconfig.e2e.json exit 0; playwright graph.spec + graph-data.spec 16 passed / 20 skipped (47.2s); ports 4952/1420 free afterwards; section-8 filter exit 1. graph-scale.spec.ts's own describe remains CONSTRUCTION-PROVEN plus tier-executed; dogfood execution owed. Attachment PRESENT and refused."
+    ],
+    "ts": "2026-09-05T01:21:49Z"
+  }
 }

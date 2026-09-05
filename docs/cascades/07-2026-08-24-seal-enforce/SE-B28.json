@@ -40,6 +40,11 @@
       "ts": "2026-09-05T00:44:48Z",
       "author": "orchestrator",
       "body": "CARRIED from SE-B27a's proof lens (re-derive at HEAD): (1) check_nodes.py ~:1027-1030 the newline/CB_REF rationale sits directly above _REF_SHOWN = 160 and reads as that constant's WHY - separate or move it next to ~:1090-1095; (2) check_nodes_test.py ~:870-871 and ~:876-877 carry past-tense prior-implementation narrative banned by HYLLA.md section 8, and :877 is ungrammatical - rewrite as present-tense WHY; (3) docs/cascades/FORMAT.md ~:322 worked example cites check_nodes.py:608 for CB_REF, which is at ~:1025 at HEAD - re-derive and fix, or anchor it. Take these in SE-B28 since it touches the same files."
+    },
+    {
+      "ts": "2026-09-05T01:22:30Z",
+      "author": "orchestrator",
+      "body": "ALSO CARRIED from SE-B27a's falsification lens: (4) check_nodes.py ~:87 glob is non-recursive, so records under superseded/, deferred/, inventory/, qa-scratch/ (13 subdirs) are never walked by ANY rule - 07/deferred/SE-B6.json is a pending record with an already-drifted unanchored ref that no run reports; rule whether deferred/ records are dispatchable (then walk them) or declare the exclusion in FORMAT.md; (5) the advisory text ~:1203-1205 claims 'the lines resolve and sit in range' though the rule checks neither - reword to what the rule knows; (6) print the ref with !r and mark the 160-char truncation; (7) the zero-width screen is a denylist over an open set (U+00AD, U+034F, U+180E, bidi controls, variation selectors survive) - consider a categorial Cf/Mn predicate."
     }
   ],
   "outcome": null
