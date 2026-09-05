@@ -67,9 +67,9 @@ pub enum LogInitError {
     Declaration(#[from] hylla_config::ConfigError),
     /// `RUST_LOG` parsed to nothing usable.
     ///
-    /// The parser names no offending directive — tracing-subscriber
-    /// `filter/directive.rs:417` renders every syntax rejection as one fixed
-    /// string — so the DECLARATION is carried beside its text. Without it the
+    /// The parser's text never names the offending directive - tracing-subscriber
+    /// `filter/directive.rs:414-424` renders each rejection kind without the
+    /// declaration - so the DECLARATION is carried beside it. Without it the
     /// operator learns only that something in the value was wrong.
     #[error("RUST_LOG={declared:?} is not a valid tracing filter: {parse_error}")]
     Directive {
@@ -77,7 +77,10 @@ pub enum LogInitError {
         parse_error: String,
     },
     /// Something already owns the slot this host needs.
-    #[error("a global logger is already installed, so the declared filter would be discarded: {0}")]
+    ///
+    /// What survives the refusal differs by bridge, so each arm supplies its
+    /// own text rather than one message that is false on the other path.
+    #[error("{0}")]
     AlreadyInstalled(String),
 }
 
@@ -90,10 +93,12 @@ struct ResolvedFilter {
 
 /// A declaration carrying no directive at all.
 ///
-/// Split on `','` exactly as `EnvFilter` does, so this classification cannot
-/// diverge from the parser: a declaration whose every segment is blank yields
-/// ZERO directives, and a zero-directive filter injects no default and drops
-/// every event.
+/// Same split as the parser, blank PER SEGMENT by trim where the parser drops
+/// only the EMPTY segment (tracing-subscriber 0.3.23
+/// `filter/env/builder.rs:175`) — a deliberate superset, so a declaration
+/// carrying no directive falls back whether the parser would empty it (`","`)
+/// or reject it (`" , "`). Either way it yields ZERO directives, and a
+/// zero-directive filter injects no default and drops every event.
 fn declaration_is_blank(declared: &str) -> bool {
     !declared
         .split(',')
@@ -105,17 +110,20 @@ fn declaration_is_blank(declared: &str) -> bool {
 ///
 /// A declaration yielding ZERO directives drops every event — the silent cap
 /// this seam exists to prevent — so it falls back to the compiled default and
-/// is reported. That is `""`, whitespace, and equally `","` or `" , "`, which
-/// the parser accepts and empties.
+/// is reported. That is `""`, whitespace, and equally `","` or `" , "`: with
+/// EVERY segment blank the parser would empty the first and REJECT the second,
+/// and the fallback covers both. A blank segment beside real directives never
+/// reaches the parser at all — see below.
 ///
 /// Each segment is trimmed before the parser sees it, so the parser judges the
 /// same value this classification judged. The parser half-trims: it walks the
 /// TRIMMED segment but slices the UNTRIMMED one (tracing-subscriber 0.3.23
 /// `filter/env/directive.rs:143` against `:215`/`:228`), so `" info"` fails
 /// `LevelFilter::from_str` and falls back to a TARGET named `" info"` at TRACE —
-/// a target no callsite can start with, admitting nothing, with no error. A
-/// leading space would turn a declared LEVEL into silence. `hylla_config` hands
-/// the declaration back verbatim, so this is the sole owner of that semantics.
+/// a target no realistic module path starts with, admitting nothing, with no
+/// error. A leading space would turn a declared LEVEL into silence.
+/// `hylla_config` hands the declaration back verbatim, so this is the sole
+/// owner of that semantics.
 /// A segment carrying no directive is not a declaration, so a whitespace-only
 /// one beside real directives is dropped here rather than reaching a parser
 /// that keeps it (`filter/env/builder.rs:175` drops only the EMPTY segment) and
@@ -162,23 +170,32 @@ fn init_logging_with(declared: Option<&str>, bridge: LogBridge) -> Result<(), Lo
         .with_env_filter(resolved.filter)
         .finish();
     match bridge {
-        // `try_init` runs `LogTracer::init` FIRST, so a taken `log` logger
-        // refuses here before any subscriber is installed.
-        LogBridge::Capture => subscriber
-            .try_init()
-            .map_err(|e| LogInitError::AlreadyInstalled(e.to_string()))?,
-        LogBridge::Leave => tracing::subscriber::set_global_default(subscriber)
-            .map_err(|e| LogInitError::AlreadyInstalled(e.to_string()))?,
+        // `try_init` installs the subscriber FIRST and bridges `log` after, so
+        // a taken `log` logger refuses with the declared filter already live.
+        LogBridge::Capture => subscriber.try_init().map_err(|e| {
+            LogInitError::AlreadyInstalled(format!(
+                "a global logger is already installed; the subscriber installs before the `log` bridge, so a taken `log` logger leaves the declared filter installed and `log` records unbridged: {e}"
+            ))
+        })?,
+        LogBridge::Leave => tracing::subscriber::set_global_default(subscriber).map_err(|e| {
+            LogInitError::AlreadyInstalled(format!(
+                "a tracing subscriber is already installed, so nothing this call built is installed and the declared filter is discarded: {e}"
+            ))
+        })?,
     }
     if resolved.declared_blank {
-        // After install, so it is the operator's own filter that decides
-        // whether they see it.
+        // The blank arm always installs the compiled info default, which admits
+        // WARN, so the installed filter cannot swallow this.
         tracing::warn!("RUST_LOG is set but blank; using the compiled default");
     }
     Ok(())
 }
 
-/// Install the process-wide subscriber for every host that is not the CLI.
+/// Install the process-wide subscriber for the two FE hosts, devserver and
+/// Tauri. The CLI keeps its own init (`hylla-cli/src/main.rs`), so this is not
+/// yet the one seam every host shares; and only the devserver writes anywhere
+/// an operator watches, so the blank-declaration WARN is loud there and lands
+/// on the desktop's unread stdout.
 ///
 /// WHY IT LIVES HERE: `app/src-tauri` takes no `tracing-subscriber` dependency
 /// and reaches it only through this crate, and a per-host filter drifts —
@@ -244,6 +261,10 @@ mod logging_tests {
             matches!(err, LogInitError::AlreadyInstalled(_)),
             "the devserver seam must refuse by type, not by silent fallback: {err}"
         );
+        assert!(
+            tracing::dispatcher::has_been_set(),
+            "the refusal came before the subscriber was installed, so the arm's message describes a state that never happens: {err}"
+        );
     }
 
     #[test]
@@ -307,7 +328,9 @@ mod logging_tests {
     /// only that text tells the operator nothing about WHICH value was refused.
     #[test]
     fn the_refusal_names_rust_log_and_quotes_the_declared_value() {
-        let declared = "hylla_llm::guard=offf";
+        // Padded and carrying a hollow segment, so the RAW declaration and the
+        // trimmed one the parser saw are different strings.
+        let declared = " hylla_llm::guard=offf , ";
 
         let err =
             default_log_filter_from(Some(declared)).expect_err("a mistyped level is not a filter");
@@ -319,7 +342,11 @@ mod logging_tests {
         );
         assert!(
             rendered.contains(declared),
-            "the refusal never quotes the declaration, so the operator cannot see which value was refused: {rendered}"
+            "the refusal echoes something other than what the operator set, so its own whitespace is invisible: {rendered}"
+        );
+        assert!(
+            rendered.contains(&format!("{declared:?}")),
+            "the declaration is rendered unquoted, so its bounding whitespace cannot be seen: {rendered}"
         );
     }
 
