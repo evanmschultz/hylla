@@ -44,5 +44,41 @@
       "body": "LANDED by the orchestrator after re-running every gate (builder stream: zero ERR, git mutations 0, out of scope 0, no node.py, no cargo add, no python3 in any spelling; attachment PRESENT headed and REFUSED). RE-RUN: hylla-log 15/15 (14 -> 15, none removed); clippy -D warnings clean; fmt clean; numstat 33/0 in one hunk entirely inside mod logging_tests; section-8 filter over added lines exit 1. AS BUILT: the_tauri_seam_leaves_a_free_log_logger_unclaimed runs in its own child with log FREE (the production desktop ordering), installs init_logging_with(None, Leave, Stdout), guards that something was installed (set_global_default(registry()) errs, so an empty Leave arm cannot pass vacuously), asserts log::set_boxed_logger succeeds (Leave left log alone), then asserts a second set_boxed_logger fails (the probe is not always-Ok). CONTROL DEVIATION, declared by the builder and accepted: the record asked for a Capture control in the same test; unreachable in one process because Capture's try_init needs the dispatcher slot the Leave install already holds; the taken-log-logger control discriminates on exactly the asserted property; a Capture sibling would breach the grows-by-one guard - recorded, not a defect. FALSIFIER executed RED with output pasted: Leave arm changed to a swallowed try_init -> the new test fails with SetLoggerError while the_tauri_seam_installs_over_an_already_claimed_log_logger stays GREEN (it pre-claims log - exactly the EB-B4ab MAJOR-2 blind spot); collateral reported: the desktop dispatcher-refusal test also reddens under that mutation because let _ swallows the dispatcher refusal too; no narrower mutation exists without a log production dependency. Restored. Twins minted; the verdict is theirs."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T19:05:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show --numstat 05a0f060: 33/0 in crates/hylla-log/src/lib.rs, one hunk entirely inside mod logging_tests (test fn at :512-538 plus its doc comment :507-511); zero production lines; planner estimate was 45",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 33,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 45,
+          "measured": 33
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T18:45:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show --numstat 05a0f060: 33 added / 0 deleted, one hunk wholly inside mod logging_tests (lib.rs:507-538); zero production lines; planner said 45 test LOC, actual 33 - reported drift, not a finding",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 33,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 45,
+          "measured": 33
+        }
+      }
+    }
+  ]
 }

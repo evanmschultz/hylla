@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the Capture bridge on the stderr sink writes no record to stdout",
   "objective": "SUCCESSOR TO the EB-B4ac falsification MAJOR-1 (test-only, crates/hylla-log/src/lib.rs test module). Both sink tests (~:667, ~:696, re-derive) install LogBridge::Leave; the CLI runs init_logging_to(Capture, Stderr), the one host whose stdout carries MCP JSON-RPC, and no test exercises a sink under Capture - moving the writer selection inside the bridge match with a stdout writer on the Capture arm keeps the suite green. THE SEAM: one named test through in_its_own_process_checking that installs init_logging_with(None, LogBridge::Capture, LogSink::Stderr) with the log logger FREE, emits BOTH a tracing record and a log-crate record (log::warn!) carrying the minted target in the message, and asserts in the PARENT that both records appear on stderr and neither on stdout. REFUTING OBSERVATION, executed once and restored: give the Capture arm its own stdout writer (or route the bridged log records to stdout) - the new test reddens while both existing Leave sink tests stay green (paste all three). Zero production change.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B4ad"
@@ -19,8 +19,8 @@
     "hylla-log"
   ],
   "acceptance": [
-    "ORACLE: a named test installs Capture on the Stderr sink and asserts a tracing record AND a bridged log record both reach stderr and neither reaches stdout; REFUTING OBSERVATION: a Capture-arm stdout writer reddens it (executed, pasted, restored) while the two Leave sink tests stay green.",
-    "GUARDS, may only say NO: hylla-log suite grows by one, none removed; zero production lines changed; clippy and fmt clean."
+    "ORACLE: a named test installs Capture on the Stderr sink with log FREE and asserts a tracing record AND a bridged log record both reach stderr and neither reaches stdout; REFUTING OBSERVATION: a Capture-arm stdout writer reddens it (executed, pasted, restored) while the two Leave sink tests stay green.",
+    "GUARDS, may only say NO: the Capture sink test also asserts log::set_boxed_logger FAILS after the install (Capture took log); a second own-process test installs Leave with a MINTED declared directive and log FREE and asserts log::set_boxed_logger still succeeds; the free-log-logger test names its sibling instead of saying above; hylla-log suite grows by two, none removed; zero production lines changed; clippy and fmt clean."
   ],
   "context_blocks": [],
   "sizing": {
@@ -37,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T19:16:00Z",
+      "author": "orchestrator",
+      "body": "FOLDED from the EB-B4ad falsification (same file, same test module; the ORACLE stays the Capture-on-Stderr sink test, these ride as GUARDS that may only say NO): (1) MAJOR-1 - a second own-process test installs init_logging_with(Some(&run.minted.declaration()) or the harness's minted directive, LogBridge::Leave, LogSink::Stdout) with the log logger FREE and asserts log::set_boxed_logger still succeeds, so a Leave arm that claims log only under a declared directive reddens (every existing successful Leave install passes None); (2) MINOR-1 - the Capture sink test ALSO asserts, after its install, that log::set_boxed_logger FAILS (Capture took log), which is the positive control on the property EB-B4ad's probe lacked; (3) MINOR-5 - EB-B4ad's docstring 'the sibling above' becomes the test's name (one comment line, test module). Both new tests use in_its_own_process / in_its_own_process_checking; the declared directive must be a minted value so an inherited RUST_LOG cannot satisfy it."
+    }
+  ],
   "outcome": null
 }

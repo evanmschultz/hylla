@@ -146,6 +146,11 @@
       "ts": "2026-09-05T17:56:00Z",
       "author": "orchestrator",
       "body": "DECLARED RESIDUALS from the EB-B4ac twins (proof SUPPORTED, falsification REFUTED on findings outside the paragraph; the crate docstring's own oracle held and it is not reopened): (1) the init_logging_to fn docstring ~:213-241 still describes what each HOST does with a refusal (desktop file write, devserver and CLI stderr plus exit) with no lock in this crate - true at HEAD, byte-checked against the three call sites; a host's behaviour belongs at the host's call site; candidate one-line trim, not owed by this chain; (2) the axum placement clause is existential (adding axum to hylla-log leaves it true) and its WHY was deleted; (3) the drift WHY appears twice in the file; (4) 'measured not gate-enforced' has no lock. The Capture-bridge sink gap (MAJOR-1) is owned by EB-B4ae, the free-log-logger Leave gap by EB-B4ad."
+    },
+    {
+      "ts": "2026-09-05T19:17:00Z",
+      "author": "orchestrator",
+      "body": "DECLARED RESIDUALS from the EB-B4ad twins (proof SUPPORTED, falsification REFUTED, MAJOR-1 and MINOR-1 folded into EB-B4ae): (1) the free-log-logger test's install guard is an occupancy check, so a Leave arm that installs a bare registry (declared filter discarded) passes it and is caught only by the sink and WARN-admit siblings; (2) nothing in the hylla-log suite calls the pub entry points init_logging_to or init_logging - a log claim or a sink swap placed there is invisible to the suite (the CLI's serve_stdout_purity and the orchestrator's executed probes are the only observers of the pub path); (3) the executed falsifier for the Leave-leaves-log property is not narrow (try_init bundles a swallowed dispatcher refusal) because log is a dev-only dependency; a narrower one exists only if log becomes a production dependency."
     }
   ],
   "outcome": {
