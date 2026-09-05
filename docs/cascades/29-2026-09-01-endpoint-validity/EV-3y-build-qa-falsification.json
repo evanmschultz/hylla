@@ -1,0 +1,35 @@
+{
+  "id": "EV-3y-build-qa-falsification",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "EV-3y build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR ROUTED FROM EV-3g falsification MAJOR-2 (EV-3g complete). crates/hylla-mcp/src/tools/skill.rs CommittedOnlyReads (~:255-275) documents that the inherited Storage defaults are eleven and all stay Err, and its guard the_inherited_defaults_all_refuse_through_the_view (~:2001-2010) ENUMERATES those eleven. EV-3g added a twelfth defaulted method, Storage::node_ids, which returns Ok through the default (it projects the view s own pin-forcing nodes override, so the lagom pin still applies) and the guard did not move: a docstring and a test name now contradict the implementation, the false-universal class. Make the guard RANGE: derive the inherited set from a table the impl and the test share, or a compile-time assertion that every Storage method is either overridden or listed, so a NEW trait default reddens the guard until the view classifies it; classify node_ids explicitly with a why-comment; remove every fixed count from the prose. Serial after EV-3g; runs -p hylla-mcp; the falsifier edits traits.rs transiently and restores it, so no other agent may compile hylla-storage meanwhile. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3y"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (the existing guard, made to RANGE): the_inherited_defaults_all_refuse_through_the_view in crates/hylla-mcp/src/tools/skill.rs no longer enumerates a fixed list of eleven inherited Storage methods; it derives the inherited set from something the compiler holds (the set of Storage methods CommittedOnlyReads does not override, expressed as one table the test and the impl share, or a compile-time assertion that every trait method either appears in the override list or in the refuse-through-the-view list), so that a NEW trait default arriving from hylla-storage REDS this test until the view decides what to do with it; the current twelfth default, node_ids, is then classified explicitly (forwarded through the view's own pin-forcing nodes, which is what the trait default already does, or overridden to forward the pinned query to the inner node_ids, with a why-comment either way) and the test is green again. EXECUTED FALSIFIER (paste, then restore): add a thirteenth defaulted method to the Storage trait in crates/hylla-storage/src/traits.rs (a no-op returning Ok(0) or similar) -> the guard RED without any edit to skill.rs; restore, green. GUARDS: the docstrings near skill.rs:255-265 and :1990-2010 no longer say eleven or any fixed count and no longer say every inherited default stays Err; rg -n -i -F eleven crates/hylla-mcp/src/tools/skill.rs exits 1; every existing refusal assertion in that test keeps its exact expected error; -p hylla-mcp green; clippy; fmt; WHY-only, no history. REFUTING OBSERVATION: a count surviving in prose, a trait default addable without reddening the guard, or a refusal expectation loosened."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3y",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

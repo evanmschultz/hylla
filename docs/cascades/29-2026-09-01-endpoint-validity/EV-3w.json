@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the EV-3b trial table exists: every falsifier and evasion executed and recorded by name",
   "objective": "SUCCESSOR OF EV-3b (FAILED, work KEPT: the scan crates/hylla-search/tests/endpoint_consumer_coverage.rs stays). Both EV-3b lenses refuted it. The proof twin: acceptance clause 3 requires each falsifier and each evasion shape to be TRIED by mutation and RECORDED BY NAME, and nothing was recorded because the builder report was voided by denied rm/mv calls. The falsification twin, byte-verified by the orchestrator: calls_helper keys on the token endpoint followed by ONE colon (:325, Tok::next is one char), so a struct field endpoint: whitelists the next identifier and any call of it anywhere excuses the file (false GREEN); read_dir (:376) is one level deep and drops directories silently; SKIP (:21) exempts mod.rs by filename while clause 2 denies any per-file list; blank_test_modules (:201) is defeated by a second attribute and mis-blanks production after a bare mod tests; declaration. This droplet repairs those four recogniser defects, makes the walk recursive, executes the WHOLE trial set by Edit-and-restore (never rm: a trial file is emptied to a comment-only stub and reported for the orchestrator to delete, or the trial is done inside an existing file), and records each verdict as OBSERVED. Serial behind EV-3g (endpoint.rs in flight, same crate suite). EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3g-build-qa-proof",

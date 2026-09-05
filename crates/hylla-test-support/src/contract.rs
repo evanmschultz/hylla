@@ -71,6 +71,7 @@ where
     forward_only_version_reject(&mk_fresh_store).await;
     at_predicate_returns_closed_history_row(&mk_fresh_store).await;
     working_band_hidden_from_ranges_visible_to_exact_at(&mk_fresh_store).await;
+    node_ids_match_the_row_read_at_head_committed_and_working(&mk_fresh_store).await;
     snapshot_version_mapping_roundtrip_and_conflict(&mk_fresh_store).await;
     node_veracity_round_trips_through_the_port(&mk_fresh_store).await;
     concept_mutation_global_membership_blocks_retirement_through_the_port(&mk_fresh_store).await;
@@ -4913,6 +4914,136 @@ where
         .await,
         vec!["committed-v1"],
         "At(committed) beyond the working end-stamp still resolves the committed original (P1 no-vanish)"
+    );
+}
+
+/// Port invariant: [`Storage::node_ids`] answers with EXACTLY the ids
+/// [`Storage::nodes`] answers with, for the SAME query, on every band that can
+/// differ — HEAD, a committed pin, and a working pin. An id-only projection
+/// exists to save the payload, never to change the row set, so an adapter that
+/// overrides the default owes the row read's predicates; a divergence here is a
+/// consumer answering a pinned question from the wrong set of nodes.
+///
+/// The fixture makes the three arms genuinely different: `gone` is evicted at
+/// committed 2 (present at the earlier pin, absent at HEAD) and `post` is born
+/// at committed 2 (present at HEAD, absent at the earlier pin), so an
+/// implementation that ignored the pin would answer one set everywhere and fail
+/// two arms. An adapter without the working band cannot host the third arm at
+/// all — it returns [`StorageError::WorkingAdvanceUnsupported`] and the arm is
+/// SKIPPED loudly, never silently passed.
+async fn node_ids_match_the_row_read_at_head_committed_and_working<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let committed_1 = Snapshot::committed(1).expect("committed(1)");
+    let committed_2 = Snapshot::committed(2).expect("committed(2)");
+
+    // `gone` sits at make_located_node's own `src/lib.rs`; `kept` is moved off
+    // that path so the eviction below retires exactly one of them.
+    let gone = make_located_node(&artifact, "idp-gone", committed_1.value(), REGION_HEX);
+    let mut kept = make_located_node(&artifact, "idp-kept", committed_1.value(), REGION_HEX);
+    kept.core
+        .locator
+        .as_mut()
+        .expect("make_located_node sets a locator")
+        .file_path = "src/kept.rs".into();
+    store
+        .apply(make_changeset(
+            scope.clone(),
+            vec![gone.clone(), kept.clone()],
+        ))
+        .await
+        .expect("seed gone+kept");
+
+    let post = make_node(&artifact, "idp-post", committed_2.value());
+    let mut evict = make_changeset(scope.clone(), vec![post.clone()]);
+    evict.evict_file_paths.push("src/lib.rs".into());
+    store.apply(evict).await.expect("evict gone, mint post");
+
+    let ids = |pred: Option<SnapshotPredicate>| {
+        let scope = scope.clone();
+        async move {
+            let q = NodeQuery {
+                scope: Some(scope),
+                snapshot: pred,
+                ..Default::default()
+            };
+            let from_rows: HashSet<NodeId> = store
+                .nodes(q.clone())
+                .map(|r| r.expect("node row").core.id)
+                .collect()
+                .await;
+            let from_ids: HashSet<NodeId> = store
+                .node_ids(q)
+                .map(|r| r.expect("node id"))
+                .collect()
+                .await;
+            (from_rows, from_ids)
+        }
+    };
+
+    let (head_rows, head_ids) = ids(None).await;
+    assert_eq!(head_rows, head_ids, "HEAD: node_ids is the node read's ids");
+    let (pinned_rows, pinned_ids) = ids(Some(SnapshotPredicate::At(committed_1))).await;
+    assert_eq!(
+        pinned_rows, pinned_ids,
+        "committed pin: node_ids is the node read's ids"
+    );
+
+    // The two committed arms must actually disagree, or their agreement above
+    // would hold for an implementation that ignored the pin entirely.
+    assert!(
+        pinned_rows.contains(&gone.core.id) && !head_rows.contains(&gone.core.id),
+        "fixture must retire an id between the pin and HEAD"
+    );
+    assert!(
+        head_rows.contains(&post.core.id) && !pinned_rows.contains(&post.core.id),
+        "fixture must mint an id after the pin"
+    );
+
+    // The working row arises the only way the ratified model permits, on
+    // `kept`'s own still-open committed window.
+    let mut wip = make_located_node(&artifact, "idp-kept", 0, REGION_HEX);
+    wip.core
+        .locator
+        .as_mut()
+        .expect("make_located_node sets a locator")
+        .file_path = "src/kept.rs".into();
+    match store
+        .advance_working(WorkingAdvance {
+            node: wip,
+            expected_snapshot: committed_1,
+            expected_region_hash: HashHex::parse(REGION_HEX).expect("valid hex"),
+        })
+        .await
+    {
+        Ok(report) => assert!(report.first_edit, "committed open row ⇒ first edit"),
+        Err(StorageError::WorkingAdvanceUnsupported) => {
+            eprintln!(
+                "storage_contract_suite: SKIP node_ids working-pin arm — adapter backs no \
+                 working band"
+            );
+            return;
+        }
+        Err(other) => panic!("unexpected working-advance error: {other}"),
+    }
+
+    let working_snap = Snapshot::working(1, 1).expect("working(1,1)");
+    let (working_rows, working_ids) = ids(Some(SnapshotPredicate::At(working_snap))).await;
+    assert_eq!(
+        working_rows, working_ids,
+        "working pin: node_ids is the node read's ids"
+    );
+    assert!(
+        !working_rows.contains(&post.core.id),
+        "fixture's working pin must exclude the later committed id"
     );
 }
 

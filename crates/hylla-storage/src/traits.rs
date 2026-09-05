@@ -2236,6 +2236,24 @@ pub trait Storage: Send + Sync {
     /// matching row, full stop, with no implicit page-size cap.
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>>;
 
+    /// Streams the ID ONLY of every node matching `q` — same rows as
+    /// [`Storage::nodes`], same cursor-drained no-cap contract, no payload.
+    ///
+    /// A membership test (is this edge endpoint present at the pin?) needs the
+    /// id and nothing else, so hydrating `content` and `enrichment` for a whole
+    /// scope is memory spent to be discarded.
+    ///
+    /// The DEFAULT projects [`Storage::nodes`], so every adapter keeps
+    /// answering truthfully by construction — the id set can never disagree
+    /// with the row set. An adapter that can project the id COLUMN overrides
+    /// this to skip the hydration; the override owes the same predicates, which
+    /// the shared contract suite holds it to.
+    fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        Box::pin(futures::StreamExt::map(self.nodes(q), |r| {
+            r.map(|n| n.core.id)
+        }))
+    }
+
     /// Reads one bounded page of nodes matching `q`.
     ///
     /// `limit` is the ONLY way fewer-than-all rows are returned, and the

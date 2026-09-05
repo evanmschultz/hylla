@@ -1297,6 +1297,15 @@ impl Storage for LibsqlStorage {
         ))
     }
 
+    // Overrides the trait's `nodes`-projecting default: this adapter can select
+    // the id column itself, so a membership drain never hydrates the payload.
+    fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        Box::pin(futures::StreamExt::map(
+            LibsqlStorage::node_ids(self, q),
+            |r| r.map_err(StorageError::from),
+        ))
+    }
+
     async fn nodes_page(
         &self,
         q: NodeQuery,

@@ -2090,6 +2090,20 @@ impl Storage for InMemoryStorage {
         stream::iter(rows.into_iter().map(|row| Ok(row.node))).boxed()
     }
 
+    // Overrides the trait default explicitly rather than inheriting it: the
+    // double is a faithful port mirror, so the contract suite's id-vs-row
+    // parity arm must exercise a real projection of THIS store's own matching
+    // rows, not a default the double never runs.
+    fn node_ids(&self, q: NodeQuery) -> BoxStream<'_, Result<NodeId, StorageError>> {
+        let inner = self
+            .inner
+            .lock()
+            .expect("self-test mutex is never poisoned");
+        let rows = Self::matching_rows(&inner, &q);
+        drop(inner);
+        stream::iter(rows.into_iter().map(|row| Ok(row.node.core.id))).boxed()
+    }
+
     async fn nodes_page(
         &self,
         q: NodeQuery,

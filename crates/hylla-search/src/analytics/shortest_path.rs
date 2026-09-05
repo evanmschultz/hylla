@@ -10,12 +10,18 @@
 //! worse, undocumented one). This implementation instead runs a batched frontier
 //! BFS: each round issues one [`hylla_storage::Storage::edges`] query PER
 //! frontier node (via [`EdgeQuery::from`], never the whole scope at once),
-//! so memory is bounded by the frontier width and the visited set, not the
+//! so EDGE memory is bounded by the frontier width and the visited set, not the
 //! total edge count. Two explicit, reported limits replace the implicit
 //! memory ceiling: `node_budget` (total nodes ever visited) and `max_depth`
 //! (BFS rounds) — exceeding either returns a typed
 //! [`SearchError::NodeBudgetExceeded`]/[`SearchError::MaxDepthExceeded`]
 //! rather than silently truncating the search.
+//!
+//! THE HONEST BOUND: those two limits bound the TRAVERSAL — entries visited and
+//! rounds run — and nothing else. Peak memory is dominated by the pin's
+//! open-node ID SET, which every call resolves up front to keep the answer
+//! temporally honest (below), and which is proportional to the scope's node
+//! count no matter how small the search turns out to be.
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU32;
@@ -85,7 +91,9 @@ pub async fn shortest_path(
 ///
 /// BUDGET COUNTS NODES ENTERED, so a filtered-out endpoint spends nothing: it
 /// is rejected before the budget test, and a route that fits without the absent
-/// endpoints keeps fitting.
+/// endpoints keeps fitting. `node_budget` bounds TRAVERSAL ENTRIES, not peak
+/// memory: the pin's open-node id set is resolved before the first hop and is
+/// sized by the scope, not by the budget.
 ///
 /// # Errors
 /// - Propagates any [`hylla_storage::StorageError`] from an edge stream.
@@ -525,7 +533,7 @@ mod tests {
         assert_eq!(at_2, vec![a.core.id, mid.core.id, to.core.id]);
     }
 
-    /// ORACLE. The BACKWARD direction of the temporal contract: the bridge's
+    /// The BACKWARD direction of the temporal contract: the bridge's
     /// node window CLOSES at band 2 while both incident edges stay OPEN — the
     /// shape storage declines to prevent write-side. The same fixture read at
     /// band 1 returns the route and at band 2 must return `None`, so the answer
@@ -739,9 +747,8 @@ mod tests {
     }
 
     /// The trivial case is RESOLVED, not exempted: `from == to` on an id absent
-    /// at the pin is the same leak as an interior hop, so it answers `None`.
-    /// Its open-id sibling above must stay green — the narrowing lands exactly
-    /// where the absence is and nowhere else.
+    /// at the pin is the same leak as an interior hop, so it answers `None`,
+    /// while its open-id sibling above still answers the one-element path.
     #[tokio::test]
     async fn shortest_path_from_a_node_to_itself_is_none_when_it_is_absent_at_the_pin() {
         let storage = store().await;

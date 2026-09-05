@@ -11,6 +11,12 @@
 //! existence check is a full scope scan (`hylla-skill`'s `node_exists_at`, and
 //! its production impl in `hylla-mcp/src/tools/skill.rs`). One drain per call
 //! keeps a group of N members at one scan instead of N.
+//!
+//! TWO reads, ONE predicate: membership drains `Storage::node_ids` and labels
+//! drain `Storage::nodes`, because a consumer that only tests presence must not
+//! pay for payload it discards. They cannot disagree — the storage port holds
+//! the id read to the row read's own rows (`storage_contract_suite`), so the
+//! definition of present-at-pin stays single-sourced in SQL either way.
 
 use std::collections::{HashMap, HashSet};
 
@@ -30,8 +36,8 @@ pub(crate) struct NodeLabel {
     pub kind: String,
 }
 
-/// THE drain — every present-at-pin answer in this module is a projection of
-/// this one stream, so membership and labels can never disagree.
+/// THE LABEL drain — one scan of the scope for a consumer that must SHOW what
+/// survived, so a rank-and-render pass never reads a scope twice.
 ///
 /// Presence is decided by the node stream alone, so an endpoint retired by a
 /// write route that does not exist yet is excluded with no change here; no
@@ -76,19 +82,33 @@ async fn drain_open_nodes(
 }
 
 /// Every node id PRESENT at `at` within `scope` — the set an endpoint filter
-/// tests membership against. See [`drain_open_nodes`] for what decides presence.
+/// tests membership against.
+///
+/// Reads the id stream, not the row stream: a membership set holds ids alone,
+/// so hydrating a whole scope's content and enrichment to drop them is memory
+/// a bounded traversal cannot afford. Presence is decided by the same storage
+/// predicate the row read uses — see [`drain_open_nodes`] for what that
+/// predicate is, and the storage contract suite for what holds the two reads
+/// to one answer.
 ///
 /// # Errors
-/// Propagates any [`hylla_storage::StorageError`] from the node stream.
+/// Propagates any [`hylla_storage::StorageError`] from the node id stream.
 pub(crate) async fn open_node_ids(
     storage: &dyn Storage,
     scope: Option<Scope>,
     at: Option<SnapshotPredicate>,
 ) -> Result<HashSet<NodeId>, SearchError> {
-    Ok(drain_open_nodes(storage, scope, at)
-        .await?
-        .into_keys()
-        .collect())
+    let mut ids = storage.node_ids(NodeQuery {
+        scope,
+        snapshot: at,
+        ..Default::default()
+    });
+
+    let mut present = HashSet::new();
+    while let Some(id) = ids.next().await {
+        present.insert(id?);
+    }
+    Ok(present)
 }
 
 /// Every node PRESENT at `at` within `scope`, with its label — the same

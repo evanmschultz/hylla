@@ -42,6 +42,10 @@ const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, kind, name
      locator_json, version_start, version_end, enrichment_json, content, veracity, \
      embedding_rejected";
 
+/// The id-only projection `node_ids` reads — named so the guard test can
+/// assert the select list rather than pattern-match a literal.
+const NODE_ID_COLUMN: &str = "node_id";
+
 const EDGE_COLUMNS: &str = "scope_kind, artifact_id, branch, from_id, to_id, edge_family, \
      relation_kind, algo_provenance, confidence, confidence_tier, version_start, version_end, \
      veracity";
@@ -311,6 +315,20 @@ impl LibsqlStorage {
     pub fn nodes(&self, q: NodeQuery) -> BoxStream<'static, Result<Node, LibsqlError>> {
         let (sql, params) = nodes_sql(&q, None, None);
         Box::pin(row_stream(self.conn.clone(), sql, params, row_to_node))
+    }
+
+    /// Streams the ID ONLY of every node matching `q` — the same rows and the
+    /// same drain contract as [`LibsqlStorage::nodes`], with the payload left
+    /// in the database.
+    ///
+    /// A membership read (present at the pin?) discards `content` and
+    /// `enrichment_json` the moment they arrive, so projecting the id column
+    /// alone keeps a whole-scope drain proportional to the id set. The
+    /// predicates come from the same [`node_predicates`] the row read uses, so
+    /// the two answers cannot drift.
+    pub fn node_ids(&self, q: NodeQuery) -> BoxStream<'static, Result<NodeId, LibsqlError>> {
+        let (sql, params) = node_ids_sql(&q);
+        Box::pin(row_stream(self.conn.clone(), sql, params, row_to_node_id))
     }
 
     /// Reads one bounded page of nodes matching `q`. `limit` is the ONLY
@@ -775,6 +793,19 @@ fn nodes_sql(q: &NodeQuery, after: Option<&str>, limit: Option<i64>) -> (String,
     (sql, params)
 }
 
+/// Builds the full SQL + params for a `node_ids` read: [`nodes_sql`]'s
+/// statement with `NODE_ID_COLUMN` in place of `NODE_COLUMNS`. Shares
+/// [`node_predicates`] and the `node_id` ordering rather than restating them,
+/// so the id read and the row read can only ever select the same rows.
+fn node_ids_sql(q: &NodeQuery) -> (String, Vec<Value>) {
+    let (clauses, params) = node_predicates(q);
+    let sql = format!(
+        "SELECT {NODE_ID_COLUMN} FROM nodes {} ORDER BY node_id ASC",
+        where_clause(&clauses)
+    );
+    (sql, params)
+}
+
 /// Builds the full SQL + params for an `edges` read — mirrors
 /// [`nodes_sql`], ordered by the `(from_id, to_id, edge_family,
 /// relation_kind)` edge identity and resuming via a SQLite row-value
@@ -937,6 +968,14 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
     })
 }
 
+/// Reconstructs a [`NodeId`] from one row of a `NODE_ID_COLUMN`-shaped
+/// `SELECT` — the id half of [`row_to_node`], parsed by the SAME
+/// [`parse_node_id`] so a corrupt id fails loud identically on both reads.
+fn row_to_node_id(row: &Row) -> Result<NodeId, LibsqlError> {
+    let node_id: String = row.get(0)?;
+    parse_node_id(&node_id)
+}
+
 /// Reconstructs an [`Edge`] from one row of an `EDGE_COLUMNS`-shaped
 /// `SELECT`.
 fn row_to_edge(row: &Row) -> Result<Edge, LibsqlError> {
@@ -1034,6 +1073,42 @@ mod tests {
             veracity: None,
             version: SnapshotWindow::open(Snapshot::new(version)),
         }
+    }
+
+    /// The id read's statement differs from the row read's in the SELECT LIST
+    /// AND NOWHERE ELSE. Stripping the exact projection off each and comparing
+    /// the remainders proves both halves at once: nothing but `node_id` is
+    /// selected (the prefix strips, so no other column precedes `FROM`), and
+    /// the predicates plus their bound params are the row read's own — a
+    /// substring hunt for column names could not say either, since
+    /// `scope_kind = ?` carries `kind` in the WHERE clause.
+    #[test]
+    fn the_id_read_projects_only_the_id_column_under_the_row_read_predicates() {
+        let q = NodeQuery {
+            scope: Some(Scope::Artifact(artifact())),
+            kinds: vec!["code.Function".into()],
+            snapshot: Some(SnapshotPredicate::at(Snapshot::new(7))),
+            ..Default::default()
+        };
+
+        let (id_sql, id_params) = node_ids_sql(&q);
+        let (row_sql, row_params) = nodes_sql(&q, None, None);
+
+        let id_tail = id_sql
+            .strip_prefix(&format!("SELECT {NODE_ID_COLUMN} FROM nodes"))
+            .expect("the id read selects the id column and nothing else");
+        let row_tail = row_sql
+            .strip_prefix(&format!("SELECT {NODE_COLUMNS} FROM nodes"))
+            .expect("the row read selects the full column set");
+        assert_eq!(
+            id_tail, row_tail,
+            "the id read must carry the row read's predicates and ordering verbatim"
+        );
+        assert_eq!(
+            format!("{id_params:?}"),
+            format!("{row_params:?}"),
+            "the id read must bind the row read's params verbatim"
+        );
     }
 
     #[tokio::test]

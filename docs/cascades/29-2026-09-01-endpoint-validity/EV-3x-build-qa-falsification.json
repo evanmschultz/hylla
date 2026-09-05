@@ -1,0 +1,35 @@
+{
+  "id": "EV-3x-build-qa-falsification",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "EV-3x build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR ROUTED FROM EV-3g falsification MAJOR-1 (EV-3g complete). Storage::node_ids (crates/hylla-storage/src/traits.rs ~:2239) carries a default that hydrates full rows through nodes() and projects ids; LibsqlStorage overrides it (crates/hylla-storage-libsql/src/lib.rs ~:1302) forwarding to the inherent id-only read (reads.rs ~:329, node_ids_sql ~:800). Deleting the override keeps every test green: the contract suite compares node_ids to nodes, which the default satisfies by construction, and the SQL guard (reads.rs ~:1085) exercises the inherent fn. Nothing observable distinguishes the shipped projection from silent full-row hydration on shortest_path and concept_group. Add ONE test that observes the statement issued when node_ids is called THROUGH THE TRAIT on the real adapter and asserts the projection is the id column, using an instrument the crate already has or one added behind cfg(test) only. No production behavior change. Serial after EV-3g; runs its own crate suite only. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3x"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (one named test, in crates/hylla-storage-libsql/tests/ or the crate's test module, whichever can observe the statement): calling <LibsqlStorage as Storage>::node_ids THROUGH THE TRAIT (a &dyn Storage binding, never the inherent fn) issues a statement whose projection is exactly the id column and never NODE_COLUMNS, observed by an instrument the crate already has or one the builder adds behind cfg(test) only (a statement recorder, a sqlite trace hook, or an EXPLAIN over the built SQL); the assertion is an equality on the projection, not a substring. EXECUTED FALSIFIER (paste, then restore): delete the node_ids override from impl Storage for LibsqlStorage in crates/hylla-storage-libsql/src/lib.rs -> the new test RED (the default hydrates NODE_COLUMNS) while every contract test stays green (which is the point: the contract suite cannot see this). GUARDS: the inherent LibsqlStorage::node_ids may become pub(crate) if that helps the lock, but no production behavior changes (the id SQL is byte-identical before and after); -p hylla-storage-libsql green plus one; clippy; fmt; cargo check --workspace --all-targets --all-features; WHY-only comments, no history. REFUTING OBSERVATION: the new test green with the override deleted, or an instrument that observes the inherent fn rather than the trait dispatch."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3x",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
