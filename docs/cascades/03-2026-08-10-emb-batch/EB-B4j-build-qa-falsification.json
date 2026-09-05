@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for EB-B4j",
   "objective": "DL-213 droplet QA of EB-B4j: every env touch in hylla-config test code holds the crate lock; RestoreVar is the only mutator and restores on unwind; SAFETY comments state only what holds; the source-scan oracle reddens on an unlocked reader and on a second mutator; no production line changed.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EB-B4j"
@@ -31,5 +31,11 @@
   "target_id": "EB-B4j",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "VERDICT: REFUTED. OPUS FALLBACK LENS (Sol usage-limited). Every acceptance clause holds functionally; both MAJORs are against the oracle's stated universal and its recogniser. Work KEPT; successor EB-B4k (small).\nEXECUTED: -E test(env_lock_scan) 2 selected 2 passed; full suite 181 passed 0 skipped; src has 16 flat files, zero subdirs; section-8 filter zero hits.\nMAJOR-1 (ANALYTIC): lib.rs:556-557 claims 'no test touches it without lock_env' but the scan recognises only the nine textual spellings in ENV_CALLS (:567-577); a test calling Layer::from_env / resolve_log_directive / resolve_secret_from_env / Cascade::standard without the lock carries no env:: text and is invisible while it reads the whole environ concurrently with a sibling's set_var under cargo test --lib. The shape exists at eight call sites, all currently locked with a co-located textual call. Fix: add the four reader names to ENV_CALLS, or narrow the sentence.\nMAJOR-2 (ANALYTIC): the locked probe (:672) searches raw lines for 'lock_env()' including comments, while code_env_call (:618-626) drops // lines - asymmetric; a comment mentioning lock_env() marks an unlocked site locked. No current site relies on it. Fix: apply the same comment filter to the lock search.\nMINOR-3: `let _ = crate::lock_env();`, drop(_guard) before the call, or an inner-scope lock all read as locked while holding nothing; no real site uses them; undeclared exclusion. MINOR-4: recogniser gaps on absent shapes (use ... as v, bare var( via use, a space before the paren, split lines, turbofish, closures invoked after the guard drops) undeclared; a wrapper fn IS checked (its own body is a site). MINOR-5: is_guard_internal exempts by fn NAME in lib.rs (fn drop/capture/clear/overwrite); the mutator count == 4 is the real lock and does catch a fifth mutator. MINOR-6: env!(CARGO_MANIFEST_DIR) is compile-time so the root cannot move (workspace hazard REFUTED); read_dir non-recursive so a future src/foo/bar.rs is unscanned; tests/ is outside the walk and lock_env is pub(crate) (zero env sites there today); files >= 16 sits at the current count.\nINFO-7: drop order correct at every guard-bearing site (lock before RestoreVar) so EB-B4i MAJOR-3 is CLOSED. INFO-8: 181 = 178 lib + 3 integration; no env test excluded from the single-process shape. INFO-9: section 8 clean; lib.rs:518 'used to be told' is pre-existing. INFO-10: nextest is process-per-test so ENV_MUTEX binds only under cargo test --lib, which is in this droplet's validation_plan but not in the 2.1 gate or hosted CI - a green nextest is not evidence the lock works.\nSIZING recorded 0/0/193/0.\nCONDUCT: zero denied calls; graphify-first; git read-only; no Edit/Write; only hylla-config run; one sizing call; attachment ABSENT."
+    ],
+    "ts": "2026-09-05T01:40:03Z"
+  }
 }

@@ -64,6 +64,23 @@
           "measured": 265
         }
       }
+    },
+    {
+      "ts": "2026-09-05T01:38:31Z",
+      "by": "EB-B4j-build-qa-falsification",
+      "basis": "re-derived from git show 7d124b03 --numstat (265 added over 5 files, 193 non-doc non-blank); every added line is cfg(test): RestoreVar + env_lock_scan_tests in lib.rs, lock_env/RestoreVar call-site swaps in the other four; zero production symbols, lines or files touched",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 193,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 40,
+          "measured": 193
+        }
+      }
     }
   ]
 }
