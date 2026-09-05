@@ -1,0 +1,42 @@
+{
+  "id": "EV-3q-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-3q build proof: every Storage method on the pinned view answers at the pin or refuses",
+  "objective": "Grade commit 1345ae7e (crates/hylla-mcp/src/tools/skill.rs, docs/DEFERRED.md) against EV-3q acceptance and the landing comment. Re-run nextest -p hylla-mcp (508), clippy -p hylla-mcp, fmt -p. Re-derive the 37-row classification from EV-3p-build-qa-falsification.json against the new impl and report the final class of EVERY trait method (pinned / refused / verbatim), confirming dep_drift is the only content-bearing verbatim; verify get_node's duplicate guard through the DoubledNodes fault input; graph_head off pinned streams; vector None with the raw-store Some control; the row-set-unchanged assertion ordered ahead of the typed refusals; the full-caveat literal; the docstring enumeration matches the impl name for name. Re-derive the three falsifiers analytically. Section 8. Sizing via node.py sizing --by build-qa-proof on EV-3q. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EV-3q"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs",
+    "docs/DEFERRED.md"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Every EV-3q acceptance clause byte-verified or refuted with file:line at 1345ae7e; the per-method table; gates re-run verbatim; verdict token first line."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "as EV-3q validation_plan"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3q",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

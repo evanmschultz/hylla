@@ -1,0 +1,42 @@
+{
+  "id": "EB-B4t-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4t build proof: the desktop refusal lands in a durable file and exits non-zero",
+  "objective": "Grade commit f6d2d2e7 (app/src-tauri/src/lib.rs, crates/hylla-log/src/lib.rs) against EB-B4t acceptance and the landing comment, which records the orchestrator's executed probe (the built terax binary under RUST_LOG=hylla_llm::guard=offf wrote log-refusal.txt with the Display and exited 1; under ' , ' the blank arm fell back with the WARN and the app launched). Re-run: CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast (364), tauri check, tauri fmt, hylla-log + fe-api 80, rg for a fallback filter in app/src-tauri exits 1. Byte-verify deliver_log_refusal and its call site (resolve_data_dirs over an env-only cascade; process::exit(1), no panic); the oracle's non-existent-root control; the single call site inside the Err arm; the hylla-log residual paragraph. Re-derive the falsifier analytically. Section 8. Sizing via node.py sizing --by build-qa-proof on EB-B4t. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4t"
+  ],
+  "paths": [
+    "app/src-tauri/src/lib.rs",
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "Every EB-B4t acceptance clause byte-verified or refuted with file:line at f6d2d2e7; gates re-run verbatim; verdict token first line."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "as EB-B4t validation_plan"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4t",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

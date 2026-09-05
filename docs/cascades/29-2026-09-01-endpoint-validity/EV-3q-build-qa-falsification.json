@@ -1,0 +1,42 @@
+{
+  "id": "EV-3q-build-qa-falsification",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EV-3q build falsification: does any door on the view still answer at HEAD or write",
+  "objective": "OPUS FALLBACK LENS (Sol usage-limited; EV-3q not RISKY). Attack commit 1345ae7e. Hunt: (1) the trait surface again - any method with a DEFAULT body the view inherits (rg 'fn .*\\{' in traits.rs default impls) that reads or writes at HEAD; (2) graph_head recomputed off pinned streams - max_snapshot semantics vs the adapter's aggregate (working overlay excluded at a committed pin, included at a working pin?), edge_count over edges whose endpoints are out of the pin; (3) get_node drain - O(n) per point read on a real corpus, and the duplicate guard's fault input: does DoubledNodes's unimplemented! elsewhere make the test vacuous if get_node ever calls another method; (4) the refusals: any caller in hylla-checks or the skill run path that calls a now-refusing method on the view (ensure_schema? record_snapshot_version?) so a shipped skill run now errors - run the check-pack tests and rg the check crates for those calls; (5) the docstring enumeration vs the impl, name by name; (6) DEFERRED.md sentence truth; (7) the truncation/cursor test - does it exercise the cursor continuation genuinely. Mutation table analytic. Sizing via node.py sizing --by build-qa-falsification on EV-3q. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EV-3q"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs",
+    "docs/DEFERRED.md"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; the per-method table; each finding with file:line and a concrete refuting observation; mutation table."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast (once); everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3q",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

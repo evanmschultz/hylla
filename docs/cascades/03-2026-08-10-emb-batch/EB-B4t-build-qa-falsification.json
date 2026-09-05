@@ -1,0 +1,42 @@
+{
+  "id": "EB-B4t-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4t build falsification: can the desktop refusal still vanish",
+  "objective": "OPUS FALLBACK LENS on a RISKY unit (Sol usage-limited; the cross-family pass is owed and must be declared first line). Attack commit f6d2d2e7. Hunt: (1) resolve_data_dirs over an env-only cascade - which operator configurations (TOML data_dir, storage.db_path override, HYLLA_DATA_DIR unset on a first launch, a read-only data dir, a data dir that is a file) make delivery fail, and does the stderr fallback still carry the Display; (2) the -dev leaf: does a release build write beside the RELEASE settings db and a debug build beside the -dev one, and is that the dir the operator will look in; (3) exit(1) before Builder::run - any Tauri-side state already initialised (plugin setup, single-instance locks) left dangling; (4) windows_subsystem: does eprintln itself fail or panic on Windows with no console (stderr handle invalid) BEFORE the file write - order of operations; (5) the oracle drives the fn, not the seam: which mutation of the call site (e.g. writing the file to cwd, or swallowing the io error and exiting 0) survives the suite; (6) the residual paragraph's claims. Mutation table analytic. Sizing via node.py sizing --by build-qa-falsification on EB-B4t. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4t"
+  ],
+  "paths": [
+    "app/src-tauri/src/lib.rs",
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration on a RISKY unit; each finding with file:line and a concrete refuting observation; mutation table."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast (once); everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4t",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

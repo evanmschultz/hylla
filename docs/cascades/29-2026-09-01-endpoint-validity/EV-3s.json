@@ -1,0 +1,43 @@
+{
+  "id": "EV-3s",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the read-only-view refusal reaches an MCP client as a tagged invalid-params refusal",
+  "objective": "SUCCESSOR TO the EV-3q-a falsification MAJOR-2 and MAJOR-3. crates/hylla-mcp/src/tools/skill.rs (re-derive): the skill tool's From<SkillToolError> for rmcp::ErrorData (~:67-76) sends every non-authority storage error through internal_error(-32603) with data None, so a StorageError::ReadOnlyView raised by the pinned view (EV-3q) reaches an MCP client untagged and its only branch surface is the Display sentence - which error.rs ~:4-9 renounces. THE SEAM: the mapping gains an arm that matches StorageError::ReadOnlyView { method } FROM THE OTHER CRATE (this is the external branchability lock EV-3q-a's in-crate test could not provide) and renders invalid_params with a data object {hylla_error: read-only-view, refused_method: <method>}, following the variant_tag precedent at crates/hylla-mcp/src/error.rs ~:183-199 and the hylla-search vector refusal shape (HYLLA section 10). Re-derive whether the storage error surfaces through SkillToolError::Skill or a nested hylla_skill error type - the arm must sit where the variant is still visible, never string-matched. WHY-only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3q"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs",
+    "crates/hylla-mcp/src/error.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE, one named test: a hylla_skill_run whose test-local check attempts apply on the pinned view yields an rmcp ErrorData with code invalid_params and data carrying hylla_error read-only-view and refused_method apply; REFUTING OBSERVATION: internal_error, or data None, or the tag absent.",
+    "GUARDS, may only say NO: the arm is a variant match (rg for contains( on the refusal text in production exits 1); the authority-refusal arms unchanged; mcp suite grows, none removed; clippy, fmt -p clean; section-8 filter exits 1."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 20,
+    "test_loc": 40,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; cargo clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check. FALSIFIER, RUN AND OBSERVE RED, restore with Edit: remove the new arm - the test observes internal_error. SERIALIZER: skill.rs after EV-3q's twins (same file); mcp mutated so no mcp/cli reader meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

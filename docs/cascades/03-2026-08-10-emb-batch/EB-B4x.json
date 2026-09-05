@@ -48,5 +48,49 @@
       "body": "LANDED by the orchestrator after re-running every gate (the builder's self-report is void: the audit stream carries one DENIED sed -n read of xtask/src/env_guard.rs - re-issued as Read - which the digest's errors=0 total did not count, a digest defect noted for CW; git mutations 0, out of scope 0 beyond the two lockfiles cargo rewrote for the new member; attachment PRESENT and REFUSED). RE-RUN: nextest -p hylla-log -p hylla-fe-api --all-features 80/80 (fe-api 80 -> 68, hylla-log 12: exactly the moved dozen); cargo test -p hylla-log --lib 12/12 and the same with the marker =1 12/12 isolated; clippy both crates clean; cargo fmt --all --check clean; cargo check --workspace --all-targets --all-features clean; tauri check clean (Locking hylla-log v0.1.0 into app/src-tauri/Cargo.lock); xtask env-guard and test-doubles-guard clean; numstat Cargo.lock 12/2, app/src-tauri/Cargo.lock 11/1, fe-api Cargo.toml 1/4, fe-api lib.rs 9/863, new crates/hylla-log (Cargo.toml 23 lines, lib.rs 879 lines); section-8 filter exit 1 on the tracked diff and the single new-file hit at hylla-log lib.rs:862 is a byte-identical MOVED assertion message (HEAD fe-api lib.rs:881). MANIFEST: hylla-config path dep, thiserror + tracing + tracing-subscriber workspace deps (thiserror was missing from the brief's list - LogInitError derives it), dev-dep log 0.4 with a WHY comment, workspace lints. fe-api: hylla-log path dep added, tracing-subscriber prod dep and log dev-dep removed (served only the moved seam), tracing kept for devserver.rs; re-export pub use hylla_log::{LogBridge, LogInitError, init_logging} at ~:33-41 with a WHY docstring. devserver.rs and app/src-tauri/src/lib.rs untouched (no status entry). type_name path resolves in the new crate (hylla_log prefix stripped). FOLDED GUARDS landed in the desktop test: the Leave arm's distinct wording asserted; a WARN positive control on installed_admits before the TRACE denial. FALSIFIER executed RED with output pasted: dropping init_logging from the re-export fails the devserver bin under --all-features (E0425 at devserver.rs:493). TREE SUBSET: hylla-log's 73 normal-dep names minus hylla-cli's 428 = {hylla-log} only - zero net-new external crates, the EB-B4o blocker resolved (rg -v -x -f misbehaved for the set difference; comm gave the result). EB-B4o and EB-B4t now unblock behind this node's twins."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T08:03:52Z",
+      "by": "build-qa-proof",
+      "basis": "AUTHORED-NEW basis, re-derived from git show --numstat e909973a and the blob diff e909973a^:fe-api/lib.rs vs e909973a:hylla-log/lib.rs. prod_loc 38 = hylla-log Cargo.toml 23 + the 6-line crate docstring + the 9-line fe-api re-export block; every other prod line is MOVED bytes (blob diff shows zero non-docstring prod deltas across 863 moved lines). test_loc 8 = the two folded EB-B4w guard assertions at hylla-log/src/lib.rs:550-553 and :563-566. prod_symbols 0: the three pub items (LogBridge :27, LogInitError :37, init_logging :193) are re-homed, not authored. prod_files 4 authored + 2 lockfiles cargo rewrote for the new member. Planner had 0/40/0/4: prod_loc drift -2, test_loc drift +8 (the folded guards were not costed).",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 38,
+        "test_loc": 8,
+        "prod_files": 4
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 40,
+          "measured": 38
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 8
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T14:20:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show e909973a: authored (non-moved) lines only - hylla-log/src/lib.rs:1-8 crate docstring 8, hylla-log/Cargo.toml 23, fe-api/src/lib.rs:33-41 re-export + docstring 9, fe-api/Cargo.toml +1 dep = 41 prod LOC over 4 files; zero new symbols (LogBridge/LogInitError/init_logging/init_logging_with/default_log_filter_from/declaration_is_blank/ResolvedFilter/DEFAULT_LOG_DIRECTIVE all moved byte-identical); test LOC 8 = the two folded EB-B4w guards at hylla-log/src/lib.rs:550-553 and :563-566",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 41,
+        "test_loc": 8,
+        "prod_files": 4
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 40,
+          "measured": 41
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 8
+        }
+      }
+    }
+  ]
 }

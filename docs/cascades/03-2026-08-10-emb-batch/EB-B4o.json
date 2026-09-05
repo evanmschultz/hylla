@@ -14,12 +14,14 @@
     "EB-B4u",
     "EB-B4v",
     "EB-B4w",
-    "EB-B4x"
+    "EB-B4x",
+    "EB-B4t"
   ],
   "paths": [
     "crates/hylla-log/src/lib.rs",
     "crates/hylla-cli/src/main.rs",
-    "crates/hylla-cli/Cargo.toml"
+    "crates/hylla-cli/Cargo.toml",
+    "crates/hylla-fe-api/src/lib.rs"
   ],
   "crates": [
     "hylla-log",
@@ -54,6 +56,11 @@
       "ts": "2026-09-05T12:40:00Z",
       "author": "orchestrator",
       "body": "BUILDER RETURNED BLOCKED, correctly, with zero edits (audit digest errors 0, git mutations 0, out of scope 0; attachment PRESENT headed and REFUSED). The dep condition failed: hylla-cli -> hylla-fe-api would add SEVEN net-new external crates (axum, axum-core, httpdate, matchit, mime, serde_path_to_error, serde_urlencoded) because hylla-fe-api/Cargo.toml ~:26 declares axum unconditionally and api.rs uses it in 11 places, so it cannot be gated behind the devserver feature without a refactor of the contract crate - and that manifest is outside paths. The adapter half is not a blocker (devserver feature off by default; hylla-cli already carries hylla-storage-libsql). PLANNER RULING (orchestrator): the log seam moves to a NEW leaf crate crates/hylla-log (deps tracing, tracing-subscriber, hylla-config - all already in every host's tree, zero net-new external crates; the workspace member glob crates/* admits it with no root manifest edit; a workspace-internal path dep is DL-259 territory). Chosen over folding into hylla-config because hylla-config is a root dependency of every crate and any mutation there forces a quiet tree, while a leaf crate serializes only against its three hosts. RE-CUT: EB-B4x relocates the seam and its tests into hylla-log with hylla-fe-api re-exporting so devserver.rs and app/src-tauri are untouched, carrying the two folded EB-B4w guards; EB-B4o keeps the sink seam and the CLI call site, re-scoped to hylla-log and hylla-cli, blocked_by EB-B4x; EB-B4t follows and its fe-api residual-comment path moves to hylla-log. Planner defect recorded: EB-B4o's dep clause was written as a builder check instead of being resolved at plan time (cargo tree was runnable then)."
+    },
+    {
+      "ts": "2026-09-05T15:40:00Z",
+      "author": "orchestrator",
+      "body": "FOLDED from the EB-B4x twins (both): (1) crates/hylla-fe-api/src/lib.rs ~:38-40 re-export docstring: replace 'Dropping any name here breaks a host's startup call, so the set is exactly what the hosts name' with the true sentence - LogBridge and init_logging are what the hosts call; LogInitError rides so a host can name the error type without a second dep edge (path added to this droplet for that one line). (2) crates/hylla-log/src/lib.rs test identifiers still carry the departed crate's name: rename HYLLA_FE_API_LOG_TEST_CHILD -> HYLLA_LOG_TEST_CHILD, HYLLA_FE_API_LOG_TEST_TOKEN -> HYLLA_LOG_TEST_TOKEN, hylla_fe_api_probe -> hylla_log_probe, and the validation plans that prefix the marker use the new name. (3) hylla-log Cargo.toml description 'every host installs' becomes TRUE with this droplet; assert it by rg that hylla-cli no longer builds its own subscriber. SERIALIZER UPDATE: EB-B4t (same hylla-log file) runs FIRST because it is mcp-independent while EV-3q mutates hylla-mcp, which the cli suite compiles; this droplet follows EB-B4t and EV-3q."
     }
   ],
   "outcome": null

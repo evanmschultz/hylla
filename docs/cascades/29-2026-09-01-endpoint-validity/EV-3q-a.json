@@ -42,5 +42,49 @@
       "body": "LANDED by the orchestrator after re-running every gate on a quiet tree (audit stream: no ERR row, no python3 or sed; git mutations 0; attachment PRESENT bare-headed and REFUSED). RE-RUN: nextest -p hylla-storage 22/22 (21 -> 22); clippy -p hylla-storage clean; cargo fmt --all --check clean; cargo check --workspace --all-targets --all-features clean (the load-bearing guard, devserver bin included); tauri check clean; numstat exactly error.rs 37/0; section-8 filter exit 1. VARIANT StorageError::ReadOnlyView { method: &'static str } placed after ArtifactAdvanceUnsupported with Display '<method> is refused: this storage view is read-only and answers only at its pin' and a WHY docstring distinguishing it from every *Unsupported variant (adapter capability facts, false for a view over a backing store) and stating why loud beats forwarding (HEAD under a pinned question) or silent success (a write never performed); callers branch on the variant, method is diagnostics. TEST read_only_view_displays_the_method_and_is_branchable asserts the full Display and matches! binding method. EXHAUSTIVE-MATCH SURVEY: three arm sites (gdd.rs ~:5876 map_working_set_err, ingest_checkpoint.rs ~:2946/~:3126 under cfg(test), fe-api api.rs ~:117 IntoResponse) all carry wildcard arms; zero exhaustive matches without a wildcard in crates or app/src-tauri, consistent with the clean workspace check. FALSIFIER executed RED with output pasted: dropping {method} from the Display reddens the full-Display assertion. EV-3q now unblocks."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T15:40:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show a763b859: enum hunk 17 added lines + 1 blank = 18 prod (1 new variant); test hunk 18 + 1 blank = 19; 37 total matches numstat",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 18,
+        "test_loc": 19,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 10,
+          "measured": 18
+        },
+        "test_loc": {
+          "recorded": 12,
+          "measured": 19
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T15:05:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show a763b859: 37 added lines, one file; prod hunk error.rs:554-570 + blank = 18 (12 of them docstring), test hunk :1029-1047 = 19. Planner stated 10 prod / 12 test - drift is docstring density, telemetry only (DL-241).",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 18,
+        "test_loc": 19,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 10,
+          "measured": 18
+        },
+        "test_loc": {
+          "recorded": 12,
+          "measured": 19
+        }
+      }
+    }
+  ]
 }

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the desktop host delivers the log refusal where the operator can read it",
   "objective": "SUCCESSOR TO EB-B4m falsification MAJOR-3. app/src-tauri/src/lib.rs ~:137-139 (re-derive) panics with the Display of the log refusal BEFORE tauri::Builder (~:144), through the default hook to stderr. On a bundled release that reaches nobody: main.rs:2 sets windows_subsystem = windows (no console) and Cargo.toml ~:123 sets panic = abort, so the process dies with zero readable output; a Finder-launched .app surfaces the OS crash reporter, attributing an operator RUST_LOG typo to an application bug. THE SEAM: the desktop host renders the refusal where the operator can read it and exits non-zero - derive the smallest honest shape in Tauri v2 (a native message dialog before Builder::run via a dialog plugin the app already depends on, if it does - re-derive app/src-tauri/Cargo.toml; or a durable file under the app data dir named on stderr; or both) - NEVER a compiled fallback filter (HARDCODES-NOTHING: the declaration is refused, not replaced). If the only honest shape needs a NEW external dependency, STOP and report BLOCKED naming it (a dep is the orchestrator call, DL-254). Also fold: the residual comment at crates/hylla-fe-api/src/lib.rs ~:195-197 names only tracing records to stdout; it must also name the refusal path on the desktop host and what this droplet does about it. WHY-only; section 8.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "EB-B4n",
@@ -42,6 +42,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T16:30:00Z",
+      "author": "orchestrator",
+      "body": "LANDED by the orchestrator after re-running every gate and EXECUTING THE RISKY PROBE (the builder's self-report is void: one denied sed -n compound, re-issued as Read; git mutations 0; out of scope 0; attachment PRESENT headed and REFUSED). RE-RUN: tauri nextest 364/364 (363 -> 364; the builder's second run flagged one pre-existing terax test leaky once, not reproduced here); tauri check clean; tauri fmt clean; hylla-log + fe-api 80/80; hylla-log fmt clean; rg for a fallback EnvFilter in app/src-tauri exits 1; numstat app/src-tauri/src/lib.rs 79/4, hylla-log lib.rs 7/2; section-8 filter exit 1. EXECUTED PROBE on the built debug binary /private/tmp/hylla-gate-tauri/debug/terax: (1) RUST_LOG=' , ' (all-blank) with HYLLA_DATA_DIR at a scratch dir - the seam classified it blank, printed the WARN 'RUST_LOG is set but blank; using the compiled default' and CONTINUED into Builder::run (the app launched a window and had to be killed by PID) - correct per the blank arm, the refusal path is not taken; (2) RUST_LOG='hylla_llm::guard=offf' - stderr carries the Display 'RUST_LOG=\"hylla_llm::guard=offf\" is not a valid tracing filter: error parsing level filter: expected one of ...' followed by 'refusal written to <data dir>/log-refusal.txt', EXIT=1, and the file holds the Display byte-identical (173 bytes). AS BUILT: LOG_REFUSAL_FILE const and deliver_log_refusal(rendered, data_root) -> io::Result<PathBuf> at app/src-tauri/src/lib.rs ~:116-135 (create_dir_all then write, WHY docstring naming windows_subsystem, panic = abort, and the absent AppHandle/dialog plugin); call site ~:151-175 replaces the panic: resolve_data_dirs over a Cascade with only the env layer (data_dir.rs ~:159 reads only data_dir, default platform dir with -dev leaf), deliver, eprintln the text plus path (or 'no durable copy written: <why>'), std::process::exit(1). No new dependency (hylla-config and tempfile already present). ORACLE a_refused_log_declaration_lands_in_the_data_root_verbatim (~:372-403) with a padded, quoted, newline-carrying text and a non-existent root; control asserts the root absent before the call; the no-file-on-success control is not drivable from a lib test (run() ends in Builder::run and process::exit) and is covered by the single call site inside the Err arm plus the orchestrator's probe 1. FOLD in hylla-log ~:190-197: the residual separates RECORDS (stdout-bound, unfixed) from the REFUSAL (durable file, stderr, non-zero exit). FALSIFIER executed RED with output pasted: deleting the file write reddens the readback at ~:394. RISKY: the cross-family Sol lens is OWED after the usage limit lifts."
+    }
+  ],
   "outcome": null
 }
