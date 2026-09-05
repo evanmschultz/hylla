@@ -23,6 +23,7 @@ pub mod git_identity;
 pub mod ingest;
 pub mod layered;
 pub mod layers;
+pub mod log_directive;
 pub mod models;
 pub mod pdf_gate;
 pub mod prompts;
@@ -38,6 +39,7 @@ pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_g
 pub use ingest::{INGEST_DEFAULTS_TOML, resolve_file_root_kinds};
 pub use layered::resolve_layered;
 pub use layers::{Layer, PinnedLeaf};
+pub use log_directive::{RUST_LOG, resolve_log_directive};
 pub use models::{
     AlgoModelSetting, FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model,
 };
