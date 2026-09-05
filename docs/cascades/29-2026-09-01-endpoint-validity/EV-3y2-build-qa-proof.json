@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "EV-3y2 build proof",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF EV-3y (FAILED, work KEPT; falsification MAJOR-1, MAJOR-2; proof MINOR-1). PROSE AND TEST NAME ONLY in crates/hylla-mcp/src/tools/skill.rs: (1) the CommittedOnlyReads docstring (~:228-275, RE-DERIVE) still carries the count `vector` (1) at ~:244 under the new sentence forbidding counts; delete it. (2) ~:228 claims EVERY Storage method is named below and an absent one is an unaudited door, but the guard machine-checks only the INHERITED set (trait minus overridden equals the table); narrow the sentence to that, and say the pinned, refused and verbatim lists are prose the guard does not read. (3) The guard the_inherited_defaults_all_refuse_through_the_view (~:2129) is named for a universal the impl contradicts (node_ids answers Ok through the pin); rename it to a true name, keeping every assertion and expected tag byte-identical, and update every reference in crates (the -E filters in records are not in scope). No production change. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-3y2"
@@ -31,5 +31,38 @@
   "target_id": "EV-3y2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 0 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, one sizing call; attachment ABSENT). Orchestrator-executed after the builder's clean stream: 515/515, clippy, fmt, the old name absent from crates. Twin bytes: docstring range :211-277 carries no parenthesised count (the `vector` (1) at :247 gone); :228-234 says the guard machine-checks ONE set and the guard body at :2143-2162 asserts exactly trait methods minus overrides equals INHERITED_DEFAULTS (:2041), reading none of the pinned, refused or verbatim prose; the rename at :2133 is the only test-region change in a +11/-7 diff whose other three hunks are rustdoc; the view impl untouched; traits.rs byte-identical to HEAD; WHY-only prose; the falsifier discriminating by reading (a new defaulted fn enters the trait set and fails the equality with no skill.rs edit). Sizing 0/10/1/1 against 0/4/2/1 (telemetry)."
+    ],
+    "ts": "2026-09-05T16:52:59Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T17:20:00Z",
+      "by": "build-qa-proof",
+      "basis": "git diff -U0 crates/hylla-mcp/src/tools/skill.rs = 11 added / 7 removed. Prod region rustdoc adds 10 lines (:228-234 +7/-4, :247 +1/-1, :275-276 +2/-1), ZERO executable prod LOC, ZERO symbols. Test region 1 line: the fn name at :2133. Planner sizing 0/4/2/1; drift prod_loc 4 vs 10, test_loc 2 vs 1 - telemetry, never a veto (DL-241).",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 10,
+        "test_loc": 1,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 10
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

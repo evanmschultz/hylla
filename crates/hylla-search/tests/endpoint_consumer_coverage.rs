@@ -27,8 +27,8 @@
 //! requirement would be circular. Nothing else is exempt by name, and `mod.rs`
 //! is scanned exactly like any other file.
 //!
-//! DECLARED EXCLUSIONS — every shape below was EXECUTED against this scan and
-//! observed GREEN, so it is admitted as out of scope rather than claimed away:
+//! DECLARED EXCLUSIONS — each follows from the recogniser enumerated above, and
+//! is admitted as out of scope rather than claimed away:
 //! - a SECOND function in a file that ALREADY calls the helper (the aggregation
 //!   unit is the file, so the file still contains its required call);
 //! - a consumer that RECEIVES a drained edge collection as a parameter and
@@ -50,10 +50,12 @@
 //!   is blanked, so a helper call inside a `#[cfg(test)]` free `fn` excuses a
 //!   production consumer in the same file;
 //! - a consumer reaching the stream through `Storage::edges_page` rather than
-//!   `Storage::edges`. `edges_page` tokenizes as one identifier so
-//!   `.edges(` never matches, and its `q: EdgeQuery` parameter is followed by no
-//!   brace, so part 1 does not fire and a paginated consumer returning `e.from`
-//!   is GREEN. It is a SECOND production entry point to the same rows.
+//!   `Storage::edges`, AND ONLY WHERE THE QUERY ARRIVES AS A BINDING.
+//!   `edges_page` tokenizes as one identifier, so `.edges(` never matches; a
+//!   bound argument (`edges_page(q, ..)`) is not the token `EdgeQuery`, so part
+//!   1 does not fire and such a paginated consumer returning `e.from` is GREEN.
+//!   The literal argument spelling `edges_page(EdgeQuery { .. }, ..)` DOES fire
+//!   part 1 and is RED. It is a SECOND production entry point to the same rows.
 //!
 //! A LOCALLY RENAMED `EdgeQuery` IMPORT IS **NOT** AN EXCLUSION: it was tried and
 //! went RED, because the rename still reaches the stream through `.edges(`.
@@ -66,9 +68,10 @@
 //! `fn` merely RETURNING `EdgeQuery` before a `{`; and a `use` group naming
 //! `from` or `to`, which reads as a struct-pattern shorthand.
 //!
-//! WHAT DOES redden, all executed: an edge-only consumer spelling part 1 in one
-//! of the two admitted ways, in any file under the analytics root including a
-//! subdirectory and including `mod.rs`; an existing consumer whose `endpoint::`
+//! WHAT DOES redden: an edge-only consumer spelling part 1 in one of the two
+//! admitted ways, in any NON-SKIPPED file under the analytics root that holds no
+//! helper call anywhere in it — a subdirectory and `mod.rs` included; an
+//! existing consumer whose `endpoint::`
 //! call is deleted; a file whose only `endpoint` token is a STRUCT FIELD named
 //! `endpoint:`; and a production consumer in a file whose `#[cfg(test)]` module
 //! carries a second attribute, carries a visibility qualifier, or is a bare
@@ -101,9 +104,9 @@ fn skip_ws(c: &[char], mut i: usize) -> usize {
 /// Index of the item token after any visibility qualifier at `i`, so
 /// `pub(crate) mod tests` is reached exactly as a bare `mod tests` is.
 ///
-/// The parenthesised restriction is walked by depth rather than to the first
-/// `)`, so a nested path form cannot end the skip early. `pub` must be the whole
-/// token, so an item named `pubs` is not consumed.
+/// `pub` must be the whole token, so an item named `pubs` is not consumed. An
+/// unclosed `(` runs the skip to the end of input, which can only fail to blank
+/// and never blank production code by mistake.
 fn skip_visibility(c: &[char], i: usize) -> usize {
     if !c[i..].starts_with(&['p', 'u', 'b']) {
         return i;
@@ -306,9 +309,9 @@ fn blank_comments_and_literals(src: &str) -> String {
 ///
 /// FURTHER ATTRIBUTES between `#[cfg(test)]` and `mod` are skipped, so a second
 /// attribute cannot leave the module unblanked, and so is a VISIBILITY
-/// QUALIFIER (`pub`, `pub(crate)`, `pub(super)`, `pub(in path)`) — an in-house
-/// spelling (`hylla-doc/src/loader.rs`) that otherwise left the module unblanked
-/// and let its test-side helper call excuse a production consumer. `mod` must be
+/// QUALIFIER (`pub`, `pub(crate)`, `pub(super)`, `pub(in path)`): left
+/// unblanked, such a module's test-side helper call would excuse a production
+/// consumer in the same file. `mod` must be
 /// the whole token, so `module` is not mistaken for it. A `mod NAME;`
 /// DECLARATION owns no body, so blanking stops at the semicolon and the next
 /// item is left intact — seizing its brace would blank production code. The
@@ -604,6 +607,95 @@ fn collect_sources(
             unexpected.push(rel);
         }
     }
+}
+
+/// The production consumer every blanking case carries, so a blanker that
+/// returned an empty string could not pass any of them.
+const PROD: &str = "fn prod(e: &Edge) -> u64 { e.from }\n";
+
+/// One `#[cfg(test)]` module whose body names the helper, under `vis`.
+fn with_test_mod(vis: &str) -> String {
+    format!("{PROD}#[cfg(test)] {vis}mod tests {{ endpoint::open_node_ids(x); }}\n")
+}
+
+/// Blanking replaces characters in place, so a shrunken output is a broken
+/// blanker rather than a stricter one.
+fn assert_blanked(src: &str, out: &str) {
+    assert_eq!(
+        out.chars().count(),
+        src.chars().count(),
+        "blanking must preserve positions, not delete text: {out:?}"
+    );
+    assert!(
+        out.contains(PROD.trim_end()),
+        "the production consumer must survive blanking: {out:?}"
+    );
+    assert!(
+        !out.contains("endpoint"),
+        "the test module's helper call must be gone: {out:?}"
+    );
+}
+
+#[test]
+fn cfg_test_module_with_pub_crate_visibility_is_blanked() {
+    let src = with_test_mod("pub(crate) ");
+    assert_blanked(&src, &blank_test_modules(&src));
+}
+
+#[test]
+fn cfg_test_module_is_blanked_under_every_admitted_visibility_form() {
+    for vis in ["", "pub ", "pub(super) ", "pub(in crate::a) "] {
+        let src = with_test_mod(vis);
+        assert_blanked(&src, &blank_test_modules(&src));
+    }
+}
+
+#[test]
+fn a_second_attribute_before_the_visibility_does_not_prevent_blanking() {
+    let src = format!(
+        "{PROD}#[cfg(test)] #[allow(dead_code)] mod tests {{ endpoint::open_node_ids(x); }}\n"
+    );
+    assert_blanked(&src, &blank_test_modules(&src));
+}
+
+#[test]
+fn cfg_test_mod_declaration_blanks_only_to_its_semicolon() {
+    let next = "fn later(e: &Edge) -> u64 { endpoint::open_node_ids(e.from) }\n";
+    let src = format!("#[cfg(test)] pub(crate) mod tests;\n{next}");
+    let out = blank_test_modules(&src);
+
+    assert!(
+        !out.contains("mod tests"),
+        "the declaration itself must be blanked: {out:?}"
+    );
+    assert!(
+        out.contains(next.trim_end()),
+        "a declaration owns no body, so the next item must be left intact: {out:?}"
+    );
+}
+
+#[test]
+fn pubx_is_not_a_visibility_so_its_module_is_left_unblanked() {
+    // Declared: the skip requires `pub` as a whole token, so `pubx` reaches the
+    // item check as itself, `mod` is not found, and nothing is blanked.
+    let src = with_test_mod("pubx ");
+    let out = blank_test_modules(&src);
+    assert!(
+        out.contains("pubx mod tests") && out.contains("endpoint::open_node_ids"),
+        "an item named `pubx` must not be consumed as a visibility: {out:?}"
+    );
+}
+
+#[test]
+fn cfg_all_test_module_is_a_declared_exclusion_and_is_not_blanked() {
+    let src = format!(
+        "{PROD}#[cfg(all(test, feature = \"x\"))] mod tests {{ endpoint::open_node_ids(x); }}\n"
+    );
+    let out = blank_test_modules(&src);
+    assert!(
+        out.contains("endpoint::open_node_ids"),
+        "the attribute is matched literally, so this module is out of scope: {out:?}"
+    );
 }
 
 /// A file that constructs an edge query AND reads an endpoint must call the

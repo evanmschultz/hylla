@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "EV-3z2 build falsification",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR OF EV-3z (FAILED, work KEPT; falsification MAJOR-1 planner-prescribed, MAJOR-2, MINORs 1-3). ONE FILE: crates/hylla-search/tests/endpoint_consumer_coverage.rs. (1) skip_visibility (~:107-134) and its call at ~:363 have no durable test: the binary holds ONE #[test], the corpus scan, and no analytics file carries a visibility-qualified #[cfg(test)] module, so deleting the call leaves 87/87 green. Add unit tests feeding STRING inputs to blank_test_modules covering pub, pub(crate), pub(super), pub(in ..), the bare form, a second attribute, the mod NAME; form, the pubx non-visibility, and the declared cfg(all(test, ..)) non-blanking. (2) The edges_page exclusion sentence (~:52-56) reasons from the trait declaration; the scanned consumer PRODUCES the EdgeQuery, and the literal edges_page(EdgeQuery { .. }, ..) spelling fires part 1 and is RED; state the binding condition. (3) Narrow the what-reddens sentence (~:69-71) to non-skipped files containing no helper call. (4) Remove the prior-version narrative naming hylla-doc loader.rs (~:309-311) and the nested-paren WHY at the depth walk (~:104-105). (5) The exclusions header (~:30-31) may claim execution only per bullet that names its trial. No recogniser logic change beyond what the tests need. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-3z2"
@@ -31,5 +31,30 @@
   "target_id": "EV-3z2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited; EV-3z2 not RISKY). VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 4 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, one sizing call; attachment ABSENT). Falsifier argued from bytes: deleting the skip_visibility call at :366 (or replacing its body with return i) reds exactly the three positive visibility tests (:640, :646 on the pub iteration, :662) and leaves the negative tests and the corpus scan green, the acceptance's partition; assert_blanked (:623-637) locks char count, production survival and no endpoint token, so a blank-everything or return-empty blanker fails the positive tests. MINOR-1: the edges_page bullet's \"ONLY where the query arrives as a binding\" is false as an only: edges_page(EdgeQuery::default(), ..) or edges_page(make_query(), ..) also evade part 1, so the declared hole is smaller than the real one (over-red direction absent; the hole is wider). MINOR-2: the mod NAME; test (:662-675) is not routed through assert_blanked, so a deleting blanker passes it. MINOR-3: the depth counter (:119-135) is distinguishable by no legal input since pub(in path) admits no nested paren; correct code with neither justification nor oracle. MINOR-4: the mod whole-token guard (:375-377) has no unit test. SURVIVED: the new unclosed-paren WHY is true; the header no longer claims execution; loader.rs narrative gone; no dates, rounds or record ids; zero recogniser-logic hunks; what-reddens ambiguous on part 2 but not wider. Executed: the scan binary 7/7; -p hylla-search 93/93. Sizing test_loc 75 measured (telemetry). DECLARED RESIDUALS on this node (no further round): the four MINORs above."
+    ],
+    "ts": "2026-09-05T16:56:10Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T16:55:01Z",
+      "by": "cas_rs_qa_falsification",
+      "basis": "re-derived from git diff --numstat crates/hylla-search 107/15, one file, tests only; git diff --numstat crates/hylla-search/src empty; 75 = added non-blank test lines 612-699 excluding 5 rustdoc and 8 blanks, including 2 inline comments; plan said 60, DL-241 telemetry not a veto",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 75,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 0,
+          "measured": 75
+        }
+      }
+    }
+  ]
 }
