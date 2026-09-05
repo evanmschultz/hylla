@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EB-B5m build falsification: does any restated sentence still misstate its path",
   "objective": "Attack EB-B5m: for the four restated sites construct the case each names and derive the code path; hunt new false universals (never, wherever, every); check the cap-0 sentence against effective_cap saturating semantics and the |_| 0 counter; the missing-key sentence against serde s default+deserialize_with semantics; the substring sentence against text() ordering; the fallback sentence against every tier. OPUS FALLBACK LENS first line. This is the last EB-B5 prose lens: findings outside the four sites are INFO unless they state a wrong mechanism for a shipped path.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -35,5 +35,11 @@
   "target_id": "EB-B5m",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT: SUPPORTED. OPUS FALLBACK LENS (Sol usage-limited; routine). Target 13e7c78a, guard.rs 15/11, prose-only; bytes graded == committed. 0 REFUTING, 0 MAJOR, 4 MINOR, 3 INFO. Sites re-derived: (a) :1432-1434, (b) :320-323, (c) :397-401, (d) :292-294; anchors effective_cap :67-69, predicate :137, field attrs :305/:307, de_discriminant :329-350, is_input_code :378-382, mentions_code_token :387-393, marks_aggregate_request :406-409, ladder :463-501, text() :490-496.\nMUTATION TABLE (17 rows): (a) cap 0 from 1/1 MATCH; saturating_sub the only producer MATCH; chars().count() counters MATCH; a counter scoring a non-empty string 0 DIVERGES but is hedged by 'under a real counter' (MINOR-1); the |_| 0 counter MATCH. (b) present null MATCH; missing key MATCH (derived visitor takes serde(default), reader never invoked); DUPLICATE key: serde errors duplicate field, :470 .ok() swallows, whole envelope lost - 'this reader decides the shape' DIVERGES (MINOR-2); no from_value path exists (rg 0 hits); serde(rename) MATCH. (c) typed field IS the code, with whitespace, different case: all MATCH; a typed field CONTAINING the code (max_tokens_per_request_v2) classifies Aggregate under substring but None under equality - the sentence names only the IS case (MINOR-3). (d) per-item typed -> tier 1 MATCH; aggregate typed -> tier 2 on the typed field MATCH; omitted/unreadable/numeric/unknown -> fallback MATCH; batch_context_length_exceeded -> None MATCH; NO envelope at all (:1013, :1068): the raw body decides, not message markers - 'falls back to MESSAGE markers' understates (MINOR-4, carried noun).\nMINOR-1 :1433 'every non-empty input' is counter-dependent; true for every counter in the file. MINOR-2 :320-321 false on a duplicate key (untested; no fixture). MINOR-3 :401 substring at the typed end COSTS something the comment omits: an unknown aggregate superstring code classifies Aggregate (batch-fatal), the hazard :373-377 rules out for the item arm; untested. MINOR-4 :292-293 'message markers' understates the raw-body scan; three sibling comments state the source correctly. INFO-1 :1442-1443 duplicates the new :1432-1434 mechanism eight lines apart. INFO-2 marks_aggregate_request lowercases the full body per element and text() is materialised twice - cost only. INFO-3 sibling WIP (sweep_wiring_coverage.rs) outside paths.\nNew false universals in the four spans: two (MINOR-1, MINOR-2). \u00a78 PASS. EXECUTED: nextest -p hylla-llm --all-features 67 passed 2 skipped. SIZING re-derived: 12 added production doc lines + 3 test-module lines (record says test_loc 8 - orchestrator convention counts touched comment lines; recorded as telemetry); write declined (concurrent writer).\nCONDUCT: graphify-first; Read only; rg plain patterns to locate; git read-only; no Edit/Write; zero denied calls; zero node.py calls; one cargo invocation; attachment ABSENT."
+    ],
+    "ts": "2026-09-05T03:26:50Z"
+  }
 }
