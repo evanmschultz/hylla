@@ -767,14 +767,21 @@ RESULTS = [
          prose("PC-B1.json", "see SPEC.md:999999."), needle="stale prose anchor"),
     case("[GG] range-style ref with a trailing hyphen is still bounds-checked", "RED",
          prose("PC-B1.json", "see SPEC.md:999999-1000000"), needle="stale prose anchor"),
-    # A range is TWO line numbers and PROSE_REF captures only the first, so an end past EOF was
-    # reported by neither rule: this one judged the start, and the claim rule skips any citation
-    # it cannot bound. `problems=1` is the oracle — naming the message alone cannot tell one
-    # report from two, and one cause must not produce two lines.
+    # A range is TWO line numbers and PROSE_REF captures only the first, so the whole range is
+    # this rule's: the claim rule skips any citation it cannot bound. `problems=1` is the oracle
+    # — naming the message alone cannot tell one report from two, and one cause must not produce
+    # two lines. The pair below observes ONE operand of `max(start, end)` each: the reversed
+    # range is the only shape whose START alone overruns, so without it a bounds test reading the
+    # END only passes every case in this suite.
     case("[SE-B34] a range whose END is past EOF is reported by the resolution rule", "RED",
          drifted("PC-B2.json", "10-99999"),
          needle=["problems=1", "stale prose anchor",
                  f"acceptance cites '{CHECKER}:10-99999' but that file has only"],
+         absent="the name written next"),
+    case("[SE-B35] a REVERSED range whose start alone is past EOF is reported", "RED",
+         drifted("PC-B2.json", "99999-10"),
+         needle=["problems=1", "stale prose anchor",
+                 f"acceptance cites '{CHECKER}:99999-10' but that file has only"],
          absent="the name written next"),
     case("[SE-B34] GUARD a range whose START is past EOF is still reported ONCE", "RED",
          drifted("PC-B2.json", "99999-100000"),
@@ -1010,6 +1017,28 @@ RESULTS = [
                "The engine is documented (see " + CHECKER + ":10) PLANNER_FIELDS is the store.",
                CHECKER),
          needle="beside 'PLANNER_FIELDS'"),
+    # An acronym whose capitals open only DIGITS is a backlog or cascade tag, and the file beside
+    # it is never going to contain it — so binding one accuses a citation whose claim is a TAG.
+    # The control differs by a single character: the lower-case letter that makes a camel word.
+    case("[SE-B35] a capital opening only digits is not a name", "GREEN",
+         cited("PC-B2.json", "AF7 at " + CHECKER + ":10 names the deferral.", CHECKER),
+         absent="the name written next"),
+    case("[SE-B35] CONTROL one lower-case letter after those digits binds it", "GREEN",
+         cited("PC-B2.json", "AF7a at " + CHECKER + ":10 names the deferral.", CHECKER),
+         needle="beside 'AF7a'"),
+    case("[SE-B35] a letter-digit-letter-digit tag is not a name either", "GREEN",
+         cited("PC-B2.json", "E4C0 at " + CHECKER + ":10 names the fixture.", CHECKER),
+         absent="the name written next"),
+    # Two of the four shape disjuncts accept MORE than camel case, so deleting either is SILENT
+    # unless a case binds through it alone. Neither name below carries `_` and neither is camel:
+    # only the `::` and only the trailing `()` make them names.
+    case("[SE-B35] CONTROL a qualified name binds through the `::` disjunct alone", "GREEN",
+         cited("PC-B2.json",
+               "the entry Cascade::standard at " + CHECKER + ":10 names the cascade.", CHECKER),
+         needle="beside 'Cascade::standard'"),
+    case("[SE-B35] CONTROL a call binds through the `()` disjunct alone", "GREEN",
+         cited("PC-B2.json", "See " + CHECKER + ":10 run() is the entry point.", CHECKER),
+         needle="beside 'run()'"),
 
     # --- carried residuals of the anchor_text comparison itself ---
     # The message must name the bytes the run SEARCHED FOR. Naming the raw field sends the author

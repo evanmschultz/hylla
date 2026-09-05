@@ -992,20 +992,29 @@ def _token_tail(text: str, j: int) -> bool:
 _RANGE_TAIL = re.compile(r"-(\d+)")
 
 
+def _range_tail(text: str, m: "re.Match") -> "re.Match | None":
+    """-> the `-M` closing the citation at <m> | None when the citation names ONE line.
+
+    ONE COPY OF THE RANGE PREDICATE, shared by both rules that read a range. Two copies drift
+    apart under any widening of `_RANGE_TAIL`, and one citation is then judged on two different
+    windows by the resolution rule and the claim rule.
+
+    A tail failing the token boundary is not a range — `:10-99999junk` is the same wrong-bind
+    `_token_tail` already discards, and reading it as a range would red a citation nobody wrote.
+    """
+    tail = _RANGE_TAIL.match(text, m.end())
+    return None if tail is None or not _token_tail(text, tail.end()) else tail
+
+
 def _range_end(text: str, m: "re.Match") -> int:
     """-> the LAST line the citation at <m> names; its start line when it names one line.
 
     A RANGE IS TWO LINE NUMBERS AND `PROSE_REF` CAPTURES ONLY THE FIRST. Bounds-checking the
     start alone leaves `x.rs:10-99999` on a 50-line file reported by NO rule: the claim rule
     skips any citation it cannot bound, deferring the whole range to this one.
-
-    A tail failing the token boundary is not a range — `:10-99999junk` is the same wrong-bind
-    `_token_tail` already discards, and reading it as a range would red a citation nobody wrote.
     """
-    tail = _RANGE_TAIL.match(text, m.end())
-    if tail is None or not _token_tail(text, tail.end()):
-        return int(m.group(2))
-    return int(tail.group(1))
+    tail = _range_tail(text, m)
+    return int(m.group(2)) if tail is None else int(tail.group(1))
 
 
 def rule_prose_refs_resolve(nid, n):
@@ -1146,6 +1155,11 @@ def rule_existing_anchor_resolves(nid, n):
                                 f"whole-file/whole-directory ref has no line range to read, so "
                                 f"the field is never compared. Cite lines, or drop anchor_text")
             continue
+        # THE END ONLY, where the prose rule bounds `max(start, end)`. DECLARED, not aligned: a
+        # `ref` is also the READING WINDOW `_anchor_miss` opens below, so start and end carry a
+        # second job here that a bounds-driven `max` would silently redefine. The gap the asymmetry
+        # leaves is one shape — a REVERSED range whose start alone overruns — which is a malformed
+        # ref, not a stale anchor, and belongs to whatever rule diagnoses shape.
         last = int(end) if end else int(start)
         unusable = _anchor_text_unusable(nid, ref, cb)
         if unusable is not None:
@@ -1260,6 +1274,7 @@ sweep(rule_existing_line_ref_is_anchored, sort=True)
 # RESOLUTION AND BOUNDS REMAIN THE RESOLUTION RULE'S BUSINESS, and a ref failing either is skipped
 # here — one cause must not produce two lines. That is also what keeps a deliberately synthetic
 # fixture literal quiet: a path that does not exist is a missing path, never a drifted anchor.
+
 # A clause boundary. Without it the search reaches into the sentence next door and binds a name the
 # author never put beside this citation, which is a false accusation rather than a missed one.
 _SENTENCE = re.compile(r"[.;!?](?=\s)|\n")
@@ -1268,9 +1283,12 @@ _WORD = re.compile(r"`([^`\n]+)`|([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z0-9_]+)*(?:\
 # Words that JOIN a name to its citation and assert nothing themselves, so the scan steps over them.
 _JOINERS = {"at", "in", "on", "of", "the", "a", "an", "and", "is", "are", "to", "from", "see",
             "line", "lines", "per", "its", "it", "this", "that", "these", "those", "which"}
-# Interior camel: every capital past the first OPENS a run of lower-case letters or digits.
-# `IngestOutput` and `RunDir` qualify; `SQLite`, `INSERTs`, `POSTs` and `Default` are English.
-_CAMEL = re.compile(r"[A-Za-z][a-z0-9]*(?:[A-Z][a-z0-9]+)+")
+# Interior camel: every capital past the first OPENS a run reaching a LOWER-CASE letter. Digits
+# alone never make a camel word — `AF7`, `E4C0` and `MV3` are the acronym-plus-tag every backlog
+# and cascade in this repo writes, and binding them accuses a citation whose claim is a TAG.
+# `IngestOutput`, `RunDir` and `Utf8Error` qualify; `SQLite`, `INSERTs`, `POSTs` and `Default`
+# are English.
+_CAMEL = re.compile(r"[A-Za-z][a-z0-9]*(?:[A-Z][0-9]*[a-z][a-z0-9]*)+")
 # Whitespace is a phrase, `/` is a path, and a LONE `:` is a `path:line` — none of them a name.
 # A doubled `::` is the one colon a name carries, so the lookarounds must stay exactly this narrow.
 _NOT_A_NAME = re.compile(r"\s|/|(?<!:):(?!:)")
@@ -1328,7 +1346,8 @@ def _prose_claim(text: str, i: int, j: int) -> str | None:
     the search for the drift it misses. A citation with NO name beside it — `bounds-checks the
     refs` following a path, the commonest shape in these records — carries no extractable claim
     and is NEVER advised. Neither is a name the author put in an adjacent SENTENCE, a name
-    spelled in ordinary words, an all-caps word carrying no `_`, or a claim about what the lines
+    spelled in ordinary words, an all-caps run carrying no `_` and no call parens, a token whose
+    capitals open only DIGITS — `AF7`, `E4C0` — or a claim about what the lines
     MEAN rather than which bytes they contain. The rule catches drift where a record writes a
     CODE-SHAPED name next to a line number; it says nothing else, and silence certifies nothing.
 
@@ -1369,11 +1388,10 @@ def rule_prose_ref_matches_its_claim(nid, n):
             if status != "ok" or not isinstance(info, int):
                 continue
             # PROSE_REF stops at the first line number, so the `-M` of a range is re-derived here
-            # or a `:40-60` citation would be judged on line 40 alone.
-            tail = _RANGE_TAIL.match(text, m.end())
-            if tail is not None and not _token_tail(text, tail.end()):
-                tail = None
-            last = int(tail.group(1)) if tail else start
+            # or a `:40-60` citation would be judged on line 40 alone. The tail match itself is
+            # needed too: the claim sits AFTER the whole citation, `-60` included.
+            tail = _range_tail(text, m)
+            last = _range_end(text, m)
             if start < 1 or last < start or last > info:
                 continue
             claim = _prose_claim(text, m.start(), tail.end() if tail else m.end())
