@@ -15,7 +15,9 @@
 //!
 //! ADMITTED CLOSE FORMS — a SINGLE Rust string literal, normal or raw, matched
 //! case-insensitively with whitespace collapsed. Exactly two: an `UPDATE nodes`
-//! setting `version_end` to anything but `NULL`, and a `DELETE FROM nodes`
+//! whose `SET` list assigns `version_end` to anything but `NULL`, AT ANY
+//! POSITION in that list — `SET kind = ?1, version_end = ?2` closes the same
+//! window as `SET version_end = ?1` — and a `DELETE FROM nodes`
 //! followed by a separator, so `nodes_fts` never matches.
 //! `version_end = NULL` is a reopen, not a close. A `DELETE FROM nodes` whose
 //! own predicate restricts to rows off a committed `SCALE` boundary
@@ -26,10 +28,12 @@
 //! — carries no `%`, so it scores as a committed close. That direction is
 //! deliberate: it can only ADD a sweep obligation to an owner that had none, so
 //! it reddens a clean tree at worst and never excuses a real leak.
-//! The `UPDATE ... SET version_end`
-//! form carries no such predicate — its band rides in a bound parameter and the
-//! working and committed writers share one literal — so band for that form is
-//! decided at the OWNER, never at the text.
+//! The `UPDATE ... SET ... version_end`
+//! form carries no such predicate at any `SET` position — its band rides in a
+//! bound parameter and the working and committed writers share one literal — so
+//! band for that form is decided at the OWNER, never at the text. The residue
+//! carve-out therefore reaches `DELETE` only, and no `UPDATE` close can be
+//! excused by it.
 //!
 //! HOW THE WORKING-BAND OWNER IS TOLD APART, STRUCTURALLY. Not by name and not
 //! by file: an owner is working-band when a literal reachable from it moves a
@@ -97,6 +101,17 @@
 //! with a BOUND parameter, `UPDATE node_embeddings SET version_end = ?1` with
 //! `NULL` bound, reads as accounting for embedding windows and excuses its
 //! closer; only the literal `NULL` is visible to a text recogniser.
+//!
+//! TWO MORE ARE FIRST-COLUMN ANCHORS KEPT DELIBERATELY. Only the close
+//! recogniser reads the whole `SET` list; the working-band exemption
+//! ([`working_inplace_advance`]) still requires `version_start` as the FIRST
+//! assignment, and the embedding-accounting excuse
+//! ([`accounts_for_embedding_windows`]) still requires `version_end` first.
+//! Both are exits from enforcement, so a spelling they miss is enforced rather
+//! than excused: the miss can only ADD a sweep obligation. The close
+//! recogniser is an ENTRANCE, where a miss is instead a silent hole, so it
+//! alone reads the whole `SET` list. Zero instances of either evading spelling
+//! exist in this `src`.
 //!
 //! THREE MORE ARE OWNER SPELLINGS THE PREDICATE CANNOT SEE. An owner is found
 //! by the literal `transaction_with_behavior` plus `.commit()` in one body, so
@@ -457,11 +472,26 @@ fn parse_file(path: &Path) -> Vec<Fun> {
 
 /// A single literal that closes or removes a `nodes` window.
 ///
+/// The `version_end` assignment is read ANYWHERE in the `SET` list, not only
+/// first: a closer spelled `SET kind = ?1, version_end = ?2` moves the same
+/// window as `SET version_end = ?1`, and anchoring on the first column drops it
+/// out of the walk entirely — the guard then stays green over a real unswept
+/// close. The list ends at `WHERE`, so a `version_end` comparison in the
+/// predicate is not read as an assignment.
+///
 /// `version_end = NULL` is a REOPEN, not a close. `nodes_fts` is a different
 /// table and never matches, because `nodes` must be followed by a separator.
+/// The column name must END where the prefix ends, or `version_end_backup`
+/// would read as a close.
 fn admitted_close(lit: &str) -> bool {
-    if lit.starts_with("update nodes set version_end =") {
-        return !lit.starts_with("update nodes set version_end = null");
+    if let Some(rest) = lit.strip_prefix("update nodes set ") {
+        let set_list = rest.split(" where ").next().unwrap_or(rest);
+        return set_list.split(',').any(|assignment| {
+            assignment
+                .trim()
+                .strip_prefix("version_end =")
+                .is_some_and(|value| !value.trim_start().starts_with("null"))
+        });
     }
     lit == "delete from nodes" || lit.starts_with("delete from nodes ")
 }
@@ -536,7 +566,7 @@ fn reachable(funs: &[Fun], by_name: &BTreeMap<String, Vec<usize>>, root: usize) 
     seen
 }
 
-/// Positive control on the two carve-out predicates. Each says NO on one real
+/// Positive control on the recogniser predicates. Each says NO on one real
 /// production shape and YES on another, so a predicate stubbed to a constant —
 /// which the walk above would report as a clean tree — fails here instead.
 #[test]
@@ -571,6 +601,23 @@ fn carve_out_predicates_separate_the_shapes_they_exist_to_separate() {
     assert!(
         !accounts_for_embedding_windows(&prefixed),
         "a column merely starting with version_end moves no embedding window"
+    );
+
+    // A close read only when version_end LEADS the SET list drops a real
+    // committed closer out of the walk, and the walk cannot report a closer it
+    // never saw.
+    let trailing = normalise("UPDATE nodes SET kind = ?1, version_end = ?2 WHERE node_id = ?3");
+    assert!(admitted_close(&trailing));
+    let trailing_reopen =
+        normalise("UPDATE nodes SET kind = ?1, version_end = NULL WHERE node_id = ?2");
+    assert!(
+        !admitted_close(&trailing_reopen),
+        "a reopen stays a reopen wherever it sits in the SET list"
+    );
+    let predicate_only = normalise("UPDATE nodes SET kind = ?1 WHERE version_end = ?2");
+    assert!(
+        !admitted_close(&predicate_only),
+        "a version_end comparison in the WHERE clause assigns nothing"
     );
 }
 
