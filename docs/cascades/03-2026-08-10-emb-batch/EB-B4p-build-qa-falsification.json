@@ -1,0 +1,39 @@
+{
+  "id": "EB-B4p-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4p build falsification: can whitespace or a joiner still change what the parser sees",
+  "objective": "Refute b689716f: with the pinned tracing-subscriber 0.3.23 parser bytes, enumerate inputs where the trimmed-and-joined string still yields a filter admitting nothing without an Err or WARN (unicode whitespace trim strips but the parser would not, interior whitespace 'hylla_llm :: guard=warn', 'info ,, warn', a segment that is only '=', a level with a trailing comment); attack whether join with ',' can produce a different directive set than the operator declared (an empty-after-trim segment dropped changes nothing? a segment containing a comma cannot exist); attack the negative control (does DEBUG-not-admitted prove the level was honoured, or would a filter at INFO for every target pass equally); section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Analytic mutation table; every input class traced at the pinned parser bytes; verdict SUPPORTED or REFUTED with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 20,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features -E 'test(surrounding_whitespace)' only."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4p",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

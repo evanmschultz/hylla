@@ -44,5 +44,24 @@
       "LANDED (docs(mcp): state the true reach of the clobber target arm in the submit test), enrich.rs test module, comments only, 16/5; non-comment diff EMPTY (every changed line is whitespace then //, verified by the orchestrator's filter, exit 1). The clobber test docstring (~:1616-1633) now states: no DETERMINISTIC route from a sequential fixture reaches the target arm because a target already in the working band is refused ahead of the CAS transaction by the submit batch validator (WorkingBandApply), which the submit catch-all renders as the same fixed string a context-builder failure gets, so the observed message cannot identify its producer; the arm still FIRES under concurrency (pinned read and CAS transaction are separate operations, the write gate serializes each write rather than spanning the read that anchored it, so an advance_working landing between them puts a working open row under the CAS); live race guard; the child arm carries the lock, same producer, same rendering. The contains-edge comment (~:1652-1656) says WHY the edge stays committed: a working-band edge at ANY band refuses through the sibling frontier producer first, which satisfies the remedy tail and every absence needle, so the test would pass without reaching the clobber gate. The word unreachable: rg exits 1 over the whole file. Byte anchors re-derived by the builder: apply.rs:726-743, :2646-2651, :2652, :2702-2706 within :2686-2717, :2737, :2739-2744, :1230-1237, :3109-3121; enrich.rs:427, :177-178; handlers/context.rs:186-204; lib.rs:986-993, :920-926; reads.rs:599-620. Orchestrator re-ran: nextest -p hylla-mcp 499 passed 0 skipped (499 -> 499); clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls. Attachment PRESENT and refused per builder."
     ],
     "ts": "2026-09-04T19:45:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T20:10:00Z",
+      "by": "MD-27t-build-qa-proof",
+      "basis": "proof twin re-derived from git show 2d5ccd35: 16 insertions 5 deletions, every changed line whitespace then a comment marker, all inside mod tests; planner stated test_loc 10, actual 16",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 16,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 10,
+          "measured": 16
+        }
+      }
+    }
+  ]
 }

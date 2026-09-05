@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a RUST_LOG segment is judged after trimming, so surrounding whitespace never becomes a target",
   "objective": "SUCCESSOR TO EB-B4l falsification MAJOR-1, CONFIRMED BY EXECUTION: RUST_LOG=' info' ran the devserver at b29d5272 for 15 seconds with ZERO bytes on both streams while RUST_LOG=info printed the bind line. Mechanism at the pinned bytes: crates/hylla-fe-api/src/lib.rs ~:116 trims per segment only to classify blank, then hands the RAW value to EnvFilter::try_new; tracing-subscriber 0.3.23 builder.rs:175 keeps any non-empty segment; directive.rs:143 iterates from.trim() so its indices are relative to the trimmed slice, but :159/:215/:228 slice the UNTRIMMED segment, so ' info' reaches LevelFilter::from_str(' info') (tracing-core metadata.rs:783-808, no trim), fails, and :217-221 falls back to target ' info' at TRACE - a target no callsite can start with. Result Ok, declared_blank false, no WARN, every event dropped: the operator wrote a LEVEL and the seam converted it into a silent target. Reachable from any .env, compose, launchd or CI value with surrounding whitespace. THE SEAM, one rule beside declaration_is_blank: each comma-separated segment is trimmed before parsing (join the trimmed non-empty segments with ',' and hand THAT to try_new), so the value the parser sees is the value the classifier judged; hylla_config keeps returning the declaration verbatim (log_directive.rs:22-24 says why trimming there would decide meaning where no caller sees it) and the seam is the sole owner of whitespace semantics. The docstring says WHY: the parser half-trims. fe-api lib.rs only; WHY-only comments; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B4l"
@@ -39,5 +39,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "landed",
+    "evidence": [
+      "LANDED (fix(fe-api): trim each RUST_LOG segment so surrounding whitespace never becomes a target), crates/hylla-fe-api/src/lib.rs only, 86/6. default_log_filter_from Some(v) arm (~:126-137): segments trimmed, empties dropped, joined with ',' and THAT string handed to EnvFilter::try_new; declaration_is_blank (~:90) unchanged and the blank arm (~:124) still ahead, so the joined string is never empty. Docstring paragraph (~:104-111) says WHY: the parser half-trims (directive.rs:143 walks from.trim() while :215/:228 slice the untrimmed from, so ' info' fails LevelFilter::from_str and falls back to a TARGET ' info' at TRACE), and hylla_config returns the declaration verbatim so this seam owns whitespace semantics. Tests: helper guard_admits (~:326-337) reports (INFO, WARN, DEBUG) admitted for hylla_llm::guard under thread-local with_default; ONE new test surrounding_whitespace_never_becomes_a_target (~:338-381): ' info' and 'info ' -> not blank, INFO admitted, DEBUG NOT admitted (negative control); ' hylla_llm::guard=warn ' -> WARN admitted, DEBUG not (this was an Err before: the half-trim left 'd=warn ' for from_str); 'info, warn' -> WARN admitted; GUARD in-test: 'off' -> not blank and nothing admitted (the operator's explicit silence). Existing guards untouched ('hylla_llm::guard=offf' still Err; blank and separator forms still blank). FALSIFIER executed: raw value handed to try_new again -> the new test RED at :350 (' info' yielded a filter admitting nothing), 72 passed 1 failed; restored. Orchestrator re-ran: nextest -p hylla-fe-api --all-features 73 passed 0 skipped (72 -> 73); clippy clean; fmt -p clean; section-8 filter exit 1; numstat scope lib.rs only; audit zero denied calls; workspace check by the builder clean. EXECUTED RE-PROBE by the orchestrator (devserver rebuilt from this commit, eb_b4h_probe3.py, port 4979): RUST_LOG=' info' now prints INFO devserver: hylla-fe-api devserver listening addr=127.0.0.1:4979 (before: zero bytes); RUST_LOG=info control identical; RUST_LOG=off zero bytes (declared silence). Attachment PRESENT and refused per builder."
+    ],
+    "ts": "2026-09-04T20:50:00Z"
+  }
 }

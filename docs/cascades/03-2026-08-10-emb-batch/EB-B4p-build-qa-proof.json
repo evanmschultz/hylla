@@ -1,0 +1,39 @@
+{
+  "id": "EB-B4p-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4p build proof: a trimmed segment is what the parser sees",
+  "objective": "Grade b689716f (lib.rs 86/6) against EB-B4p acceptance: the Some arm trims, drops empties and joins before try_new; the new test drives ' info', 'info ', ' hylla_llm::guard=warn ', 'info, warn' with the DEBUG negative control and the 'off' guard; existing guards intact; falsifier RED re-derived analytically; 72 to 73; section 8; the orchestrator's executed re-probe consistent.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-fe-api --all-features 73 passed; clippy, fmt -p clean; cargo check --workspace --all-targets --all-features clean; every clause verified at b689716f with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 20,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check; git show b689716f"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4p",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

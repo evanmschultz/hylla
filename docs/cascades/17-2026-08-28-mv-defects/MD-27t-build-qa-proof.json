@@ -7,7 +7,7 @@
   "lens": null,
   "title": "MD-27t build proof: every sentence of the clobber docstring is verifiable at the bytes",
   "objective": "Grade 2d5ccd35 (enrich.rs comments only, 16/5) against MD-27t acceptance: each sentence of the rewritten docstring (~:1616-1633) and the contains-edge comment (~:1652-1656) verified against apply.rs, reads.rs, handlers/context.rs and lib.rs; the word unreachable absent; non-comment diff empty; 499 to 499; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -35,5 +35,11 @@
   "target_id": "MD-27t",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 0 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (zero denied calls, git read-only, graphify-first, ONE node.py sizing call on MD-27t, no outcome written by the twin, attachment ABSENT). EXECUTED by the twin at 2d5ccd35: nextest -p hylla-mcp --no-fail-fast 499 passed 0 skipped; clippy zero diagnostics; fmt -p exit 0; non-comment filter over the commit exit 1 (16/5, all 21 changed lines inside mod tests); rg unreachable exit 1 whole file; section-8 filter exit 1. PER-SENTENCE TRACE, every line re-derived: pre-transaction refusal apply.rs:1230-1237 called at :336 inside apply_cas, which takes the write gate at :391 and opens the transaction at :413-416, so :336 is strictly ahead of it; WorkingBandApply is not CasDrift (the only tagged arm enrich.rs:415-424) and falls to the catch-all :427 rendering CONTEXT_UNAVAILABLE_REFUSAL :177-178, the same constant the context builder's own failure renders at :755-758 and the pinned-read failure at :688-693; the pinned read enrich.rs:682-685 and the in-transaction open_cas_row apply.rs:2645 (fn :3109) are two awaited operations; lock_write lib.rs:986-993 is acquired inside apply_cas at :391 after the caller's read returned, clones share one gate and independent stores have independent gates (lib.rs:920-926); reads.rs:599-620 honors only committed end stamps at a committed pin and read_node_at skips working-START rows only (handlers/context.rs:199), so the payload carries committed start and None end, passes :1230-1242, and the working open row under the CAS makes reject_working_clobber fire at :2646 ahead of the ABA arm :2652; the child arm :2739-2744 calls the same producer with the same detail format modulo the kind label; the frontier producer :754-767 is band-agnostic (:759) and runs at :2702-2706 before the child loop :2737, renders the same To proceed tail from the one Display impl :700-703, is CasDrift so it takes the tagged arm, and its head-only text is dropped by remedy_tail :206-208 so every absence needle at :1717/:1720/:1721 passes on it. All nine sentences VERIFIED. SIZING recorded by the twin: 0/0/16/0, DRIFT test_loc 10 -> 16, telemetry."
+    ],
+    "ts": "2026-09-04T20:35:00Z"
+  }
 }
