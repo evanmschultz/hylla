@@ -1,0 +1,39 @@
+{
+  "id": "MD-27z-build-qa-falsification",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "MD-27z build falsification: the last lens on this docstring",
+  "objective": "Refute 49fa66f6: is 'the arm itself is locked typed in hylla-storage-libsql case b' exact (does :8292 name the child arm or any CasDrift; does the zero-write probe run after the refusal); is 'rewording the hylla-ingest-matched clause alone leaves this test green' true for every reword that keeps the marker and the needles' substrings absent; is 'moving ... into or out of the tail reddens it' true for each of the three pieces individually (trace each against :1714-1734); 'in this scope' against the six predicates. Any finding beyond these sentences is a declared residual on MD, not a successor - this is the last round.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Every sentence attacked with a constructed counterexample or confirmed at the bytes; verdict SUPPORTED or REFUTED with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 10,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(working_clobber_refusal_carries_the_real_adapters_remedy_tail)' only."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27z",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

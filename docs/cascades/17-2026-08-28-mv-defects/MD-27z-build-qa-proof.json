@@ -1,0 +1,39 @@
+{
+  "id": "MD-27z-build-qa-proof",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "MD-27z build proof: the three replacement sentences are byte-true",
+  "objective": "Grade 49fa66f6 (enrich.rs comments only, 10/10): the three sentences verified at storage-libsql apply.rs ~:8236-8299 (case b typed CasDrift + zero-write probe), ~:735-739 (the movable pieces) against the mcp needles ~:1714-1734, and lib.rs ~:1368-1373 (scope_columns); 'sole cover' and 'never this one' absent; non-comment diff empty; 499 to 499; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-mcp 499 passed; clippy, fmt -p clean; every sentence traced to re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 10,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check; git show 49fa66f6"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27z",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

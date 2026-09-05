@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EB-B4r build proof: a not-last directive survives",
   "objective": "Grade dfbab20f (lib.rs 24/0, one test): the two not-last forms yield (false, true, false); the Ord premise (target length first) verified at directive.rs ~:308-312; both falsifier REDs re-derived analytically (take-last reddens only the new test; take-first reddens only the separator test); 75 to 76; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -35,5 +35,11 @@
   "target_id": "EB-B4r",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 0 MINOR, 1 INFO), landed by the orchestrator from the twin's plain-text report after auditing its stream (zero denied calls, git read-only, graphify-first, ONE node.py sizing call on EB-B4r, no outcome written, attachment ABSENT). EXECUTED by the twin at dfbab20f: nextest -p hylla-fe-api --all-features 76 passed 0 skipped; the named test 1 passed 75 skipped; clippy clean; fmt exit 0; HEAD bytes are the commit bytes. VERIFIED: the test :437-456 drives both not-last forms and asserts Ok, not blank, guard_admits == (false, true, false) at :450-454; Ord premise at the registry - filter/env/directive.rs:300-328 compares target length first (:308-312), 16 vs 12, and DirectiveSet::add at filter/directive.rs:83-98 replaces only on a binary_search Ok, so both directives survive; ANALYTIC census of every Some input in logging_tests (:192-457 read in full): take-LAST reddens exactly the new test with left (false,false,false), take-FIRST reddens exactly the separator test at :405-408 - both directions discriminated; 24 insertions, zero deletions, all inside cfg(test) mod logging_tests; 75 -> 76; section 8 conforms. INFO: the EB-B4q falsification's DirectiveSet::add citation directive.rs:94-97 is stale (it points at env/directive.rs make_tables); the real site is filter/directive.rs:83-98 - coordinate drift inside a refuted record, no code defect. SIZING recorded by the twin 0/0/24/1 (DRIFT test_loc 20 -> 24), telemetry."
+    ],
+    "ts": "2026-09-04T23:50:00Z"
+  }
 }
