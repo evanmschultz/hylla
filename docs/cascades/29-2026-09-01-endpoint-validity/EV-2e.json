@@ -42,5 +42,24 @@
       "LANDED (test(storage-libsql): assert the sweep guard's enforced owners by name), 82/21 tests/sweep_wiring_coverage.rs only; git diff --numstat -- src empty. Set assertion: owners_enforced CONTAINS apply, apply_cas, apply_ingest_candidate, promote_working (matched as last token), replacing the count-only floor as the acceptance observable (count floor retained as a guard). by_name doc restated two-sided (widening reaches both owners and closers). '='-spacing evader DECLARED residual (normalise collapses but cannot insert; zero HEAD instances). Taxonomy doc fixes (positive-control doc names all four carve-out predicates; exempting shape doc says ANY further assignment). accounts_for_embedding_windows requires a column boundary (version_end_x no longer admitted). Builder pasted oracle RED with promote_working exempted: set assertion red while count floor stayed green (the EV-2d MAJOR-2 masking scenario reproduced), then falsifiers 1 and 2 RED. Orchestrator re-ran: nextest -p hylla-storage-libsql --no-fail-fast 421 passed 0 skipped; clippy --all-targets -D warnings clean; fmt -p clean; section-8 filter exit 1; audit toon zero denied calls, zero python3 -B -c, zero sed/tee/perl. Attachment PRESENT and refused per builder; not visible in audit by construction."
     ],
     "ts": "2026-09-05T02:07:22Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T02:15:33Z",
+      "by": "EV-2e-build-qa-proof",
+      "basis": "proof twin re-derived from git show 887ac652: +82/-21 in the test file, excess over the planned 30 is doc-comment restatement plus the 19-line set-assertion loop",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 82,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 30,
+          "measured": 82
+        }
+      }
+    }
+  ]
 }
