@@ -1463,16 +1463,20 @@ mod tests {
         let storage_id = NodeIdBuilder::new(&artifact)
             .segment("secret-cas-anchor")
             .build();
+        // Modelled off the same seed the real producer renders, so a SCALE
+        // change cannot silently desynchronise this fixture from it.
+        let seeded = Snapshot::working(1, 1).unwrap().value().to_string();
+        let detail = format!(
+            "the grounding frontier is mid-edit: a live contains edge sits in a GDD working \
+             band (version_start {seeded}), so no committed grounding claim can be made about \
+             this frontier. To proceed: re-request enrichment context once the GDD session has \
+             promoted, then resubmit against the fresh anchors."
+        );
         let outcome = submit_handler_rejection(
             "caller-supplied-target-id".into(),
             hylla_enrich::HandlerError::Store(hylla_storage::StorageError::CasDrift {
                 id: storage_id.clone(),
-                detail: "the grounding frontier is mid-edit: a live contains edge sits in a GDD \
-                         working band (version_start 1000001), so no committed grounding claim \
-                         can be made about this frontier. To proceed: re-request enrichment \
-                         context once the GDD session has promoted, then resubmit against the \
-                         fresh anchors."
-                    .into(),
+                detail,
             }),
         );
 
@@ -1497,7 +1501,7 @@ mod tests {
             "secret-cas-anchor".to_string(),
             "grounding frontier is mid-edit".to_string(),
             "version_start".to_string(),
-            "1000001".to_string(),
+            seeded,
         ] {
             assert!(!rendered.contains(&forbidden), "{rendered}");
         }
@@ -1594,13 +1598,16 @@ mod tests {
         // The HEAD is the producer's own, for THIS run: only the tail is
         // scope-safe, so a widened carry would hand the agent a working-band
         // snapshot it has no authority over. A fixture cannot guard this — it
-        // only ever sees a head it wrote itself.
+        // only ever sees a head it wrote itself. The absence ranges over the
+        // WHOLE serialized outcome, not `error`: every field of the DTO reaches
+        // the agent, so any one of them can carry the head.
+        let rendered = serde_json::to_string(&out.outcomes[0]).expect("serialize outcome");
         let seeded = Snapshot::working(1, 1).unwrap().value().to_string();
         assert!(
-            !error.contains("the grounding frontier is mid-edit"),
-            "{error}"
+            !rendered.contains("the grounding frontier is mid-edit"),
+            "{rendered}"
         );
-        assert!(!error.contains(&seeded), "{error}");
+        assert!(!rendered.contains(&seeded), "{rendered}");
         assert!(error.starts_with(SUBMISSION_RETRYABLE_REFUSAL), "{error}");
         assert_eq!(out.outcomes[0].hylla_error.as_deref(), Some("retryable"));
     }
