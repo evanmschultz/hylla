@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "ECR-71 build falsification",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR from the ECR-68 probe, repaired per its falsification. rg tracing::(error|warn) over crates/hylla-fe-api/src/api.rs and bin/devserver.rs exits 1: an ingest that fails is answered to the caller and never logged, on the devserver (whose sink is LogSink::Stdout via hylla-log lib.rs:255-257, installed at devserver.rs:493) and on the desktop (app/src-tauri/src/hylla.rs to_wire_err), so no operator sees it. tracing is already a non-optional dependency of hylla-fe-api (Cargo.toml near :35). ONE SEAM: LiveFeApi::ingest_start in api.rs (near :526-558), which holds the IngestRequest (artifact, branch, repo) and is the one path BOTH hosts call: on Err, emit exactly one tracing::warn! carrying artifact_id, branch, root and the error Display, then return the error unchanged; no emit in into_response (which sees only the error) and none per storage call. A named test installs a capturing tracing subscriber (tracing-subscriber is available to the crate; use with_default so nothing global is installed) around a failing ingest_start and asserts one WARN event naming the root; a second assertion in the same test shows a successful ingest_start emits no WARN-or-above event. Refuse and report the auto-mode block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; Edit only; no git mutation; do not run node.py.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "ECR-71"
@@ -31,5 +31,11 @@
   "target_id": "ECR-71",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited; ECR-71 not RISKY). VERDICT REFUTED (0 BLOCKING, 1 MAJOR, 2 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, no node.py; attachment ABSENT). MAJOR-1 (byte-verified by the orchestrator: api.rs:598 emits branch, the test at :2032-2044 asserts only the \"ingest refused\" count, the root and the artifact id): deleting the branch field leaves the test green, so a third of the acceptance clause has no falsifier (the unlocked-hardening class); the proof twin's MINOR-1 is the same finding, so the lenses converge. MINOR-1: :2032 counts a message substring, not WARN events, so a second WARN with another message on a failing ingest would satisfy it (the happy-path byte-equality is the strong half). MINOR-2: only the metadata arm is exercised; the four deeper refusal arms are singular by structure (inspect_err over one inner call), not by execution. SURVIVED: no double emit on the ingest path (pipeline.rs:871 and guard.rs fire on other conditions; devserver.rs is INFO-only); a path is not a secret under DL-289 and every FeError Display interpolates variable names, never values (content_runtime.rs:59-60); the desktop reaches stdout via init_logging(Leave) -> LogSink::Stdout with the compiled info filter admitting WARN, and the bundled-app stdout residual is hylla-log's documented one; the set_default guard is a named binding held across both awaits; ingest_start_inner is private with exactly one caller, both hosts call the trait fn (hylla.rs:164, devserver.rs:464/:474). Executed: 71/71; named test PASS; one tracing::warn hit. DISPOSITION: ECR-71 FAILED with work KEPT; ECR-72 (same file) adds the branch assertion and counts WARN events rather than the substring."
+    ],
+    "ts": "2026-09-05T23:50:00-07:00"
+  }
 }

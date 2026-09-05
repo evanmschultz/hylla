@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "ECR-71 build proof",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR from the ECR-68 probe, repaired per its falsification. rg tracing::(error|warn) over crates/hylla-fe-api/src/api.rs and bin/devserver.rs exits 1: an ingest that fails is answered to the caller and never logged, on the devserver (whose sink is LogSink::Stdout via hylla-log lib.rs:255-257, installed at devserver.rs:493) and on the desktop (app/src-tauri/src/hylla.rs to_wire_err), so no operator sees it. tracing is already a non-optional dependency of hylla-fe-api (Cargo.toml near :35). ONE SEAM: LiveFeApi::ingest_start in api.rs (near :526-558), which holds the IngestRequest (artifact, branch, repo) and is the one path BOTH hosts call: on Err, emit exactly one tracing::warn! carrying artifact_id, branch, root and the error Display, then return the error unchanged; no emit in into_response (which sees only the error) and none per storage call. A named test installs a capturing tracing subscriber (tracing-subscriber is available to the crate; use with_default so nothing global is installed) around a failing ingest_start and asserts one WARN event naming the root; a second assertion in the same test shows a successful ingest_start emits no WARN-or-above event. Refuse and report the auto-mode block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; Edit only; no git mutation; do not run node.py.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-71"
@@ -31,5 +31,11 @@
   "target_id": "ECR-71",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 2 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, one node.py sizing call; attachment ABSENT). The builder's stream carried one denied sed, so the orchestrator re-ran the crate suite (71/71), clippy, workspace fmt and the workspace check before dispatching the twins; the paths widening on ECR-71.json (api.rs, Cargo.toml, Cargo.lock) was the ORCHESTRATOR's node.py replace, not the builder's. Executed by the twin: named test PASS; 71 tests run: 71 passed, 0 skipped; clippy -p hylla-fe-api -D warnings zero diagnostics; fmt -p exit 0; cargo check --workspace --all-targets --all-features clean. Bytes: api.rs:587-604 ingest_start is exactly inspect_err over ingest_start_inner (:383-437, zero tracing:: inside), so every Err arm passes the one emit; rg tracing::(error|warn) one hit at :596 outside the test module (starts :637); into_response untouched; IngestRequest (dto.rs:345-361) carries no env value and the only env-adjacent Display names variables not values (content_runtime.rs:60); the test at :2000 is current-thread, binds set_default (:2021), asserts one \"ingest refused\" line naming root and artifact id, and a real successful ingest adds nothing at WARN or above; dev-dep tracing-subscriber = { workspace = true } under [dev-dependencies] only (Cargo.toml:65), workspace pin 0.3.23 pre-existing, Cargo.lock one line in an existing block, so no new external dependency and no shipped-binary reach. WHY-only comments. MINOR-1: the emit carries branch (:598) but the test locks only root and artifact id, so deleting the branch field stays green. MINOR-2: the negative arm is thread-scoped and proves no WARN on the boundary path, not anywhere. Sizing 1/23/99/2 with drift recorded (telemetry)."
+    ],
+    "ts": "2026-09-05T23:40:00-07:00"
+  }
 }

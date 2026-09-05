@@ -375,6 +375,66 @@ impl LiveFeApi {
         };
         self
     }
+
+    /// The whole refusal-producing body of [`FeApi::ingest_start`], split out so
+    /// that method holds ONE emit point every `Err` must pass — a body with
+    /// several `return Err` arms cannot log once without duplicating the emit
+    /// per arm, which is how an arm added later ships silent.
+    async fn ingest_start_inner(&self, req: &IngestRequest) -> Result<IngestSummary, FeError> {
+        // The root is user-typed FE input. Reaching the walk turns an absent
+        // path into an opaque storage-backend error the mapper answers 500,
+        // reporting a caller mistake as a server fault. Only ABSENCE and
+        // wrong-type are claimed: every other io kind (PermissionDenied, IO) is
+        // a real environment fault and keeps its existing path.
+        match std::fs::metadata(req.repo.as_std_path()) {
+            Ok(meta) if !meta.is_dir() => {
+                return Err(FeError::IngestRootMissing {
+                    root: req.repo.clone(),
+                    cause: "exists but is not a directory".to_owned(),
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(FeError::IngestRootMissing {
+                    root: req.repo.clone(),
+                    cause: error.to_string(),
+                });
+            }
+            _ => {}
+        }
+        // Deferred refusal, BEFORE any write: a declaration that failed to
+        // resolve surfaces its OWN cause here. Falling through would run the
+        // pipeline's no-declaration guard and name a missing declaration that is
+        // in fact present.
+        let runtime = match &self.content_embedding {
+            ContentEmbedding::Resolved(runtime) => Some(runtime.clone()),
+            ContentEmbedding::NotDeclared => None,
+            ContentEmbedding::Unresolvable(error) => {
+                return Err(FeError::UnresolvableContentEmbedding(Arc::clone(error)));
+            }
+        };
+        // Bit-pack the release identity FIRST — before ANY ingest write —
+        // through the shared semver→`Version` encoding (the exact path CLI/MCP
+        // use). A malformed string fails HERE, stranding no rows; a well-formed
+        // one records byte-identically, so the `snapshot_versions.version` column
+        // stays one encoding (else the V4 range resolver mis-orders).
+        let version = hylla_model::release::Version::parse_semver(&req.version)?;
+
+        let release = hylla_model::ReleaseStamp::semver(version);
+        // A matching currently-retained finalized checkpoint selects its exact
+        // candidate for acknowledgement recovery. Otherwise this chooses the next
+        // committed ingest-count band. The full typed mapping is bound directly
+        // into the pipeline request and atomically published with finalization, so
+        // changed repo OR release bytes cannot replay a different winner and a
+        // returned success can never precede mapping durability.
+        let snapshot =
+            select_release_candidate(self.storage.as_ref(), &req.artifact, release).await?;
+        let mapping = exact_release_mapping(snapshot, release);
+        let report = code_only_pipeline(self.storage.clone(), runtime)
+            .ingest_with_publication(&req.repo, req.artifact.clone(), snapshot, Some(mapping))
+            .await
+            .map_err(map_code_ingest_error)?;
+        Ok(ingest_summary(report))
+    }
 }
 
 #[async_trait]
@@ -525,59 +585,22 @@ impl FeApi for LiveFeApi {
     }
 
     async fn ingest_start(&self, req: IngestRequest) -> Result<IngestSummary, FeError> {
-        // The root is user-typed FE input. Reaching the walk turns an absent
-        // path into an opaque storage-backend error the mapper answers 500,
-        // reporting a caller mistake as a server fault. Only ABSENCE and
-        // wrong-type are claimed: every other io kind (PermissionDenied, IO) is
-        // a real environment fault and keeps its existing path.
-        match std::fs::metadata(req.repo.as_std_path()) {
-            Ok(meta) if !meta.is_dir() => {
-                return Err(FeError::IngestRootMissing {
-                    root: req.repo.clone(),
-                    cause: "exists but is not a directory".to_owned(),
-                });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(FeError::IngestRootMissing {
-                    root: req.repo.clone(),
-                    cause: error.to_string(),
-                });
-            }
-            _ => {}
-        }
-        // Deferred refusal, BEFORE any write: a declaration that failed to
-        // resolve surfaces its OWN cause here. Falling through would run the
-        // pipeline's no-declaration guard and name a missing declaration that is
-        // in fact present.
-        let runtime = match &self.content_embedding {
-            ContentEmbedding::Resolved(runtime) => Some(runtime.clone()),
-            ContentEmbedding::NotDeclared => None,
-            ContentEmbedding::Unresolvable(error) => {
-                return Err(FeError::UnresolvableContentEmbedding(Arc::clone(error)));
-            }
-        };
-        // Bit-pack the release identity FIRST — before ANY ingest write —
-        // through the shared semver→`Version` encoding (the exact path CLI/MCP
-        // use). A malformed string fails HERE, stranding no rows; a well-formed
-        // one records byte-identically, so the `snapshot_versions.version` column
-        // stays one encoding (else the V4 range resolver mis-orders).
-        let version = hylla_model::release::Version::parse_semver(&req.version)?;
-
-        let release = hylla_model::ReleaseStamp::semver(version);
-        // A matching currently-retained finalized checkpoint selects its exact
-        // candidate for acknowledgement recovery. Otherwise this chooses the next
-        // committed ingest-count band. The full typed mapping is bound directly
-        // into the pipeline request and atomically published with finalization, so
-        // changed repo OR release bytes cannot replay a different winner and a
-        // returned success can never precede mapping durability.
-        let snapshot =
-            select_release_candidate(self.storage.as_ref(), &req.artifact, release).await?;
-        let mapping = exact_release_mapping(snapshot, release);
-        let report = code_only_pipeline(self.storage.clone(), runtime)
-            .ingest_with_publication(&req.repo, req.artifact.clone(), snapshot, Some(mapping))
-            .await
-            .map_err(map_code_ingest_error)?;
-        Ok(ingest_summary(report))
+        // ONE emit point for EVERY refusal this call can produce. Both hosts
+        // answer the caller and drop the cause — the devserver's operator and
+        // the desktop's log see nothing otherwise — and an emit per storage
+        // call, or in `into_response` (which holds only the error), could
+        // neither name the request nor stay singular. `IngestRequest` carries a
+        // root, an artifact identity and a semver string: no env value, so no
+        // field here can carry a secret.
+        self.ingest_start_inner(&req).await.inspect_err(|error| {
+            tracing::warn!(
+                artifact_id = %req.artifact.artifact_id,
+                branch = %req.artifact.branch,
+                root = %req.repo,
+                error = %error,
+                "ingest refused"
+            );
+        })
     }
 
     async fn enrichment_coverage(
@@ -1933,6 +1956,105 @@ mod tests {
             error.into_response().status(),
             StatusCode::BAD_REQUEST,
             "a user-typed path that does not exist is caller input, never a server fault"
+        );
+    }
+
+    /// Collects formatted subscriber output so a test can count emitted lines.
+    /// Hand-rolled rather than leaning on a blanket `MakeWriter` impl: the
+    /// buffer must be readable AFTER the subscriber is done with it.
+    #[derive(Clone, Default)]
+    struct CaptureWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl CaptureWriter {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().expect("capture buffer").clone()).expect("utf8 log")
+        }
+    }
+
+    impl std::io::Write for CaptureWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .expect("capture buffer")
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl tracing_subscriber::fmt::MakeWriter<'_> for CaptureWriter {
+        type Writer = Self;
+
+        fn make_writer(&self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// Both hosts answer the caller and drop the cause, so a refused ingest is
+    /// invisible to an operator unless the boundary itself emits. ONE line, at
+    /// that boundary — not per storage call, and not on success, where a WARN
+    /// would train an operator to ignore the level.
+    #[tokio::test]
+    async fn a_failing_ingest_start_is_logged_once_at_the_boundary() {
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone());
+
+        let dir = TempDir::new().expect("tempdir");
+        let missing = dir.path().join("never-created");
+        assert!(!missing.exists(), "fixture root must not exist");
+        let missing_repo = Utf8PathBuf::from_path_buf(missing).expect("utf8 tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        let good_repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        let capture = CaptureWriter::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        // THREAD-scoped, never global: `#[tokio::test]` runs a current-thread
+        // runtime, so every future below polls on the thread this binds, and a
+        // parallel test neither observes nor steals these events.
+        let _default = tracing::subscriber::set_default(subscriber);
+
+        api.ingest_start(IngestRequest {
+            repo: missing_repo.clone(),
+            artifact: ArtifactRef::new("github.com/hylla-io/logged-refusal", "main").unwrap(),
+            version: "0.0.1".into(),
+        })
+        .await
+        .expect_err("an absent ingest root is refused");
+
+        let refused = capture.text();
+        assert_eq!(
+            refused.matches("ingest refused").count(),
+            1,
+            "exactly one boundary emit per refusal, got {refused}"
+        );
+        assert!(
+            refused.contains(missing_repo.as_str()),
+            "the emit names the root, got {refused}"
+        );
+        assert!(
+            refused.contains("github.com/hylla-io/logged-refusal"),
+            "the emit names the artifact id, got {refused}"
+        );
+
+        api.ingest_start(IngestRequest {
+            repo: good_repo,
+            artifact: ArtifactRef::new("github.com/hylla-io/logged-success", "main").unwrap(),
+            version: "0.0.2".into(),
+        })
+        .await
+        .expect("a real repo ingests");
+
+        assert_eq!(
+            capture.text(),
+            refused,
+            "a successful ingest_start emits no WARN-or-above event"
         );
     }
 

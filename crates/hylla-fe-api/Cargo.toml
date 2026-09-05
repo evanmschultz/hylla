@@ -59,6 +59,10 @@ hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 hylla-storage-libsql = { path = "../hylla-storage-libsql" }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }
+# Dev-only: the api.rs suite binds a THREAD-SCOPED capturing subscriber to prove
+# a refused ingest is logged once at the boundary. Never a prod dep — a contract
+# crate installs no subscriber; the hosts own the log seam.
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true
