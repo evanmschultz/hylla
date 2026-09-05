@@ -1,0 +1,43 @@
+{
+  "id": "SE-B36",
+  "cascade": "SE",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a camel token binds when any interior capital run reaches a lower-case letter",
+  "objective": "SUCCESSOR TO SE-B35 falsification MAJOR-1, MAJOR-2, MAJOR-3 and proof MINOR-1. SE-B35's _CAMEL (check_nodes.py ~:1291, re-derive) requires EVERY interior capital run to reach a lower-case letter, which silences AF7 and E4C0 as intended but also silences NonZeroU32 (306 occurrences across 53 files in crates/), AtomicU64, NonZeroU64, AtomicI64, MockLanguageModelV3, MintKeyNotV4, FA2Layout, widgetHandlerV2, fpsP95 - all bound before - while the shipped prose glosses the silenced class as backlog and cascade ids. THE SEAM, one rule: a token is camel-shaped when its head run and every capital run are well-formed AND at least ONE interior capital run reaches a lower-case letter (the shape [A-Za-z][a-z0-9]*(?:[A-Z][a-z0-9]*)* with a second condition that some interior run contains [A-Z][0-9]*[a-z]; derive the exact form), so AF7, E4C0, MV3, FE3B, HTTP2, G12 stay silent (no interior run reaches a lower-case letter) and NonZeroU32, Utf8Error, AtomicU64, xxHash64, RunDir, IngestOutput, AF7a, Foo2Bar bind. The accept side gets its own controls: one suite case per name in that bind list, each with a needle that the old EVERY rule would silence for the NonZeroU32 shape, and one silence case per tag shape. The restated universals at check_nodes.py ~:1349-1350 and FORMAT.md:377-381 name ALL FOUR _code_shaped disjuncts (underscore, ::, call parens, camel) so HTTP::GET, AF7_MAX and AF7() are stated as binding; FORMAT.md:361-362 says past the first CHARACTER; the scope sentence states the true silenced class (tags whose every interior run is capital-plus-digits) with no gloss about ids; the prose-side reversed-range silence is declared beside the claim rule (~:1395). WHY-only; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "SE-B35"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE, one named assertion family: with the new rule, needles beside NonZeroU32, Utf8Error, AtomicU64, xxHash64, RunDir, IngestOutput, AF7a and Foo2Bar are each ADVISED when the cited line does not carry them, and AF7, E4C0, MV3, FE3B, HTTP2, G12 are each SILENT. REFUTING OBSERVATION: NonZeroU32 silent, or AF7 advised.",
+    "GUARD, may only say NO: check_nodes_test.py 215 to at least 229, none removed; the exit vector over 02, 04, 07, 18, 14 stays 0,0,1,1,1 (subprocess harness written to the scratchpad, python3 -B file, never a shell loop); the corpus needle count over all 32 dirs reported before and after with every changed record named (expect no change: NonZeroU32 citations are byte-correct at HEAD); FALSIFIER, RUN AND OBSERVE RED, restore with Edit: the EVERY rule restored - the NonZeroU32 accept case reddens and nothing else moves; SECOND FALSIFIER: the trailing [a-z0-9]* narrowed to [a-z] - at least one accept case reddens (the accept side is now locked).",
+    "GUARD: the four-disjunct universal and the scope sentence are byte-true against _code_shaped and the measured list; the section-8 filter over added lines exits 1."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 20,
+    "test_loc": 40,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py (report count); scratchpad exit-vector harness over the five dirs; scratchpad corpus harness over all 32 dirs before and after. SERIALIZER: check_nodes.py is EXECUTED by the orchestrator's harnesses and by any QA persona running the checker - builds alone with respect to those; node.py is a separate file and stays live."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

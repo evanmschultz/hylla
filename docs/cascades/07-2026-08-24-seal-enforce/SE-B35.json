@@ -47,6 +47,11 @@
       "ts": "2026-09-04T19:20:00Z",
       "author": "orchestrator",
       "body": "Corpus re-measured by the orchestrator after landing 9faa8453 (scratchpad wolfcount.py, subprocess harness over all 32 cascade dirs): 'the name written next' advisories 421 -> 420. The single drop is T0-A0 (docs/DEFERRED.md:141 beside AF7), matching the builder's figure; no other record changed verdict."
+    },
+    {
+      "ts": "2026-09-04T20:20:00Z",
+      "author": "orchestrator",
+      "body": "SE-B35 VERDICT: proof SUPPORTED (MINOR-1 the :: disjunct), falsification REFUTED (3 MAJOR: the restated universal still omits two disjuncts; the accept side of the rewritten _CAMEL is locked by one token, AF7a, so a one-character mutation silences every real camel name with the suite green; the scope gloss 'backlog and cascade ids' is false - NonZeroU32 with 306 occurrences across 53 files, AtomicU64, NonZeroU64, AtomicI64, MockLanguageModelV3, MintKeyNotV4, FA2Layout, widgetHandlerV2, fpsP95 are all silenced now and were bound before). Work KEPT (the narrowing costs no live advisory, measured). NON-WRITABLE CORRECTION to this outcome: G12, FE3B and HTTP2 were already silent under the previous fullmatch; only AF7, E4C0 and MV3 changed state. Successor SE-B36 changes the rule from EVERY interior run reaching a lower-case letter to ANY, which keeps AF7/E4C0/MV3 silent and restores NonZeroU32-shaped names, adds accept-side controls for the whole list, and restates the universals with all four disjuncts and a true scope sentence."
     }
   ],
   "outcome": {
