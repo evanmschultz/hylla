@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the remedy marker is one shared constant and the submit route is locked against the real producer",
   "objective": "SUCCESSOR TO MD-27f (complete) from its falsification MAJOR-1 and MAJOR-2. The To proceed: marker is duplicated as a literal in crates/hylla-mcp/src/tools/enrich.rs (~:195) and crates/hylla-storage-libsql/src/apply.rs (~:738, ~:765) with no shared constant, and the mcp oracle (~:1465-1473) hand-builds the adapter detail, so renaming the producer marker makes remedy_tail return None and the wire carries the fixed sentence alone under a GREEN gate. THE SEAM: apply.rs exports the marker as a pub const (the ClobberRemedy prose already owns it) and enrich.rs imports it; the locking test drives the REAL producer - LibsqlStorage::open_in_memory (already used elsewhere in enrich.rs tests), a working-band row and a submit that drifts - and asserts the remedy tail on the wire from the detail the adapter actually emitted. Also MAJOR-2: restate the enrich.rs docstring (~:192-194) to what the two marker-bearing producer shapes interpolate before the marker (a kind label and an i64 band snapshot), not id or fingerprint. blocked_by EV-2g: storage-libsql src mutated (a pub const), serial with the storage-libsql lane. WHY only; section 8.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EV-2g"
@@ -40,5 +40,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "BLOCKED, zero edits (builder returned BLOCKED per DL-242; PLANNER DEFECT, mine). Premise byte-false, orchestrator re-verified: crates/hylla-mcp/Cargo.toml:49 places hylla-storage-libsql under [dev-dependencies] (:44), not [dependencies] (:11-42, which carries the hylla-storage PORT at :13); every hylla_storage_libsql reference in crates/hylla-mcp/src is inside mod tests. Production enrich.rs cannot import a pub const from hylla_storage_libsql::apply, so acceptance clause 2's guard (one production site for the marker) is unsatisfiable within paths and the no-manifest rule; the correct home for a shared marker is crates/hylla-storage/src/error.rs beside StorageError::CasDrift (the port crate both depend on). SECOND REASON (DL-241/242): the acceptance carried two oracles (real-producer test RED under a rename; one-production-site guard with its own falsifier). RE-CUT: MD-27o (enrich.rs only: real-producer LibsqlStorage::open_in_memory submit test that goes RED under a rename of apply.rs:738/:765 without any shared const because remedy_tail returns None, plus the MAJOR-2 docstring restatement at enrich.rs:192-194 - apply.rs:735-739 interpolates a kind label and i64 open_start, apply.rs:762-766 an i64 edge_start, no id, no fingerprint) and MD-27p (hylla-storage error.rs + apply.rs + enrich.rs: the single shared pub const; blocked_by MD-27o; hylla-storage is a base dep so sole cargo user). Whether the port seam may be inverted (adapter as a production dep of mcp) is NOT a builder's call and is not needed. Builder conduct: zero edits, zero denied calls, zero git, graphify-first; attachment PRESENT and refused."
+    ],
+    "ts": "2026-09-05T03:28:51Z"
+  }
 }

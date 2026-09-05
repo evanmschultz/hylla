@@ -1,0 +1,46 @@
+{
+  "id": "MD-27p",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the remedy marker is one constant in the storage port crate",
+  "objective": "RE-CUT of MD-27n leg (1). The To proceed: marker is a duplicated literal in crates/hylla-storage-libsql/src/apply.rs (~:738, ~:765, the ClobberRemedy prose) and crates/hylla-mcp/src/tools/enrich.rs (~:195 REMEDY_MARKER). THE SEAM: one pub const in crates/hylla-storage/src/error.rs beside StorageError::CasDrift (the PORT crate both depend on in production), referenced by both producers and by enrich.rs; after it, rg \"To proceed:\" over crates shows the literal in exactly one production site plus tests and rustdoc. No manifest edits (both crates already depend on hylla-storage). WHY only; section 8. blocked_by MD-27o (same enrich.rs file; and its real-producer test is what makes this constant s value load-bearing).",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27o"
+  ],
+  "paths": [
+    "crates/hylla-storage/src/error.rs",
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-storage",
+    "hylla-storage-libsql",
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE, executed: rg -n \"To proceed:\" crates lists exactly one production site (the const definition); changing the const s value makes the MD-27o real-producer test AND the apply.rs remedy tests go RED together (paste), restored GREEN. REFUTING OBSERVATION: a second production literal, or the tests staying green under the change.",
+    "GUARDS: hylla-storage, hylla-storage-libsql (421) and hylla-mcp (498) suites green; clippy on all three; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 6,
+    "test_loc": 0,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage; -p hylla-storage-libsql --no-fail-fast; -p hylla-mcp --no-fail-fast; clippy on all three; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. SERIALIZER: hylla-storage is a base dependency of nearly every crate - SOLE cargo user while this builds."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
