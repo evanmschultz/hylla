@@ -1,0 +1,42 @@
+{
+  "id": "EV-3y2",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the committed-only view prose claims only what its guard checks, and the guard is named truly",
+  "objective": "SUCCESSOR OF EV-3y (FAILED, work KEPT; falsification MAJOR-1, MAJOR-2; proof MINOR-1). PROSE AND TEST NAME ONLY in crates/hylla-mcp/src/tools/skill.rs: (1) the CommittedOnlyReads docstring (~:228-275, RE-DERIVE) still carries the count `vector` (1) at ~:244 under the new sentence forbidding counts; delete it. (2) ~:228 claims EVERY Storage method is named below and an absent one is an unaudited door, but the guard machine-checks only the INHERITED set (trait minus overridden equals the table); narrow the sentence to that, and say the pinned, refused and verbatim lists are prose the guard does not read. (3) The guard the_inherited_defaults_all_refuse_through_the_view (~:2129) is named for a universal the impl contradicts (node_ids answers Ok through the pin); rename it to a true name, keeping every assertion and expected tag byte-identical, and update every reference in crates (the -E filters in records are not in scope). No production change. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EV-3y"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs",
+    "crates/hylla-storage/src/traits.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE (the guard's prose claims exactly what the guard checks, and the guard keeps its power): in crates/hylla-mcp/src/tools/skill.rs the CommittedOnlyReads docstring no longer carries any parenthesised count (rg -n \"\\([0-9]+\\)\" over the docstring's line range exits 1, and the `vector` (1) at ~:244 is gone) and no longer claims that EVERY Storage method is named below; it says that the INHERITED set is machine-checked by the guard against the trait and the impl block, while the pinned, refused and verbatim lists are prose the guard does not read. The guard is renamed from the_inherited_defaults_all_refuse_through_the_view to a name that is true of the implementation (for example the_inherited_defaults_are_classified_and_refuse_or_pin_through_the_view), with every assertion and expected tag unchanged. EXECUTED FALSIFIER (paste, then restore): add a defaulted fn to pub trait Storage in crates/hylla-storage/src/traits.rs -> the renamed guard RED with no skill.rs edit; restore byte-identically (git diff on traits.rs empty). GUARDS: -p hylla-mcp 515 green; rg -n -F the_inherited_defaults_all_refuse_through_the_view crates exits 1 (no stale reference anywhere, including docs/cascades is NOT in scope: crates only); clippy; fmt; cargo check --workspace --all-targets --all-features; no production change in the view; WHY-only prose. REFUTING OBSERVATION: a count surviving in the docstring, a universal claim the guard does not check, or a test name asserting a property the impl contradicts."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 4,
+    "test_loc": 2,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp (515); the renamed guard by name; FALSIFIER: add a defaulted fn to Storage in traits.rs -> the guard RED with no skill.rs edit; restore byte-identically; rg -n -F the_inherited_defaults_all_refuse_through_the_view crates exits 1; rg over the docstring range for a parenthesised count exits 1; cargo clippy -p hylla-mcp --all-targets --all-features -- -D warnings; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

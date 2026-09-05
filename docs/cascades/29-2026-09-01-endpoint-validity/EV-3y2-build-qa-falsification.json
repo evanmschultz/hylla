@@ -1,0 +1,35 @@
+{
+  "id": "EV-3y2-build-qa-falsification",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "EV-3y2 build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR OF EV-3y (FAILED, work KEPT; falsification MAJOR-1, MAJOR-2; proof MINOR-1). PROSE AND TEST NAME ONLY in crates/hylla-mcp/src/tools/skill.rs: (1) the CommittedOnlyReads docstring (~:228-275, RE-DERIVE) still carries the count `vector` (1) at ~:244 under the new sentence forbidding counts; delete it. (2) ~:228 claims EVERY Storage method is named below and an absent one is an unaudited door, but the guard machine-checks only the INHERITED set (trait minus overridden equals the table); narrow the sentence to that, and say the pinned, refused and verbatim lists are prose the guard does not read. (3) The guard the_inherited_defaults_all_refuse_through_the_view (~:2129) is named for a universal the impl contradicts (node_ids answers Ok through the pin); rename it to a true name, keeping every assertion and expected tag byte-identical, and update every reference in crates (the -E filters in records are not in scope). No production change. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3y2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (the guard's prose claims exactly what the guard checks, and the guard keeps its power): in crates/hylla-mcp/src/tools/skill.rs the CommittedOnlyReads docstring no longer carries any parenthesised count (rg -n \"\\([0-9]+\\)\" over the docstring's line range exits 1, and the `vector` (1) at ~:244 is gone) and no longer claims that EVERY Storage method is named below; it says that the INHERITED set is machine-checked by the guard against the trait and the impl block, while the pinned, refused and verbatim lists are prose the guard does not read. The guard is renamed from the_inherited_defaults_all_refuse_through_the_view to a name that is true of the implementation (for example the_inherited_defaults_are_classified_and_refuse_or_pin_through_the_view), with every assertion and expected tag unchanged. EXECUTED FALSIFIER (paste, then restore): add a defaulted fn to pub trait Storage in crates/hylla-storage/src/traits.rs -> the renamed guard RED with no skill.rs edit; restore byte-identically (git diff on traits.rs empty). GUARDS: -p hylla-mcp 515 green; rg -n -F the_inherited_defaults_all_refuse_through_the_view crates exits 1 (no stale reference anywhere, including docs/cascades is NOT in scope: crates only); clippy; fmt; cargo check --workspace --all-targets --all-features; no production change in the view; WHY-only prose. REFUTING OBSERVATION: a count surviving in the docstring, a universal claim the guard does not check, or a test name asserting a property the impl contradicts."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3y2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

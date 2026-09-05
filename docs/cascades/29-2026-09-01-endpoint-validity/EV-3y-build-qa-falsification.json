@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "EV-3y build falsification",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR ROUTED FROM EV-3g falsification MAJOR-2 (EV-3g complete). crates/hylla-mcp/src/tools/skill.rs CommittedOnlyReads (~:255-275) documents that the inherited Storage defaults are eleven and all stay Err, and its guard the_inherited_defaults_all_refuse_through_the_view (~:2001-2010) ENUMERATES those eleven. EV-3g added a twelfth defaulted method, Storage::node_ids, which returns Ok through the default (it projects the view s own pin-forcing nodes override, so the lagom pin still applies) and the guard did not move: a docstring and a test name now contradict the implementation, the false-universal class. Make the guard RANGE: derive the inherited set from a table the impl and the test share, or a compile-time assertion that every Storage method is either overridden or listed, so a NEW trait default reddens the guard until the view classifies it; classify node_ids explicitly with a why-comment; remove every fixed count from the prose. Serial after EV-3g; runs -p hylla-mcp; the falsifier edits traits.rs transiently and restores it, so no other agent may compile hylla-storage meanwhile. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EV-3y"
@@ -31,5 +31,38 @@
   "target_id": "EV-3y",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited; EV-3y not RISKY). VERDICT REFUTED (0 BLOCKING, 2 MAJOR, 1 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, one sizing call; attachment ABSENT). MAJOR-1, byte-verified by the orchestrator: skill.rs:244 still carries the count `vector` (1) in the same annotation style the diff removed elsewhere, fourteen lines below the new :229-231 sentence \"No set carries a count\", the acceptance's refuting observation verbatim. MAJOR-2, byte-verified: :228 says EVERY Storage method is named below and an absent one is an unaudited door, but the guard ranges only the INHERITED set (:2147-2158); a new trait method WITH an override in the view and named in no docstring list leaves the guard green, so the universal moved up a level rather than disappearing. MINOR-1: method_names_in_block (:2098-2104) recognizes only fn and async fn at four-space indent, so an unsafe or extern trait method with a default would be dropped silently; absent at HEAD (rg for those shapes inside :1412-2306 exits 1). SURVIVED: no vacuity path (a trait-header miss fires the subset assert first; an impl-header miss leaves 38 unclassified; both-miss leaves classified non-empty); helper inflation impossible (E0407 plus the subset assert); block termination sound (no column-0 brace, raw string, macro or doc fence inside the trait); include_str rebuild dependency VERIFIED in three dep-info files; node_ids classification correct through the view's own pin-forcing nodes with a discriminating band_fixture control; refusal tags byte-identical; a new defaulted, required, renamed or un-overridden method each reddens or fails to compile. Executed: 515/515; the guard 1/1. Sizing 0/24/198/1 (telemetry). DISPOSITION: EV-3y FAILED with work KEPT; successor EV-3y2 removes the (1) and narrows :228 to what the guard checks (the inherited set is machine-checked; the pinned, refused and verbatim lists are prose)."
+    ],
+    "ts": "2026-09-05T16:36:17Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T00:00:00Z",
+      "by": "build-qa",
+      "basis": "re-derived from git diff --numstat crates/hylla-mcp/src/tools/skill.rs = 222 added / 32 removed; prod region (lines <1726) adds 24 rustdoc lines and ZERO executable prod LOC; test region adds 198 (INHERITED_DEFAULTS table, method_names_in_block, two include_str consts, the two set assertions, the node_ids projection block). Planner sizing said prod_loc 10 / test_loc 30; telemetry, not a veto (DL-241)",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 24,
+        "test_loc": 198,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 24
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 198
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

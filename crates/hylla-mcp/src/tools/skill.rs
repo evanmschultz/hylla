@@ -225,14 +225,16 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// The policy is ENUMERATED, never universal: `GraphCheck::run` receives the
 /// whole `&dyn Storage`, so a method a summary sentence quietly omits answers at
 /// HEAD — or writes — inside a committed-pinned result, and no test of today's
-/// checks can see it. All 37 [`Storage`] methods are named below, each checkable
-/// against the impl; a method absent from every set is an unaudited door.
+/// checks can see it. EVERY [`Storage`] method is named below, each checkable
+/// against the impl; a method absent from every set is an unaudited door. No set
+/// carries a count: a number here is a second claim that drifts silently from
+/// the trait it describes, which the guard below instead RANGES over.
 ///
-/// PINNED (7) — `nodes`, `edges`, `nodes_page`, `edges_page` and `search`
+/// PINNED — `nodes`, `edges`, `nodes_page`, `edges_page` and `search`
 /// overwrite the query's `snapshot`; `get_node` and `graph_head` carry no query
 /// type and are answered by draining this view's own pinned streams.
 ///
-/// REFUSED with [`StorageError::ReadOnlyView`] (12) — every write door
+/// REFUSED with [`StorageError::ReadOnlyView`] — every write door
 /// (`ensure_schema`, `upsert_artifact`, `delete_artifact`, `apply`, `apply_cas`,
 /// `apply_ingest_candidate`, `finalize_ingest_candidate`,
 /// `abandon_ingest_candidate`, `advance_artifact_latest_version`,
@@ -244,25 +246,31 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// and reads HEAD by its own contract, which is exactly the pairing the MCP
 /// search boundary refuses — a view must not permit what the boundary rejects.
 ///
-/// VERBATIM (6) — `get_artifact`, `list_artifacts`, `ingest_checkpoint`,
+/// VERBATIM — `get_artifact`, `list_artifacts`, `ingest_checkpoint`,
 /// `artifact_mutation_epoch` and `snapshot_versions` carry no node/edge row, so
 /// there is nothing to pin and a filtered answer would fabricate. `dep_drift`
 /// delegates as the ONE named residual: it takes no snapshot, so this view
 /// cannot pin it, and the shipped adapter returns an empty vec — the day it
 /// returns rows it belongs in the pinned or the refused set.
 ///
-/// INHERITED fail-loud (11) — no override, because the trait DEFAULT already
-/// refuses and an override would only restate it. The two side stores
-/// `record_external_facts`, `list_external_facts`, `record_doi_binding` and
-/// `doi_bindings` ([`StorageError::ExternalFactsUnsupported`]) plus
-/// `record_activation` and `activations`
-/// ([`StorageError::ActivationUnsupported`]); the working-band writes
-/// `advance_working`, `advance_working_set`, `promote_working` and
+/// INHERITED — no override, because the trait DEFAULT already gives the answer
+/// this view would write by hand, and an override would only restate it. It
+/// splits two ways. FAIL-LOUD: the side stores `record_external_facts`,
+/// `list_external_facts`, `record_doi_binding` and `doi_bindings`
+/// ([`StorageError::ExternalFactsUnsupported`]) plus `record_activation` and
+/// `activations` ([`StorageError::ActivationUnsupported`]); the working-band
+/// writes `advance_working`, `advance_working_set`, `promote_working` and
 /// `abandon_working_band`, and the working-band READ `max_working_seq_in_band`
-/// ([`StorageError::WorkingAdvanceUnsupported`]). This set is the one that
-/// depends on a FOREIGN crate's default staying `Err`: a default flipped to a
-/// fabricating `Ok` — the shape overridden above for the two band reads — would
-/// silently open the door here, so a test asserts each of the eleven refuses.
+/// ([`StorageError::WorkingAdvanceUnsupported`]). PINNED BY PROJECTION:
+/// `node_ids`, whose default maps `Storage::nodes` — i.e. THIS view's
+/// pin-forcing override — so the ids it streams are already the pinned rows'
+/// and an override would duplicate the pin at a second site.
+///
+/// This set is the one whose safety lives in a FOREIGN crate: a default flipped
+/// to a fabricating `Ok` — the shape overridden above for the two band reads —
+/// or a NEW default arriving with no classification would open a door with no
+/// edit to this file. `the_inherited_defaults_all_refuse_through_the_view`
+/// therefore RANGES over the trait's method set instead of counting it.
 struct CommittedOnlyReads<'a>(&'a dyn Storage, hylla_model::SnapshotPredicate);
 
 #[async_trait]
@@ -1723,8 +1731,8 @@ mod tests {
                 let candidate = Snapshot::committed(9).unwrap();
 
                 // EVERY door the trait opens onto a write, in one list: a view
-                // that refuses eleven of twelve is not a read-only view, and a
-                // door named nowhere is one no test of today's checks can see.
+                // that refuses all but one of them is not a read-only view, and
+                // a door named nowhere is one no test of today's checks can see.
                 let doors = vec![
                     door("ensure_schema", store.ensure_schema().await),
                     door(
@@ -1987,8 +1995,8 @@ mod tests {
         (artifacts, mappings)
     }
 
-    /// The three fail-loud defaults the eleven INHERITED methods carry, named
-    /// so a wrong-but-still-`Err` default is a mismatch rather than a pass.
+    /// The fail-loud variants the INHERITED methods carry, named so a
+    /// wrong-but-still-`Err` default is a mismatch rather than a pass.
     fn refusal_tag(err: &StorageError) -> &'static str {
         match err {
             StorageError::ExternalFactsUnsupported => "external-facts-unsupported",
@@ -1998,22 +2006,156 @@ mod tests {
         }
     }
 
-    /// GUARD: the eleven [`Storage`] methods [`CommittedOnlyReads`] does NOT
-    /// override each still refuse, with the variant their own default names.
+    /// The `hylla-storage` bytes that DEFINE the trait, bound at COMPILE time.
     ///
-    /// This is the set whose safety lives in ANOTHER crate: the view is silent
-    /// about them precisely because the trait default is already `Err`. A
-    /// default flipped to a fabricating `Ok` — the shape overridden here for the
-    /// two band reads — would open eleven doors with no edit to this file, and
-    /// nothing else in the suite would see it.
+    /// WHY A SOURCE SCAN IS THE INSTRUMENT: Rust exposes no reflection over a
+    /// trait's item set — a `dyn Storage` vtable is not introspectable, and no
+    /// macro in THIS crate can enumerate a FOREIGN crate's trait items. The
+    /// defining bytes are the only thing holding the whole set, and
+    /// `include_str!` makes them a BUILD input, so a method added over there
+    /// rebuilds this file and re-runs the guard rather than waiting for a reader
+    /// to notice a count went stale.
+    const STORAGE_TRAIT_SRC: &str = include_str!("../../../hylla-storage/src/traits.rs");
+
+    /// This file's own bytes: the override set is SCANNED from the impl block
+    /// rather than hand-listed, so a DELETED override also reddens the guard.
+    const VIEW_IMPL_SRC: &str = include_str!("skill.rs");
+
+    /// What [`CommittedOnlyReads`] has DECIDED about each default it inherits.
+    enum Inherited {
+        /// The default is `Err`, spelled by [`refusal_tag`].
+        Refuses(&'static str),
+        /// The default PROJECTS a method this view overrides, so the pin is
+        /// already forced one call down and an override would restate it.
+        PinnedByProjection,
+    }
+
+    /// Every [`Storage`] method [`CommittedOnlyReads`] leaves to the trait
+    /// default. Membership is not asserted here — the guard DERIVES it from the
+    /// two scans and holds this table to it — so this decides only what each
+    /// inherited default is allowed to do.
+    const INHERITED_DEFAULTS: &[(&str, Inherited)] = &[
+        (
+            "record_external_facts",
+            Inherited::Refuses("external-facts-unsupported"),
+        ),
+        (
+            "list_external_facts",
+            Inherited::Refuses("external-facts-unsupported"),
+        ),
+        (
+            "record_doi_binding",
+            Inherited::Refuses("external-facts-unsupported"),
+        ),
+        (
+            "doi_bindings",
+            Inherited::Refuses("external-facts-unsupported"),
+        ),
+        (
+            "record_activation",
+            Inherited::Refuses("activation-unsupported"),
+        ),
+        ("activations", Inherited::Refuses("activation-unsupported")),
+        (
+            "advance_working",
+            Inherited::Refuses("working-advance-unsupported"),
+        ),
+        (
+            "advance_working_set",
+            Inherited::Refuses("working-advance-unsupported"),
+        ),
+        (
+            "max_working_seq_in_band",
+            Inherited::Refuses("working-advance-unsupported"),
+        ),
+        (
+            "promote_working",
+            Inherited::Refuses("working-advance-unsupported"),
+        ),
+        (
+            "abandon_working_band",
+            Inherited::Refuses("working-advance-unsupported"),
+        ),
+        ("node_ids", Inherited::PinnedByProjection),
+    ];
+
+    /// Names declared at the TOP level of the block whose header line starts
+    /// with `header`. Indentation is the block test: a trait item and an impl
+    /// item both sit one level in, anything deeper belongs to a default body,
+    /// and a column-0 `}` closes the block. A header that matches nothing
+    /// returns the empty set, which the guard's set equality then fails on.
+    fn method_names_in_block(src: &str, header: &str) -> std::collections::BTreeSet<String> {
+        let mut names = std::collections::BTreeSet::new();
+        let mut inside = false;
+        for line in src.lines() {
+            if !inside {
+                inside = line.starts_with(header);
+                continue;
+            }
+            if line == "}" {
+                break;
+            }
+            let Some(item) = line.strip_prefix("    ") else {
+                continue;
+            };
+            let item = item.strip_prefix("async ").unwrap_or(item);
+            let Some(sig) = item.strip_prefix("fn ") else {
+                continue;
+            };
+            let name: String = sig
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !name.is_empty() {
+                names.insert(name);
+            }
+        }
+        names
+    }
+
+    /// GUARD: every [`Storage`] method [`CommittedOnlyReads`] does NOT override
+    /// is CLASSIFIED, and does through the view exactly what its classification
+    /// says — refuse with the variant its own default names, or answer at the
+    /// pin because the default projects an overridden read.
+    ///
+    /// This is the set whose safety lives in ANOTHER crate. A default flipped to
+    /// a fabricating `Ok` — the shape overridden here for the two band reads —
+    /// or a NEW default arriving unclassified would open a door with no edit to
+    /// this file, and nothing else in the suite would see it. The set is
+    /// therefore RANGED over rather than counted: the trait's bytes supply the
+    /// methods, the impl's bytes supply the overrides, and the difference must
+    /// equal [`INHERITED_DEFAULTS`].
     #[tokio::test]
     async fn the_inherited_defaults_all_refuse_through_the_view() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
-        let storage = LibsqlStorage::open_in_memory().await.expect("open");
-        storage.ensure_schema().await.expect("ensure_schema");
+        // The BANDED fixture, not an empty store: the projection assertion below
+        // can only discriminate a pinned answer from a HEAD one over rows that
+        // straddle the pin.
+        let (storage, _a, _b, _legacy, _later, _w, _working) = band_fixture(&artifact).await;
         let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
         let view = CommittedOnlyReads(&storage, pin);
+
+        let trait_methods = method_names_in_block(STORAGE_TRAIT_SRC, "pub trait Storage");
+        let overridden =
+            method_names_in_block(VIEW_IMPL_SRC, "impl Storage for CommittedOnlyReads");
+        assert!(
+            overridden.is_subset(&trait_methods),
+            "the view overrides a name the trait does not declare, so one scan is wrong: {:?}",
+            overridden.difference(&trait_methods).collect::<Vec<_>>()
+        );
+        let unclassified: std::collections::BTreeSet<String> =
+            trait_methods.difference(&overridden).cloned().collect();
+        let classified: std::collections::BTreeSet<String> = INHERITED_DEFAULTS
+            .iter()
+            .map(|(name, _)| (*name).to_string())
+            .collect();
+        assert_eq!(
+            unclassified, classified,
+            "a `Storage` method is neither overridden by the view nor classified in \
+             INHERITED_DEFAULTS: decide what its inherited default does through a pinned view \
+             before it ships"
+        );
         let probe = node_at(&artifact, "inherited.rs", 1);
         let doi = "10.5555/inherited";
         let band = Snapshot::committed(1).unwrap();
@@ -2099,10 +2241,21 @@ mod tests {
             ),
         ];
 
+        let opened: std::collections::BTreeMap<&str, &str> = inherited
+            .iter()
+            .map(|((name, _), expected)| (*name, *expected))
+            .collect();
+        let table_refusals: std::collections::BTreeMap<&str, &str> = INHERITED_DEFAULTS
+            .iter()
+            .filter_map(|(name, disposition)| match disposition {
+                Inherited::Refuses(tag) => Some((*name, *tag)),
+                Inherited::PinnedByProjection => None,
+            })
+            .collect();
         assert_eq!(
-            inherited.len(),
-            11,
-            "every method the view leaves to the trait default is under this loop"
+            opened, table_refusals,
+            "every default classified as refusing is opened below, with the variant the table \
+             names — a classification no call exercises guards nothing"
         );
         for ((name, outcome), expected) in &inherited {
             let err = outcome
@@ -2115,6 +2268,43 @@ mod tests {
                 "`{name}` refused with the wrong variant: {err:?}"
             );
         }
+
+        // `node_ids` is the inherited default classified PinnedByProjection: it
+        // maps `self.nodes`, which IS this view's pin-forcing override, so the
+        // ids it streams are the pinned rows' ids and refusing would deny a read
+        // that already answers the caller's temporal question. Asserted against
+        // the pinned set drained off the RAW store — and separately shown to
+        // DISAGREE with HEAD, or `Ok` alone would say nothing about the pin.
+        let mut pinned_ids: Vec<String> = storage
+            .nodes(NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot: Some(pin),
+                ..Default::default()
+            })
+            .map_ok(|n| n.core.id.to_string())
+            .try_collect()
+            .await
+            .expect("pinned node rows off the raw store");
+        pinned_ids.sort();
+        assert_ne!(
+            pinned_ids,
+            open_node_ids(&storage, &scope).await,
+            "the fixture must hold rows OUTSIDE the pin, or the projection below decides nothing"
+        );
+        let mut via_view: Vec<String> = view
+            .node_ids(NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            })
+            .map_ok(|id| id.to_string())
+            .try_collect()
+            .await
+            .expect("`node_ids` ANSWERS through the view rather than refusing");
+        via_view.sort();
+        assert_eq!(
+            via_view, pinned_ids,
+            "`node_ids` inherits the pin from the `nodes` override it projects"
+        );
 
         // Control: the INNER store answers two of these, so the refusals above
         // are the view inheriting a fail-loud default and not a store that

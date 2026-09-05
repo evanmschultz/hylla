@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the scan blanks a visibility-qualified test module and its docs claim only what it admits",
   "objective": "SUCCESSOR OF EV-3w (FAILED, work KEPT: the repaired scan is committed green). Falsification MAJOR-1: the scan docs (crates/hylla-search/tests/endpoint_consumer_coverage.rs ~:4-6, :40, :43-44, RE-DERIVE) claim any new edge-only consumer under the analytics root reddens and that a consumer must reach the stream through .edges(, but Storage::edges_page (crates/hylla-storage/src/traits.rs ~:2276) is a second entry point neither part-1 spelling fires on; declare it. MAJOR-2: blank_test_modules (~:251-323) requires the literal token mod right after the attribute loop, so #[cfg(test)] pub mod tests { .. } or pub(crate) mod tests is NOT blanked and a test-side helper call excuses a production consumer; skip a visibility qualifier (pub, pub(crate), pub(super), pub(in ..)) before mod. MINORs folded in: declare #[cfg(all(test, ..))] and #[cfg(any(test, ..))] as not blanked (tried); declare the module-alias and glob-import over-red spellings; fix or delete the false reason at the cfg(test)-fn carve-out (~:297-298). Every claim in the doc comment must be exactly the recogniser. Trials by Edit and restore; a trial file is emptied to a one-line stub and reported for deletion. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3w"

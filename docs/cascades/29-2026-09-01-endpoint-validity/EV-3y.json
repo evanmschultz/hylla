@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the committed-only view guard ranges over inherited Storage defaults instead of counting eleven",
   "objective": "SUCCESSOR ROUTED FROM EV-3g falsification MAJOR-2 (EV-3g complete). crates/hylla-mcp/src/tools/skill.rs CommittedOnlyReads (~:255-275) documents that the inherited Storage defaults are eleven and all stay Err, and its guard the_inherited_defaults_all_refuse_through_the_view (~:2001-2010) ENUMERATES those eleven. EV-3g added a twelfth defaulted method, Storage::node_ids, which returns Ok through the default (it projects the view s own pin-forcing nodes override, so the lagom pin still applies) and the guard did not move: a docstring and a test name now contradict the implementation, the false-universal class. Make the guard RANGE: derive the inherited set from a table the impl and the test share, or a compile-time assertion that every Storage method is either overridden or listed, so a NEW trait default reddens the guard until the view classifies it; classify node_ids explicitly with a why-comment; remove every fixed count from the prose. Serial after EV-3g; runs -p hylla-mcp; the falsifier edits traits.rs transiently and restores it, so no other agent may compile hylla-storage meanwhile. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EV-3g"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT, on the build-QA twins: proof SUPPORTED with 2 MINOR (the guard ranges: include_str! inputs, a source scan of the trait and of the view's impl block, set equality of trait minus overridden against a twelve-entry classification table with no asserted count, the door map tied to the refusal tags, node_ids asserted Ok and pinned with a discriminating control, refusal expectations byte-identical, rebuild coupling proven by dep-info) and falsification REFUTED (OPUS FALLBACK LENS; 2 MAJOR: a `vector` (1) count survives at :244 under the sentence forbidding counts, and :228's universal that every method is named below is not what the guard checks; 1 MINOR on unsafe/extern fn shapes the scanner would drop, absent at HEAD). The lenses converge on the mechanism and the falsifier's power and diverge only on the two prose sentences. Builder conduct: clean stream, attachment PRESENT and REFUSED. Successor EV-3y2: delete the count, narrow :228 to the machine-checked inherited set; the test name residual (it still says all refuse) is routed with it since the acceptance pinned the name."
+    ],
+    "ts": "2026-09-05T16:36:17Z"
+  }
 }
