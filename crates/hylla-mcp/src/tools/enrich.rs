@@ -1599,14 +1599,114 @@ mod tests {
         // scope-safe, so a widened carry would hand the agent a working-band
         // snapshot it has no authority over. A fixture cannot guard this — it
         // only ever sees a head it wrote itself. The absence ranges over the
-        // WHOLE serialized outcome, not `error`: every field of the DTO reaches
-        // the agent, so any one of them can carry the head.
-        let rendered = serde_json::to_string(&out.outcomes[0]).expect("serialize outcome");
+        // WHOLE serialized response, not `error` and not one outcome: every
+        // field the wire carries reaches the agent, so any one of them can
+        // carry the head.
+        let rendered = serde_json::to_string(&out).expect("serialize response");
         let seeded = Snapshot::working(1, 1).unwrap().value().to_string();
         assert!(
             !rendered.contains("the grounding frontier is mid-edit"),
             "{rendered}"
         );
+        assert!(!rendered.contains(&seeded), "{rendered}");
+        assert!(error.starts_with(SUBMISSION_RETRYABLE_REFUSAL), "{error}");
+        assert_eq!(out.outcomes[0].hylla_error.as_deref(), Some("retryable"));
+    }
+
+    /// The adapter refuses a submit through TWO producers with different prose,
+    /// and only one of them is driven by the frontier test above. This is the
+    /// CLOBBER producer: an anchored containment child whose identity moved into
+    /// the working band under the grounding. Its head names the write path and
+    /// the child's band snapshot — both scope-unsafe — so the remedy must reach
+    /// the agent while that head does not, on this producer too.
+    ///
+    /// The TARGET arm of the same producer is unreachable from this surface: an
+    /// enrichment context is refused outright once the target's own open row is
+    /// working-band, so only the child arm exercises it.
+    #[tokio::test]
+    async fn working_clobber_refusal_carries_the_real_adapters_remedy_tail() {
+        use hylla_storage::WorkingAdvance;
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let parent = node(&artifact, "parent", "code.File");
+        let mut child = node(&artifact, "child", "code.Function");
+        child.enrichment = Some(hylla_model::Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 0,
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: "the child's grounded summary".into(),
+        });
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        // The containment frontier stays COMMITTED so the sibling frontier
+        // producer cannot fire first and answer this test for the wrong reason.
+        storage
+            .apply(ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), child.clone()],
+                edges: vec![contains_edge(&artifact, "parent", "child")],
+            })
+            .await
+            .expect("apply");
+        // A live GDD session edits the child: its committed row closes and the
+        // one open row left is working-band, which is what the CAS refuses.
+        let mut wip = child.clone();
+        wip.version = SnapshotWindow::open(Snapshot::new(0));
+        let advanced = storage
+            .advance_working(WorkingAdvance {
+                node: wip,
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: child.core.content_fingerprint(),
+            })
+            .await
+            .expect("advance the child into the working band");
+        assert_eq!(advanced.new_snapshot, Snapshot::working(1, 1).unwrap());
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        let out = server
+            .run_submit_summary(SubmitSummaryParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                items: vec![SummarySubmissionParam {
+                    node_id: parent.core.id.to_string(),
+                    summary: "a grounded summary of this node".into(),
+                    algo_provenance: "summarize@0.1.0".into(),
+                    algo_version: "v1".into(),
+                }],
+            })
+            .await
+            .expect("submit_summary call");
+
+        assert_eq!(out.outcomes.len(), 1);
+        assert!(!out.outcomes[0].accepted);
+        let error = out.outcomes[0]
+            .error
+            .as_deref()
+            .expect("rejected carries an error");
+        // Byte-for-byte the producer's marker plus `ClobberRemedy::EnrichmentSubmit`.
+        assert!(
+            error.contains(
+                "To proceed: re-request enrichment context once the GDD session has promoted, \
+                 then resubmit against the fresh anchors."
+            ),
+            "{error}"
+        );
+        // The head names the write path and the child's live band snapshot, and
+        // an agent holds authority over neither. The absence ranges over the
+        // WHOLE serialized response, not `error`: every field the wire carries
+        // reaches the agent, so any one of them can carry the head. The band
+        // needle is the snapshot the adapter itself minted, so producer and
+        // needle cannot drift apart.
+        let rendered = serde_json::to_string(&out).expect("serialize response");
+        let seeded = advanced.new_snapshot.value().to_string();
+        assert!(
+            !rendered.contains("would close a LIVE GDD working open row"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("enrichment submit CAS"), "{rendered}");
         assert!(!rendered.contains(&seeded), "{rendered}");
         assert!(error.starts_with(SUBMISSION_RETRYABLE_REFUSAL), "{error}");
         assert_eq!(out.outcomes[0].hylla_error.as_deref(), Some("retryable"));
