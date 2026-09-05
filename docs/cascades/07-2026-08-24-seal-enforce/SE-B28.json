@@ -7,13 +7,17 @@
   "lens": null,
   "title": "a prose citation is bounds-checked but never meaning-checked",
   "objective": "THE PROSE FIELDS HAVE NO MEANING CHECK AT ALL, BY DESIGN, AND THAT IS WHERE ALMOST ALL THE DRIFT LIVES. check_nodes.py:577-598 bounds-checks objective and acceptance refs for EXISTENCE and EOF only. check_nodes.py is 928 lines, so :275, :452, :537 and :595 all pass the bounds test while pointing at unrelated code. The _anchor_miss comparison at :611 is not reachable from a prose field at all. MEASURED BY A FULL READ-ONLY SWEEP of every path:line citation in every node record across seal-enforce and toolgate, each one checked against real bytes: ROUGHLY 194 OF 227 CITATIONS NO LONGER POINT AT WHAT THEY CLAIM -- about 85 percent. Cascade 07: ~98 drifted / ~30 resolve. Cascade 09: ~96 drifted / 3 resolve, SIX of them naming symbols that no longer exist ANYWHERE (SEPARATORS, _redirect_target, INTERPRETERS, REDIRECT, the _confined dash heuristic, copytree in check_nodes_test.py), plus SE-B23's SRC and normalize -- eight dead names in total. A builder sent to one of those is sent to nothing. Zero ambiguous, zero no-such-file. TWO RECORDS ARE SEMANTICALLY INVERTED rather than merely misaligned: SE-B1/SE-B2/SE-B23 assert the checker's fixture IS the live pdfcaps directory when it is synthesized and the docstring explains why the live wiring was wrong; SE-B22's objective asserted the opposite of what FORMAT.md says. ROUGHLY 170 OF THOSE DRIFTS ARE IN PROSE FIELDS AND EVERY ONE IS INVISIBLE TO A GREEN RUN. WHY THIS MATTERS MORE THAN THE COUNT: these records are read and ACTED ON WITHOUT RE-DERIVATION. A false citation is more dangerous than a missing one, because it sends a builder to the wrong place WITH CONFIDENCE -- and six of the cascade-09 refs name symbols that were DELETED, so the builder arrives at nothing at all. HYLLA section 12 already rules that line numbers from ANY source are hints to re-derive, never facts; this droplet is what makes that rule enforceable instead of aspirational. THE DESIGN QUESTION THIS DROPLET MUST ANSWER, and it is genuinely open: prose is prose. A citation inside a sentence has no structured anchor_text field to compare against, so the checker cannot simply reuse the context_block machinery. Consider requiring a quoted anchor adjacent to the ref, or extracting the nearest quoted symbol, or a new optional-but-checked structured field. STATE THE CHOICE AND WHY. A mechanism that only catches SOME prose drift is still worth shipping -- say which shapes it catches and which it cannot, rather than claiming coverage it does not have. Do NOT flag quoted synthetic literals as drift: acceptance clauses legitimately quote fixture inputs like crates/hylla-nope/src/ghost.rs:12 that are MEANT not to resolve. The sweep excluded those by hand; your rule must exclude them by construction or it will be reverted for noise.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "SE-SEAL",
     "SE-B27a"
   ],
-  "paths": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py",
+    "docs/cascades/FORMAT.md"
+  ],
   "crates": [],
   "acceptance": [
     "A PROSE-FIELD CITATION THAT RESOLVES IN BOUNDS BUT POINTS AT UNRELATED CODE IS CAUGHT. REFUTING OBSERVATION: a ref like check_nodes.py:275 claiming a symbol that is 258 lines away validating GREEN -- roughly 170 such refs do today.",
@@ -45,6 +49,11 @@
       "ts": "2026-09-05T01:22:30Z",
       "author": "orchestrator",
       "body": "ALSO CARRIED from SE-B27a's falsification lens: (4) check_nodes.py ~:87 glob is non-recursive, so records under superseded/, deferred/, inventory/, qa-scratch/ (13 subdirs) are never walked by ANY rule - 07/deferred/SE-B6.json is a pending record with an already-drifted unanchored ref that no run reports; rule whether deferred/ records are dispatchable (then walk them) or declare the exclusion in FORMAT.md; (5) the advisory text ~:1203-1205 claims 'the lines resolve and sit in range' though the rule checks neither - reword to what the rule knows; (6) print the ref with !r and mark the 160-char truncation; (7) the zero-width screen is a denylist over an open set (U+00AD, U+034F, U+180E, bidi controls, variation selectors survive) - consider a categorial Cf/Mn predicate."
+    },
+    {
+      "ts": "2026-09-05T01:22:57Z",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR RULING before dispatch: the prose-citation meaning check lands as an ADVISORY with the exit code UNCHANGED, on the SE-B27a precedent (check_nodes.py ~:15-20: a rule that reds most directories at once stops being read; ~85 percent of prose citations have drifted, so a FAIL would red every cascade and block every seal). Scope it to DISPATCHABLE records (status neither complete nor failed), the same scope ruling as SE-B27a. The mechanism: for a prose-field citation of the form path:line (or :start-end) that resolves in bounds, extract the symbol or quoted token the SAME sentence claims (an identifier adjacent to the citation, or a backticked token) and advise when the cited lines do not contain it; a citation with no extractable claim is not advised (name that as what the rule cannot catch). Quoted synthetic fixture literals (paths that do not exist) are already the existence rule's business and must not be double-reported. Report per-directory advisory counts and exit codes before/after; every exit code unchanged. Paths set to the three files. Also take the carried MINORs on this node from SE-B27a's twins where they touch the same lines you edit; declare the rest."
     }
   ],
   "outcome": null
