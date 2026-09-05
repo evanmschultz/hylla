@@ -225,19 +225,7 @@ fn flatten(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use super::*;
-
-    /// `Layer::from_env` reads the REAL process environment
-    /// (`std::env::vars()`), which is global mutable state shared by every
-    /// test in this binary. `cargo nextest` runs each test in its own
-    /// process by default, so cross-test races are not expected in
-    /// practice — but serializing on this mutex makes that isolation an
-    /// explicit guarantee rather than an accident of the test runner, so
-    /// these tests stay correct even under a runner (e.g. plain
-    /// `cargo test`) that shares a process across tests.
-    static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
     #[test]
     fn defaults_flattens_nested_tables_to_dotted_keys() {
@@ -359,15 +347,14 @@ mod tests {
         // exercised indirectly through `from_pairs` (its own unit tests)
         // and `Cascade::standard` (untested) — this proves the real
         // `std::env::vars()` wiring, not just the pure translation logic.
-        let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::lock_env();
         let key = "HYLLA_TEST_FROM_ENV__BACKEND";
-        // SAFETY: serialized on `ENV_MUTEX` so no other test in this
-        // process observes a torn read of the process environment while
-        // this one is set; edition 2024 requires `set_var`/`remove_var`
-        // calls to be wrapped `unsafe` because they are not thread-safe
-        // with respect to concurrent reads from other threads in general —
-        // the mutex is exactly the caller-provided synchronization that
-        // makes this call sound here.
+        // SAFETY: serialized on the crate-wide env lock, which every
+        // env-touching test in this lib binary takes, so no other test
+        // observes a torn read while this one is set; edition 2024 requires
+        // `set_var`/`remove_var` to be `unsafe` because they are not
+        // thread-safe against concurrent reads, and that lock is exactly the
+        // caller-provided synchronization the call needs.
         unsafe {
             env::set_var(key, "from-real-env");
         }
@@ -389,7 +376,7 @@ mod tests {
 
     #[test]
     fn from_env_ignores_unrelated_real_process_env_vars() {
-        let _guard = ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::lock_env();
         // Deliberately NOT `HYLLA_`-prefixed: this must be skipped, not
         // turned into a stray "test_from_env_unrelated..." entry.
         let key = "HYLLA_TEST_FROM_ENV_UNRELATED_NOT_OURS";

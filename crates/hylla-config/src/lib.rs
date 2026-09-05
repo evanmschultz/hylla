@@ -408,6 +408,37 @@ pub enum ConfigError {
          (its value is never logged, stored, or placed in an error)"
     )]
     SecretEnvVarUnset { var: String },
+
+    /// A DECLARED non-secret environment variable held bytes that are not
+    /// UTF-8.
+    ///
+    /// Only the NAME is rendered. The bytes are unprintable by definition and
+    /// an operator who mistyped one variable may have pasted another, so a
+    /// lossy echo would risk leaking a value that has no business in an error.
+    /// Loud rather than read as unset: a PRESENT declaration that reads as
+    /// absent hands the caller a silent default the operator never asked for.
+    #[error(
+        "environment variable `{var}` is set to bytes that are not valid UTF-8; \
+         fix the declaration (its value is never rendered here)"
+    )]
+    NonUtf8EnvVar { var: String },
+}
+
+/// The ONE lock every env-touching test in this crate takes.
+///
+/// `std::env::set_var`/`remove_var` mutate process-global state shared by
+/// every test in this lib binary, and a module-local mutex cannot exclude a
+/// sibling module's test that locks a DIFFERENT static — so the lock has to
+/// live above all of them for the exclusion to be real.
+#[cfg(test)]
+pub(crate) static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Takes [`ENV_MUTEX`], ignoring poisoning: a panicking env test leaves the
+/// environment restored by its own drop guard, so a poisoned lock carries no
+/// corruption worth failing every later test over.
+#[cfg(test)]
+pub(crate) fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+    ENV_MUTEX.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]
