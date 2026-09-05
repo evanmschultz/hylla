@@ -45,5 +45,41 @@
       "body": "LANDED by the orchestrator after re-running every gate and READING the paragraph (builder stream: one ERR row = a git diff pipeline whose rg matched nothing; git mutations 0; out of scope 0; no node.py; no python3 -c in any spelling; attachment PRESENT bare-appended and REFUSED). RE-RUN: hylla-log 14/14 unchanged; fmt clean; every added line matches ^//! (24 lines, numstat 24/8, one file, zero code change); each of the five cited test fns exists exactly once by rg. AS LANDED (~:1-25): the CLI stderr arm cites the_stderr_sink_writes_no_record_to_stdout; the desktop Leave arm cites the_tauri_seam_installs_over_an_already_claimed_log_logger; the leaf-not-fe-api clause cites cargo tree -e normal -i axum --workspace; the dependency clause cites cargo tree -e normal -i tracing-subscriber --workspace, scopes itself to the NORMAL edge, names hylla-cli's dev edge and app/src-tauri's out-of-workspace position, and states the command is the whole check (measured, not gate-enforced); the ownership clause states fail-loud refusal on a taken slot rather than exclusive ownership and cites the three refusing tests. Orchestrator's own rg over the added lines for no host|never|nowhere|cannot|can: zero matches. Twins minted; the verdict is theirs."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T15:40:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show --numstat c4cadeda: 24 added / 8 deleted, one file, all 24 added lines match ^//!, zero symbols; planner said 0/8/0/1 - drift is added-vs-net (net 16), reported not a finding per DL-241",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 24,
+        "test_loc": 0,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 8,
+          "measured": 24
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T16:05:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show c4cadeda --numstat: 24 insertions / 8 deletions, one file, every added line matches ^//!; docstring now spans lib.rs:1-25, zero code symbols, zero test lines",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 24,
+        "test_loc": 0,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 8,
+          "measured": 24
+        }
+      }
+    }
+  ]
 }
