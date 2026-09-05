@@ -23,6 +23,7 @@
 | anyhow | 1.0.103 | bin edges only |
 | clap | 4.6.1 | `features = ["derive"]` |
 | tracing | 0.1.44 | + tracing-subscriber 0.3.23 (`env-filter`) |
+| log | 0.4.33 | DEV-DEP of `hylla-log` only, declared bare `0.4` and resolved by `Cargo.lock`; the log-bridge tests assert the `log`→`tracing` seam's exact refusal text. Not a shipped-binary dependency in its own right (tracing pulls it transitively) |
 | reqwest | 0.13.4 | **0.13 line** (past the familiar 0.12) — check feature/middleware changes |
 | sha2 | 0.11.0 | **fresh breaking bump** over 0.10 — verify RustCrypto Digest traits on first use |
 | xxhash-rust | 0.8.16 | enable `xxh3` feature; **xxHash64** is the bage region-anchor hash |
