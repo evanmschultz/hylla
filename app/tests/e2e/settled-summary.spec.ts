@@ -165,10 +165,12 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "graph-canvas.spec.ts": "not-readiness",
   "graph-data.spec.ts": claimant(1),
   "graph-nav-breakpoints.spec.ts": "not-readiness",
-  // Second entry: a `rendererReady` identifier reaching into the matcher that
+  // Seam flag plus parsed word, not a literal the bound can range over.
+  // Third entry: a `rendererReady` identifier reaching into the matcher that
   // follows it. Its own bytes are the matcher's; the reaching half asserts nothing.
   "graph-scale.spec.ts": claimant(2, [
     "renderer not ready",
+    "rendererReady || !observed.ready",
     "rendererReady: /renderer:\\s*ready",
   ]),
   "graph.spec.ts": claimant(1),

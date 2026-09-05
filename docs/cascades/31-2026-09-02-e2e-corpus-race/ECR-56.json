@@ -7,7 +7,7 @@
   "lens": null,
   "title": "settled-summary ledger declares the graph-scale seam-flag readiness read",
   "objective": "DETERMINISTIC RED in the section 2.1 gate e2e step on all three viewports: app/tests/e2e/settled-summary.spec.ts test named settled-summary readiness text is accounted for in graph-scale.spec.ts receives one unaccounted hit, the text rendererReady || !observed.ready, from the readiness precondition throw in app/tests/e2e/graph-scale.spec.ts (currently near :1133, landed by ECR-22b at daf461f2, whose twins never ran this spec). The LEDGER doc in settled-summary.spec.ts states that declaring the hit in the claimant unaccounted array is the only green path and that an entry RECORDS a reviewed read. ONE EDIT in settled-summary.spec.ts: the graph-scale.spec.ts claimant gains the entry text exactly as the test reports it, placed where the doc requires (one entry per match start, sorted), with a one-line WHY comment beside the existing one: the identifier reaches into the disjunction that follows it, and the bytes assert the seam flag plus the already-parsed word rather than a regex literal the bound check can range over. graph-scale.spec.ts does not change. BLOCKED BY ECR-58 because validating this file starts the Playwright webServers, which compile hylla-settings through the devserver while the ECR-58 builder mutates it. Refuse and report the auto-mode shell-I/O block if it arrives (report its absence too). No sed/awk/python3 -c in any spelling; edits via Edit only; no git mutation.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "ECR-58"
