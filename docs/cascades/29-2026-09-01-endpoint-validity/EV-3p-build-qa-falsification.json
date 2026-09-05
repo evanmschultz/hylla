@@ -1,0 +1,41 @@
+{
+  "id": "EV-3p-build-qa-falsification",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EV-3p build falsification: can any Storage method on the view still answer at HEAD",
+  "objective": "OPUS FALLBACK LENS (Sol usage-limited; EV-3p not RISKY). Attack commit b5cd3a6e in crates/hylla-mcp/src/tools/skill.rs. Hunt: (1) enumerate EVERY method of the Storage trait (hylla-storage traits.rs) and classify each on CommittedOnlyReads: pinned, refused (fail-loud), or delegated verbatim - any remaining verbatim read (shortest_path, concept-group reads, vector top_k which is HEAD-only by signature, activation reads, search variants) is the finding; (2) get_node via the pinned nodes stream: is NodeNotFound the trait's documented miss contract, and does the stream-based lookup change error semantics for a node that exists at HEAD but not at the pin (is that the RIGHT answer under HYLLA section 1, absence of temporal info returns open windows only); (3) search: does push_snapshot_predicate at a committed At apply push_exclude_working_band or only window ordering - construct the band-2 case; (4) the new test's reference set: could page == stream both be wrong the same way (shared bug in the pinned nodes path) - what independent oracle rules that out; (5) nodes_page limit 64 and the not-truncated assertion: does the fixture size make truncation impossible or is it asserted; (6) the MutexGuard/await fix: any remaining lock held across an await in the test. Mutation table analytic (no Edit). Sizing via node.py sizing --by build-qa-falsification on EV-3p. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EV-3p"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; the full Storage-method classification table; each finding with file:line re-derived at b5cd3a6e and a concrete refuting observation; mutation table."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast (once, baseline); everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3p",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

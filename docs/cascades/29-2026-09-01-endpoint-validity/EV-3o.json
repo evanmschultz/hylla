@@ -17,7 +17,8 @@
   "paths": [
     "crates/hylla-mcp/src/tools/skill.rs",
     "crates/hylla-skill/src/lib.rs",
-    "docs/DEFERRED.md"
+    "docs/DEFERRED.md",
+    "crates/hylla-checks/src/graphcheck.rs"
   ],
   "crates": [
     "hylla-mcp",
@@ -46,6 +47,11 @@
       "ts": "2026-09-05T05:40:00Z",
       "author": "orchestrator",
       "body": "COORDINATES CORRECTED from the EV-3i falsification MAJOR-2 (re-derive all): the false caveat strings are skill.rs:755 (comment :745) and hylla-skill/src/lib.rs:324 (docstring :252); the LOCKS are skill.rs:1612 (asserts the COMMITTED HEAD caveat present), :1874 (asserts it absent), :2258 (HEAD-committed and version_pin present), :2280 (HEAD-committed absent), and hylla-skill/src/lib.rs:946 - five sites, not the two ranges the objective named. Also: lib.rs:322 gates on at.is_some() and run_skill_run always passes Some(bounded.at) (skill.rs ~:739), so the hylla-skill caveat fires on EVERY MCP skill run including @LATEST while skill.rs:753 gates on version_pin != @LATEST - the two crates disagree about when to warn; the successor makes them agree on the one true residual (a working pin sees working rows). FOLDED GUARD from MINOR-1: the test at ~:2276-2283 asserts no 'HEAD-committed' while the @LATEST run carries 'COMMITTED HEAD' - the new assertion must be spelling-insensitive (assert on the presence/absence of the ONE new caveat string, case-exact, and that no unknowns entry mentions HEAD in any casing). SERIALIZER: blocked_by EV-3p (same file skill.rs)."
+    },
+    {
+      "ts": "2026-09-05T06:40:00Z",
+      "author": "orchestrator",
+      "body": "FOLDED from the EV-3p landing (owed, outside EV-3p paths): crates/hylla-checks/src/graphcheck.rs:48 (re-derive) says the check 'Reads artifact's current graph state through store' - false once store is CommittedOnlyReads pinned at the caller's snapshot; the true sentence is that the check reads whatever point the store answers at, and the pinned view answers at the caller's pin. Add crates/hylla-checks/src/graphcheck.rs to this droplet's paths at dispatch (one docstring line, no code). If that widening breaks the one-seam bar, report it and leave the line for a declared residual on EV."
     }
   ],
   "outcome": null
