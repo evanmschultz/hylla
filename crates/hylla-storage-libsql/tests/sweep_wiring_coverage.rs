@@ -20,27 +20,38 @@
 //! `version_end = NULL` is a reopen, not a close. A `DELETE FROM nodes` whose
 //! own predicate restricts to rows off a committed `SCALE` boundary
 //! (`version_start % ... != 0`) purges GDD working residue: that band IS in the
-//! literal, so it is not a committed close. The `UPDATE ... SET version_end`
+//! literal, so it is not a committed close. THAT CARVE-OUT READS ONLY THE `%`
+//! SPELLING. A residue delete written instead as a snapshot INTERVAL between
+//! two `SCALE` boundaries — promotion's own purge of leftover open working rows
+//! — carries no `%`, so it scores as a committed close. That direction is
+//! deliberate: it can only ADD a sweep obligation to an owner that had none, so
+//! it reddens a clean tree at worst and never excuses a real leak.
+//! The `UPDATE ... SET version_end`
 //! form carries no such predicate — its band rides in a bound parameter and the
 //! working and committed writers share one literal — so band for that form is
 //! decided at the OWNER, never at the text.
 //!
 //! HOW THE WORKING-BAND OWNER IS TOLD APART, STRUCTURALLY. Not by name and not
-//! by file: an owner is working-band when a literal reachable from it rewrites
-//! a row's CONTENT and its `version_start` in ONE statement — `UPDATE nodes SET
-//! version_start = ..., <further columns> ...`. That is what "edited in place"
-//! means: a working row holds no per-edit history, so an edit overwrites the
-//! payload of the row it advances. `version_start` MOVING ALONE is NOT the
-//! property and must not be read as one — promotion re-stamps open working rows
-//! forward to committed(N+1) with exactly that single-column form, so a
-//! start-only test exempts a committed owner and voids its sweep obligation.
+//! by file: an owner is working-band when a literal reachable from it moves a
+//! row's `version_start` AND makes at least one FURTHER assignment in the same
+//! `SET` list — `UPDATE nodes SET version_start = ..., <another column> = ...`.
+//! THE TEST IS THE SECOND ASSIGNMENT, WHATEVER COLUMN IT NAMES; it is not
+//! restricted to payload columns, so a hypothetical `SET version_start = ?1,
+//! version_end = ?2` — a pure WINDOW rewrite — would exempt its owner too. The
+//! motivating case is payload: a working row holds no per-edit history, so an
+//! edit overwrites the payload of the row it advances. `version_start` MOVING
+//! ALONE is NOT the property and must not be read as one — promotion re-stamps
+//! open working rows forward to committed(N+1) with exactly that single-column
+//! form, so a start-only test exempts a committed owner and voids its sweep
+//! obligation.
 //!
 //! WHAT THE PROPERTY DOES NOT COVER: it is a property of the SQL SHAPE, not of
 //! the band, and the band still rides in a bound parameter. A committed writer
-//! that ever rewrites payload and start in one statement would be exempted
-//! wrongly; a working writer that split its edit into two statements would be
-//! enforced wrongly. Neither shape exists here, and the guard is deliberately
-//! not extended to decide the band itself — that is the chokepoint below.
+//! that ever makes a second assignment beside `version_start` in one statement
+//! would be exempted wrongly; a working writer that split its edit into two
+//! statements would be enforced wrongly. Neither shape exists here, and the
+//! guard is deliberately not extended to decide the band itself — that is the
+//! chokepoint below.
 //!
 //! A closer that writes `node_embeddings` window state in its OWN literal set
 //! has already accounted for the rows the sweep would touch, and a second
@@ -51,10 +62,16 @@
 //! REACHABILITY is by direct call NAME within this crate, bounded at
 //! [`REACH_DEPTH`] hops from the owner. The bound is exact: a closer moved one
 //! hop past it evades, one hop inside it is caught. NAME resolution is a
-//! DECLARED WIDENING: two functions sharing a name are one reach edge, so a
-//! homonym of a real callee pulls its literals and its sweep into the owner's
-//! reach. It can only make the guard more permissive, never redden a clean
-//! tree.
+//! DECLARED WIDENING, and it is TWO-SIDED. Two functions sharing a name are one
+//! reach edge, and a call is recorded as the identifier standing before `(` —
+//! so `tx.execute(` would link EVERY transaction owner to any crate function
+//! named `execute`. The widened reach feeds both arms: a homonym carrying the
+//! sweep EXCUSES an owner that never calls it, and a homonym carrying an
+//! admitted close makes an owner answer for a window it never moves, because
+//! closers are computed over the same widened set. So it can make the guard
+//! more permissive AND it can redden a clean tree; neither direction is ruled
+//! out. No crate function is named `execute` today, so that particular edge is
+//! latent rather than live.
 //!
 //! SWEPT IS REACH-BASED, ANOTHER DECLARED LIMIT. Order is checked only when the
 //! sweep sits in the owner's OWN body (before the commit); reached through a
@@ -69,6 +86,17 @@
 //! (`concat!`), from a `&str` assembled at run time, from `execute_batch` over
 //! a runtime string, or from a function further than [`REACH_DEPTH`] hops from
 //! the commit.
+//!
+//! TWO MORE ARE LITERAL SPELLINGS, both zero-instance here. [`normalise`]
+//! COLLAPSES runs of whitespace but cannot INSERT any, so spacing around `=` is
+//! significant: `UPDATE nodes SET version_end=?1` is not an admitted close, and
+//! `SET version_start=?1, kind=?2` is not the exempting shape. DECLARED, NOT
+//! NORMALISED — padding `=` would have to leave `!=`, `>=` and `<=` intact, and
+//! the residue carve-out reads `!= 0`, so the fix that buys this one spelling
+//! risks the carve-outs the guard actually depends on. Second: a reopen written
+//! with a BOUND parameter, `UPDATE node_embeddings SET version_end = ?1` with
+//! `NULL` bound, reads as accounting for embedding windows and excuses its
+//! closer; only the literal `NULL` is visible to a text recogniser.
 //!
 //! THREE MORE ARE OWNER SPELLINGS THE PREDICATE CANNOT SEE. An owner is found
 //! by the literal `transaction_with_behavior` plus `.commit()` in one body, so
@@ -455,18 +483,26 @@ fn working_residue_purge(lit: &str) -> bool {
 ///
 /// `version_end = NULL` is a REOPEN and accounts for nothing, mirroring the
 /// [`admitted_close`] carve-out: a reopened embedding window is exactly what
-/// the sweep still has to retire.
+/// the sweep still has to retire. Only the LITERAL `NULL` is visible — a reopen
+/// binding `NULL` to a parameter is a declared exclusion.
+///
+/// The column name must END where the prefix ends, or `version_end_backup` and
+/// every other column sharing that prefix would read as accounting.
 fn accounts_for_embedding_windows(lit: &str) -> bool {
     if let Some(rest) = lit.strip_prefix("update node_embeddings set version_end") {
+        if !rest.starts_with(' ') && !rest.starts_with('=') {
+            return false;
+        }
         return !rest.trim_start_matches([' ', '=']).starts_with("null");
     }
     lit.starts_with("delete from node_embeddings")
 }
 
 /// The working band's in-place row rewrite: one statement moving `version_start`
-/// AND overwriting further columns of the same row. A working row holds no
-/// per-edit history, so its edit rewrites the payload it advances; committed
-/// history is append-and-close and never rewrites a payload in place.
+/// AND making at least one further assignment in the same `SET` list, whatever
+/// column that names. A working row holds no per-edit history, so its edit
+/// rewrites the payload it advances; committed history is append-and-close and
+/// never rewrites a payload in place.
 ///
 /// The multi-column requirement is load-bearing, not incidental: promotion
 /// re-stamps open working rows forward with a SINGLE-column `SET version_start`,
@@ -530,6 +566,12 @@ fn carve_out_predicates_separate_the_shapes_they_exist_to_separate() {
         "a reopen accounts for nothing the sweep would retire"
     );
     assert!(accounts_for_embedding_windows(&close));
+
+    let prefixed = normalise("UPDATE node_embeddings SET version_end_backup = ?1 WHERE id = ?2");
+    assert!(
+        !accounts_for_embedding_windows(&prefixed),
+        "a column merely starting with version_end moves no embedding window"
+    );
 }
 
 #[test]
@@ -601,6 +643,25 @@ fn every_committed_node_window_closer_is_swept_before_its_commit() {
         "recogniser matched only {} transaction owners — it has gone blind: {owners_checked:?}",
         owners_checked.len()
     );
+    // The guarantee is a SET, not a size. A count alone is satisfied by any four
+    // owners, so re-exempting one of these while some fifth committed writer
+    // appears keeps the count and silently unguards this one. Names are matched
+    // as the last token of "file:line name", never as a substring, so `apply`
+    // cannot be satisfied by `apply_cas`.
+    for required in [
+        "apply",
+        "apply_cas",
+        "apply_ingest_candidate",
+        "promote_working",
+    ] {
+        assert!(
+            owners_enforced
+                .iter()
+                .any(|o| o.rsplit(' ').next() == Some(required)),
+            "{required} no longer reaches the sweep check — its sweep obligation is unguarded: \
+             {owners_enforced:?} (of {owners_checked:?})"
+        );
+    }
     // Second floor, over owners that actually reached the sweep check. The floor
     // above ranges over recogniser REACH and a widening exemption leaves it
     // untouched, so enforcement can drain to nothing under a green test.
