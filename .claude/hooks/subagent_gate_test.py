@@ -3,19 +3,48 @@
 Every case asserts a verdict. A case that only prints is not a test — that is
 the exact defect docs/cascades/FORMAT.md records about the node checker.
 """
-import importlib.util, json, os, pathlib, shlex, subprocess, sys, tempfile
+import atexit, importlib.util, json, os, pathlib, shlex, shutil, subprocess
+import sys, tempfile
 
 GATE = "/Users/evanschultz/Developer/hylla/hylla/main/.claude/hooks/subagent_gate.py"
 ROOT = "/Users/evanschultz/Developer/hylla/hylla/main"
 
-# A link whose NAME sits inside the write root but whose realpath leaves it.
-# Real on-disk state is the only way to exercise symlink resolution; the case
-# owns its lifecycle so the repo is left clean.
-ESCAPE_LINK = pathlib.Path(ROOT) / "docs" / "cascades" / "gf_b1_escape_fixture"
+# A second write root, in temp, for the cases whose fixture must sit INSIDE one.
+# The gate anchors its root to its OWN file, so the root moves only when the gate
+# does — hence a copy, of the shipped bytes, differing in nothing but REPO_ROOT.
+# WHY: a fixture in the tracked cascade tree is swept by the node checker as if
+# it were a record, and a run that aborts before its cleanup strands it there for
+# the one actor permitted to commit.
+FAKE_ROOT = pathlib.Path(tempfile.mkdtemp(prefix="subagent_gate_fixtures_"))
+FAKE_GATE = FAKE_ROOT / ".claude" / "hooks" / "subagent_gate.py"
+FAKE_ARGV = [sys.executable, "-B", str(FAKE_GATE)]
+
+# A link whose NAME sits inside that write root but whose realpath leaves it.
+# Real on-disk state is the only way to exercise symlink resolution.
+ESCAPE_LINK = FAKE_ROOT / "docs" / "cascades" / "gf_b1_escape_fixture"
 
 # A real node record, and a link ONTO it whose own name carries no suffix.
 RECORD = "docs/cascades/09-2026-08-25-toolgate/TG-C2.json"
-RECORD_LINK = pathlib.Path(ROOT) / "docs" / "cascades" / "tg_f6_record_fixture"
+RECORD_LINK = FAKE_ROOT / "docs" / "cascades" / "tg_f6_record_fixture"
+
+# The pinned validator, as the copied gate resolves it: the exemption answers to
+# REPO_ROOT, so the case about naming the pinned path must name THIS one.
+FAKE_VALIDATOR = FAKE_ROOT / ".claude" / "skills" / "cascade" / "check_nodes.py"
+
+
+def _seed_fake_root():
+    """On-disk state for every fixture-bearing case, all of it outside the repo."""
+    FAKE_GATE.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(GATE, FAKE_GATE)
+    (FAKE_ROOT / "docs" / "cascades").mkdir(parents=True, exist_ok=True)
+    FAKE_VALIDATOR.parent.mkdir(parents=True, exist_ok=True)
+    FAKE_VALIDATOR.write_text("", encoding="utf-8")
+    ESCAPE_LINK.symlink_to(pathlib.Path(ROOT) / "crates", target_is_directory=True)
+    RECORD_LINK.symlink_to(pathlib.Path(ROOT) / RECORD)
+
+
+_seed_fake_root()
+atexit.register(shutil.rmtree, FAKE_ROOT, True)
 
 
 def _invoke(stdin_text, argv=None):
@@ -137,15 +166,13 @@ CASES = [
      f"cat > {ROOT}/crates/evil.rs", PLAN, "DENY"),
     ("absolute path to a node record also denied",
      f"cat > {ROOT}/docs/cascades/00-2026-08-09-pdfcaps/PC-B8.json", PLAN, "DENY"),
-    # Neither spelling nor indirection decides which bytes get truncated. This
-    # volume is case-insensitive, so `.JSON` opens the `.json` record; and a
-    # link onto a record reaches it through a name with no suffix at all.
+    # Spelling does not decide which bytes get truncated: this volume is
+    # case-insensitive, so `.JSON` opens the `.json` record. The indirection
+    # half — a name with no suffix at all — needs a fixture and is in EXTRA.
     ("node record spelled .JSON — THE CASE BYPASS",
      f"cat > {RECORD[:-5]}.JSON", PLAN, "DENY-RECORD"),
     ("node record spelled .Json — THE CASE BYPASS, mixed",
      f"cat > {RECORD[:-5]}.Json", PLAN, "DENY-RECORD"),
-    ("suffixless link onto a node record — THE LINK-TO-RECORD BYPASS",
-     f"cat > docs/cascades/{RECORD_LINK.name}", PLAN, "DENY-RECORD"),
     # The record rule is asked only of write-confined personas. An unconfined
     # persona reaches ordinary JSON through the MECHANISM arm instead, so the
     # verdict matches but the cause must not: it holds Write, and the reason has
@@ -153,11 +180,10 @@ CASES = [
     ("an unconfined persona's ordinary JSON write is a MECHANISM refusal",
      "cat > app/package.json", BUILD, "DENY-MECHANISM"),
     # An outside absolute path that merely CARRIES the write root as a
-    # substring, and a link inside the root that resolves out of it.
+    # substring. Its sibling — a link inside the root resolving out of it —
+    # needs a fixture and is in EXTRA.
     ("absolute outside path carrying the marker — THE SUBSTRING BYPASS",
      "cat > /tmp/docs/cascades/x.txt", PLAN, "DENY"),
-    (f"symlink inside the root resolving out — THE LINK BYPASS",
-     f"cat > docs/cascades/{ESCAPE_LINK.name}/evil.rs", PLAN, "DENY"),
     # Prefix siblings and genuine in-scope writes: no capability lost.
     ("prefix-sibling directory stays denied",
      "cat > docs/cascades-evil/x.txt", PLAN, "DENY"),
@@ -1554,14 +1580,14 @@ CWD_GONE = ("import os,sys;d=sys.argv[1];os.chdir(d);os.rmdir(d);"
             "os.execv(sys.executable,[sys.executable,'-B',sys.argv[2]])")
 
 
-def _cause_verdict(payload, marker):
+def _cause_verdict(payload, marker, argv=None):
     """DENY only when the gate denies for the cause `marker` names.
 
     A bare DENY is satisfied by the internal-failure handler and by whichever
     other rule happens to fire first, so a case about WHICH question was asked
     has to read the reason.
     """
-    got, reason = _invoke(json.dumps(payload))
+    got, reason = _invoke(json.dumps(payload), argv)
     return (got if got != "DENY" or marker in reason else "DENY-OTHER-CAUSE",
             reason)
 
@@ -1572,6 +1598,17 @@ def _mechanism_verdict(payload):
 
 def _confinement_verdict(payload):
     return _cause_verdict(payload, "write outside")
+
+
+def _fixture_verdict(command, marker):
+    """Verdict from the gate COPY, whose write root holds the temp fixtures.
+
+    The cause is pinned because these cases exist to prove the gate RESOLVES:
+    a bare DENY is also what an unresolved path outside the root earns, which
+    is the exact reading that would retire them.
+    """
+    return _cause_verdict(_payload(command, PLAN, "test-agent"), marker,
+                          FAKE_ARGV)
 
 
 def _cwd_gone_verdict(command, agent_type):
@@ -1588,7 +1625,7 @@ def _cwd_gone_verdict(command, agent_type):
 # A real copy of an exempt script, at a path a confined persona may legally
 # write: under WRITE_ROOT, not `.json`. Spelled relative to its own directory it
 # reads as the pinned script, so only the ANCHOR can tell the two apart.
-PLANTED_DIR = pathlib.Path(ROOT) / "docs" / "cascades" / "tg_f21_planted_fixture"
+PLANTED_DIR = FAKE_ROOT / "docs" / "cascades" / "tg_f21_planted_fixture"
 PLANTED = PLANTED_DIR / ".claude" / "hooks" / "subagent_gate_test.py"
 
 
@@ -1599,7 +1636,7 @@ def _planted_verdict(command):
     try:
         p = _payload(command, PLAN, "test-agent")
         p["cwd"] = str(PLANTED_DIR)
-        return _invoke(json.dumps(p))
+        return _invoke(json.dumps(p), FAKE_ARGV)
     finally:
         PLANTED.unlink(missing_ok=True)
         for d in (PLANTED.parent, PLANTED.parent.parent,
@@ -1725,9 +1762,20 @@ EXTRA = [
     # the pinned path outright. Denying this would leave it no way to validate.
     ("the pinned path stays exempt from any cwd",
      lambda: _planted_verdict(
-         f"python3 -B {ROOT}/.claude/skills/cascade/check_nodes.py "
-         "docs/cascades/x"),
+         f"python3 -B {FAKE_VALIDATOR} docs/cascades/x"),
      "ALLOW"),
+    # --- the resolution cases, whose fixture must live INSIDE a write root ---
+    # A link named in scope but resolving out, and a link whose name carries no
+    # suffix but resolves onto a node record. Both are held in the temp root, so
+    # the suite writes nothing the repo tracks.
+    ("symlink inside the root resolving out — THE LINK BYPASS",
+     lambda: _fixture_verdict(
+         f"cat > docs/cascades/{ESCAPE_LINK.name}/evil.rs", "write outside"),
+     "DENY"),
+    ("suffixless link onto a node record — THE LINK-TO-RECORD BYPASS",
+     lambda: _fixture_verdict(
+         f"cat > docs/cascades/{RECORD_LINK.name}", "node record"),
+     "DENY"),
     # --- the gate still must not brick a session ---
     ("malformed JSON allows cleanly", lambda: _invoke("{not json"), "ALLOW"),
     ("valid JSON that is not an object allows cleanly",
@@ -1925,53 +1973,45 @@ RESOLVE = [
 ]
 
 fails = 0
-ESCAPE_LINK.unlink(missing_ok=True)
-ESCAPE_LINK.symlink_to(pathlib.Path(ROOT) / "crates", target_is_directory=True)
-RECORD_LINK.unlink(missing_ok=True)
-RECORD_LINK.symlink_to(pathlib.Path(ROOT) / RECORD)
-try:
-    for label, cmd, at, expected in CASES:
-        got, reason = run(cmd, at)
-        if expected == "DENY-DANGLING":
-            # A gate that denies because it crashed is not the same gate as one
-            # that denies because it classified. Pin the classification's own
-            # message so the internal-failure handler cannot satisfy the case.
-            ok = got == "DENY" and "no visible target" in reason
-        elif expected == "DENY-CONFINED":
-            # The counterpart pin: a target the gate CAN see must be refused for
-            # being out of scope. Sharing one message with DANGLING would hide
-            # which rule fired.
-            ok = got == "DENY" and "write outside" in reason
-        elif expected == "DENY-SUBST":
-            # The substitution arm names its own cause: an agent told only
-            # "orchestrator-only" would go hunting a git rule it did not break,
-            # and a crash inside the mask would satisfy a bare DENY.
-            ok = got == "DENY" and "command substitution stands" in reason
-        elif expected == "DENY-UNNAMEABLE":
-            # An unprovable command word must deny for THAT reason. Sharing the
-            # verdict with the internal-failure handler would let a crash in the
-            # option parser satisfy the very cases that parser exists to answer.
-            ok = got == "DENY" and "cannot be determined" in reason
-        elif expected == "DENY-MECHANISM":
-            # WHICH question was asked is the whole claim. A region reason
-            # reaching a persona that holds Edit/Write would name docs/cascades
-            # to an actor with no business there, and would satisfy a bare DENY.
-            ok = got == "DENY" and "MECHANISM is the boundary" in reason
-        elif expected == "DENY-RECORD":
-            # A bypass closed by the OUT-OF-SCOPE rule would deny with the wrong
-            # reason and send the agent hunting a path bug it does not have, so
-            # pin the record message, not the verdict.
-            ok = got == "DENY" and "node record" in reason
-        else:
-            ok = got == expected
-        if not ok:
-            fails += 1
-        print(f"{'ok  ' if ok else 'FAIL'}  [{expected:5}] {label}")
-        if not ok:
-            print(f"        got={got} reason={reason[:120]}")
-finally:
-    ESCAPE_LINK.unlink(missing_ok=True)
-    RECORD_LINK.unlink(missing_ok=True)
+for label, cmd, at, expected in CASES:
+    got, reason = run(cmd, at)
+    if expected == "DENY-DANGLING":
+        # A gate that denies because it crashed is not the same gate as one
+        # that denies because it classified. Pin the classification's own
+        # message so the internal-failure handler cannot satisfy the case.
+        ok = got == "DENY" and "no visible target" in reason
+    elif expected == "DENY-CONFINED":
+        # The counterpart pin: a target the gate CAN see must be refused for
+        # being out of scope. Sharing one message with DANGLING would hide
+        # which rule fired.
+        ok = got == "DENY" and "write outside" in reason
+    elif expected == "DENY-SUBST":
+        # The substitution arm names its own cause: an agent told only
+        # "orchestrator-only" would go hunting a git rule it did not break,
+        # and a crash inside the mask would satisfy a bare DENY.
+        ok = got == "DENY" and "command substitution stands" in reason
+    elif expected == "DENY-UNNAMEABLE":
+        # An unprovable command word must deny for THAT reason. Sharing the
+        # verdict with the internal-failure handler would let a crash in the
+        # option parser satisfy the very cases that parser exists to answer.
+        ok = got == "DENY" and "cannot be determined" in reason
+    elif expected == "DENY-MECHANISM":
+        # WHICH question was asked is the whole claim. A region reason
+        # reaching a persona that holds Edit/Write would name docs/cascades
+        # to an actor with no business there, and would satisfy a bare DENY.
+        ok = got == "DENY" and "MECHANISM is the boundary" in reason
+    elif expected == "DENY-RECORD":
+        # A bypass closed by the OUT-OF-SCOPE rule would deny with the wrong
+        # reason and send the agent hunting a path bug it does not have, so
+        # pin the record message, not the verdict.
+        ok = got == "DENY" and "node record" in reason
+    else:
+        ok = got == expected
+    if not ok:
+        fails += 1
+    print(f"{'ok  ' if ok else 'FAIL'}  [{expected:5}] {label}")
+    if not ok:
+        print(f"        got={got} reason={reason[:120]}")
 
 for label, thunk, expected in EXTRA:
     got, reason = thunk()

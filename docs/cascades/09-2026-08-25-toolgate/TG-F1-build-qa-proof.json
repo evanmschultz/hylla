@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof for TG-F1",
   "objective": "Grade TG-F1 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. THE SUITE CREATES NOTHING UNDER docs/cascades/ AND NOTHING UNDER THE WORKTREE. Run it, then git status --porcelain is byte-identical before and after. REFUTING OBSERVATION: any path under the worktree appearing, or any change in git status across the run.\n  2. GUARD, may only say NO: the escape case still EXERCISES an escape -- the fixture path is still outside the gate's allowed root and the gate still denies it. REFUTING OBSERVATION: the escape test passing because the path became allowed rather than because the gate denied it. Moving a fixture must not quietly retire the case, which is how a security test becomes decorative.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TG-F1"
@@ -52,5 +52,11 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED, landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, one node.py sizing call; attachment ABSENT); the builder's own stream carried three denied calls (two scratchpad redirects and one cd compound), so its self-report was void and the orchestrator re-ran the suite (674/674) and the ls check (nothing under docs/cascades) before dispatching the twins. Executed by the twin: python3 -B .claude/hooks/subagent_gate_test.py -> 674/674 passed; git status --porcelain byte-identical across the run with no untracked entry; ls docs/cascades | rg 'gf_b1|tg_f' exit 1; no subagent_gate_fixtures_* left in TMPDIR. Bytes: REPO_ROOT = parents[2] of the gate file (subagent_gate.py:495) and _confined realpaths against it (:1177-1179), so a fixture must sit under a COPY of the gate in a tempdir (subagent_gate_test.py:18-47) to keep exercising symlink resolution rather than a lexically-outside path; the escape link at :42 targets ROOT/crates and the case at :1771-1774 expects DENY with the \"write outside\" cause, which _confined produces; the builder's falsifier direction (retarget inside FAKE_ROOT -> ALLOW -> RED) is sound from bytes, its RED unwitnessed by this lens. Residuals confirmed: subagent_gate.py:954-955 comment now stale (out of scope, owed); clause 1's porcelain oracle could not distinguish fixed from unfixed because the old fixture was try/finally-unlinked (planner acceptance defect, orchestrator). Sizing 0/0/107/0, DRIFT test_loc 0 -> 107 (telemetry)."
+    ],
+    "ts": "2026-09-05T22:10:00-07:00"
+  }
 }
