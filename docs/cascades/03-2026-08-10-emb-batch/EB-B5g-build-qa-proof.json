@@ -1,0 +1,35 @@
+{
+  "id": "EB-B5g-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build proof for EB-B5g",
+  "objective": "DL-213 droplet QA of EB-B5g: a lone inner typed field makes the relayed envelope the evidence (any, not all - locked); a non-scalar provider code degrades to None instead of rejecting the envelope; the duplicate control arm is collapsed; the EB-B5d oracle doc states what decides; both falsifiers red.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B5g"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "verdict on the target's own acceptance clauses, every line number re-derived at HEAD"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5g",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

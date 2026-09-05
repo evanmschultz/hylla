@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the inner-typed predicate is locked, a non-scalar code degrades to None, and the relay docstrings say what decides",
   "objective": "SUCCESSOR TO EB-B5f (complete, both twins supported), from its falsification MAJOR-1, MINOR-1, MINOR-3, MINOR-4 in crates/hylla-llm/src/guard.rs (re-derive). (1) LOCK the any-vs-all predicate at ~:460 (typed = inner iff ANY inner field is Some): add an oracle arm whose inner envelope carries ONLY type = context_length_exceeded (no code) under outer bytes that mention the aggregate token -> Item; under an all() mutation it reads Aggregate. (2) de_discriminant (~:317-334) is fallible for a boolean/array/object code, which fails the whole envelope - the failure the docstring says it prevents; make it infallible (a third untagged arm consuming serde IgnoredAny -> None) and add an arm: code: true still parses with code None. (3) Collapse the duplicate control arms (outer mention vs masked, ~:1114-1125) into one, or make them differ. (4) Fix the EB-B5d oracle doc (~:948-954): a typed field decides only when it EQUALS a known code or carries the aggregate token, and the inner envelope's fields take precedence; name the relay. Test-plus-one-helper; WHY only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (fix(llm): keep an unreadable provider code from rejecting the envelope), 65/19 guard.rs only. de_discriminant (~:317-340) gains a third untagged arm Unreadable(serde::de::IgnoredAny) -> None so a boolean/array/object code costs one field, not every sibling; the any-vs-all inner-typed predicate (~:460) is unchanged in production and now LOCKED by the new test a_lone_inner_type_decides_and_a_non_scalar_code_degrades_to_none: arm 1 inner {type: context_length_exceeded} only under outer aggregate mention -> Item; arm 2 code true/[]/{} each parse to [None, Some(context_length_exceeded)]. Builder pasted both pre-fix REDs (untagged parse failure; any->all reading Aggregate) and both post-fix falsifier REDs (any->all; Unreadable arm dropped). Duplicate control arms (~:1112-1121) COLLAPSED to one with the WHY. EB-B5d oracle doc (~:948-954) restated: a typed field decides where it EQUALS a known per-item code or carries the per-request token, a field naming neither decides nothing, and the relayed envelope's fields are the ones read. Orchestrator re-ran: nextest -p hylla-llm --all-features 67 passed 2 skipped (66 before); clippy clean; fmt -p clean; section-8 filter (incl. Em2-5) exit 1; audit zero denied calls. Attachment PRESENT and refused."
+    ],
+    "ts": "2026-09-05T02:02:13Z"
+  }
 }
