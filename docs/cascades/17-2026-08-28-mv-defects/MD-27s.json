@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T19:06:00Z",
+      "author": "orchestrator",
+      "body": "NON-WRITABLE FIELD CORRECTION to this outcome's RESIDUAL sentence, verbatim from the falsification lens and accepted after audit: \"RESIDUAL, corrected: apply.rs:2646 (target arm) has no DETERMINISTIC route from a sequential enrich fixture - a pre-existing working-band target is refused inside apply_cas by validate_enrichment_submit_batch (apply.rs:1230-1237, WorkingBandApply), which enrich.rs:427's catch-all renders as the SAME string as a context-builder failure, so the observed message does not identify the producer. It is NOT unreachable: the pinned read (enrich.rs:682) and the CAS txn (apply.rs:3109) are separate operations and lock_write does not span them, so a concurrent advance_working between them reaches :2646. The arm is a live TOCTOU guard, not defence-in-depth; no real-producer lock is owed, but the arm must not be deleted.\" The shipped docstring at enrich.rs:1623-1625 repeats the false claim and is reworded by MD-27t; the mislabelled target-arm refusal (no tag, no remedy) is MD-27u. Verdict: proof SUPPORTED, falsification REFUTED - work KEPT, successors minted."
+    }
+  ],
   "outcome": {
     "verdict": "landed",
     "evidence": [

@@ -1,0 +1,39 @@
+{
+  "id": "SE-B35-build-qa-falsification",
+  "cascade": "SE",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "SE-B35 build falsification: what name shapes does the narrowed _CAMEL now silence",
+  "objective": "Refute the SE-B35 landing: enumerate real identifier shapes in this repository (Rust, TS, Python: rg over crates/ and app/src for tokens whose interior capitals are followed only by digits or by an underscore, e.g. Utf8, Sha256Digest, E4C0Fixture, V2Client, Base64) and determine which the narrowed _CAMEL now SILENCES that the previous shape bound, and whether any record in docs/cascades cites such a name beside a line that no longer holds; attack the restated universal at check_nodes.py ~:1349 and FORMAT.md:362, :377; attack _range_tail's single-copy claim; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Analytic mutation table; a measured list of repository identifiers newly silenced with counts; verdict SUPPORTED or REFUTED with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 34,
+    "test_loc": 33,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py only; rg over crates/ app/src for the identifier shapes."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B35",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

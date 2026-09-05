@@ -1,0 +1,42 @@
+{
+  "id": "MD-27u",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a working-band target refusal reaches the agent tagged retryable with its remedy",
+  "objective": "SUCCESSOR TO MD-27s falsification MAJOR-2 consequence, pre-existing. When the submit target's row was advanced into the working band before the submit, read_node_at (handlers/context.rs ~:186-204) still resolves the committed row (reads.rs ~:599-620 honors only committed end stamps at a committed pin) carrying version_end = Some(working), and validate_enrichment_submit_batch (apply.rs ~:1230-1237) raises WorkingBandApply pre-transaction; lib.rs ~:892-893 maps it to StorageError::WorkingBandApply, which is not CasDrift and falls to the catch-all at enrich.rs ~:427, so the agent receives CONTEXT_UNAVAILABLE_REFUSAL with NO hylla_error tag and NO remedy tail - the exact gap MD-27f closed for CasDrift, still open and MISLABELLED on the target arm (the context was available; the node is mid-edit). THE SEAM: the submit_handler_rejection mapper (~:415-427) gives WorkingBandApply on the submit route the retryable tag and the EnrichmentSubmit remedy (re-derive whether the storage error carries a remedy tail; if it does not, the remedy must come from the same declared ClobberRemedy::EnrichmentSubmit source, never a second copy of the prose - if that requires a storage-libsql change, STOP and report BLOCKED naming the type). ORACLE: a real-producer test (parent advanced into the working band via advance_working, then submit) asserting hylla_error retryable, starts_with SUBMISSION_RETRYABLE_REFUSAL, the remedy tail present, and over the whole serialized response the working snapshot and the phrase context is unavailable ABSENT. WHY-only comments; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27t"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE, executed: the new real-producer test passes at HEAD and goes RED when the WorkingBandApply mapping is reverted to the catch-all (paste both). REFUTING OBSERVATION: green under the revert, or the remedy prose duplicated in enrich.rs.",
+    "GUARDS: 499 to 500, none removed; every CasDrift assertion unchanged; clippy, fmt -p clean; section 8; storage-libsql diff empty."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check. FALSIFIER, RUN AND OBSERVE RED, restore with Edit: revert the mapping arm. SERIALIZER: after MD-27t (same file); mcp mutated - no mcp or cli suite reader meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

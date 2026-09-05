@@ -1,0 +1,39 @@
+{
+  "id": "SE-B35-build-qa-proof",
+  "cascade": "SE",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "SE-B35 build proof: a capital that opens only digits is not a name",
+  "objective": "Grade the SE-B35 landing commit (check_nodes.py, check_nodes_test.py, FORMAT.md) against SE-B35 acceptance and the four folded SE-B34 guards: the _CAMEL shape, _range_tail as the single copy, the declared context_blocks asymmetry, the restated universals in check_nodes.py and FORMAT.md, 209 to 215, exit vector unchanged, the live T0-A0 advisory gone, section 8. Run check_nodes_test.py and the exit vector through a subprocess harness written to the scratchpad only (never a shell loop, never a redirect).",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "EXECUTED: python3 -B .claude/skills/cascade/check_nodes_test.py 215/215; exit vector 02=0 04=0 07=1 18=1 14=1; every clause verified at the landing commit with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 34,
+    "test_loc": 33,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py; git show HEAD -- .claude/skills/cascade docs/cascades/FORMAT.md"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B35",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

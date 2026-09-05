@@ -1,0 +1,42 @@
+{
+  "id": "MD-27t",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the clobber test docstring states the true reach of the target arm",
+  "objective": "SUCCESSOR TO MD-27s falsification MAJOR-1 and MAJOR-2 (converging with proof MINOR-1). crates/hylla-mcp/src/tools/enrich.rs ~:1616-1625 (re-derive) ships a docstring claiming the TARGET arm of reject_working_clobber (apply.rs ~:2646) is unreachable from this surface because the context builder refuses first. Both halves are false: the observed context-unavailable string is produced by validate_enrichment_submit_batch WorkingBandApply (apply.rs ~:1230-1237) falling through the catch-all at enrich.rs ~:427, which renders the same CONTEXT_UNAVAILABLE_REFUSAL text as a context-builder failure; and the arm IS reachable - the pinned read (enrich.rs ~:682) and the CAS transaction (apply.rs ~:3109 open_cas_row) are separate operations that lock_write (lib.rs ~:991) does not span, so a concurrent advance_working between them puts a working open row under the CAS and :2646 fires ahead of the ABA arm at ~:2652. A false-guarantee docstring authorizes deleting a live TOCTOU guard. THE SEAM, prose only inside the test module: the docstring states what is true - no DETERMINISTIC sequential fixture reaches the target arm, the same string is rendered by two producers, and the arm guards the read-to-CAS race - and the comment at ~:1644-1645 says WHY the committed contains edge is required (a working-band edge at another band makes the frontier producer fire first and the test passes on the sibling producer). WHY-only; no finding numbers, dates or narrative in the source.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MD-27s"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE, prose truth: every sentence of the two touched comments is verifiable against apply.rs, reads.rs ~:599-620, handlers/context.rs ~:186-204 and lib.rs ~:991 at HEAD; the word unreachable does not appear in the clobber test docstring (rg exits 1 over ~:1610-1630). REFUTING OBSERVATION: any sentence a reader cannot verify at the cited bytes.",
+    "GUARDS: non-comment diff empty (rg -v over changed lines for comment markers is empty); 499 to 499; clippy, fmt -p clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 10,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check. No falsifier (prose-only); the lens verifies each sentence. SERIALIZER: after the MD-27s twins; mcp mutated - no mcp or cli suite reader meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
