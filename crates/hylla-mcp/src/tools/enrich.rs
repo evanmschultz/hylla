@@ -1621,15 +1621,19 @@ mod tests {
     /// the agent while that head does not, on this producer too.
     ///
     /// No DETERMINISTIC route from a sequential fixture reaches the TARGET arm
-    /// of the same producer: a target already in the working band is refused
-    /// ahead of the CAS transaction by the submit batch validator
-    /// (`WorkingBandApply`), which the submit catch-all renders as the same
-    /// fixed string a context-builder failure gets — so the observed message
-    /// cannot identify its producer. The arm still FIRES under concurrency: the
-    /// pinned read and the CAS transaction are separate operations, and the
-    /// write gate serializes each write rather than spanning the read that
-    /// anchored it, so an `advance_working` landing between them puts a working
-    /// open row under the CAS. Live race guard — deleting it drops the guard.
+    /// of the same producer, and the one fixed string the route renders hides
+    /// TWO states: a row CLOSED at a working end, refused ahead of the CAS
+    /// transaction by the submit batch validator (`WorkingBandApply`); and a
+    /// PURE working open row with no committed row, refused earlier still
+    /// because the pinned read skips working starts and returns `NotFound`.
+    /// A context-builder failure renders that same string, so the observed
+    /// message cannot identify its producer. The arm still FIRES under
+    /// concurrency: the pinned read and the CAS transaction are separate
+    /// operations, and the write gate serializes each write rather than
+    /// spanning the read that anchored it, so an `advance_working` landing
+    /// between them puts a working open row under the CAS. Live race guard,
+    /// and the only one: no test in the workspace reddens if this test goes —
+    /// both producer labels carry an absence needle and no positive assertion.
     /// So the CHILD arm carries the lock here: same producer, same rendering.
     #[tokio::test]
     async fn working_clobber_refusal_carries_the_real_adapters_remedy_tail() {
@@ -1649,11 +1653,13 @@ mod tests {
         });
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
-        // The containment edge stays COMMITTED because a working-band edge at
-        // ANY band refuses through the sibling frontier producer first, and
-        // that producer satisfies this test's remedy tail and every absence
-        // needle below — so the test would pass without reaching the clobber
-        // gate it exists to lock.
+        // The containment edge stays COMMITTED because a working-band edge on
+        // the TARGET'S frontier, at any band, refuses through the sibling
+        // frontier producer first — that query filters `from_id` = the target,
+        // so only the target's own children reach it — and that producer
+        // satisfies this test's remedy tail and every absence needle below, so
+        // the test would pass without reaching the clobber gate it exists to
+        // lock.
         storage
             .apply(ChangeSet {
                 scope,
