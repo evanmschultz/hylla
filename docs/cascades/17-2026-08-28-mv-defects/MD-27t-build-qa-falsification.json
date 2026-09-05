@@ -1,0 +1,39 @@
+{
+  "id": "MD-27t-build-qa-falsification",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "MD-27t build falsification: does any sentence of the rewritten prose overclaim",
+  "objective": "Refute 2d5ccd35: attack each sentence of the rewritten docstring and comment as a universal - is the write gate really per-write (lib.rs lock_write) and not spanning read to CAS on the SAME connection; does a working-band edge at ANY band refuse through the frontier first (what about a band equal to the child's, or an edge on a different parent); is the same-string claim exact (byte-compare the two renderings); does the catch-all really receive WorkingBandApply (trace the error mapping through hylla-enrich); section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Every universal in the two comments attacked with a constructed counterexample or confirmed at the bytes; verdict SUPPORTED or REFUTED with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 16,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(working_clobber_refusal_carries_the_real_adapters_remedy_tail)' only."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27t",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

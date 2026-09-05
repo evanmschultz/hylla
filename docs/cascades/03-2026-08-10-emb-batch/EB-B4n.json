@@ -37,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T19:30:00Z",
+      "author": "orchestrator",
+      "body": "FOLDED from EB-B4l proof MAJOR-1 (same file, prose): the declaration_is_blank docstring at lib.rs ~:86-89 claims the classification cannot diverge from the parser, and default_log_filter_from's docstring at ~:101-102 says the parser accepts and empties both ',' and ' , '. The parser (tracing-subscriber 0.3.23 builder.rs:175) drops EMPTY segments without trimming, so ' , ' is REJECTED, not emptied; the predicate is a deliberate superset. Reword both to the true claim: same split as the parser, blank per segment by trim, so a declaration carrying no directive falls back whether the parser would empty it (',') or reject it (' , '). Also the EB-B4l outcome's ':281' falsifier coordinate is :283 (the assert), recorded here since outcome is write-once."
+    }
+  ],
   "outcome": null
 }

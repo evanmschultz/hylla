@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the clobber test docstring states the true reach of the target arm",
   "objective": "SUCCESSOR TO MD-27s falsification MAJOR-1 and MAJOR-2 (converging with proof MINOR-1). crates/hylla-mcp/src/tools/enrich.rs ~:1616-1625 (re-derive) ships a docstring claiming the TARGET arm of reject_working_clobber (apply.rs ~:2646) is unreachable from this surface because the context builder refuses first. Both halves are false: the observed context-unavailable string is produced by validate_enrichment_submit_batch WorkingBandApply (apply.rs ~:1230-1237) falling through the catch-all at enrich.rs ~:427, which renders the same CONTEXT_UNAVAILABLE_REFUSAL text as a context-builder failure; and the arm IS reachable - the pinned read (enrich.rs ~:682) and the CAS transaction (apply.rs ~:3109 open_cas_row) are separate operations that lock_write (lib.rs ~:991) does not span, so a concurrent advance_working between them puts a working open row under the CAS and :2646 fires ahead of the ABA arm at ~:2652. A false-guarantee docstring authorizes deleting a live TOCTOU guard. THE SEAM, prose only inside the test module: the docstring states what is true - no DETERMINISTIC sequential fixture reaches the target arm, the same string is rendered by two producers, and the arm guards the read-to-CAS race - and the comment at ~:1644-1645 says WHY the committed contains edge is required (a working-band edge at another band makes the frontier producer fire first and the test passes on the sibling producer). WHY-only; no finding numbers, dates or narrative in the source.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-27s"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "landed",
+    "evidence": [
+      "LANDED (docs(mcp): state the true reach of the clobber target arm in the submit test), enrich.rs test module, comments only, 16/5; non-comment diff EMPTY (every changed line is whitespace then //, verified by the orchestrator's filter, exit 1). The clobber test docstring (~:1616-1633) now states: no DETERMINISTIC route from a sequential fixture reaches the target arm because a target already in the working band is refused ahead of the CAS transaction by the submit batch validator (WorkingBandApply), which the submit catch-all renders as the same fixed string a context-builder failure gets, so the observed message cannot identify its producer; the arm still FIRES under concurrency (pinned read and CAS transaction are separate operations, the write gate serializes each write rather than spanning the read that anchored it, so an advance_working landing between them puts a working open row under the CAS); live race guard; the child arm carries the lock, same producer, same rendering. The contains-edge comment (~:1652-1656) says WHY the edge stays committed: a working-band edge at ANY band refuses through the sibling frontier producer first, which satisfies the remedy tail and every absence needle, so the test would pass without reaching the clobber gate. The word unreachable: rg exits 1 over the whole file. Byte anchors re-derived by the builder: apply.rs:726-743, :2646-2651, :2652, :2702-2706 within :2686-2717, :2737, :2739-2744, :1230-1237, :3109-3121; enrich.rs:427, :177-178; handlers/context.rs:186-204; lib.rs:986-993, :920-926; reads.rs:599-620. Orchestrator re-ran: nextest -p hylla-mcp 499 passed 0 skipped (499 -> 499); clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls. Attachment PRESENT and refused per builder."
+    ],
+    "ts": "2026-09-04T19:45:00Z"
+  }
 }

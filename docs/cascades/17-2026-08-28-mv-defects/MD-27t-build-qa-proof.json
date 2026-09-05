@@ -1,0 +1,39 @@
+{
+  "id": "MD-27t-build-qa-proof",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "MD-27t build proof: every sentence of the clobber docstring is verifiable at the bytes",
+  "objective": "Grade 2d5ccd35 (enrich.rs comments only, 16/5) against MD-27t acceptance: each sentence of the rewritten docstring (~:1616-1633) and the contains-edge comment (~:1652-1656) verified against apply.rs, reads.rs, handlers/context.rs and lib.rs; the word unreachable absent; non-comment diff empty; 499 to 499; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-mcp 499 passed; clippy, fmt -p clean; every sentence traced to re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 16,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check; git show 2d5ccd35"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27t",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

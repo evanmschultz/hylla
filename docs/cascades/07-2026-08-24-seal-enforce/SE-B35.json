@@ -42,6 +42,11 @@
       "ts": "2026-09-05T04:08:27Z",
       "author": "orchestrator",
       "body": "ADDED SCOPE from the SE-B34 twins (both SUPPORTED; proof MINOR-1 and falsification MINOR-1 converge): (a) rule_prose_ref_matches_its_claim re-implements the range-tail predicate inline (~:1373-1376) instead of calling _range_end (~:995) - call the helper so the range contract has one copy; (b) the max(line, last) bounds test s line operand is unlocked by every test - add a case where START is past EOF and END is not (or vice versa) so each operand is observed; (c) context_blocks[].ref bounds (~:1149/:1164) check the END only while prose now bounds both - declare the asymmetry in the docstring or align it (say which); (d) the past-tense narration at check_nodes_test.py ~:770-771 and the welded comment block ~:1260-1264 - section 8. All guards, one oracle unchanged (the AF7 case)."
+    },
+    {
+      "ts": "2026-09-04T19:20:00Z",
+      "author": "orchestrator",
+      "body": "Corpus re-measured by the orchestrator after landing 9faa8453 (scratchpad wolfcount.py, subprocess harness over all 32 cascade dirs): 'the name written next' advisories 421 -> 420. The single drop is T0-A0 (docs/DEFERRED.md:141 beside AF7), matching the builder's figure; no other record changed verdict."
     }
   ],
   "outcome": {
@@ -50,5 +55,32 @@
       "LANDED (feat(cascade): a capital that opens only digits is not a name), check_nodes.py 34/16, check_nodes_test.py 33/4, FORMAT.md 6/4. _CAMEL (check_nodes.py ~:1291) requires every interior capital run to reach a lower-case letter, so AF7, E4C0, MV3, G12, FE3B, HTTP2 are silent and RunDir, IngestOutput, Utf8Error, AF7a, Foo2Bar still bind; _range_tail (~:995-1006) is the ONE copy of the range predicate, called from _range_end (~:1009-1015) and the claim rule (~:1393-1394), the inline copy gone (SE-B34 MINOR-1); context_blocks END-only bounds DECLARED with the reason (~:1158-1162, SE-B34 MINOR-3); the claim-rule paragraph un-welded from the _SENTENCE rationale (SE-B34 MINOR-5); the _prose_claim universal restated true at ~:1349-1350 and FORMAT.md:362, :377-381 (an all-caps run carrying no underscore and no call parens, a token whose capitals open only digits); test comment repaired to present tense (SE-B34 MINOR-4). Builder's executed ORACLE: with the pre-change _CAMEL the two new camel cases FAIL (213/215, advisory beside AF7 on PC-B2 and beside E4C0), GREEN after; live T0-A0 advisory (docs/DEFERRED.md:141 beside AF7) GONE, dir 01 needle 20 -> 19; four guard mutations each isolate exactly one case (the :: and () disjuncts, both max() operands). Orchestrator re-ran with subprocess harnesses: check_nodes_test.py 215/215 (209 -> 215, none removed); exit vector over all 32 dirs unchanged, in particular 02=0, 04=0, 07=1, 18=1, 14=1; section-8 filter over added lines exit 1; audit zero denied calls, no node.py call. Attachment PRESENT and refused per builder. Corpus 'the name written next' count re-measured by the orchestrator after landing (recorded as a comment)."
     ],
     "ts": "2026-09-04T19:05:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T05:05:00Z",
+      "by": "SE-B35-build-qa-proof",
+      "basis": "re-derived from git show --stat 9faa8453: check_nodes.py +34/-16, FORMAT.md +6/-4 = 40 prod LOC over 2 prod files, one new symbol _range_tail; check_nodes_test.py +33/-4 = 33 test LOC. Planner figure 0/6/30/2 predates the orchestrator comment folding the four SE-B34 MINORs into this droplet",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 40,
+        "test_loc": 33,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 6,
+          "measured": 40
+        },
+        "test_loc": {
+          "recorded": 30,
+          "measured": 33
+        }
+      }
+    }
+  ]
 }
