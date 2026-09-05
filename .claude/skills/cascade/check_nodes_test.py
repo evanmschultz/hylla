@@ -1039,6 +1039,64 @@ RESULTS = [
     case("[SE-B35] CONTROL a call binds through the `()` disjunct alone", "GREEN",
          cited("PC-B2.json", "See " + CHECKER + ":10 run() is the entry point.", CHECKER),
          needle="beside 'run()'"),
+    # THE ACCEPT SIDE OF THE CAMEL TEST, one case per shape, because a shape no case names is
+    # silenced by a one-character narrowing with the suite still green. Each of these carries a
+    # capital run that reaches no lower-case letter — `U32`, `U64`, `64`, `7a`, `2` — beside a run
+    # that does, which is the whole of what separates a name from a tag.
+    case("[SE-B36] a trailing capital-plus-digits run does not unname NonZeroU32", "GREEN",
+         cited("PC-B2.json", "NonZeroU32 at " + CHECKER + ":10 names the width.", CHECKER),
+         needle="beside 'NonZeroU32'"),
+    case("[SE-B36] AtomicU64 is a name", "GREEN",
+         cited("PC-B2.json", "AtomicU64 at " + CHECKER + ":10 names the counter.", CHECKER),
+         needle="beside 'AtomicU64'"),
+    case("[SE-B36] a digit run inside a word does not unname Utf8Error", "GREEN",
+         cited("PC-B2.json", "Utf8Error at " + CHECKER + ":10 names the failure.", CHECKER),
+         needle="beside 'Utf8Error'"),
+    case("[SE-B36] a lower-case initial does not unname xxHash64", "GREEN",
+         cited("PC-B2.json", "xxHash64 at " + CHECKER + ":10 names the digest.", CHECKER),
+         needle="beside 'xxHash64'"),
+    case("[SE-B36] Foo2Bar is a name", "GREEN",
+         cited("PC-B2.json", "Foo2Bar at " + CHECKER + ":10 names the adapter.", CHECKER),
+         needle="beside 'Foo2Bar'"),
+    case("[SE-B36] RunDir is a name", "GREEN",
+         cited("PC-B2.json", "RunDir at " + CHECKER + ":10 names the directory.", CHECKER),
+         needle="beside 'RunDir'"),
+    case("[SE-B36] IngestOutput is a name", "GREEN",
+         cited("PC-B2.json", "IngestOutput at " + CHECKER + ":10 names the result.", CHECKER),
+         needle="beside 'IngestOutput'"),
+    # The silenced class in full: every capital run is capitals-and-digits, so the token is a tag
+    # and the cited file is never going to hold it.
+    case("[SE-B36] MV3 is a tag", "GREEN",
+         cited("PC-B2.json", "MV3 at " + CHECKER + ":10 names the unit.", CHECKER),
+         absent="the name written next"),
+    case("[SE-B36] FE3B is a tag", "GREEN",
+         cited("PC-B2.json", "FE3B at " + CHECKER + ":10 names the unit.", CHECKER),
+         absent="the name written next"),
+    case("[SE-B36] HTTP2 is a tag", "GREEN",
+         cited("PC-B2.json", "HTTP2 at " + CHECKER + ":10 names the protocol.", CHECKER),
+         absent="the name written next"),
+    case("[SE-B36] G12 is a tag", "GREEN",
+         cited("PC-B2.json", "G12 at " + CHECKER + ":10 names the milestone.", CHECKER),
+         absent="the name written next"),
+    # A capital opening NOTHING is not a run, which is what keeps ordinary English out. Both of
+    # these satisfy the lower-case demand and must still fail the shape.
+    case("[SE-B36] a capitalised English word is not a name", "GREEN",
+         cited("PC-B2.json", "Default at " + CHECKER + ":10 names the value.", CHECKER),
+         absent="the name written next"),
+    case("[SE-B36] a pluralised acronym is not a name", "GREEN",
+         cited("PC-B2.json", "INSERTs at " + CHECKER + ":10 name the writes.", CHECKER),
+         absent="the name written next"),
+    # THE FOUR SHAPE TESTS ARE ALTERNATIVES, so a tag carrying any of the other three IS a name —
+    # the docs say so, and a universal nothing executes is where the false one hides.
+    case("[SE-B36] a tag carrying `_` binds through the underscore alternative", "GREEN",
+         cited("PC-B2.json", "AF7_MAX at " + CHECKER + ":10 names the cap.", CHECKER),
+         needle="beside 'AF7_MAX'"),
+    case("[SE-B36] a tag carrying call parens binds through them", "GREEN",
+         cited("PC-B2.json", "See " + CHECKER + ":10 AF7() is the entry point.", CHECKER),
+         needle="beside 'AF7()'"),
+    case("[SE-B36] an all-caps qualified name binds through `::`", "GREEN",
+         cited("PC-B2.json", "HTTP::GET at " + CHECKER + ":10 names the route.", CHECKER),
+         needle="beside 'HTTP::GET'"),
 
     # --- carried residuals of the anchor_text comparison itself ---
     # The message must name the bytes the run SEARCHED FOR. Naming the raw field sends the author

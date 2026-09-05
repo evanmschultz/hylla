@@ -358,8 +358,9 @@ checked for existence and bounds and nothing else. Measured against real bytes a
 roughly 85% of prose citations no longer point at what they claim, and most of those sit in prose.
 
 So the checker reads the name you write NEXT TO the citation, and it reads it only if that name
-LOOKS like code: carrying `_` or `::` or `()`, or spelled in interior camel case where every capital
-past the first opens a run reaching a lower-case letter. Write `emit_report at x.rs:12`, or `x.rs:12
+LOOKS like code: carrying `_` or `::` or `()`, or spelled in interior camel case — every capital past
+the first CHARACTER opening a run of at least one letter or digit, and at least one of those runs
+reaching a lower-case letter. Write `emit_report at x.rs:12`, or `x.rs:12
 IngestOutput`, or put such a name in backticks, and on a record that can still dispatch the checker
 asserts lines 12 of `x.rs` contain it — reporting an **ADVISORY**, never a FAIL, when they do not.
 A range is a reading window: `x.rs:12-40` is satisfied by the name appearing anywhere inside it.
@@ -374,11 +375,13 @@ say so in the record rather than re-deriving a line that was already right.
 
 **What it CANNOT catch, and the silence is not a certificate.** A citation with no name beside it
 (`x.rs:12 bounds-checks every ref`) carries no claim to compare and is never advised. Neither is a
-name in the SENTENCE next door, a name spelled in ordinary words, an all-caps run carrying no `_`
-and no `()`, a token whose capitals open only digits — `AF7`, `E4C0`, the acronym-plus-tag shape
-this repo writes for backlog and cascade ids — a run holding whitespace, `/` or a lone `:` — those
-are phrases and paths, never names — or a claim about what the lines MEAN rather than which bytes
-they hold.
+name in the SENTENCE next door, a name spelled in ordinary words, a run holding whitespace, `/` or a
+lone `:` — those are phrases and paths, never names — or a claim about what the lines MEAN rather
+than which bytes they hold. The four shape tests above are ALTERNATIVES and any one of them binds,
+so `HTTP::GET`, `AF7_MAX` and `AF7()` are names here whatever their capitals do. What the camel
+alternative alone leaves silent is a token carrying none of `_`, `::` or `()` whose every capital run
+is capitals-and-digits: `AF7`, `E4C0`, `MV3`, `FE3B`, `HTTP2`, `G12`. `NonZeroU32` and `AtomicU64`
+are names — one run reaching a lower-case letter is enough.
 
 **Not double-reported.** A citation that does not resolve, or that points past EOF, is the existence
 rule's finding and this one stays quiet — one cause, one line. That is also why a synthetic fixture

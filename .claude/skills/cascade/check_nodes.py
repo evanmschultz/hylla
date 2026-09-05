@@ -1283,12 +1283,15 @@ _WORD = re.compile(r"`([^`\n]+)`|([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z0-9_]+)*(?:\
 # Words that JOIN a name to its citation and assert nothing themselves, so the scan steps over them.
 _JOINERS = {"at", "in", "on", "of", "the", "a", "an", "and", "is", "are", "to", "from", "see",
             "line", "lines", "per", "its", "it", "this", "that", "these", "those", "which"}
-# Interior camel: every capital past the first OPENS a run reaching a LOWER-CASE letter. Digits
-# alone never make a camel word — `AF7`, `E4C0` and `MV3` are the acronym-plus-tag every backlog
-# and cascade in this repo writes, and binding them accuses a citation whose claim is a TAG.
-# `IngestOutput`, `RunDir` and `Utf8Error` qualify; `SQLite`, `INSERTs`, `POSTs` and `Default`
-# are English.
-_CAMEL = re.compile(r"[A-Za-z][a-z0-9]*(?:[A-Z][0-9]*[a-z][a-z0-9]*)+")
+# Interior camel: every capital past the first opens a run of at least one letter or digit, and the
+# leading lookahead demands that SOME capital run reach a lower-case letter. A token whose every run
+# is capitals-and-digits is the acronym-plus-tag a backlog item or a cascade id is spelled in —
+# `AF7`, `E4C0`, `MV3` — and the file beside it is never going to contain one, so binding it accuses
+# a citation whose claim is a TAG. Demanding the lower-case letter of EVERY run instead would
+# silence the `U32` of `NonZeroU32` and the `U64` of `AtomicU64`, which are names: one run reaching
+# a letter is what separates a name from a tag. `SQLite`, `INSERTs`, `POSTs` and `Default` stay
+# English — a capital opening NOTHING is not a run.
+_CAMEL = re.compile(r"(?=[A-Za-z0-9]*[A-Z][0-9]*[a-z])[A-Za-z][a-z0-9]*(?:[A-Z][a-z0-9]+)+")
 # Whitespace is a phrase, `/` is a path, and a LONE `:` is a `path:line` — none of them a name.
 # A doubled `::` is the one colon a name carries, so the lookarounds must stay exactly this narrow.
 _NOT_A_NAME = re.compile(r"\s|/|(?<!:):(?!:)")
@@ -1346,9 +1349,12 @@ def _prose_claim(text: str, i: int, j: int) -> str | None:
     the search for the drift it misses. A citation with NO name beside it — `bounds-checks the
     refs` following a path, the commonest shape in these records — carries no extractable claim
     and is NEVER advised. Neither is a name the author put in an adjacent SENTENCE, a name
-    spelled in ordinary words, an all-caps run carrying no `_` and no call parens, a token whose
-    capitals open only DIGITS — `AF7`, `E4C0` — or a claim about what the lines
-    MEAN rather than which bytes they contain. The rule catches drift where a record writes a
+    spelled in ordinary words, or a claim about what the lines MEAN rather than which bytes they
+    contain. The shape test is FOUR alternatives — a `_`, a `::`, trailing call parens, interior
+    camel — and ANY ONE of them binds, so `HTTP::GET`, `AF7_MAX` and `AF7()` are all names here
+    whatever their capitals do. What the camel alternative alone leaves silent is a token carrying
+    none of the other three whose every capital run is capitals-and-digits: `AF7`, `E4C0`, `MV3`,
+    `FE3B`, `HTTP2`, `G12`. The rule catches drift where a record writes a
     CODE-SHAPED name next to a line number; it says nothing else, and silence certifies nothing.
 
     LEFT ADJACENCY WINS, because `emit_report at x.rs:12` is the shape authors write; the right
@@ -1392,6 +1398,11 @@ def rule_prose_ref_matches_its_claim(nid, n):
             # needed too: the claim sits AFTER the whole citation, `-60` included.
             tail = _range_tail(text, m)
             last = _range_end(text, m)
+            # A CITATION THIS RULE CANNOT BOUND IS SKIPPED WITHOUT A WORD, and one shape is
+            # skipped by NO other rule either: an in-bounds REVERSED range, `x.py:50-10`. Nothing
+            # names a window there, so a name beside it draws no claim advisory. Reading it as
+            # 10-50 would invent a window the author did not write, and the resolution rule sees
+            # only what overruns EOF. An overrun is its finding, and one cause is one line.
             if start < 1 or last < start or last > info:
                 continue
             claim = _prose_claim(text, m.start(), tail.end() if tail else m.end())
