@@ -237,8 +237,110 @@ mod logging_tests {
         fn flush(&self) {}
     }
 
-    /// Marks the child re-spawn, so the body runs instead of spawning again.
+    /// Marks the child re-spawn, carrying the NAME of the test whose body is to
+    /// run. The child branch requires equality, so an ambient value — a stray
+    /// export, a runner env file — matches no test and leaves every one of them
+    /// on the parent branch instead of racing three global-slot bodies through
+    /// one process.
     const OWN_PROCESS: &str = "HYLLA_FE_API_LOG_TEST_CHILD";
+
+    /// Carries the parent's freshly minted token to the child.
+    const MINTED_TOKEN: &str = "HYLLA_FE_API_LOG_TEST_TOKEN";
+
+    /// Generous: it exists to turn a child that never exits into a failure
+    /// carrying its output, never to bound how long a passing child may take.
+    const CHILD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// A declaration minted for THIS run.
+    ///
+    /// A test declaring a compiled constant is satisfied by an implementation
+    /// that installs that same constant in place of the operator's value; the
+    /// two are only distinguishable against a target no compiled string can
+    /// name. The sibling carries a DIFFERENT prefix because a directive matches
+    /// targets by `starts_with` (tracing-subscriber 0.3.23
+    /// `filter/directive.rs:250`), so a suffixed sibling would be admitted by
+    /// the declaration itself and could never be asserted denied.
+    struct Minted {
+        target: String,
+        sibling: String,
+    }
+
+    impl Minted {
+        fn from_token(token: &str) -> Self {
+            Self {
+                target: format!("hylla_probe_{token}"),
+                sibling: format!("hylla_sibling_{token}"),
+            }
+        }
+
+        /// TRACE: no compiled fallback in this file reaches it.
+        fn declaration(&self) -> String {
+            format!("{}=trace", self.target)
+        }
+    }
+
+    /// Unique per spawn: the pid separates concurrent runners, the nanosecond
+    /// clock separates spawns within one.
+    fn mint_token() -> String {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock is after the epoch")
+            .as_nanos();
+        format!("{}_{nanos}", std::process::id())
+    }
+
+    /// A callsite for metadata minted at RUNTIME.
+    ///
+    /// `event_enabled!` builds its metadata in a `static`, so its target must be
+    /// a compiled literal — the one thing a declaration minted this run can
+    /// never be. `Metadata`'s target is BORROWED (tracing-core 0.1.36
+    /// `metadata.rs:252-261`), so only the `FieldSet` needs a `'static`
+    /// callsite; and a static directive is matched on target and level alone
+    /// (tracing-subscriber `filter/directive.rs:138-144`), so one shared
+    /// callsite cannot serve one target's answer for another.
+    static PROBE_CALLSITE: tracing::callsite::DefaultCallsite =
+        tracing::callsite::DefaultCallsite::new(&PROBE_METADATA);
+
+    static PROBE_METADATA: tracing::Metadata<'static> = tracing::Metadata::new(
+        "hylla_fe_api_probe",
+        "hylla_fe_api_probe",
+        tracing::Level::TRACE,
+        None,
+        None,
+        None,
+        tracing::field::FieldSet::new(&[], tracing::callsite::Identifier(&PROBE_CALLSITE)),
+        tracing::metadata::Kind::EVENT,
+    );
+
+    /// Whether the INSTALLED dispatcher admits `target` at `level`.
+    fn installed_admits(target: &str, level: tracing::Level) -> bool {
+        let probe = tracing::Metadata::new(
+            "hylla_fe_api_probe",
+            target,
+            level,
+            None,
+            None,
+            None,
+            tracing::field::FieldSet::new(&[], tracing::callsite::Identifier(&PROBE_CALLSITE)),
+            tracing::metadata::Kind::EVENT,
+        );
+        tracing::dispatcher::get_default(|dispatch| dispatch.enabled(&probe))
+    }
+
+    /// The child's half of [`in_its_own_process`].
+    struct OwnProcess {
+        minted: Minted,
+        completed: String,
+    }
+
+    impl OwnProcess {
+        /// The parent requires this line, and the body must be what prints it:
+        /// a print the HELPER makes after `body()` survives an emptied body, so
+        /// it would say only that the closure was called.
+        fn finished(&self) {
+            println!("{}", self.completed);
+        }
+    }
 
     /// Runs `body` in a CHILD copy of this test binary, so a test that claims a
     /// process-global slot owns that slot by construction rather than by the
@@ -252,8 +354,8 @@ mod logging_tests {
     /// The child's filter is derived from the closure's type name, which carries
     /// the defining function's path, so renaming the test moves the spawn with
     /// it. A libtest filter matching nothing still exits 0 — a silent skip — so
-    /// the child prints a sentinel and the parent requires it.
-    fn in_its_own_process<F: FnOnce()>(body: F) {
+    /// the child brackets its body with sentinels and the parent requires both.
+    fn in_its_own_process<F: FnOnce(&OwnProcess)>(body: F) {
         let rendered = std::any::type_name::<F>();
         let defined_in = rendered
             .strip_suffix("::{{closure}}")
@@ -262,30 +364,70 @@ mod logging_tests {
             .split_once("::")
             .unwrap_or_else(|| panic!("{defined_in} carries no crate prefix to strip"))
             .1;
-        let sentinel = format!("{OWN_PROCESS} entered {name}");
+        let entered = format!("{OWN_PROCESS} entered {name}");
+        let completed = format!("{OWN_PROCESS} completed {name}");
 
-        if std::env::var_os(OWN_PROCESS).is_some() {
-            println!("{sentinel}");
-            body();
+        if std::env::var(OWN_PROCESS).as_deref() == Ok(name) {
+            let token = std::env::var(MINTED_TOKEN)
+                .unwrap_or_else(|e| panic!("the parent mints {MINTED_TOKEN} per spawn: {e}"));
+            println!("{entered}");
+            body(&OwnProcess {
+                minted: Minted::from_token(&token),
+                completed,
+            });
             return;
         }
 
         let exe = std::env::current_exe().expect("a running test binary has a path");
-        let child = std::process::Command::new(&exe)
+        let mut child = std::process::Command::new(&exe)
             .args(["--exact", name, "--nocapture"])
-            .env(OWN_PROCESS, "1")
-            .output()
+            .env(OWN_PROCESS, name)
+            .env(MINTED_TOKEN, mint_token())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .unwrap_or_else(|e| panic!("could not re-spawn {exe:?} for {name}: {e}"));
-        let out = String::from_utf8_lossy(&child.stdout);
-        let err = String::from_utf8_lossy(&child.stderr);
+
+        // Polled, never blocked on: an unbounded wait turns a child stuck on a
+        // contended global into a hung gate reporting nothing. One test's
+        // `--nocapture` output stays far inside the pipe buffer, so draining
+        // only after exit cannot itself stall the child.
+        let deadline = std::time::Instant::now() + CHILD_DEADLINE;
+        let exited = loop {
+            let polled = child.try_wait().expect("a spawned child can be polled");
+            match polled {
+                Some(status) => break Some(status),
+                None if std::time::Instant::now() >= deadline => {
+                    // Already failing; a kill error here would replace the
+                    // child's captured output with a less useful message.
+                    let _ = child.kill();
+                    break None;
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        };
+
+        let done = child
+            .wait_with_output()
+            .unwrap_or_else(|e| panic!("could not read {name}'s output: {e}"));
+        let out = String::from_utf8_lossy(&done.stdout);
+        let err = String::from_utf8_lossy(&done.stderr);
+        let status = exited.unwrap_or_else(|| {
+            panic!(
+                "{name} was still running after {CHILD_DEADLINE:?} and was killed:\n{out}\n{err}"
+            )
+        });
         assert!(
-            child.status.success(),
-            "{name} failed in its own process ({}):\n{out}\n{err}",
-            child.status
+            status.success(),
+            "{name} failed in its own process ({status}):\n{out}\n{err}"
         );
         assert!(
-            out.contains(&sentinel),
+            out.contains(&entered),
             "{name} never ran: a libtest filter matching nothing exits 0:\n{out}\n{err}"
+        );
+        assert!(
+            out.contains(&completed),
+            "{name} never reached the end of its body, so what it asserted is unknown:\n{out}\n{err}"
         );
     }
 
@@ -296,7 +438,7 @@ mod logging_tests {
 
     #[test]
     fn the_tauri_seam_installs_over_an_already_claimed_log_logger() {
-        in_its_own_process(|| {
+        in_its_own_process(|run| {
             claim_the_log_logger();
 
             init_logging_with(None, LogBridge::Leave)
@@ -306,6 +448,8 @@ mod logging_tests {
                 tracing::event_enabled!(target: "hylla_llm::guard", tracing::Level::WARN),
                 "the installed filter drops the embeddings guard's partition report: a silent cap"
             );
+
+            run.finished();
         });
     }
 
@@ -319,13 +463,13 @@ mod logging_tests {
     /// nothing global was ever installed.
     #[test]
     fn the_devserver_seam_refuses_when_the_log_logger_is_already_claimed() {
-        in_its_own_process(|| {
+        in_its_own_process(|run| {
             claim_the_log_logger();
 
-            // TRACE for one target and nothing for any other: no compiled
-            // constant reaches TRACE, and no wider stand-in denies the second
-            // target, so only the DECLARED filter satisfies both.
-            let err = init_logging_with(Some("hylla_llm::guard=trace"), LogBridge::Capture)
+            // Minted by the parent this run, so no constant this crate compiled
+            // can equal it: TRACE for a target that did not exist at build time,
+            // and nothing for a sibling of it.
+            let err = init_logging_with(Some(&run.minted.declaration()), LogBridge::Capture)
                 .expect_err("the bridge cannot claim a logger something else owns");
 
             assert!(
@@ -350,13 +494,15 @@ mod logging_tests {
             );
 
             assert!(
-                tracing::event_enabled!(target: "hylla_llm::guard", tracing::Level::TRACE),
-                "the occupant denies the declared TRACE, so it is a stand-in filter and not the declaration: {rendered}"
+                installed_admits(&run.minted.target, tracing::Level::TRACE),
+                "the installed filter denies the target this run declared, so it is a filter built from something other than the declaration: {rendered}"
             );
             assert!(
-                !tracing::event_enabled!(target: "hylla_other", tracing::Level::INFO),
-                "the occupant admits a target the declaration never named, so it is wider than the declaration: {rendered}"
+                !installed_admits(&run.minted.sibling, tracing::Level::INFO),
+                "the installed filter admits a target the declaration never named, so it is wider than the declaration: {rendered}"
             );
+
+            run.finished();
         });
     }
 
@@ -364,7 +510,7 @@ mod logging_tests {
     /// before the bridge, so nothing this call built is installed.
     #[test]
     fn the_devserver_seam_refuses_when_the_tracing_dispatcher_is_already_claimed() {
-        in_its_own_process(|| {
+        in_its_own_process(|run| {
             use tracing_subscriber::layer::SubscriberExt;
 
             tracing::subscriber::set_global_default(
@@ -398,6 +544,51 @@ mod logging_tests {
                 !tracing::event_enabled!(target: "hylla_llm::guard", tracing::Level::DEBUG),
                 "DEBUG is admitted, so the foreign warn filter is no longer the one governing: {rendered}"
             );
+
+            run.finished();
+        });
+    }
+
+    /// The desktop host's arm: `set_global_default` refuses outright, so there
+    /// is no half-installed exit to distinguish and the operator's declared
+    /// filter is discarded whole. Executed by nothing before this test, while
+    /// it is the arm `app/src-tauri` takes on every launch.
+    #[test]
+    fn the_desktop_seam_refuses_when_the_tracing_dispatcher_is_already_claimed() {
+        in_its_own_process(|run| {
+            use tracing_subscriber::layer::SubscriberExt;
+
+            tracing::subscriber::set_global_default(
+                tracing_subscriber::registry().with(tracing_subscriber::EnvFilter::new("warn")),
+            )
+            .expect("the body runs in its own process, so the global slot is free here");
+
+            let err = init_logging_with(Some(&run.minted.declaration()), LogBridge::Leave)
+                .expect_err(
+                    "the desktop seam cannot install over a dispatcher something else owns",
+                );
+
+            assert!(
+                matches!(err, LogInitError::AlreadyInstalled(_)),
+                "a taken dispatcher must refuse by type, not by silent fallback: {err}"
+            );
+
+            let rendered = err.to_string();
+            assert!(
+                rendered.contains("nothing this call built is installed"),
+                "the refusal never says the declared filter was discarded, so the operator is told a filter is live that is not: {rendered}"
+            );
+            assert!(
+                rendered.contains("a global default trace dispatcher has already been set"),
+                "the appended source does not carry tracing-core's own refusal, so nothing in the text says what refused: {rendered}"
+            );
+
+            assert!(
+                !installed_admits(&run.minted.target, tracing::Level::TRACE),
+                "the declaration this run minted is live, so the refusal installed it anyway: {rendered}"
+            );
+
+            run.finished();
         });
     }
 
