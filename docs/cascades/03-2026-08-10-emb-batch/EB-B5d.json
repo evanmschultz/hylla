@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a typed aggregate code anywhere in the body outranks per-item prose",
   "objective": "SUCCESSOR TO EB-B5c (kept work), from its falsification MAJOR: crates/hylla-llm/src/guard.rs classify_length_fault's message arm (~:401-405) returns Item on a per-item PROSE marker before the raw scan for the typed aggregate code runs, so a relayed body whose OUTER message carries any per-item wording while NESTING the typed max_tokens_per_request code classifies Item and embed_bisect marks an innocent node TooLong (~:275) - the harm clause 4 of EB-B5 forbids; the docstring at ~:373-374 asserts the opposite. RULING: typed evidence ALWAYS outranks prose. Order: typed code/type in the parsed envelope (LENGTH_CODES -> Item, aggregate -> Aggregate), then the raw-body scan for the typed AGGREGATE code (nested relays), then prose markers -> Item, then None. Re-derive every line number; WHY only in comments.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [

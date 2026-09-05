@@ -325,7 +325,12 @@ contains it:
       "label": "the structured-ref pattern"
     }
 
-Omit it and nothing changes — every record without the field behaves exactly as before.
+Omit it and the existence+bounds bar is unchanged and nothing FAILS — but on a record that can still
+dispatch, a line-numbered `existing` ref without the field is reported as an **ADVISORY**, because
+nothing then checks the lines still say what the record read. A whole-file ref and `anchor_state:
+"new"` are exempt: neither has bytes to compare, and both are already REJECTED for carrying the
+field. A `complete` or `failed` record is exempt too — it dispatches nobody, so its refs are
+historical record rather than a hazard.
 
 **Choose an anchor the language pins.** A module docstring must be the first statement, so
 `file.py:1-2` with the docstring's opening words cannot drift the way a hand-picked line can. Prefer a

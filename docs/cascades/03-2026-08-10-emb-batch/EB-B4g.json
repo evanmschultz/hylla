@@ -7,7 +7,7 @@
   "lens": null,
   "title": "hylla-config exposes the raw RUST_LOG value so empty and unset stay distinguishable",
   "objective": "ENABLER for EB-B4h (the log-seam re-cut), from EB-B4f's BLOCKED probe. xtask env-guard bans std::env::var outside crates/hylla-config, and the only existing reader (resolve_secret_from_env, providers.rs ~:417-423) is a secret resolver that collapses unset and whitespace-only into one refusal - exactly the distinction the log seam needs. THE SEAM: one pub fn in hylla-config (e.g. resolve_log_directive() -> Option<String>) returning the RAW RUST_LOG value: None when unset, Some(empty) when set-but-empty, Some(value) otherwise; provenance-tracked like the crate's other readers if the cascade pattern applies (read lib.rs and data_dir.rs for the shape); RUST_LOG is a log-filter DECLARATION, not a secret, and is never persisted. Re-derive every line number. WHY only in comments.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -37,5 +37,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (feat(config): expose the raw RUST_LOG declaration): crates/hylla-config/src/log_directive.rs pub fn resolve_log_directive() -> Option<String> (~:25, bare std::env::var(RUST_LOG).ok(), NOT routed through resolve_secret_from_env whose trim-filter collapses empty into unset), pub const RUST_LOG (~:4), lib.rs pub mod + pub use; oracle log_directive::tests::empty_unset_and_set_rust_log_stay_three_distinct_answers (~:62) with a module ENV_MUTEX and a RestoreRustLog drop guard. Builder self-report VOID after one denied compound (export ...), so the orchestrator re-ran every gate on the WIP: nextest -p hylla-config 178 passed 0 skipped (177 before); xtask env-guard clean; clippy -D warnings clean; fmt --check clean; cargo check --workspace --all-targets --all-features clean; section-8 filter exit 1; numstat 2/0 lib.rs plus the new file. Builder-reported falsifier (filter out empty -> RED at :73 left None right Some(\"\")) is NOT orchestrator-executed; the falsification twin re-derives it. rg RUST_LOG: no other crate reads it (fe-api/workflow/cli hits are docs, a fixture string and a child Command::env set). Attachment PRESENT and refused by the builder."
+    ],
+    "ts": "2026-09-05T00:18:34Z"
+  }
 }

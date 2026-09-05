@@ -7,7 +7,7 @@
   "lens": null,
   "title": "sweep wiring GUARD keyed on the transaction owner, not the SQL literal",
   "objective": "RE-CUT OF EV-2b (BLOCKED, planner defect). The band of a nodes window-close is NOT in the SQL text: advance.rs (working) and apply.rs (committed) share one literal and the band rides in the bound parameter. It IS in the transaction OWNER: write_prevalidated_batch (apply.rs ~:1577-1620) and promote_working (promote.rs) own committed-band transactions and call vector::sweep_orphan_embedding_windows before commit; advance_working (advance.rs ~:1470) owns a working-band transaction and legitimately never sweeps. THE GUARD: crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs walks crates/hylla-storage-libsql/src at run time (no file list, no allowlist), finds every function that OWNS a transaction (opens tx and calls tx.commit), and for each owner that transitively reaches (by direct call names within the crate, depth bounded and NAMED) a function carrying an admitted window-close literal (single Rust string literal, case-insensitive, whitespace-normalised, UPDATE nodes SET version_end or DELETE FROM nodes), asserts the owner either calls the sweep before its commit or is the working-band owner identified STRUCTURALLY (its transaction is opened by advance_working - state exactly how the test tells it apart without naming the file: e.g. the owner's literal set includes the working-row in-place UPDATE form at advance.rs ~:802 that no committed owner carries). Methodology 2.9b: name the admitted forms, TRY the evasions, list every evader BY NAME as a declared exclusion, do NOT chase them. Re-derive every line number.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [
