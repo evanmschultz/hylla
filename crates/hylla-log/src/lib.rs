@@ -1,28 +1,25 @@
-//! The process-wide logging seam, in a leaf crate every host depends on.
+//! The process-wide logging seam, held in ONE crate because a per-host filter
+//! drifts out of step with its siblings.
 //!
-//! ONE crate holds it because a per-host filter drifts, and each host still
-//! needs a different arm: `LogSink::Stderr` for the CLI, whose `serve` speaks
-//! JSON-RPC on stdout (`the_stderr_sink_writes_no_record_to_stdout`), and
-//! `LogBridge::Leave` for the desktop, which yields `log` to `tauri-plugin-log`
-//! — `the_tauri_seam_installs_over_an_already_claimed_log_logger` claims `log`
-//! first and asserts the install still succeeds.
-//!
-//! A leaf crate rather than the FE contract crate:
-//! `cargo tree -e normal -i axum --workspace` puts `axum` under `hylla-fe-api`,
-//! and a `RUST_LOG` parser is a poor reason to link a web stack into the CLI.
-//! `cargo tree -e normal -i tracing-subscriber --workspace` reports `hylla-log`
-//! as the sole workspace parent on the NORMAL edge — `hylla-cli` carries a dev
-//! edge of its own, and `app/src-tauri` sits outside this workspace. That
-//! command is the whole check: the shape is measured, not gate-enforced.
-//!
-//! What the seam guarantees is narrower than exclusive ownership — it is
-//! fail-loud refusal on a slot already taken. A host holding the tracing
-//! dispatcher first makes both bridges refuse by type
+//! The guarantee is refusal on the slot THIS bridge needs, narrower than
+//! exclusive ownership. An already-claimed tracing dispatcher refuses both
+//! bridges by type
 //! (`the_devserver_seam_refuses_when_the_tracing_dispatcher_is_already_claimed`,
 //! `the_desktop_seam_refuses_when_the_tracing_dispatcher_is_already_claimed`);
-//! a host holding `log` first refuses the `Capture` bridge while the declared
-//! filter stays live
-//! (`the_devserver_seam_refuses_when_the_log_logger_is_already_claimed`).
+//! an already-claimed `log` logger refuses the `Capture` bridge while the
+//! declared filter stays live
+//! (`the_devserver_seam_refuses_when_the_log_logger_is_already_claimed`), and
+//! the `Leave` bridge installs anyway
+//! (`the_tauri_seam_installs_over_an_already_claimed_log_logger`).
+//!
+//! A record on the selected sink reaches no other stream
+//! (`the_stderr_sink_writes_no_record_to_stdout`,
+//! `the_stdout_sink_writes_no_record_to_stderr`).
+//!
+//! Placement, measured not gate-enforced:
+//! `cargo tree -e normal -i tracing-subscriber --workspace` reports `hylla-log`
+//! as the sole workspace parent on the normal edge, and
+//! `cargo tree -e normal -i axum --workspace` puts `axum` under `hylla-fe-api`.
 
 /// Floor that keeps a NO-SILENT-CAPS report visible.
 ///
