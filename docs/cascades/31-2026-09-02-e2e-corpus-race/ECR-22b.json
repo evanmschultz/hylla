@@ -1,0 +1,39 @@
+{
+  "id": "ECR-22b",
+  "cascade": "ECR",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "every exact-count gate term and readiness come from one browser-side observation",
+  "objective": "SUCCESSOR TO ECR-22 (kept work), from its falsification F1/F2/F3: in app/tests/e2e/graph-scale.spec.ts the exact-count gate (~:1120-1131, re-derive) binds readiness to the summary snapshot (:1102) but two of its four terms are read LATER - hudRendered via a second DOM textContent (hudCount ~:1172, testid graph-rendered-count) and runtimeNodeCount via a separate page.evaluate of __hyllaCosmos.nodeCount (~:1105-1107) - so a renderer that flips not-ready after :1102 still passes; and the record's falsifier ('delay readiness') cannot discriminate because the settled-summary wait at ~:1091 cannot release until readiness is true, so only a NON-MONOTONIC flip can make :1102 read not-ready. THE SEAM: ONE page.evaluate returns {summaryText, hudText, ready: __hyllaCosmos.ready, nodeCount: __hyllaCosmos.nodeCount} in a single JS task (the event loop cannot interleave a state change inside one synchronous evaluate), the gate parses readiness from that summaryText AND requires seam.ready, and all four count terms derive from that one object; the :1091 settled wait stays. Correct the docstrings ~:260-266 and ~:1116-1119 to state what is bound and remove the 'again' narrative. Re-derive every coordinate; no production line; app/src byte-clean.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "app/tests/e2e/graph-scale.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE, one observable: all four gate terms and both readiness signals (summary text, seam.ready) are destructured from the return value of ONE page.evaluate call; no textContent, getByTestId or evaluate for any gate input occurs between that call and the gate. REFUTING OBSERVATION: any gate input read by a separate call.",
+    "FALSIFIER, EXECUTABLE WITHOUT THE DOGFOOD CORPUS AND WITHOUT A PRODUCTION LINE: inside a temporary copy of the gate exercised against the default seed (a spec-local test or the graph.spec.ts fixture scope), after the settled wait releases, page.evaluate sets __hyllaCosmos.ready = false (or shadows it with defineProperty if it is a getter - say which) and the readiness gate MUST redden naming readiness while the settled wait has ALREADY passed; if the seam is not writable from page context, say so and derive analytically, labelled ANALYTIC. This is the non-monotonic flip the ECR-22 record could not construct.",
+    "GUARDS: the failure stays a FINDING with FINDING_PREFIX naming readiness, never a skip; the :1091 settled-summary match stays; app/src and the other three settled-summary call sites untouched; graph-scale.spec.ts is CONSTRUCTION-PROVEN plus tier-executed (tsc + graph.spec/graph-data.spec 16 passed / 20 skipped) and its dogfood execution remains owed; section 8 on every touched comment."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 30,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm exec tsc --noEmit -p tsconfig.e2e.json; env -C app pnpm exec playwright test tests/e2e/graph.spec.ts tests/e2e/graph-data.spec.ts (HYLLA_E2E_REUSE_SERVER unset; baseline 16 passed / 20 skipped, report per-project arithmetic). SERIALIZER: one Playwright agent at a time (port 4952); Playwright builds the devserver, so no Rust builder may be mutating any crate while this runs."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

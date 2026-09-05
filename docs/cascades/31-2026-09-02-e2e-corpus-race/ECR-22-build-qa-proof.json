@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": "ECR-22",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T00:21:20Z",
+      "author": "orchestrator",
+      "body": "OVERTURNED on one clause by the falsification twin (executing-lens convergence): 'no third snapshot' was wrong - hudCount (~:1172) is a further textContent feeding the hudRendered gate term and :1105-1107 is a separate evaluate feeding runtimeNodeCount; and the analytic falsifier asserted :1120 reddens while :1091 stays green, which is incoherent because :1091 cannot release until readiness is true. Successor ECR-22b."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

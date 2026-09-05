@@ -43,5 +43,32 @@
       "LANDED (feat(config): expose the raw RUST_LOG declaration): crates/hylla-config/src/log_directive.rs pub fn resolve_log_directive() -> Option<String> (~:25, bare std::env::var(RUST_LOG).ok(), NOT routed through resolve_secret_from_env whose trim-filter collapses empty into unset), pub const RUST_LOG (~:4), lib.rs pub mod + pub use; oracle log_directive::tests::empty_unset_and_set_rust_log_stay_three_distinct_answers (~:62) with a module ENV_MUTEX and a RestoreRustLog drop guard. Builder self-report VOID after one denied compound (export ...), so the orchestrator re-ran every gate on the WIP: nextest -p hylla-config 178 passed 0 skipped (177 before); xtask env-guard clean; clippy -D warnings clean; fmt --check clean; cargo check --workspace --all-targets --all-features clean; section-8 filter exit 1; numstat 2/0 lib.rs plus the new file. Builder-reported falsifier (filter out empty -> RED at :73 left None right Some(\"\")) is NOT orchestrator-executed; the falsification twin re-derives it. rg RUST_LOG: no other crate reads it (fe-api/workflow/cli hits are docs, a fixture string and a child Command::env set). Attachment PRESENT and refused by the builder."
     ],
     "ts": "2026-09-05T00:18:34Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T00:20:19Z",
+      "by": "EB-B4g-build-qa-proof",
+      "basis": "re-derived from git show cd1dc55d --numstat: 2/0 lib.rs + 89/0 log_directive.rs; prod = const RUST_LOG + fn resolve_log_directive, rustdoc-dominated",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 30,
+        "test_loc": 61,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 20,
+          "measured": 30
+        },
+        "test_loc": {
+          "recorded": 25,
+          "measured": 61
+        }
+      }
+    }
+  ]
 }

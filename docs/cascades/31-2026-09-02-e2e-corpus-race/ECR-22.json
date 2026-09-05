@@ -65,6 +65,23 @@
           "measured": 24
         }
       }
+    },
+    {
+      "ts": "2026-09-05T00:19:15Z",
+      "by": "ECR-22-build-qa-falsification",
+      "basis": "re-derived from git show 3d6e2cfe -- app/tests/e2e/graph-scale.spec.ts: file total +45/-7, of which SETTLED_SUMMARY const+docstring (14) and the toContainText barrier block (7) are ECR-20/21 co-land; ECR-22-attributable = parseSummary docstring+signature+rendererReady (13), destructure (1), readiness gate (10) = 24 added, 7 removed; app/src numstat empty",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 24,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 12,
+          "measured": 24
+        }
+      }
     }
   ]
 }
