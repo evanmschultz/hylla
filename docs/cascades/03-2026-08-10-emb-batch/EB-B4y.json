@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the desktop refusal path is locked end to end by spawning the built binary",
   "objective": "SUCCESSOR TO the EB-B4t proof BLOCKING-1: the EB-B4t oracle drives the helper deliver_log_refusal, so reverting the call site (app/src-tauri/src/lib.rs ~:161-179) to a bare panic leaves the suite green. THE SEAM: an integration test in app/src-tauri/tests (the crate already holds three; re-derive their shape and the harness they use) spawns env!(CARGO_BIN_EXE_terax) (no [[bin]] block, src/main.rs exists, so the auto bin is terax - re-derive) with RUST_LOG=hylla_llm::guard=offf and HYLLA_DATA_DIR at a tempdir, with stdio piped and a bounded wait (the refusal exits at ~:178 BEFORE tauri::Builder ~:184 so no window opens), and asserts exit code 1, stderr carrying the Display and 'refusal written to <path>', and the file holding the Display byte-identical. CONTROL: the same spawn with a VALID declaration must NOT exit 1 within a short bounded wait (it would proceed to Builder::run and try to open a window - kill it by its own Child handle after the wait; assert no log-refusal.txt was written). If the control cannot be made safe headless (a window flashing on the developer's desktop during a test run is unacceptable), drop the control, say so, and keep the single-arm oracle plus the existing helper test. TESTS ONLY - zero production change. WHY-only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B4t-build-qa-proof",
@@ -43,7 +43,48 @@
       "ts": "2026-09-05T17:50:00Z",
       "author": "orchestrator",
       "body": "FOLDED from the EB-B4t falsification (same files, EB-B4y adds crates/hylla-log/src/lib.rs and app/src-tauri/src/lib.rs test lines to its paths): (1) MAJOR-1 - the hylla-log residual paragraph ~:194-197 states delivery unconditionally; make it conditional: the file is written when the data root resolves and is writable, otherwise only stderr carries the refusal (which a windowless launch cannot read) - name that as the remaining residual. (2) MAJOR-2 - the helper test's fixture ~:379 must carry a REAL newline and real leading/trailing whitespace so trim() and newline-replace mutations of the write redden; fix the docstring to match. (3) MINOR-1 - assert the written path's file name literally (log-refusal.txt) rather than joining the same const. The integration oracle stays the seam; these ride as guards."
+    },
+    {
+      "ts": "2026-09-05T08:45:00Z",
+      "author": "orchestrator",
+      "body": "LANDED by the orchestrator after re-running every gate (the builder's self-report is void: one denied trailing-echo compound, re-issued without the echo; the toon's second ERR row is the section-8 rg exiting 1 on zero matches; git mutations 0; out of scope 0; no python3 -c in any spelling; attachment PRESENT in the MCP-server-instructions envelope and REFUSED). RE-RUN: tauri nextest 365/365 (364 -> 365, none removed, the new test a_refused_log_declaration_exits_one_and_leaves_the_named_file PASS); hylla-log 12/12; tauri fmt clean; hylla-log fmt clean; section-8 filter exit 1 over the three files; numstat app/src-tauri/src/lib.rs 4/4 (all inside mod log_refusal_tests), hylla-log lib.rs 8/4 (all inside the init_logging rustdoc), new app/src-tauri/tests/log_refusal.rs. AS BUILT: the integration test spawns env!(CARGO_BIN_EXE_terax) with RUST_LOG=hylla_llm::guard=offf and HYLLA_DATA_DIR at a tempdir, stdin null, stdout and stderr piped, a 60 s try_wait deadline that kills the child, asserts exit Some(1), then asserts the file names the refused declaration AND stderr equals the file bytes plus the refusal-written line (full equality, not contains). CONTROL DROPPED and said so: a valid or blank declaration continues into Builder::run and opens a window on the developer's desktop; the single arm is safe because the refusal exits at ~:178 before Builder at ~:184, and the observed Some(1) inside the deadline is the evidence no window opened. FALSIFIER executed RED with output pasted: call site reverted to the pre-f6d2d2e7 bare panic -> exit Some(101), no file, restored with Edit. THE THREE FOLDS: hylla-log residual paragraph now conditional (file written when the root resolves and is writable; otherwise stderr only, named as the residual); helper fixture carries a real newline and real padding (trim and newline-replace mutations of the write both executed RED, pasted); the written path asserts the literal leaf log-refusal.txt. COMMIT DEFERRED: commit_fmt_guard denied while the EV-3s builder's hylla-mcp WIP is rustfmt-dirty; the orchestrator commits these three files by explicit path once that lands. Twins minted; the verdict is theirs."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T08:47:43Z",
+      "by": "build-qa-proof",
+      "basis": "BASIS: git diff HEAD --numstat = app/src-tauri/src/lib.rs 4/4 (every line inside mod log_refusal_tests, lib.rs:366-399) and crates/hylla-log/src/lib.rs 8/4 (every line inside the init_logging rustdoc, :190-201, zero executable lines); untracked app/src-tauri/tests/log_refusal.rs = 69 lines. prod_symbols 0, prod_files 0, prod_loc 0 executable. DRIFT NOTE: 8 added / 4 removed rustdoc lines sit on the pub production item init_logging (crates/hylla-log/src/lib.rs:202); counted 0 because no production behaviour or symbol changed. test_loc 73 = 69 new + 4 added test lines; planner stated 70.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 73,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 70,
+          "measured": 73
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T19:40:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived: new app/src-tauri/tests/log_refusal.rs 69 lines; git numstat app/src-tauri/src/lib.rs 4/4 all inside mod log_refusal_tests (lib.rs:366-399); crates/hylla-log/src/lib.rs 8/4 all rustdoc above pub fn init_logging (lib.rs:194-201, fn at :202) so prod_loc 0. planner said 70, measured 73 - reported telemetry, no veto (DL-241).",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 73,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 70,
+          "measured": 73
+        }
+      }
+    }
+  ]
 }

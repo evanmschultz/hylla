@@ -121,6 +121,11 @@
       "ts": "2026-09-05T01:20:00Z",
       "author": "orchestrator",
       "body": "EB-B4 LOG-SEAM RESIDUALS, declared after the trim-oracle chain (EB-B4p, EB-B4q, EB-B4r, EB-B4s) CLOSED: (1) the impostor space of the Some arm is unbounded and a finite suite cannot close it; the suite now discriminates take-last, take-first, reverse, ascending sort and drop-uppercase (the last two via guards folded into EB-B4m), keep-first-and-last, lowercase, whole-value trim, discard-padded, and no-trim; further impostors are residuals here, not droplets; (2) interior whitespace inside a segment ('hylla_llm :: guard=warn') becomes a target no module path matches, silently, on HEAD - the operator's own bytes; (3) non-White_Space invisibles (U+FEFF, U+200B) are stripped by neither the seam nor the parser and become a silent target; (4) two target-less level directives collapse to the last one (tracing-subscriber 0.3.23 DirectiveSet::add replaces on Equal, incidental not documented) - the operator's last global level wins silently; (5) a valid directive naming a target nothing emits (RUST_LOG=garbage) and RUST_LOG=off both run silent by declaration; (6) the filter/directive.rs line citations in the test docstrings are unpinned to the crate version. Still OPEN as droplets: EB-B4m (the refusal names RUST_LOG and the declared value on every host), EB-B4n (prose: Capture-arm order, the AlreadyInstalled message, the docstring corrections folded from EB-B4l/p/s), EB-B4o (the CLI host through the seam on stderr, RISKY), EB-B4k (config)."
+    },
+    {
+      "ts": "2026-09-05T08:57:00Z",
+      "author": "orchestrator",
+      "body": "DECLARED RESIDUALS from the EB-B4y twins (both SUPPORTED): (1) the desktop write-failure arm (app/src-tauri/src/lib.rs ~:174-177, 'no durable copy written') executes in no test - only a write-fault injection (read-only or file-shaped HYLLA_DATA_DIR) could see a swallowed io error; (2) the integration test does not drain the child's pipes during its wait loop, has a 60 s deadline during which a regression past Builder::run shows a window, and does not env_clear the spawn (fails safe). None blocks the seam; each is a candidate droplet, not owed by this chain."
     }
   ],
   "outcome": {

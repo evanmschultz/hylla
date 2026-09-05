@@ -1,0 +1,43 @@
+{
+  "id": "EV-3s-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-3s build proof: does the read-only refusal reach the wire tagged",
+  "objective": "Verify commit 6fc5d1d5 (git show 6fc5d1d5 --stat; crates/hylla-mcp/src/tools/skill.rs and docs/DEFERRED.md). Re-run: hylla-mcp nextest (must be 510, +2 named tests present), clippy -p hylla-mcp --all-targets -D warnings, fmt -p hylla-mcp --check, cargo check --workspace --all-targets --all-features. Verify the ORACLE a_read_only_view_refusal_reaches_the_wire_as_a_tagged_invalid_params drives the REAL engine hylla_skill::run_skill_with_checks over the band fixture with a check registry that mirrors Tier2CheckRegistry::run_check (pinned view, then Box::new(err)) - state whether the mirror can drift from production silently, and whether the production run_check itself is exercised by any test on this path. Verify read_only_view_method recovers the variant by TYPE on both legs (typed graph-source leg; downcast_ref through CheckRunError::Failed on the check leg) and that no string match on the message exists (rg for contains/starts_with on read-only, ReadOnlyView, refused). Verify the mapping arm emits invalid_params with data hylla_error read-only-view and refused_method, and that SkillNotFound and every other SkillToolError keep their prior codes (list them). Verify the FOUR folded guards from the EV-3q twins: the search lock queries a term the fixture indexes with a non-empty precondition and a HEAD control on the overlay; all 12 ReadOnlyView doors opened and matched by name with a len==12 range guard, plus the widened artifact and mapping row-set guard with its positive control; the docstring names all 37 Storage methods (count them against crates/hylla-storage/src/traits.rs) with the eleven inherited defaults categorised correctly; the_inherited_defaults_all_refuse_through_the_view asserts each of the eleven with its own variant plus the raw-adapter control. Re-derive the two executed falsifiers analytically (arm deleted -> -32603; delete_artifact delegated -> Ok). Verify DEFERRED.md AF13 names dep_drift, get_artifact latest_version, snapshot_versions, ingest_checkpoint, artifact_mutation_epoch and the three *Unsupported variants. Section-8 filter over added lines. Sizing via node.py sizing --by build-qa-proof on EV-3s (planner 3/40/120/2 - re-derive). Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EV-3s"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs",
+    "crates/hylla-mcp/src/error.rs",
+    "docs/DEFERRED.md"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Verdict token first line; every claim with file:line re-derived at 6fc5d1d5; suite counts pasted verbatim; the 37-method count re-derived from traits.rs."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3s",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

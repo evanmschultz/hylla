@@ -6,8 +6,8 @@
   "kind": "build",
   "lens": null,
   "title": "the CLI host fails loud on a blank or invalid RUST_LOG through the seam, on stderr",
-  "objective": "SUCCESSOR TO EB-B4h falsification MAJOR-6 and proof INFO-1. crates/hylla-cli/src/main.rs:13-21 (re-derive) init_tracing keeps EnvFilter::try_from_default_env().unwrap_or_else(info) - the exact pair EB-B4e F2 and F3 named: a blank RUST_LOG parses Ok with zero directives so the info fallback never runs and every event is dropped, and an invalid one is silently coerced to info. This host runs the MCP stdio server, where stdout is the protocol channel, so the CLI logs to STDERR and the fe-api seam today selects tracing-subscriber's default stdout writer - the seam cannot be called as-is. THE SEAM: init_logging gains a sink selection (re-derive the shape: an enum beside LogBridge, or a second parameter) so the devserver keeps stdout and the CLI selects stderr; hylla-cli calls the seam with Capture and stderr and its own init goes. hylla-cli takes hylla-cli -> hylla-fe-api as a workspace path dependency (DL-259: a builder may add a path dep inside a droplet whose paths name the manifest) ONLY if cargo tree shows it introduces no net-new external crate; if it does, STOP and report BLOCKED naming the crate, because the seam then belongs in a smaller crate and that is a planner decision. RISKY: a wrong sink corrupts the MCP protocol stream. WHY-only comments; section 8.",
-  "status": "blocked",
+  "objective": "SUCCESSOR TO EB-B4h falsification MAJOR-6 and proof INFO-1, RE-SCOPED after EB-B4x moved the seam into crates/hylla-log. crates/hylla-cli/src/main.rs ~:13-21 (re-derive) init_tracing keeps EnvFilter::try_from_default_env().unwrap_or_else(info): a blank RUST_LOG parses Ok with zero directives so the info fallback never runs and every event is dropped, and an invalid one is silently coerced to info. This host runs the MCP stdio server, where stdout is the protocol channel, so the CLI must log to STDERR, while hylla-log init_logging_with today installs tracing-subscriber fmt on its default stdout writer. THE SEAM: hylla-log init_logging gains a sink selection (re-derive the shape: an enum beside LogBridge, or a second parameter; the desktop and devserver call sites keep stdout and stay green) and hylla-cli calls the seam with Capture and stderr, deleting its own init_tracing. hylla-cli takes hylla-cli -> hylla-log as a workspace path dependency (DL-259; cargo tree -p hylla-cli -e normal must show ZERO net-new external crates - hylla-log deps are hylla-config, thiserror, tracing, tracing-subscriber, all already in the cli tree; if a new external crate appears STOP and report BLOCKED naming it). FOLDS (see comments): fe-api re-export docstring one-line reword; rename HYLLA_FE_API_LOG_TEST_CHILD -> HYLLA_LOG_TEST_CHILD, HYLLA_FE_API_LOG_TEST_TOKEN -> HYLLA_LOG_TEST_TOKEN, hylla_fe_api_probe -> hylla_log_probe; the init_logging delivery paragraph names all three hosts and what each does with a refusal. RISKY: a wrong sink corrupts the MCP protocol stream. WHY-only comments; section 8.",
+  "status": "in_progress",
   "risky": true,
   "blocked_by": [
     "EB-B4n",
@@ -15,7 +15,10 @@
     "EB-B4v",
     "EB-B4w",
     "EB-B4x",
-    "EB-B4t"
+    "EB-B4t",
+    "EB-B4y",
+    "EB-B4y-build-qa-proof",
+    "EB-B4y-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-log/src/lib.rs",
@@ -28,8 +31,8 @@
     "hylla-cli"
   ],
   "acceptance": [
-    "ORACLE, executed by the orchestrator after landing with the standing probe harness: the hylla binary under RUST_LOG=' , ' exits non-zero with stderr naming RUST_LOG and the declared value, and under RUST_LOG=, it runs with the blank WARN on STDERR and NOTHING on stdout. Builder-side: a named test in hylla-fe-api asserts the stderr sink writes no byte to stdout (capture both through the seam's writer selection). REFUTING OBSERVATION: any log byte on stdout for the stderr sink, or the CLI still swallowing a parse error.",
-    "GUARD, may only say NO: the devserver keeps stdout (its e2e webServer readiness reads it) - the existing seam tests green; cargo tree -p hylla-cli shows no net-new external crate after the path dep; no bare fmt::init or try_from_default_env survives in hylla-cli (rg exits 1); cli suite unchanged in count or grown; clippy, fmt -p for both crates clean; cargo check --workspace --all-targets --all-features clean."
+    "ORACLE, executed by the orchestrator after landing with the built hylla binary: under RUST_LOG=hylla_llm::guard=offf the binary exits non-zero with stderr naming RUST_LOG and the declared value and NOTHING on stdout; under a blank declaration (RUST_LOG=, RUST_LOG=space-comma-space) it runs with the blank WARN on STDERR and nothing on stdout. Builder-side: a named test in hylla-log, run in its own child process through in_its_own_process, asserts the stderr sink writes no byte to stdout and the stdout sink writes no byte to stderr (capture both). REFUTING OBSERVATION, executed once and restored: route the stderr sink to stdout - the sink test reddens.",
+    "GUARD, may only say NO: the devserver and the desktop keep stdout (the devserver e2e webServer readiness reads it) - the existing hylla-log, fe-api and tauri suites stay green and unchanged in count; cargo tree -p hylla-cli -e normal shows no net-new external crate after the path dep (paste the diff); no bare fmt::init, try_from_default_env or tracing_subscriber reference survives in hylla-cli (rg exits 1); the cli suite is unchanged in count or grown; the three renamed identifiers have zero remaining hits under the old names; clippy -D warnings and fmt clean for hylla-log and hylla-cli; cargo check --workspace --all-targets --all-features clean."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,7 +42,7 @@
     "prod_files": 3
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; cargo nextest run -p hylla-cli --no-fail-fast; clippy for both -- -D warnings; cargo fmt -p hylla-fe-api -p hylla-cli -- --check; cargo check --workspace --all-targets --all-features; cargo tree -p hylla-cli -e normal compared before and after (report the diff). FALSIFIER, RUN AND OBSERVE RED, restore with Edit: route the stderr sink to stdout - the sink test reddens. SERIALIZER: hylla-cli is the dependency sink of the workspace and fe-api is mutated - builds ALONE on a quiet Rust tree, after EB-B4n."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-log -p hylla-cli --all-targets -- -D warnings; cargo fmt -p hylla-log -p hylla-cli -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo tree -p hylla-cli -e normal before and after (report the diff). FALSIFIER, RUN AND OBSERVE RED, restore with Edit: route the stderr sink to stdout - the sink test reddens. SERIALIZER: hylla-cli is the dependency sink of the workspace and hylla-log is mutated - builds ALONE on a quiet Rust tree, after EV-3s lands (the cli suite compiles hylla-mcp)."
   ],
   "unknowns": [],
   "seams": [],
@@ -61,6 +64,11 @@
       "ts": "2026-09-05T15:40:00Z",
       "author": "orchestrator",
       "body": "FOLDED from the EB-B4x twins (both): (1) crates/hylla-fe-api/src/lib.rs ~:38-40 re-export docstring: replace 'Dropping any name here breaks a host's startup call, so the set is exactly what the hosts name' with the true sentence - LogBridge and init_logging are what the hosts call; LogInitError rides so a host can name the error type without a second dep edge (path added to this droplet for that one line). (2) crates/hylla-log/src/lib.rs test identifiers still carry the departed crate's name: rename HYLLA_FE_API_LOG_TEST_CHILD -> HYLLA_LOG_TEST_CHILD, HYLLA_FE_API_LOG_TEST_TOKEN -> HYLLA_LOG_TEST_TOKEN, hylla_fe_api_probe -> hylla_log_probe, and the validation plans that prefix the marker use the new name. (3) hylla-log Cargo.toml description 'every host installs' becomes TRUE with this droplet; assert it by rg that hylla-cli no longer builds its own subscriber. SERIALIZER UPDATE: EB-B4t (same hylla-log file) runs FIRST because it is mcp-independent while EV-3q mutates hylla-mcp, which the cli suite compiles; this droplet follows EB-B4t and EV-3q."
+    },
+    {
+      "ts": "2026-09-05T08:56:30Z",
+      "author": "orchestrator",
+      "body": "FOLDED from the EB-B4y falsification MINOR-1 (same file, crates/hylla-log/src/lib.rs, already in this droplet's paths): the init_logging rustdoc ~:172-173 names TWO hosts (devserver and Tauri) but the delivery paragraph ~:194-201 describes only the Tauri host. The devserver (crates/hylla-fe-api/src/bin/devserver.rs ~:494-495) prints the Display and exits 1 with NO file write, unconditionally. Reword: delivery-to-file is the TAURI host's behaviour when the root resolves and is writable; the RESIDUAL is the devserver (stderr only, always) plus Tauri when the root does not resolve or the write fails. Once this droplet gives hylla-cli its edge, the paragraph names THREE hosts and must say what each does. WHY-only, no history."
     }
   ],
   "outcome": null
