@@ -44,5 +44,57 @@
       "LANDED (fix(mcp): carry the working-band remedy to the submitting agent), enrich.rs only, 66/15. PROD: REMEDY_MARKER = \"To proceed:\" (:195) and remedy_tail(detail) -> Option<&str> (:204-205) returning the detail from the marker onward; the CasDrift arm (:413-421) binds detail and renders SUBMISSION_RETRYABLE_REFUSAL followed by the remedy tail via map_or_else, falling back to the fixed sentence alone when no tail exists; tag retryable, rejected_tag_only, reason None and every other arm unchanged. DECLARED DEVIATION (accepted): only the To proceed: tail crosses the wire, never the detail head, because the head interpolates the drifted anchor's id/fingerprint/band snapshot (apply.rs:735-739, :762-766) that SUBMISSION_RETRYABLE_REFUSAL's docstring and the absence loop exist to keep off the wire; the tail is ClobberRemedy's closed-enum fixed prose (apply.rs:692-710). TEST: cas_drift_submit_mapper_is_fixed_content_free_and_retryable re-pointed in place as cas_drift_submit_mapper_carries_the_remedy_tail_and_no_store_detail (:1458); ORACLE :1471-1479 asserts error contains \"To proceed:\" and the EnrichmentSubmit remedy sentence; guards retained: starts_with fixed sentence, hylla_error retryable, reason None, absence loop widened (storage_id, secret-cas-anchor, grounding frontier is mid-edit, version_start, 1000001); second block :1503-1517 a tail-less detail renders the fixed sentence alone and leaks neither fingerprint phrase. Builder pasted pre-fix RED (1 failed 496 skipped) and the falsifier RED (rejected_tag_only restored with the fixed string, remedy_tail kept bound so the mutation is the discard; 1 failed). Orchestrator re-ran: nextest -p hylla-mcp 497 passed 0 skipped (497 -> 497); clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls, zero shell-write spellings. Builder also ran cargo check --workspace --all-targets --all-features clean. Attachment PRESENT (context7 MCP-instructions envelope) and refused. RESIDUAL carried on MD: hylla-ingest/src/retraction/apply.rs:970-980 still swallows every CasDrift detail on the VeracityWrite path (MD-27d MAJOR-2)."
     ],
     "ts": "2026-09-05T02:23:24Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T00:00:00Z",
+      "by": "MD-27f-build-qa-proof",
+      "basis": "re-derived from git show 83aa62b5 numstat 66/15 over crates/hylla-mcp/src/tools/enrich.rs: hunk 192,16 and 413,10 are prod (26 added, 7 removed), the three test-region hunks are 40 added / 8 removed; prod_symbols = REMEDY_MARKER const plus remedy_tail fn. Planner stated 0/10/20/1.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 26,
+        "test_loc": 40,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 10,
+          "measured": 26
+        },
+        "test_loc": {
+          "recorded": 20,
+          "measured": 40
+        }
+      }
+    },
+    {
+      "ts": "2026-09-04T23:40:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show 83aa62b5: numstat 66/15 enrich.rs only. prod hunks: hunk1 @@-189,6+189,22@@ = +16 added 0 removed (REMEDY_MARKER const :195 + remedy_tail fn :204-206 + rustdoc); hunk2 @@-394,13+410,16@@ = +10 added 7 removed (the CasDrift arm :413-422). prod added 26, net +19. test hunks = +40 added 8 removed. prod_symbols 2 = one const + one fn; planner recorded 0/10/20/1. DRIFT IS ACCOUNTING, NOT SCOPE (DL-241, reported never vetoed): one file, one seam, no crate or path outside the droplet.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 26,
+        "test_loc": 40,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 10,
+          "measured": 26
+        },
+        "test_loc": {
+          "recorded": 20,
+          "measured": 40
+        }
+      }
+    }
+  ]
 }
