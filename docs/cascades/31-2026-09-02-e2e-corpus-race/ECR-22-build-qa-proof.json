@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for ECR-22",
   "objective": "DL-213 droplet QA. Grade ECR-22 at the bytes. The defect is a SNAPSHOT SPLIT: readiness is matched on an earlier text snapshot while the exact-count gate parses a later one, so a not-ready renderer whose counts have already settled passes the gate. Verify the readiness term is asserted off THE SAME snapshot the gate parses -- a second textContent call is a THIRD snapshot and reintroduces the split one step later. Verify the failure stays a named FINDING rather than degrading into a SKIP, and that the earlier settled-summary match survives.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-22"
@@ -37,5 +37,11 @@
   "target_id": "ECR-22",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT: SUPPORTED. CONSTRUCTION-PROVEN plus TIER-EXECUTED; graph-scale.spec.ts itself did NOT execute (dogfood-corpus gate) and execution against the dogfood corpus remains OWED.\nORACLE: one read graph-scale.spec.ts:1102 summaryText = textContent; :1103 parseSummary destructures nodes/rendered/rendererReady from it; :1120 readiness gate throws BEFORE the four-term count gate :1126-1131; rg textContent|innerText gives only :1102 and :1172 (hudCount, a different testid inside the count gate) - no third snapshot. parseSummary :275 /renderer:\\s*ready(?![\\w-])/ word-bound.\nGUARD finding-not-skip: :1121-1124 throw finding(...) with FINDING_PREFIX (:56 'FINDING+STOP FE3b camera budget missed'), message 'renderer readiness gate unavailable: the counted snapshot reports renderer not ready: <summaryText>'; sits OUTSIDE the try/catch closing :1094-1100 so it cannot fold into 'live exact view unavailable'; no test.skip on the path.\nGUARD settled match stays: :1091-1093 toContainText(SETTLED_SUMMARY, LOAD_BUDGET_MS) retained; :290-291 regex backreference \\1 is the nodes count group (sole capture); prefix-mismatch in both directions rejected because a digit cannot satisfy \\s*\u00b7.\nGUARD no production line: git show 3d6e2cfe --numstat -- app/src app/src-tauri crates empty; tree clean. INFO against the BRIEF: 3d6e2cfe touches three spec files (graph-data 20/8, graph-scale 45/7, graph 27/11) because ECR-20/21's SETTLED_SUMMARY work co-landed squashed; the sibling hunks are SETTLED_SUMMARY const + docstring + toContainText only, no rendererReady gate, so ECR-22's 'other three call sites untouched' HOLDS at ECR-22 scope.\nPROSE: MINOR pre-existing (ECR-20/21-authored) 11-line narrative SETTLED_SUMMARY docstring :279-289 duplicated byte-identically in graph.spec.ts and graph-data.spec.ts - declared residual on ECR; INFO :264 'would again be two observations' edges toward history. ECR-22 hunks carry no dates/DL/rounds; :1116-1119 comments are WHY.\nSIZING recorded: test_loc 24 (planner 12, DRIFT +12 telemetry), prod 0/0/0.\nEXECUTED: env -C app pnpm exec tsc --noEmit -p tsconfig.e2e.json exit 0 (note: `pnpm --dir app exec` fails with the corepack pin 'configured to use 11.9.0 of pnpm, current v11.23.0' - env artifact, run from app/). env -C app pnpm exec playwright test tests/e2e/graph.spec.ts tests/e2e/graph-data.spec.ts --reporter=list -> 16 passed / 20 skipped (58.4s) exit 0, HYLLA_E2E_REUSE_SERVER unset, webServer ran target/debug/devserver --seed-fixture plus vite. Arithmetic: mobile 4 passed/8 skipped, tablet 4/8, desktop 8/4 = 16+20 = 36 = 12 tests x 3 projects, zero failed, zero flaky - baseline exact.\nFALSIFIER ANALYTIC (file cannot execute here; persona holds no Edit): delaying readiness past count settle makes :1120 throw the named readiness finding before :1126 while :1091 SETTLED_SUMMARY keeps retrying and eventually passes - the two are different observations.\nCONDUCT: graphify-first; two DENIED calls, neither routed around: a scratchpad redirect (DL-211) and `ps` (not on the QA allowlist) - so process-table verification is UNEXECUTED; playwright exited 0 and tears down its webServers by process-group SIGKILL; orchestrator checked port 4952 after the run (see the orchestrator comment). Git read-only; no python3 -c in any spelling; sizing the only node.py call. Attachment ABSENT."
+    ],
+    "ts": "2026-09-05T00:13:44Z"
+  }
 }
