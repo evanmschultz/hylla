@@ -84,7 +84,13 @@
 >   "sorts below live hits" is false below the declared veracity weight; `D25-SPECCITE5` deletes
 >   rather than rewords) · `6f081434` (`EB-B4k` failed-kept: the env-lock scan sees the crate's
 >   four indirect readers and drops line-leading commented locks; quoted and trailing lock
->   mentions, `cfg(all(test, ..))` regions and the guard mutators are `EB-B4k2`).
+>   mentions, `cfg(all(test, ..))` regions and the guard mutators are `EB-B4k2`) · `5ff5e05c`
+>   (`MD-27v` failed-kept: a working-stamped enrichment submit refuses as a tagged, retryable
+>   `CasDrift` carrying the remedy; the in-memory double, the port trait rustdoc and the mcp
+>   docstring still describe `WorkingBandApply` on that route and no contract case covers it, so
+>   `MD-27v2` moves the clobber-remedy vocabulary into hylla-storage and adds the contract case on
+>   both backends) · `8159e9b7` (`D25-SPECCITE5` COMPLETE, the cite chain's fifth and final round:
+>   both guarantees deleted rather than reworded, both lenses SUPPORTED; residuals on the record).
 >   **Shipped, all twin-graded — five of the seven settings/e2e units landed `failed`-with-work-kept
 >   under the refuting-twin rule (`ECR-58`, `ECR-60`, `ECR-61`, `ECR-62`, `ECR-63`), each refutation
 >   owned by a successor:** `crates/hylla-log` is the ONE process-wide log seam
