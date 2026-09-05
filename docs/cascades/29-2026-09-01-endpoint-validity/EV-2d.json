@@ -1,0 +1,46 @@
+{
+  "id": "EV-2d",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the sweep-wiring guard enforces promote_working and floors the enforced set",
+  "objective": "SUCCESSOR TO EV-2c (kept work), from its proof BLOCKING. crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs (~:435-437, re-derive) marks an owner working-band when a reachable literal starts 'update nodes set version_start =', but promote_working (promote.rs ~:91) carries that literal too at ~:302 - its committed re-stamp of open working rows to committed(N+1) - so it is exempted at ~:494-499 BEFORE the sweep check and promote.rs ~:386, the EV-2 sweep this cascade exists to protect, is unguarded: deleting it leaves the test GREEN. THE SEAM: re-rule the working-band discriminator so it holds for advance_working_set's execute_plan (advance.rs ~:802, the in-place MULTI-COLUMN row rewrite 'set version_start = ?1, kind = ?2, name = ?3 ...') and NOT for promote_working's single-column re-stamp - state the property in the module doc and say what it does not cover; correct the byte-false sentences at ~:31-35. Add a SECOND floor over owners that actually reached the sweep check (post-exemption) so a widening exemption is loud. Also take the MINOR: accounts_for_embedding_windows (~:426-429) must not admit 'update node_embeddings set version_end = null' (a reopen), matching the nodes carve-out at ~:406-408. Test-only; no production line; WHY only in comments.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/sweep_wiring_coverage.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE, executed: temporarily delete the sweep call at promote.rs ~:386 and run -E 'binary(sweep_wiring_coverage)': RED naming promote.rs promote_working; restore; GREEN. REFUTING OBSERVATION: the guard staying green with the promote sweep removed.",
+    "GUARDS: falsifier 1 (new unswept committed owner under src -> RED) and falsifier 2 (discrimination removed -> RED naming advance_working_set) from EV-2c still hold, executed; the enforced-owner floor asserts >= 4 (apply, apply_cas, apply_ingest_candidate, promote_working) and the reach floor stays; the eight declared exclusions are unchanged; the module doc no longer claims 'no committed writer can rewrite a row's start in place' or 'advance_working_set alone'; full storage-libsql suite 420 green; clippy, fmt clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 40,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E 'binary(sweep_wiring_coverage)' and the full -p hylla-storage-libsql --no-fail-fast; cargo clippy -p hylla-storage-libsql --all-targets -- -D warnings; cargo fmt --all -- --check. All temporary src mutations reverted before reporting (git status shows only the test file). SERIALIZER: storage-libsql src temporarily mutated: no agent may run search, ingest, mcp, fe-api or cli suites meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-05T01:12:21Z",
+      "author": "orchestrator",
+      "body": "BINDING ADDITIONS from EV-2c's falsification (converged with the proof on the BLOCKING): (1) DECLARED EXCLUSIONS must ALSO name, by shape, the three owner spellings the predicate cannot see - a writer using Connection::transaction() (libsql 0.9.30 connection.rs ~:206) instead of transaction_with_behavior; BEGIN/COMMIT issued as raw SQL; and a split owner that receives &Transaction and commits it in a different fn than the one that opened it (the hylla-settings migrate.rs pattern). Zero HEAD instances of each (re-verify with rg); do NOT extend the recogniser to chase them - name them. (2) swept (~:500-503) is order-checked only when the sweep call sits in the owner's own body; when it is reached through a callee any branch/scope/homonym satisfies it. Either tighten to 'the sweep is reached through the SAME call chain that reaches the close' if cheap, or declare the limit in the module doc - say which. (3) The by_name homonym widening (~:439-455) is a declared limit too."
+    }
+  ],
+  "outcome": null
+}

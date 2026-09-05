@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build falsification for EB-B4i",
   "objective": "DL-213 droplet QA of EB-B4i: resolve_log_directive returns Ok(None)/Ok(Some(empty))/Ok(Some(value)) and Err(NonUtf8EnvVar naming RUST_LOG, never the bytes) on non-UTF-8 input; exactly one crate-level env-test lock exists and every set_var/remove_var in hylla-config runs under it; the drop guard restores an OsString; falsifier (map non-unicode back to Ok(None)) reddens.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EB-B4i"
@@ -31,5 +31,11 @@
   "target_id": "EB-B4i",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "VERDICT: REFUTED. OPUS FALLBACK LENS (Sol usage-limited). Conjunct 1 (fails loud naming the key) survives functionally; conjunct 2 (one lock serialises every env test) is FALSE as the SAFETY comments state it. Work KEPT; successor EB-B4j.\nEXECUTED: -E test(log_directive) 2 selected 2 passed; full suite 179 passed 0 skipped; cargo test -p hylla-config --lib 176 passed (the shared-process threaded shape); rg 'static ENV_MUTEX' = 1 (lib.rs:434); zero set_var under crates/hylla-config/tests.\nMAJOR-1 (ORCHESTRATOR-VERIFIED): the lock covers env MUTATORS only, but three SAFETY comments claim every env-touching test holds it (log_directive.rs:61-62 'no concurrent read of the environment is in flight'; layers.rs:352-354; cascade.rs:216-217). providers.rs:703 var_os(ABSENT), :707 and :752 env::var(\"PATH\") read the environment with NO lock, in the same lib binary. Under cargo test --lib, thread A set_var at log_directive.rs:90 concurrent with thread B env::var at providers.rs:707 is the environ data race set_var was made unsafe for, and the lock is the entire soundness argument for the eight unsafe blocks. Fix: readers lock too, or narrow the comment to mutating tests.\nMAJOR-2: the never-the-bytes negative assertion (:131 needle = to_string_lossy, :137-140 !contains) catches only the lossy spelling; a Debug of an OsString field renders \\xFF\\xFE and would pass; hex/base64 likewise. Never-the-bytes holds by STRUCTURE (the variant has no value field, no source, no production wrapper), not by the test.\nMAJOR-3: lock_env's poison-ignore justification lib.rs:436-441 ('a panicking env test leaves the environment restored by its own drop guard') is false for four of five call sites: layers.rs:358-365, :385-393 and cascade.rs:218-228 are straight-line set_var...remove_var with no guard; a panic inside Layer::from_env at layers.rs:361 leaves HYLLA_TEST_FROM_ENV__BACKEND set for the next test.\nMINOR-4: no restore guard in layers.rs/cascade.rs env tests; hoist a RestoreVar guard next to lock_env. MINOR-5 (section 8, ORCHESTRATOR-VERIFIED): layers.rs:346-347 'was previously only exercised indirectly' is history narrative in a fn this droplet touched.\nINFO-6 Windows path structurally identical (into_string Err on unpaired surrogates), untested. INFO-7 edition 2024, unsafe blocks with SAFETY comments present; content is MAJOR-1/3. INFO-8 routed to EB-B4h: `.ok().flatten()` and `.unwrap_or_default()` on the new signature COMPILE and re-collapse Err into the default; EB-B4h must name the Err arm as an observable and guard those spellings. INFO-9 falsifier re-derived: .ok() on :34 reddens :124-125 expect_err; discriminating. INFO-10 zero production callers until EB-B4h.\nSIZING recorded 2/16/88/2.\nCONDUCT: graphify-first; zero denied calls; git read-only; no Edit/Write; only -p hylla-config run; attachment ABSENT."
+    ],
+    "ts": "2026-09-05T01:11:40Z"
+  }
 }

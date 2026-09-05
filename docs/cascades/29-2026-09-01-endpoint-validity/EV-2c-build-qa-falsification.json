@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: EV-2c",
   "objective": "Grade EV-2c: the sweep-wiring guard keyed on transaction owners is green at HEAD, reddens on an unswept committed owner, discriminates the working-band owner structurally, and lists its evaders by name.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EV-2c"
@@ -29,5 +29,11 @@
   "target_id": "EV-2c",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "VERDICT: REFUTED. OPUS FALLBACK LENS (Sol usage-limited). CONVERGES with the proof twin on the BLOCKING; successor EV-2d carries all of it.\nBLOCKING-1 (ANALYTIC, orchestrator-verified at promote.rs:302): working_inplace_advance (:435-437) matches promote_working's committed re-stamp literal (promote.rs:300-315), so promote_working is classified working-band at :494-499 and its sweep obligation is never asserted; deleting promote.rs:386 leaves the guard GREEN - the exact EV-2 regression the guard was cut to catch; it still inflates the >= 5 floor (:493 precedes :494). Premise byte-false: promotion legitimately rewrites version_start in place. Falsifier 1 carried no version_start literal; falsifier 2 only adds owners and promote_working sweeps, so neither could see it.\nBLOCKING-2: module doc :33-35 'belongs to advance_working_set alone' is byte-false (rg 'UPDATE nodes SET version_start' -> advance.rs:803, promote.rs:302, vector.rs:3419 cfg(test)); same false universal in the builder-written outcome evidence[0].\nMAJOR-1: owner predicate :392 requires the literal transaction_with_behavior; libsql 0.9.30 also ships Connection::transaction() (connection.rs:206) - a writer spelled conn.transaction() is not an owner at all -> GREEN; zero HEAD instances (rg '\\.transaction\\(\\)' = 0) but the declared exclusions :47-53 do not name it (2.9b requires naming). MAJOR-2: BEGIN/COMMIT as raw SQL (zero HEAD instances; search.rs BEGIN hits are FTS trigger DDL) and a split owner (fn receiving &Transaction and committing it, the hylla-settings migrate.rs pattern) are likewise undeclared. MAJOR-3: swept (:500-503) is order-checked only when the sweep call is in the owner's own body; a sweep anywhere in the 4-hop name-reach, on any branch or scope, satisfies the arm, and by_name resolution (:439-455) adds every homonym - a latent false-GREEN channel; sweep callers at HEAD are apply.rs:565, :1598, promote.rs:386 only.\nMINOR-1: accounts_for_embedding_windows (:426-429) admits 'update node_embeddings set version_end' including '= NULL' (a reopen); a READ does not match. MINOR-2: floor counts detected-then-exempted owners. MINOR-3: sizing test_loc 140 -> 529 recorded.\nSURVIVES: body extraction runs on masked bytes (:94-166, :314-318) so braces in SQL or char literals cannot break brace_end (residual '\\'' mis-mask, zero hits); rust_files recurses (17 flat files today); name conflation adds no exemption at HEAD; section 8 clean on form; 25 commit sites minus 3 cfg(test) = 22.\nEXECUTED: -E 'binary(sweep_wiring_coverage)' 1 passed; full suite 420 passed 0 skipped; no other crate run.\nCONDUCT: graphify-first; zero denied calls; git read-only; no Edit/Write; one sizing call; attachment ABSENT."
+    ],
+    "ts": "2026-09-05T01:12:21Z"
+  }
 }

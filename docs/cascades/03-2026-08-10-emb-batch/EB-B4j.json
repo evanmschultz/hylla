@@ -1,0 +1,44 @@
+{
+  "id": "EB-B4j",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "every env-touching test in hylla-config locks and restores, and the lock comments say only what holds",
+  "objective": "SUCCESSOR TO EB-B4i (kept work), from its falsification MAJOR-1, MAJOR-3, MINOR-4, MINOR-5. (1) The crate lock is taken by env MUTATORS only, while providers.rs (~:703, :707, :752, re-derive) READS the environment unlocked in the same lib binary, so under cargo test --lib a set_var in log_directive/layers/cascade tests races those reads - the environ race the unsafe blocks' SAFETY comments claim the lock excludes (log_directive.rs ~:61-62, layers.rs ~:352-354, cascade.rs ~:216-217). Make every env READER test in the crate take crate::lock_env() too, and reword the SAFETY comments to state exactly the set the lock covers. (2) lock_env's poison rationale (lib.rs ~:436-441) claims every env test restores by drop guard, but layers.rs ~:358-365/:385-393 and cascade.rs ~:218-228 are straight-line set/remove with no guard: hoist a generic RestoreVar drop guard (capture var_os, restore the OsString) next to lock_env and use it at every mutating site, so the rationale becomes true. (3) Delete the history narrative at layers.rs ~:346-347. Test-only changes except the shared cfg(test) helpers in lib.rs. WHY only in comments.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-config/src/lib.rs",
+    "crates/hylla-config/src/log_directive.rs",
+    "crates/hylla-config/src/layers.rs",
+    "crates/hylla-config/src/cascade.rs",
+    "crates/hylla-config/src/providers.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "ORACLE, one guard executed by the builder: rg over crates/hylla-config/src lists every std::env::var / var_os / vars / set_var / remove_var site outside production code paths, and each sits inside a fn holding crate::lock_env() - produce the table; a NEW unlocked env-reading test added temporarily under src is the falsifier only if the builder also adds a structural check (e.g. a cfg(test) scan test over the crate's own sources asserting every env call in test modules is preceded by lock_env in the same fn) - if such a scan is cheap, add it and run its RED; if not, say UNLOCKED and record the table as the evidence. REFUTING OBSERVATION: an env-reading test with no lock.",
+    "GUARDS: every mutating site uses the RestoreVar guard (rg set_var|remove_var shows hits only inside the guard impl and lock-holding fns); lib.rs lock_env rationale, and every SAFETY comment, states only what the code provides; layers.rs ~:346-347 narrative gone; config suite count unchanged or +1; env-guard, clippy, fmt, workspace check clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 40,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config --no-fail-fast; cargo test -p hylla-config --lib (single-process shape, must pass); cargo xtask env-guard; cargo clippy -p hylla-config --all-targets -- -D warnings; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. SERIALIZER: hylla-config is a base dependency - NO other agent may run any cargo suite while this builds."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
