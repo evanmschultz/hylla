@@ -42,5 +42,24 @@
       "LANDED (docs(llm): state how the aggregate-400 capture is classified), guard.rs only, 17/13, every changed line a /// or // line (non-doc filter empty). Derivation for EB_P1_AGGREGATE_400_BODY (:782) from the ladder :454-491: outer envelope parses (code 400 -> Some(\"400\") via de_discriminant); relayed_envelope parses the nested envelope; inner = [Some(max_tokens_per_request), Some(max_tokens_per_request)]; any(Option::is_some) true -> typed = INNER; no per-item code -> no Item; text() yields typed fields first -> marks_aggregate_request -> Aggregate on a TYPED field; the raw body is never reached. Restated: :859-861 (raw-scan comment now says the body reaches Aggregate through a typed field, not this scan); :873-878 (docstring: the verdict comes from the relayed envelope's typed per-request code, never the outer code's shape; where the discriminant sits is an accident of one gateway version); :881-883 arm (a) comment (the outer discriminant moves without moving the verdict). MINOR-B :318-322: JSON null never reaches the enum (Option resolves it to None first); the third arm absorbs every REMAINING non-string non-number shape. Verdicts at :868 and typed_per_request_code_reaches_aggregate_in_every_envelope_shape untouched; no precedence sentence (:443-445, :963-965, :1088-1090, :1173-1175) touched. Orchestrator re-ran: nextest -p hylla-llm --all-features 67 passed 2 skipped; clippy clean; fmt -p clean; section-8 filter exit 1. Audit: two ERR rows are non-zero exits of the builder's own diff-filter compounds (rg no-match), not denials; zero shell-write spellings. Attachment PRESENT (MCP-instructions envelope) and refused per builder."
     ],
     "ts": "2026-09-05T02:35:51Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T21:40:00Z",
+      "by": "EB-B5j-build-qa-proof",
+      "basis": "Re-derived from fc05dc0b: 17 added / 13 removed, one file, every changed line a /// or // line (non-doc filter empty), zero code tokens. Split of the 17 added: 6 in the production docstring de_discriminant :318-323, 11 in test-module comments (:859-861 = 3, :873-878 = 6, :881-883 = 2). Planner recorded test_loc 6; DL-241 telemetry only, no veto.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 17,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 6,
+          "measured": 17
+        }
+      }
+    }
+  ]
 }
