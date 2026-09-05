@@ -143,11 +143,16 @@ impl hylla_skill::GraphSource for StorageSource<'_> {
 /// resolves its own overlay deliberately; WHO may pin one is the authority
 /// gate's question, never this view's.
 ///
-/// Only `nodes`/`edges` are overridden (the sole reads the tier-2 checks
-/// perform); every other method delegates verbatim, and the working-band WRITE
-/// methods inherit the trait's fail-loud defaults — this view is constructed
-/// solely to pass to a read-only `GraphCheck::run`, never used as a general
-/// store.
+/// EVERY content read is overridden, not just the two the current pack happens
+/// to call: `GraphCheck::run` receives the whole `&dyn Storage`, so a read left
+/// delegating verbatim answers at HEAD inside a committed-pinned result — a leak
+/// no test of today's checks can see. `nodes`/`edges`/`nodes_page`/`edges_page`/
+/// `search` override the query's `snapshot`; `get_node` carries no query type and
+/// is answered off the pinned stream. Non-content methods (checkpoints, epochs,
+/// heads, artifact metadata) delegate verbatim — they carry no node/edge row to
+/// pin — and the working-band WRITE methods inherit the trait's fail-loud
+/// defaults; this view is constructed solely to pass to a read-only
+/// `GraphCheck::run`, never used as a general store.
 struct CommittedOnlyReads<'a>(&'a dyn Storage, hylla_model::SnapshotPredicate);
 
 #[async_trait]
@@ -274,7 +279,25 @@ impl Storage for CommittedOnlyReads<'_> {
     }
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
-        self.0.get_node(scope, id).await
+        // The trait's point read carries no query type, so the pin cannot ride on
+        // it. Answered through this view's OWN pinned `nodes` stream instead of
+        // the inner store's HEAD point read — the shape `StorageSource::
+        // node_exists_at` above already uses. `NodeNotFound` is the trait's
+        // documented miss, so an id with no row AT THE PIN reads as absent rather
+        // than resolving to another session's open row.
+        let mut rows = self.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        });
+        while let Some(node) = rows.try_next().await? {
+            if &node.core.id == id {
+                return Ok(node);
+            }
+        }
+        Err(StorageError::NodeNotFound {
+            scope: scope.clone(),
+            id: id.clone(),
+        })
     }
 
     async fn nodes_page(
@@ -283,7 +306,20 @@ impl Storage for CommittedOnlyReads<'_> {
         limit: std::num::NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Node>, StorageError> {
-        self.0.nodes_page(q, limit, after).await
+        // Same override as `nodes`: the bounded page is the API the NO-SILENT-CAPS
+        // contract pushes a cursor-draining check author toward, so leaving it at
+        // HEAD would put the whole leak one paging call away from the stream this
+        // view exists to pin.
+        self.0
+            .nodes_page(
+                NodeQuery {
+                    snapshot: Some(self.1),
+                    ..q
+                },
+                limit,
+                after,
+            )
+            .await
     }
 
     async fn edges_page(
@@ -292,7 +328,16 @@ impl Storage for CommittedOnlyReads<'_> {
         limit: std::num::NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Edge>, StorageError> {
-        self.0.edges_page(q, limit, after).await
+        self.0
+            .edges_page(
+                EdgeQuery {
+                    snapshot: Some(self.1),
+                    ..q
+                },
+                limit,
+                after,
+            )
+            .await
     }
 
     async fn dep_drift(&self, r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
@@ -304,7 +349,15 @@ impl Storage for CommittedOnlyReads<'_> {
     }
 
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
-        self.0.search(q).await
+        // `SearchQuery` carries the same comparator, and the adapter pushes it
+        // into SQL with the working-band exclusion the node/edge reads get, so a
+        // check searching the graph is pinned like one traversing it.
+        self.0
+            .search(SearchQuery {
+                snapshot: Some(self.1),
+                ..q
+            })
+            .await
     }
 
     fn vector(&self) -> Option<&dyn VectorIndex> {
@@ -1217,6 +1270,147 @@ mod tests {
         );
     }
 
+    /// A tier-2 check is handed the WHOLE `&dyn Storage`, so a read this view
+    /// leaves delegating verbatim answers at HEAD inside a committed-pinned
+    /// result. This drains `nodes_page` — the API the NO-SILENT-CAPS paging
+    /// contract points a check author at — and point-reads `get_node` through a
+    /// real [`hylla_checks::GraphCheck`], holding both to the reference answer
+    /// the pinned `nodes` stream gives. The unpinned control proves the overlay
+    /// is pageable, so its absence is the pin excluding it, not an inert row.
+    #[tokio::test]
+    async fn committed_only_reads_pins_the_page_and_point_reads_a_check_can_take() {
+        struct PagingCheck {
+            scope: Scope,
+            overlay: NodeId,
+            committed: NodeId,
+            paged: std::sync::Mutex<Vec<String>>,
+            overlay_point: std::sync::Mutex<Option<Result<Node, StorageError>>>,
+            committed_point: std::sync::Mutex<Option<Result<Node, StorageError>>>,
+        }
+
+        #[async_trait]
+        impl hylla_checks::GraphCheck for PagingCheck {
+            fn name(&self) -> &str {
+                "test.paging-reader"
+            }
+
+            fn doc(&self) -> &str {
+                "drains nodes_page and point-reads get_node through whatever store it is handed"
+            }
+
+            async fn run(
+                &self,
+                store: &dyn Storage,
+                _artifact: &ArtifactRef,
+            ) -> Result<Vec<hylla_findings::Finding>, hylla_checks::CheckError> {
+                let page = store
+                    .nodes_page(
+                        NodeQuery {
+                            scope: Some(self.scope.clone()),
+                            ..Default::default()
+                        },
+                        std::num::NonZeroU32::new(64).unwrap(),
+                        None,
+                    )
+                    .await?;
+                assert!(!page.truncated, "the fixture fits one page");
+                *self.paged.lock().unwrap() =
+                    page.items.iter().map(|n| n.core.id.to_string()).collect();
+                *self.overlay_point.lock().unwrap() =
+                    Some(store.get_node(&self.scope, &self.overlay).await);
+                *self.committed_point.lock().unwrap() =
+                    Some(store.get_node(&self.scope, &self.committed).await);
+                Ok(Vec::new())
+            }
+        }
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let (storage, _a, b, legacy, later, w, _working) = band_fixture(&artifact).await;
+        let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
+
+        let check = |store_scope: &Scope| PagingCheck {
+            scope: store_scope.clone(),
+            overlay: w.core.id.clone(),
+            committed: b.core.id.clone(),
+            paged: std::sync::Mutex::new(Vec::new()),
+            overlay_point: std::sync::Mutex::new(None),
+            committed_point: std::sync::Mutex::new(None),
+        };
+
+        // The reference answer: what the PINNED node stream yields at this pin.
+        let mut expected: Vec<String> = Vec::new();
+        let mut rows = storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            snapshot: Some(pin),
+            ..Default::default()
+        });
+        while let Some(row) = rows.try_next().await.expect("node row") {
+            expected.push(row.core.id.to_string());
+        }
+        expected.sort();
+        assert!(
+            expected.contains(&b.core.id.to_string())
+                && expected.contains(&legacy.core.id.to_string()),
+            "the pinned reference must be non-empty content, not an accidental empty set: {expected:?}"
+        );
+        assert!(
+            !expected.contains(&w.core.id.to_string())
+                && !expected.contains(&later.core.id.to_string()),
+            "the pinned reference excludes the overlay and the later band: {expected:?}"
+        );
+
+        use hylla_checks::GraphCheck;
+
+        let pinned = check(&scope);
+        pinned
+            .run(&CommittedOnlyReads(&storage, pin), &artifact)
+            .await
+            .expect("pinned check run");
+        let mut paged = pinned.paged.lock().unwrap().clone();
+        paged.sort();
+        assert_eq!(
+            paged, expected,
+            "a page drained through the view must equal the pinned stream exactly"
+        );
+        assert!(
+            matches!(
+                pinned.overlay_point.lock().unwrap().as_ref(),
+                Some(Err(StorageError::NodeNotFound { .. }))
+            ),
+            "the overlay node has no row at this pin, so the point read misses"
+        );
+        let hit_id = pinned
+            .committed_point
+            .lock()
+            .unwrap()
+            .as_ref()
+            .expect("the point read ran")
+            .as_ref()
+            .expect("the committed node resolves at its own pin")
+            .core
+            .id
+            .clone();
+        assert_eq!(hit_id, b.core.id);
+
+        // Control: the same check over the RAW store pages the overlay in, so the
+        // exclusion above is the view's pin and not an unreachable fixture row.
+        let unpinned = check(&scope);
+        unpinned
+            .run(&storage, &artifact)
+            .await
+            .expect("unpinned check run");
+        assert!(
+            unpinned
+                .paged
+                .lock()
+                .unwrap()
+                .contains(&w.core.id.to_string()),
+            "the overlay row IS pageable at HEAD: {:?}",
+            unpinned.paged.lock().unwrap()
+        );
+    }
+
     /// Whether the storage node read at `at` yields `id` — the reference answer
     /// [`hylla_skill::GraphSource::node_exists_at`] must equal.
     async fn storage_has_node(
@@ -1709,9 +1903,11 @@ mod tests {
             at_one.findings
         );
         let at_two = run_at(2).await;
-        assert!(
-            leak_lines(&at_two).contains(&Some(7)),
-            "the band-2 site IS flagged once the pin reaches it: {:?}",
+        assert_eq!(
+            leak_lines(&at_two),
+            vec![Some(3), Some(7)],
+            "the band-2 site joins the band-1 site once the pin reaches it, and nothing else \
+             appears: {:?}",
             at_two.findings
         );
     }
@@ -1823,9 +2019,11 @@ mod tests {
             })
             .await
             .expect("working-pinned skill run");
-        assert!(
-            leak_lines(&in_session).contains(&Some(9)),
-            "the overlay site is flagged at its own working pin: {:?}",
+        assert_eq!(
+            leak_lines(&in_session),
+            vec![Some(3), Some(9)],
+            "at its own working pin the overlay site is flagged alongside the legacy site — the \
+             working read has no band clause, so it excludes nothing below the pin: {:?}",
             in_session.findings
         );
     }
