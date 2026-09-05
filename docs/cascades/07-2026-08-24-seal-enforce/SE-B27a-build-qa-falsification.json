@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build falsification for SE-B27a",
   "objective": "Attack SE-B27a to REFUTE it, against ITS CURRENT ACCEPTANCE, reproduced below. Hunt: a clause already true of unmodified code, so nothing could make it fail; a clause a success report satisfies where inspected state was asked for; a declared file scope that cannot reach the code the clause describes; a clause labelled a guard that is really a second positive requirement.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. AN UNANCHORED existing+line-numbered context_block ON A DISPATCHABLE RECORD IS REPORTED AS AN ADVISORY AND THE EXIT CODE IS UNCHANGED. REFUTING OBSERVATION: such a ref producing a FAIL, or producing nothing at all.\n  2. GUARD, may only say NO: a ref with NO line number, and a ref whose anchor_state is 'new', are each still silent without anchor_text. REFUTING OBSERVATION: either one advised or failed -- a whole-file ref has nothing to anchor to and a not-yet-written symbol has no bytes to match, and requiring it of either is nonsense that gets the rule reverted.\n  3. GUARD, may only say NO: a record whose status is complete or failed is NOT advised. REFUTING OBSERVATION: an advisory naming a finished node.\n  4. GUARD, may only say NO: the existing suite is repaired, not bypassed. FX_BLOCK (check_nodes_test.py:23-25) rides on PC-B1 in every fixture, so the rule breaks 43 of 109 cases until it carries an anchor_text. REFUTING OBSERVATION: any case disabled, skipped or deleted to make the count green.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "SE-B27a"

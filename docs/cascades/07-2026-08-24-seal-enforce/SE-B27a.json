@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the anchor rule ships as an advisory, scoped to dispatchable records",
   "objective": "Land the anchor_text requirement as an ADVISORY, not a FAIL, so the rule is READABLE the day it ships. check_nodes.py:15-20 records the precedent AND the measurement behind it: a judgement wired to an exit code teaches authors to phrase around the checker, and a rule that reds most directories at once stops being read. This rule would redden 473 refs across 10 of 19 directories -- 339 once scoped to records that can still dispatch -- which is exactly that shape. SCOPE RULING, so the advisory does not fire on history: it applies only to records whose status is neither complete nor failed. The rule exists so a builder sent to a citation arrives at what the citation claims; a finished node dispatches nobody, so its citations are historical record rather than a hazard. WHY THE RULE IS WORTH HAVING AT ALL, measured: of 479 existing+line-numbered context_block refs only SIX carry anchor_text, and in the drift sweep every anchored ref resolved while every unanchored one had drifted -- 5 of 5 against 0 of 21. Nine labels carrying the literal word RE-DERIVE all drifted, 9 for 9, which is why a convention depending on an author remembering is not a mechanism.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B1",
@@ -66,5 +66,11 @@
       "body": "RECORDS DECAY REPAIRED: blocked_by carried the cascade root SE itself, which can never complete before its own descendants; removed. Every remaining blocker is complete. Dispatching the builder now; check_nodes.py is executed only by seal validation and plan-QA lenses, none in flight, so the who-executes-it collision check passes. BASELINE RE-MEASURED at HEAD: check_nodes_test.py reports 178/178, not the 109 the record names - report differentially against 178."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (feat(cascade): advise unanchored line refs on dispatchable records): check_nodes.py +71/-6 rule_existing_line_ref_is_anchored (~:1190) appends to advisories only, scoped status not in (complete, failed), skips anchor_state != existing, refs carrying anchor_text, and whole-file refs; residuals (1) miss message quotes the stripped needle, (2) EMPTY message capped at _REF_SHOWN=160, (3) TAKEN via _bare stripping U+200B/U+FEFF/U+2060 at both sites, (4) an unparseable CB_REF is a reported FAIL naming the ref instead of a silent continue. check_nodes_test.py +66/-2: FX_BLOCK repaired with a real anchor_text; 11 new cases. FORMAT.md sentence corrected - NOTE that edit was swept into orchestrator commit 8e23541e by a directory-wide git add while the builder held the file; attribution defect recorded here, not a builder action. Builder self-report VOID after denied tee/sed calls and one self-reported scratchpad redirect, so the orchestrator re-ran: check_nodes_test.py 189/189 (178 before); per-directory exit codes at HEAD measured through a subprocess harness (not the shell, whose status was masked by the rtk wrapper): 1 everywhere except 02-demo-flag and 04-doc-consol = 0, identical to the builder's before/after table. Builder-executed falsifier on fixtures: D1 strip anchor -> ADVISED, D2a whole-file silent, D2b new silent, D3a failed silent, D3b complete silent, D4 positive control advised; no crash in any direction. Attachment PRESENT and refused."
+    ],
+    "ts": "2026-09-05T00:37:18Z"
+  }
 }

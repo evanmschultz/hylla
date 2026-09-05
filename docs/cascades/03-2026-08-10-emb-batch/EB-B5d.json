@@ -48,5 +48,57 @@
       "LANDED (fix(llm): rank typed length codes above prose in both classifier arms), 98/39 crates/hylla-llm/src/guard.rs only. classify_length_fault (~:385) runs ONE ladder (~:397-418) over fields [code, kind, message] chained with the raw body: tier1 marks_input_code (~:332) -> Item; tier2 marks_aggregate_request -> Aggregate; tier3 marks_input_length prose -> Item; else None; the unparseable arm contributes no fields and falls through the same ladder. Oracle typed_evidence_outranks_prose_in_both_arms (~:893) with four arms; builder pasted the PRE-FIX RED (arm i Item, arm iv Aggregate) and the post-fix FALSIFIER RED (prose ahead of aggregate: left all Item). Orchestrator re-ran: nextest -p hylla-llm --all-features 64 passed 2 skipped (63 before); clippy -D warnings clean; fmt clean; section-8 filter exit 1; audit toon zero denied calls, zero sed/tee/python3 spellings. Test-module diff one additive hunk; EB-B5/5b/5c tests byte-unmodified. Attachment PRESENT and refused. Surviving MINOR (marks_aggregate_request substring-matches a parameter MENTION such as 'Unrecognized request argument supplied: max_tokens_per_request' -> Aggregate) is a declared residual on EB, not a fifth round."
     ],
     "ts": "2026-09-05T00:24:37Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T00:26:48Z",
+      "by": "EB-B5d-build-qa-proof",
+      "basis": "re-derived from git show 187e8d68 --numstat 98/39 guard.rs: test hunk +54/-0, prod +44/-39, one new fn marks_input_code",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 44,
+        "test_loc": 54,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 10,
+          "measured": 44
+        },
+        "test_loc": {
+          "recorded": 30,
+          "measured": 54
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T00:28:45Z",
+      "by": "EB-B5d-build-qa-falsification",
+      "basis": "re-derived from 187e8d68 numstat 98/39 guard.rs: prod +44/-39 (3 hunks), test +54/-0 (one additive hunk), one new fn marks_input_code",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 44,
+        "test_loc": 54,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 10,
+          "measured": 44
+        },
+        "test_loc": {
+          "recorded": 30,
+          "measured": 54
+        }
+      }
+    }
+  ]
 }
