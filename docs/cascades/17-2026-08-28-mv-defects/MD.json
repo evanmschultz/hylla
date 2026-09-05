@@ -73,6 +73,11 @@
       "ts": "2026-09-04T23:46:04Z",
       "author": "orchestrator",
       "body": "DECLARED RESIDUALS from MD-27h's falsification (SURVIVES, 2 MAJOR): (1) cli cmd/retraction.rs from_apply (~:235-277) maps the apply report field by field, so the next field added to RetractionApplyReport is silently dropped again - the recurrence mechanism is unfixed; the durable form is a single serde-derived projection or a compile-time exhaustive destructure of RetractionApplyReport (a droplet for the next cli retraction touch); (2) hylla-ingest retraction/apply.rs ~:807: a working-band refusal on the STRUCTURAL leg aborts the whole run, so the 'reported once, never retried' wording is universal only for the veracity leg - declare on the docstring in the next retraction/apply.rs touch; (3) docstrings in cli name node_id as a detail input where it lives in CasDrift.id; (4) a run with refusals still exits 0 (pre-existing class). Carried to the handoff."
+    },
+    {
+      "ts": "2026-09-05T00:15:01Z",
+      "author": "orchestrator",
+      "body": "DECLARED RESIDUALS from MD-9d twins (serve.rs cfg(test) residue probe, four rounds spent, no fifth): (1) a future real residue table named <vtab>_<one of VTAB_SHADOW_SUFFIXES> is silently discarded by the shadow filter (~:557-563) and stays invisible to the set-equality guard - docstring discloses only the safe direction; (2) on a virtual table nullability is waived (~:652) so the selection degenerates to the first non-rowid-named column and the caller's notnull||virtual_table arm (~:718-722) is tautological for 1/10 of the range - disclosed at ~:630-633 but the headline sentence ~:603-604 overstates; (3) the named external_facts assert_ne (~:725) is dominated by the ranged !rowid_alias (~:713) under the specified falsifier and a misclassification is caught only by that one sample; (4) ~:693-702 asserts a measured ten-table plan universal with no retained artifact; (5) MD-9d's outcome cites 142 passed, HEAD measures 144 (two tests from other lanes). Also carried from MD-27k: neither concept-submit oracle joins reject_working_clobber's real 'To proceed:' producer to the wire (hand-built CasDrift); MD-27l takes the exhaustiveness regression and the docstring narrowing."
     }
   ],
   "outcome": null,
