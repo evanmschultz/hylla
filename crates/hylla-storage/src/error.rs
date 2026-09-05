@@ -551,6 +551,24 @@ pub enum StorageError {
     #[error("atomic advance_artifact_latest_version is not supported by this storage adapter")]
     ArtifactAdvanceUnsupported,
 
+    /// A read-only [`crate::traits::Storage`] VIEW refused `method`: the view
+    /// answers content only AT ITS PIN, so a write, or a read it cannot pin,
+    /// has no honest answer to give.
+    ///
+    /// Distinct from every `*Unsupported` variant, which asserts an ADAPTER
+    /// CAPABILITY fact — false for a view whose inner store backs the call
+    /// perfectly well. The refusal is about the VIEW's policy, not the
+    /// backend's reach, and it is LOUD because the alternatives both lie:
+    /// forwarding would answer at HEAD under a pinned question, and a silent
+    /// success would claim a write the view never performed. Callers branch on
+    /// the VARIANT, never `Display` text; `method` names the refused door for
+    /// diagnostics only.
+    #[error("{method} is refused: this storage view is read-only and answers only at its pin")]
+    ReadOnlyView {
+        /// Stable name of the refused [`crate::traits::Storage`] method.
+        method: &'static str,
+    },
+
     /// [`crate::traits::Storage::promote_working`] was handed a band that is not
     /// a real GDD working band (DL-70 ruling 2). A promote commits working band
     /// `N` (`>= 1`) to `committed(N+1)`; `band < 1` (band 0 addresses the legacy
@@ -1007,6 +1025,25 @@ mod tests {
             abandon_ingest_remedy(&artifact, 3_000_000),
             "hylla ingest abandon --artifact-id github.com/me/foo --branch dev --candidate 3000000"
         );
+    }
+
+    /// The refused door's NAME is the diagnostic half of this refusal — a
+    /// caller reading "read-only" without knowing which method it lost cannot
+    /// act. Branchability is the other half: the policy must be reachable by
+    /// variant, never by matching the sentence.
+    #[test]
+    fn read_only_view_displays_the_method_and_is_branchable() {
+        let err = StorageError::ReadOnlyView {
+            method: "apply_cas",
+        };
+        assert_eq!(
+            err.to_string(),
+            "apply_cas is refused: this storage view is read-only and answers only at its pin"
+        );
+        assert!(matches!(
+            err,
+            StorageError::ReadOnlyView { method } if method == "apply_cas"
+        ));
     }
 
     #[test]
