@@ -25,10 +25,11 @@ CHECK = HERE / "check_nodes.py"
 ESCAPE_LINK = "outward_symlink_fixture"
 
 # The one anchor the fixture cites: this suite's own subject, so it moves only when the
-# thing under test moves.
+# thing under test moves. Anchored on the shebang, which the interpreter pins to line one, so the
+# reference cascade carries a REAL anchor_text rather than being exempted from the rule it tests.
 FX_BLOCK = {"kind": "code", "ref": ".claude/skills/cascade/check_nodes.py:1",
             "importance": "primary", "label": "the checker under test",
-            "anchor_state": "existing"}
+            "anchor_state": "existing", "anchor_text": "#!/usr/bin/env python3"}
 
 
 def _rec(**kw):
@@ -815,6 +816,69 @@ RESULTS = [
     case("[RB/GA] anchor_text that is null", "RED",
          anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1", None),
          needle="anchor_text of type NoneType"),
+
+    # --- THE ADVISORY: a line-numbered 'existing' ref carrying no anchor_text. The verdict must
+    # stay GREEN in every direction, because an advisory that moved the exit code would redden
+    # most directories at once and stop being read. The reference fixture is the control: its one
+    # block IS anchored, so an advisory in the baseline would mean the rule fires on everything. ---
+    case("[SE-B27a] the reference fixture emits no unanchored-ref advisory", "GREEN",
+         lambda _d: None, absent="with NO anchor_text"),
+    case("[SE-B27a] an unanchored existing line ref on a dispatchable record is ADVISED",
+         "GREEN",
+         anchor("PC-B2.json", ".claude/skills/cascade/check_nodes.py:100"),
+         needle=["ADVISORY: PC-B2: context_block cites "
+                 "'.claude/skills/cascade/check_nodes.py:100' with NO anchor_text",
+                 "RESULT: GREEN"]),
+    case("[SE-B27a] a RANGE with no anchor_text is advised too", "GREEN",
+         anchor("PC-B2.json", ".claude/skills/cascade/check_nodes.py:100-140"),
+         needle="with NO anchor_text"),
+    # GUARDS. A whole-file ref has no line range to read and 'new' names bytes that do not exist,
+    # and BOTH are already REJECTED for carrying an anchor_text — advising them would make this
+    # rule contradict that one.
+    case("[SE-B27a] GUARD a whole-file ref with no anchor_text stays SILENT", "GREEN",
+         anchor("PC-B2.json", ".claude/skills/cascade/check_nodes.py"),
+         absent="with NO anchor_text"),
+    case("[SE-B27a] GUARD an anchor_state 'new' line ref stays SILENT", "GREEN",
+         block("PC-B2.json", ref="crates/hylla-model/src/ghost.rs:1", anchor_state="new"),
+         absent="with NO anchor_text"),
+    # A finished node dispatches nobody, so its refs are historical record and the duty is
+    # unpayable — `paths` and `context_blocks` are create-only.
+    case("[SE-B27a] GUARD a FAILED record is not advised", "GREEN",
+         lambda d: (edit(d, "PC-B2.json",
+                         lambda n: n.__setitem__("status", "failed")),
+                    anchor("PC-B2.json", ".claude/skills/cascade/check_nodes.py:100")(d)),
+         absent="with NO anchor_text"),
+    # RED for the build-QA-at-complete rule, which is the point: the advisory must be absent even
+    # while another rule speaks, so the case pins the diagnosis it wants alongside the one it does not.
+    case("[SE-B27a] GUARD a COMPLETE record is not advised", "RED",
+         lambda d: (complete("PC-B2.json")(d),
+                    anchor("PC-B2.json", ".claude/skills/cascade/check_nodes.py:100")(d)),
+         absent="with NO anchor_text"),
+
+    # --- carried residuals of the anchor_text comparison itself ---
+    # The message must name the bytes the run SEARCHED FOR. Naming the raw field sends the author
+    # to re-derive against a string that was never compared.
+    case("[SE-B27a] the miss message quotes the STRIPPED needle, not the raw field", "RED",
+         anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1",
+                "  def _anchor_miss  "),
+         needle="expecting 'def _anchor_miss'",
+         absent="expecting '  def _anchor_miss  '"),
+    # Unbounded author text in a diagnosis buries every other line of the run it is reported in.
+    case("[SE-B27a] an over-long empty anchor_text is truncated in its own message", "RED",
+         anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1", " " * 300),
+         needle="EMPTY anchor_text", absent=" " * 161),
+    # str.strip() knows nothing about zero-width code points, so a needle made only of those
+    # measured as present bytes and certified whatever range it was pointed at.
+    case("[SE-B27a] an anchor_text of only zero-width code points is EMPTY, not a match", "RED",
+         anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1",
+                "​﻿⁠"),
+         needle="EMPTY anchor_text"),
+    # A ref carrying an interior newline matched the structured pattern NOWHERE, so existence,
+    # bounds, emptiness and the comparison every one of them skipped it in silence.
+    case("[SE-B27a] a ref with an interior newline is REPORTED, never skipped", "RED",
+         anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1\nand more:2",
+                "#!/usr/bin/env python3"),
+         needle="is UNPARSEABLE as 'path' or 'path:start-end'"),
 
     # --- the three shapes that reached the END of validation with anchor_text uncompared and
     # nothing reported. A block with no ref is the worst: the MISSING key was silent too. ---

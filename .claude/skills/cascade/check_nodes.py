@@ -1024,6 +1024,21 @@ sweep(rule_prose_refs_resolve)
 # unknown-extension targets are never line-counted.
 CB_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
 
+# `.` never spans a newline and `$` stops at one, so a ref carrying an interior newline matches
+# NOTHING and every check keyed on this pattern skips it in silence — the same unverifiable-green
+# the ref-less block already proved is worse than a wrong answer.
+_REF_SHOWN = 160
+# str.strip() knows only the ASCII/Unicode SPACE classes. A zero-width joiner or a BOM is invisible
+# in an editor and survives it, so a needle made only of those measures as present bytes and
+# certifies whatever range it is pointed at. Spelled as escapes: a literal here is unreadable in
+# every editor, which is the property that made these worth screening in the first place.
+_INVISIBLE = "".join(map(chr, (0x200B, 0xFEFF, 0x2060)))
+
+
+def _bare(s: str) -> str:
+    """-> <s> with whitespace AND the invisible code points an editor cannot show, stripped."""
+    return s.strip().strip(_INVISIBLE).strip()
+
 
 def _anchor_miss(name: str, start: int, last: int, want: str) -> str | None:
     """-> what lines <start>-<last> of <name> ACTUALLY say | None when <want> is in them.
@@ -1055,9 +1070,11 @@ def _anchor_text_unusable(nid: str, ref: str, cb: dict) -> str | None:
                 f"{type(at).__name__} — only a str is comparable against the cited lines")
     # Falsiness is narrower than the reason: a lone space is a substring of nearly every
     # range, so it certifies whatever it is pointed at exactly as "" does.
-    if not at.strip():
+    # Truncated on the same budget the miss message uses: the offending value is unbounded
+    # author text, and one long enough to bury every other line drowns the run it is reported in.
+    if not _bare(at):
         return (f"{nid}: context_block cites '{ref}' with an EMPTY anchor_text "
-                f"({at!r} leaves nothing after stripping) — it matches every range, so "
+                f"({at[:_REF_SHOWN]!r} leaves nothing after stripping) — it matches every range, so "
                 f"it enforces nothing. Give it the bytes it must find, or drop the field")
     return None
 
@@ -1071,6 +1088,11 @@ def rule_existing_anchor_resolves(nid, n):
             continue
         m = CB_REF.match(ref.strip())
         if m is None:
+            problems.append(
+                f"{nid}: context_block ref={ref[:_REF_SHOWN]!r} is UNPARSEABLE as "
+                f"'path' or 'path:start-end' — an embedded newline is the usual cause. Nothing "
+                f"resolves it, so existence, bounds, emptiness and the anchor_text comparison "
+                f"all skip it in silence. Put the ref on one line")
             continue
         name, start, end = m.group(1), m.group(2), m.group(3)
         target = REPO / name
@@ -1110,15 +1132,17 @@ def rule_existing_anchor_resolves(nid, n):
             problems.append(f"{nid}: context_block cites '{ref}' but that file has only {info} "
                             f"lines — anchor_state='existing' that does not resolve is a FAIL, "
                             f"never a note (METHODOLOGY §11.1b)")
-        elif isinstance(cb.get("anchor_text"), str) and cb["anchor_text"].strip():
+        elif isinstance(cb.get("anchor_text"), str) and _bare(cb["anchor_text"]):
             # Compare the same stripped bytes the emptiness rule ruled on, or padding an
             # author cannot see reads as a mis-anchored ref and sends them to re-derive a
             # line that was correct. Stripping the NEEDLE can only accept more.
-            want = cb["anchor_text"].strip()
+            want = _bare(cb["anchor_text"])
             got = _anchor_miss(name, int(start), last, want)
             if got is not None:
+                # The SEARCHED needle, never the raw field: naming bytes the run did not look
+                # for sends the author to re-derive against a string that was never compared.
                 problems.append(f"{nid}: context_block cites '{ref}' expecting "
-                                f"{cb['anchor_text']!r}, but those lines say {got!r} — the ref "
+                                f"{want[:_REF_SHOWN]!r}, but those lines say {got!r} — the ref "
                                 f"resolves and is in range while pointing at code it does not "
                                 f"describe. RE-DERIVE the line, or correct the anchor_text")
 sweep(rule_existing_anchor_resolves)
@@ -1147,6 +1171,40 @@ def rule_context_block_has_a_ref(nid, n):
                 f"Drop anchor_text, or set anchor_state 'existing' if those lines already exist")
 sweep(rule_context_block_has_a_ref)
 
+# A LINE-NUMBERED REF WITH NO anchor_text RESOLVES AND IS IN RANGE WHILE SAYING NOTHING ABOUT WHAT
+# IT POINTS AT. Measured over the whole corpus: every anchored ref still resolved and no unanchored
+# one did, and the labels reading RE-DERIVE drifted at the same rate as the rest — a convention that
+# depends on an author remembering is not a mechanism.
+#
+# ADVISORY, never a FAIL. The rule would redden most directories the day it shipped, and a rule that
+# reds everything at once stops being read; wiring a judgement to an exit code also teaches authors
+# to phrase around the checker rather than fix the anchor.
+#
+# SCOPED TO RECORDS THAT CAN STILL DISPATCH. The rule exists so a builder sent to a citation arrives
+# at what the citation claims; a complete or failed node dispatches nobody, so its refs are
+# historical record rather than a hazard, and the duty there is unpayable.
+#
+# A whole-FILE ref is exempt — it has no line range to compare — and anchor_state 'new' names bytes
+# that do not exist yet. Both are already REJECTED for carrying an anchor_text, so demanding one
+# here would make the two rules contradict each other.
+def rule_existing_line_ref_is_anchored(nid, n):
+    if n.get("status") in ("complete", "failed"):
+        return
+    for cb in n.get("context_blocks") or []:
+        if cb.get("anchor_state") != "existing" or "anchor_text" in cb:
+            continue
+        ref = cb.get("ref")
+        if not isinstance(ref, str) or not ref.strip():
+            continue
+        m = CB_REF.match(ref.strip())
+        if m is None or m.group(2) is None:
+            continue
+        advisories.append(
+            f"{nid}: context_block cites '{ref[:_REF_SHOWN]}' with NO anchor_text — the lines "
+            f"resolve and sit in range while nothing checks they still say what the record read. "
+            f"Add a short distinctive substring of those lines as `anchor_text`")
+sweep(rule_existing_line_ref_is_anchored, sort=True)
+
 # A CITATION NOTHING ANCHORS IS A POINTER NOBODY RE-DERIVES. Every rule above validates
 # anchor_state INSIDE context_blocks, so a record whose blocks are EMPTY has nothing to validate
 # and passes however many lines its objective and acceptance cite. That vacuum is the mechanism
@@ -1172,8 +1230,15 @@ _ANCHOR_SLACK = 5
 
 
 def _cb_span(ref: str) -> tuple[str, tuple[int, int] | None]:
-    """-> (file, (first, last)) | (file, None) for a whole-file ref."""
+    """-> (file, (first, last)) | (file, None) for a whole-file ref.
+
+    An unparseable ref is charged to the rule that DIAGNOSES it, so here it degrades to a
+    whole-file claim rather than raising — an exception charged to this rule reports a
+    citation-coverage failure for a ref whose real defect is its shape.
+    """
     m = CB_REF.match(ref.strip())
+    if m is None:
+        return ref.strip(), None
     name, start, end = m.group(1), m.group(2), m.group(3)
     return name, None if start is None else (int(start), int(end or start))
 
