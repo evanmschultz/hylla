@@ -35,7 +35,7 @@ use hylla_storage_libsql::LibsqlStorage;
 /// Built-in defaults, least-specific layer of every cascade this crate
 /// builds. Deliberately MINIMAL — only `gdd.wal_dir`.
 ///
-/// No `storage.db_path` default (persistence ruling, SPEC §14.3): every
+/// No `storage.db_path` default (INV-010's one path authority): every
 /// on-disk corpus/settings/blob location resolves through
 /// [`resolve_data_dirs`], rooted at the platform `app_data_dir` (or a
 /// `data_dir`/`HYLLA_DATA_DIR` override), never the caller's cwd — an explicit
@@ -83,7 +83,7 @@ pub fn build_cascade(config_path: Option<&Utf8Path>) -> anyhow::Result<Cascade> 
     Ok(cascade)
 }
 
-/// Resolves the five weighted-graph rerank tuning parameters (SPEC §14.4) from
+/// Resolves the five weighted-graph rerank tuning parameters (INV-117) from
 /// the shared cascade, fail-loud + provenance-tracked (out-of-domain / missing /
 /// non-numeric = typed `ConfigError`, never a silent clamp). `hylla serve`
 /// injects the result into `HyllaServer::with_weights` so the served rank uses
@@ -167,7 +167,7 @@ pub async fn open_trust_gate(config_path: Option<&Utf8Path>) -> anyhow::Result<T
 /// Resolves the full [`DataDirs`] set (corpus db, settings db, blob root)
 /// from `config_path`'s cascade, feeding NO Tauri base (`None`) — the CLI is
 /// the non-Tauri edge, so the root is an explicit `data_dir`/`HYLLA_DATA_DIR`
-/// override or the platform default (SPEC §14.3). The settings-db/`config show`
+/// override or the platform default (INV-010). The settings-db/`config show`
 /// callers route their locations through this one call; the corpus-opening
 /// callers use [`resolve_dirs_and_embedding_dim`], which resolves the SAME
 /// `resolve_data_dirs` off one cascade alongside the vector width — so the

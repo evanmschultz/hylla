@@ -9,7 +9,7 @@
 //! the runner spawns in the clean seeded `workspace/` and pre-seeds ONLY Hylla's
 //! own `.mcp.json` there BEFORE the first run, meaning that auto-inherit finds
 //! exactly Hylla's servers and nothing from `~/.claude`+`~/.codex`
-//! (SPEC §14.1). `PI_CODING_AGENT_DIR` ("Session storage directory (default:
+//! (INV-200). `PI_CODING_AGENT_DIR` ("Session storage directory (default:
 //! `~/.omp/agent`)", `omp --help`) is redirected into the run tree so even
 //! session/cache state never touches `~/.omp`.
 //!

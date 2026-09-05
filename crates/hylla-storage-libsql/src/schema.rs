@@ -30,7 +30,8 @@
 //! promoted columns are a redundant filter/index surface only, written from
 //! the SAME record on every upsert so they can never drift.
 //!
-//! Two further tables carry the veracity side-store (SPEC §14.4, served by
+//! Two further tables carry the veracity side-store (INV-117's poisoning
+//! defense: DOI-keyed external facts only; served by
 //! [`crate::external_facts`]): `external_facts` (append-only DOI-keyed evidence
 //! `veracity` is derived FROM) and `doi_nodes` (the DOI↔node binding). Both are
 //! DELIBERATELY outside the graph write path — never touched by
@@ -38,7 +39,7 @@
 //! like the non-versioned activation side-table — so a fact fetch or a `--doi`
 //! bind never mints a graph snapshot.
 //!
-//! A third such side-table, `activation` (SPEC §14.4 layer 3, §1.1.27, served
+//! A third such side-table, `activation` (INV-118's third axis, served
 //! by [`crate::activation`]), holds the NON-VERSIONED usage signal
 //! (`usage_count`, `last_used_snapshot`) UPSERTed in place — likewise never
 //! through `apply()`, so a reinforce mints no snapshot and leaves temporal

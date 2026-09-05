@@ -4,9 +4,9 @@
 //!
 //! ## What an adapter does
 //!
-//! [`HarnessAdapter::prepare`] turns a [`HarnessProfile`] (the 10-field tuple,
-//! SPEC §14.1) plus a [`SeededRunDir`] (proof the per-run isolated tree exists,
-//! unit H2) plus the prompt into a [`PreparedSpawn`]: the exact
+//! [`HarnessAdapter::prepare`] turns a [`HarnessProfile`] (INV-204's declared
+//! tuple) plus a [`SeededRunDir`] (proof the per-run isolated tree exists)
+//! plus the prompt into a [`PreparedSpawn`]: the exact
 //! [`SpawnRequest`] the H3 spawn engine executes, PLUS the credential-free
 //! generated config files ([`SeedFile`]) the caller must write into the seeded
 //! run dir BEFORE spawning. `prepare` is **pure + synchronous**: it performs NO
@@ -22,7 +22,7 @@
 //! must generate at spawn time — the ones that need a per-run [`SeededRunDir`]
 //! path or an isolation env var the default cannot know.
 //!
-//! ## Isolation contract (SPEC §14.1, tillsyn HANDOFF decision 7)
+//! ## Isolation contract (INV-200)
 //!
 //! Each harness runs HEADLESS in the seeded per-run dir. ZERO parent-config
 //! inheritance is the TARGET, not a claim these adapters currently establish —
@@ -151,7 +151,7 @@ pub enum AdapterError {
     /// omp's isolated-profile seed is absent — [`crate::profile::ConfigSeed::config_dir`]
     /// is empty, so the caller never finalized the profile for a run and omp
     /// would fall back to auto-inheriting `~/.claude`+`~/.codex`. Hard fail
-    /// (SPEC §14.1).
+    /// (INV-200).
     #[error("omp config_dir is empty: refusing to spawn without a seeded isolated profile")]
     OmpUnseeded,
     /// omp's `profile.cwd` points outside the seeded run tree. omp auto-inherits
@@ -159,7 +159,7 @@ pub enum AdapterError {
     /// isolation: it MUST be the seeded run workspace where Hylla controls the
     /// clean seed. An external cwd would put the seed outside the run tree
     /// (clobbering the user's real `.mcp.json`) AND let omp inherit that dir's
-    /// parent config — the exact escape this lane prevents. Hard fail (SPEC §14.1).
+    /// parent config — the exact escape this lane prevents. Hard fail (INV-200).
     #[error(
         "omp cwd escapes the run tree: cwd must be the seeded run workspace (isolation not guaranteed)"
     )]

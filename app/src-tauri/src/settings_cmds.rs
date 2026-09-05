@@ -1,5 +1,5 @@
 //! Tauri settings commands: `settings.db`'s harness-profile + prompt-template
-//! CRUD surfaces (FE4a; SPEC §14.1 harness tuple, §14.3 prompt registry).
+//! CRUD surfaces (INV-204's declared harness tuple, INV-101's prompt registry).
 //!
 //! Thin `#[tauri::command]` wrappers over [`hylla_settings::SettingsDb`],
 //! mirroring the HTTP shims in `hylla-fe-api`'s devserver so the Tauri app and
@@ -41,7 +41,7 @@ use tauri::State;
 
 use crate::hylla::HyllaState;
 
-/// The full harness tuple on the wire (SPEC §14.1), enum fields as
+/// The full harness tuple on the wire (INV-204), enum fields as
 /// lowercase string tokens. `updated_at` (Unix seconds) is OUTPUT-only —
 /// `harness_upsert` restamps it, so any inbound value is ignored.
 ///
@@ -60,7 +60,7 @@ pub struct HarnessProfileWire {
     /// Environment overrides.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// Working dir; `None` = per-run tmp dir (SPEC §14.1 isolation).
+    /// Working dir; `None` = per-run tmp dir (INV-200 isolation).
     #[serde(default)]
     pub cwd: Option<String>,
     /// Config dir seeded with a clean MCP profile.

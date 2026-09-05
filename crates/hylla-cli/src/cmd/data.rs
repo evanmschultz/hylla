@@ -1,5 +1,5 @@
-//! `hylla data migrate` + the startup legacy-data warning (SPEC §14.3
-//! "migration path for existing `.hylla/` dirs").
+//! `hylla data migrate` + the startup legacy-data warning — the migration
+//! path for existing `.hylla/` dirs.
 //!
 //! The persistence rewrite moved Hylla's on-disk state off the old
 //! cwd-relative `./.hylla/db.sqlite3` + `./.hylla/blobs/` layout and onto the
@@ -311,7 +311,7 @@ fn cwd_legacy_root() -> anyhow::Result<Utf8PathBuf> {
 
 /// Startup probe: emits ONE stderr warning naming both the legacy path and the
 /// resolved target (plus the `hylla data migrate` hint) EXACTLY when the 3-way
-/// condition holds, and is silent otherwise (SPEC §14.3).
+/// condition holds, and is silent otherwise.
 ///
 /// The three conjuncts (see [`legacy_warning`]): the corpus db resolved to its
 /// DEFAULT under-root location (no `storage.db_path` override / `:memory:`), a

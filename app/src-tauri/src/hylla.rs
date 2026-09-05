@@ -232,7 +232,7 @@ fn build_cascade() -> Cascade {
     cascade
 }
 
-/// PERSISTENT-SEAM entry point (SPEC §14.3 / HYLLA.md §1 persistence split):
+/// PERSISTENT-SEAM entry point (INV-010 / HYLLA.md §1 persistence split):
 /// builds the real, on-disk-backed [`HyllaState`] from an optional fed
 /// `app_data_dir` base.
 ///
@@ -340,7 +340,7 @@ async fn build_state_from(
     })
 }
 
-/// Idempotently seeds the default harness profiles (SPEC §14.1 — so the FE
+/// Idempotently seeds the default harness profiles (INV-204 — so the FE
 /// harness list is never empty on first run) and returns one row as the
 /// [`HyllaState::harness_ts_donor`]. Seeding always leaves ≥3 rows, so the
 /// capture never fails on a real db; an empty result is a loud error, never a

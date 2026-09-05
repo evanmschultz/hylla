@@ -1,5 +1,5 @@
 //! Data-directory resolution — the SOLE authority for where Hylla's on-disk
-//! state lives (SPEC §14.3).
+//! state lives (INV-010).
 //!
 //! Kills the legacy cwd-relative `.hylla/db.sqlite3` default and Tauri's
 //! zero-persistence in-memory open: every db/blob path in the workspace
@@ -84,7 +84,7 @@ pub struct ResolvedPath {
     pub provenance: PathProvenance,
 }
 
-/// The fully-resolved set of Hylla data paths (SPEC §14.3), each carrying
+/// The fully-resolved set of Hylla data paths (INV-010), each carrying
 /// its own provenance so a diagnostic can explain every location.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataDirs {
@@ -102,8 +102,9 @@ pub struct DataDirs {
 
 impl DataDirs {
     /// The audit database (`audit.db` under [`DataDirs::root`]) — Hylla's THIRD
-    /// db, distinct from the corpus `hylla.db` and `settings.db` (SPEC §14.5:
-    /// per-agent tool-call audit stream, its own retention window). Always
+    /// db, distinct from the corpus `hylla.db` and `settings.db` (INV-213:
+    /// per-agent tool-call audit stream, never the corpus; INV-214: its own
+    /// settable retention window). Always
     /// resolves under the root, NEVER affected by a `storage.db_path` override
     /// (that key moves the CORPUS db only), mirroring [`DataDirs::settings_db`].
     ///

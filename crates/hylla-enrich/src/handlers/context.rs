@@ -348,7 +348,8 @@ pub struct EnrichmentContext {
 /// the whole scope. The target node, its containment edges, AND each child are
 /// ALL read at the same pin (`at`), so the whole context view is a single
 /// consistent snapshot — a later-band node/edge/child never leaks into a
-/// bounded read (SPEC §14.1 authority: a pinned spawn reads only its pin).
+/// bounded read (INV-201: a policy pins the bounds as fixed tool arguments the
+/// spawn cannot vary, so a pinned spawn reads only its pin).
 ///
 /// # Errors
 /// [`HandlerError::NotFound`] if the target (or a child edge's target) does not

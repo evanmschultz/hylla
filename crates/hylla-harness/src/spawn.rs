@@ -1,4 +1,4 @@
-//! Headless spawn engine (unit H3, SPEC §14.1).
+//! Headless spawn engine (INV-200).
 //!
 //! Drives ONE external harness process to a terminal [`RunOutcome`] under three
 //! hard invariants:
@@ -213,7 +213,8 @@ impl std::fmt::Debug for SpawnRequest {
 impl SpawnRequest {
     /// Build a request from a validated [`HarnessProfile`] against a
     /// [`SeededRunDir`]. argv = `prefix ++ [cmd] ++ headless_cmd ++ args`
-    /// (VERBATIM join — the prefix is never split/quoted, SPEC §14.1). cwd =
+    /// (VERBATIM join — the prefix is never split/quoted; INV-204 parses no
+    /// shell and injects no flag the user did not write). cwd =
     /// `profile.cwd` or the seeded workspace; transcript = the seeded run's
     /// transcript file (so the seed-before-spawn type-state guarantee carries
     /// through). env is taken verbatim from `profile.env` (caller-resolved).
@@ -716,7 +717,7 @@ async fn tree_kill(pgid: i32) {
 
 /// Non-unix fallback: no process groups; callers on such targets get no tree-kill
 /// (the direct child is still reaped via `kill_on_drop`). The harness runner is a
-/// unix-only surface today (SPEC §14.1), so this only keeps the crate compiling.
+/// unix-only surface today, so this only keeps the crate compiling.
 #[cfg(not(unix))]
 async fn tree_kill(_pgid: i32) {}
 

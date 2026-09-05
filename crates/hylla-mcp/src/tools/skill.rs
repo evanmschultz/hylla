@@ -53,7 +53,7 @@ pub(crate) enum SkillToolError {
     /// The call's authority tuple (`artifact_id`/`branch`/`version_pin`/
     /// `version_range`) was partial, unresolvable, or out of the spawn's bound
     /// — resolved through the shared [`HyllaServer::resolve_authority`] funnel
-    /// BEFORE any traversal, exactly like every other read tool (SPEC §14.1).
+    /// BEFORE any traversal, exactly like every other read tool (INV-201).
     #[error(transparent)]
     Authority(#[from] super::search::ToolError),
     /// `skill_name` did not match any entry in [`BUILTIN_SKILLS`].
@@ -817,7 +817,7 @@ pub struct SkillListOutput {
 /// traversal is artifact/branch/snapshot-pinned through the shared
 /// [`HyllaServer::resolve_authority`] funnel BEFORE any storage touch, so a
 /// bound spawn structurally cannot walk another branch or a later snapshot
-/// (SPEC §14.1). `deny_unknown_fields`: a misspelled/extra param is a loud
+/// (INV-201). `deny_unknown_fields`: a misspelled/extra param is a loud
 /// deserialization error, never a silently-ignored no-op (SPEC §1.1.22).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

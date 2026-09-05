@@ -151,7 +151,7 @@ async fn build_server(
     // from — one home for the whole process, unlike the retired per-call
     // scratch dir (SPEC §6.7.6, G2).
     let wal_dir = common::resolve_gdd_wal_dir(config_path)?;
-    // Resolve the weighted-graph rerank tuning (SPEC §14.4) through the ONE
+    // Resolve the weighted-graph rerank tuning (INV-117) through the ONE
     // config cascade and inject it — WITHOUT this the served rank silently
     // falls back to `HyllaServer`'s compiled-in defaults and the operator's
     // `[weights]` config is dead. Fail-loud here (before serving a byte) on any

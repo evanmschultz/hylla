@@ -1,6 +1,6 @@
-//! Default [`HarnessProfile`]s for the three ship-with harnesses (SPEC §14.1
-//! "Defaults ship for claude+codex (subscription) and omp (OpenRouter, good
-//! OSS model); ingestion default = mid-tier cheaper model") — unit H7.
+//! Default [`HarnessProfile`]s for the three ship-with harnesses: claude and
+//! codex on subscription, omp on OpenRouter. INV-001 makes these DEFAULTS a
+//! user may replace by declaration, never compiled policy.
 //!
 //! Every fn here returns a profile that already passes [`HarnessProfile::validate`].
 //! Path-shaped fields the profile cannot know in isolation — [`ConfigSeed::config_dir`],
@@ -34,8 +34,8 @@ const OMP_DEFAULT_MODEL: &str = "z-ai/glm-5.2";
 
 /// OpenRouter slug for DeepSeek V4 Flash — an efficiency-optimized MoE model (284B
 /// total / 13B activated params) priced well below [`OMP_DEFAULT_MODEL`], used as the
-/// mid-tier cheaper ingestion default (SPEC §14.1: "ingestion default = mid-tier cheaper
-/// model"). Verified: `openrouter.ai/deepseek/deepseek-v4-flash` model page (fetched
+/// mid-tier cheaper ingestion default (DES-185's per-algorithm tiering, whose specific
+/// opinion is a BELIEF, not a contract). Verified: `openrouter.ai/deepseek/deepseek-v4-flash` model page (fetched
 /// 2026-07-12).
 const INGESTION_DEFAULT_MODEL: &str = "deepseek/deepseek-v4-flash";
 
@@ -187,8 +187,8 @@ pub fn default_omp() -> HarnessProfile {
 /// Default `HarnessProfile` for ingestion workloads — same omp/OpenRouter transport as
 /// [`default_omp`], swapped to [`INGESTION_DEFAULT_MODEL`]: a mid-tier model priced well
 /// below the general-purpose OSS default, matched to ingestion's higher-volume,
-/// lower-per-call-stakes workload (SPEC §14.1: "ingestion default = mid-tier cheaper
-/// model"). A longer `timeout_ms` accommodates larger batch documents than an
+/// lower-per-call-stakes workload (DES-185's per-algorithm tiering, whose specific
+/// opinion is a BELIEF, not a contract). A longer `timeout_ms` accommodates larger batch documents than an
 /// interactive `default_omp` turn.
 pub fn default_ingestion() -> HarnessProfile {
     HarnessProfile {

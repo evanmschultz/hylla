@@ -1,7 +1,7 @@
-//! Harness profile — the 10-field tuple config (SPEC §14.1) that fully
+//! Harness profile — the tuple config (INV-204) that fully
 //! describes ONE external headless harness (claude / codex / omp / any).
 //!
-//! Load-bearing design IP (SPEC §14.1, tillsyn RESTART):
+//! Load-bearing design IP:
 //! - **`prefix` is prepended to argv VERBATIM** — never split, quoted,
 //!   shell-expanded, or otherwise preprocessed. It exists so a run can be
 //!   wrapped (`nice`, `taskset`, a sandbox launcher) without the runner
@@ -89,7 +89,8 @@ pub struct ApiConfig {
 /// The runner materializes a CLEAN per-run config directory at
 /// [`Self::config_dir`] and writes [`Self::mcp_seed`] into it BEFORE first run,
 /// so a spawned harness sees zero parent MCP servers (defeats omp's
-/// `~/.claude`+`~/.codex` auto-inherit; SPEC §14.1 isolation acceptance).
+/// `~/.claude`+`~/.codex` auto-inherit; INV-200's falsifier is a spawned run
+/// seeing any parent MCP server).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfigSeed {
@@ -105,10 +106,10 @@ pub struct ConfigSeed {
     pub mcp_seed: Value,
 }
 
-/// The complete per-harness tuple config (SPEC §14.1) — one row in
+/// The complete per-harness tuple config (INV-204) — one row in
 /// `settings.db`, fully user-customizable and FE-editable.
 ///
-/// Field set is SPEC §14.1 verbatim:
+/// Field set:
 /// `prefix | cmd | headless_cmd | args | env{} | cwd | config_dir+mcp_seed |
 /// output_mode | timeout_ms | api{auth_mode, key_env_var, base_url}`.
 ///
@@ -133,7 +134,8 @@ pub struct HarnessProfile {
     /// Resolved SPAWN-TIME environment for the child (may carry the API-key
     /// VALUE the caller pulled from env/keychain). `#[serde(skip)]`: NEVER
     /// serialized — a persisted profile holds no `env`, so no secret can leak
-    /// into `settings.db` (SPEC §14.1 credential hygiene). The caller re-injects
+    /// into `settings.db` (INV-205: a declared env VALUE is refused, never
+    /// stored). The caller re-injects
     /// it at spawn; empty on a freshly-deserialized profile. Manual
     /// [`fmt::Debug`] prints the KEYS only — values are redacted, so a log line
     /// or panic backtrace cannot disclose the resolved key.

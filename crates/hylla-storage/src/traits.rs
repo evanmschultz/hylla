@@ -118,7 +118,7 @@ pub struct ExternalFact {
     pub retrieved_at: i64,
 }
 
-/// One DOI↔[`NodeId`] binding row (INV-117): links a retraction-source DOI
+/// One DOI↔[`NodeId`] binding row: links a retraction-source DOI
 /// to the graph node it identifies (a paper root ingested with `--doi`, OQ5),
 /// so Wt2c2 can match an incoming [`ExternalFact`] to the node whose `veracity`
 /// it grounds.
@@ -1673,7 +1673,7 @@ pub trait Storage: Send + Sync {
         Err(StorageError::ExternalFactsUnsupported)
     }
 
-    /// Records a DOI↔node binding (INV-117) — written at `--doi` doc ingest
+    /// Records a DOI↔node binding — written at `--doi` doc ingest
     /// (OQ5), consumed by the Wt2c2 veracity match. Idempotent per `(doi,
     /// scope, node)`: re-binding the same pair is a no-op, never a conflict, so
     /// a paper re-ingested at the same DOI never fails on a benign repeat. A

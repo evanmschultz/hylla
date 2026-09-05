@@ -1,10 +1,10 @@
-//! Headless harness runner (SPEC §14.1). Scaffold — units H1..H9 fill in
-//! profile/rundir/spawn/adapters/parse/gate/defaults.
+//! Headless harness runner (INV-200): profile, rundir, spawn, adapters,
+//! parse, gate, defaults.
 //!
 //! ## Settings boundary (unit H8)
 //!
 //! This crate owns the [`profile::HarnessProfile`] type + its validation/defaults;
-//! `hylla-settings` (a sibling crate, SPEC §14.3) owns the `settings.db` relational table that
+//! `hylla-settings` (a sibling crate) owns the `settings.db` relational table that
 //! persists harness tuples. **No crate dependency crosses either direction** — `hylla-harness`
 //! does not depend on `hylla-settings` or `hylla-config`, and `hylla-settings` does not depend on
 //! this crate's Rust types. The two sides are wired exclusively through typed `serde`

@@ -40,7 +40,7 @@ pub const SCHEMA_VERSION: i64 = 12;
 /// Every `CREATE` stays `IF NOT EXISTS` regardless: a rolled-back step replays,
 /// and so does a file an older non-transactional build left part-stamped.
 ///
-/// Column contract (SPEC §14.1 / §14.3, plan DDL v1 — FROZEN):
+/// Column contract (INV-204 harness tuple, INV-101 template registry — FROZEN):
 /// - `settings`: KV, `value` is arbitrary JSON gated by `CHECK(json_valid)`.
 /// - `harness_profiles`: the harness tuple; `cwd` NULL = per-run tmp dir;
 ///   `api_key_env_var` holds a variable *NAME*, its value read from the

@@ -31,7 +31,7 @@ pub struct OpenAiCompat {
     model: String,
     /// Bearer token sent as `Authorization: Bearer <token>` on every request,
     /// or `None` for an authless endpoint (e.g. a local Ollama). Held as the
-    /// resolved SECRET VALUE, never serialized (SPEC §14.1: values are
+    /// resolved SECRET VALUE, never serialized (INV-205: values are
     /// spawn-time-only); the caller resolves it from its key env var.
     api_key: Option<String>,
 }

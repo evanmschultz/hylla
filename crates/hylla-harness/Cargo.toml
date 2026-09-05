@@ -1,4 +1,4 @@
-# hylla-harness — headless external-harness runner (SPEC §14.1): 10-field tuple model,
+# hylla-harness — headless external-harness runner (INV-200, INV-204): tuple model,
 # isolated run dirs, spawn engine, per-harness adapters, output parsers, lagom gate seam.
 # Reads NO std::env (hylla-config = sole env authority); no hylla-settings dep (typed serde
 # boundary instead — see H8).

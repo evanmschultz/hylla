@@ -1,6 +1,6 @@
 //! Per-run isolated directory layout + seed-before-spawn type-state guarantee (unit H2).
 //!
-//! SPEC §14.1: thinking/summary harnesses run HEADLESS in ISOLATED per-run dirs — zero
+//! INV-200: thinking/summary harnesses run HEADLESS in ISOLATED per-run dirs — zero
 //! parent-config inheritance (defeats omp `~/.claude`+`~/.codex` MCP auto-inherit). `RunDir`
 //! owns the on-disk layout under a CALLER-supplied `base` (this module reads no `std::env` —
 //! `hylla-config` is the sole env authority; the harness caller resolves+injects `base`).
@@ -59,7 +59,7 @@ pub enum RunDirError {
 ///
 /// Layout: `<base>/runs/<run_id>/{workspace/, claude/, codex-home/, omp-profile/, lagom/,
 /// transcript.ndjson}` (workspace = harness cwd; claude/codex-home/omp-profile = per-harness
-/// generated config dirs, SPEC §14.1 isolation matrix; lagom = mint-record scratch; transcript
+/// generated config dirs, INV-200 isolation matrix; lagom = mint-record scratch; transcript
 /// = raw NDJSON, verbatim received lines).
 #[derive(Debug, Clone)]
 pub struct RunDir {
@@ -86,7 +86,7 @@ impl RunDir {
     }
 
     /// Harness working directory (spawn `cwd`; omp Isolated tier layers generated `.claude/`
-    /// + `.mcp.json` here via dir inheritance, SPEC §14.1).
+    /// + `.mcp.json` here via dir inheritance, INV-200).
     pub fn workspace(&self) -> Utf8PathBuf {
         self.root.join("workspace")
     }
@@ -371,7 +371,7 @@ impl Drop for SeededRunDir {
 
 /// Minimal per-harness process-spawn parameters, buildable ONLY from a `SeededRunDir`
 /// (type-state gate — see module docs). Placeholder shape for H2: proves + exercises the
-/// seed-before-spawn guarantee; the harness-adapter unit (SPEC §14.1 `HarnessAdapter::prepare`)
+/// seed-before-spawn guarantee; the harness-adapter unit (INV-204, `HarnessAdapter::prepare`)
 /// owns argv/env/io construction per harness and is expected to extend or replace this type.
 #[derive(Debug, Clone)]
 pub struct SpawnSpec {

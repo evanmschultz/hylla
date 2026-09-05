@@ -1,5 +1,5 @@
 //! Weighted-graph tuning parameters, resolved through the ONE config
-//! cascade (SPEC §14.4; §1.1.27 weight separation; DL-33 OQ7).
+//! cascade (INV-117 rerank blend; INV-118 weight separation; OQ7).
 //!
 //! These are the knobs of the rerank blend
 //! `final = score · g(veracity) · h(trust) · r(activation) + UCB_bonus`:
@@ -38,7 +38,7 @@ use crate::provenance::Resolved;
 ///
 /// Documented MVP constants Wt4 consumes: `veracity_weight = 1.0` (a
 /// retracted paper, veracity→0, fully suppresses via `g` so it drops in
-/// rank per SPEC §14.4 acceptance); `activation_weight = 0.5` (moderate
+/// rank per INV-117's `g(veracity)` factor); `activation_weight = 0.5` (moderate
 /// usage pull); `ucb_c = sqrt(2)` (classic UCB1 exploration coefficient);
 /// `decay_half_life_snapshots = 30`; `decay_floor = 0.1` (anti
 /// rich-get-richer — activation never decays below this).
@@ -78,7 +78,7 @@ pub struct WeightsConfig {
     pub decay_half_life_snapshots: Resolved<f64>,
     /// Floor the activation decay never falls below, in `[0.0, 1.0]`
     /// (anti rich-get-richer — a long-idle node keeps a residual weight so
-    /// it stays reachable/explorable, SPEC §14.4).
+    /// it stays reachable/explorable, INV-117's mandatory decay floor).
     pub decay_floor: Resolved<f64>,
 }
 

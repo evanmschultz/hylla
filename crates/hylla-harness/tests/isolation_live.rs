@@ -1,4 +1,4 @@
-//! Live isolation acceptance (unit H9, SPEC §14.1 + §1.1.28-29) — env-gated REAL
+//! Live isolation acceptance (INV-200) — env-gated REAL
 //! external-harness spawns proving zero parent-config inheritance.
 //!
 //! These tests spawn the ACTUAL installed `claude` / `codex` / `omp` / `lagom`
@@ -158,7 +158,7 @@ fn read_transcript(run: &SeededRunDir) -> String {
 }
 
 /// Offline replay of a claude `--output-format stream-json` transcript to recover
-/// the `system/init` loaded-MCP-server set — the SPEC §14.1 isolation-verification
+/// the `system/init` loaded-MCP-server set — INV-200's isolation-verification
 /// input (the live engine's [`hylla_harness::RunOutcome`] does not surface it).
 fn claude_loaded_servers(transcript: &str) -> Vec<String> {
     let mut p = ClaudeJsonParser::default();

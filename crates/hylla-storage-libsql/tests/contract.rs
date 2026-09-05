@@ -63,7 +63,7 @@ async fn port() -> std::sync::Arc<dyn Storage> {
     std::sync::Arc::new(storage)
 }
 
-/// SPEC §14.4 (Wt2a acceptance 1): the libsql adapter OVERRIDES the fail-loud
+/// The libsql adapter OVERRIDES the fail-loud
 /// default — `record_external_facts` persists, `list_external_facts` reads them
 /// back cursor-drained and DOI-isolated, through the `Storage` port.
 #[tokio::test]
@@ -102,7 +102,7 @@ async fn external_facts_round_trip_through_the_storage_port() {
     );
 }
 
-/// SPEC §14.4 (Wt2a acceptance 2): DOI binding round-trips through the port.
+/// DOI binding round-trips through the port.
 #[tokio::test]
 async fn doi_binding_round_trips_through_the_storage_port() {
     let store = port().await;
@@ -123,7 +123,7 @@ async fn doi_binding_round_trips_through_the_storage_port() {
     );
 }
 
-/// SPEC §14.4 (Wt2a acceptance 4): a fact append + a `--doi` bind write ZERO
+/// A fact append + a `--doi` bind write ZERO
 /// `nodes` rows — the side-store is provenance, never graph content — verified
 /// through the port's own `nodes_page` reader.
 #[tokio::test]
@@ -210,7 +210,7 @@ async fn edges_all(store: &std::sync::Arc<dyn Storage>, scope: &Scope) -> Vec<Ed
     out
 }
 
-/// SPEC §14.4 acceptance (Wt3 item 1): activation is NON-VERSIONED — writing
+/// INV-118: activation is NON-VERSIONED — writing
 /// activations must NOT perturb a temporal read. A snapshot/`as_of` read
 /// returns byte-identical rows before and after `record_activation`, proving
 /// the side-table never opens a window nor touches the graph.
@@ -302,9 +302,9 @@ async fn activation_writes_leave_temporal_reads_byte_identical() {
     assert_eq!(map[&id].last_used_snapshot, Snapshot::new(9));
 }
 
-/// SPEC §14.4 acceptance (Wt3 item 2): the `apply()`/`ChangeSet` path carries
+/// INV-118: the `apply()`/`ChangeSet` path carries
 /// NO activation — applying a node leaves the activation side-table empty for
-/// it (weight separation §1.1.27). Only `record_activation` writes it.
+/// it. Only `record_activation` writes it.
 #[tokio::test]
 async fn apply_writes_no_activation_row() {
     let store = port().await;

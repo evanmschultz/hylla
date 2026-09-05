@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "D25-SPECCITE2 build falsification",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR OF D25-SPECCITE (FAILED, work KEPT; both lenses converged on a MINTING defect: the oracle was workspace-wide while paths held 19 files). PROSE ONLY, comment lines and Cargo.toml comment lines, no code, no string literal, no #[doc]. THREE PARTS, ONE ORACLE. (A) REPAIR five wrong-target cites the falsification lens byte-verified: crates/hylla-model/src/enrichment.rs near :17-19 attributes an indexed-column set to DES-101 that neither SPEC (INV-217 at SPEC.md:139 says the only enrichment index is enrichment_status) nor the adapter has and contradicts the module doc near :11 -> restore the WHY (the node-level predicate the flat fields exist for) without the index claim; INV-117 (SPEC.md:403, the rerank blend formula) is cited for DOI binding at crates/hylla-storage/src/traits.rs near :121 and :1676, crates/hylla-storage-libsql/src/external_facts.rs near :2 and crates/hylla-cli/src/cmd/ingest.rs near :175 -> delete the cite and keep the WHY (SPEC holds no block for external_facts or doi_nodes). Also strip the DL-10 and WAVE2 narrative from the touched lines at crates/hylla-workflow/src/audit_agent.rs:1-2 and event.rs:2. (B) SWEEP the 50 survivor files (every other path on this record): for each hit of the oracle regex, cite by INV-nnn or DES-nnn ONLY where a SPEC.md block actually holds the referenced contract (quote the block header AND the clause in the report), else delete the cite and keep the WHY; skip non-prose hits (test panic strings) and quote them. (C) DECLARED RESIDUAL, NOT THIS DROPLET: single-digit SPEC section cites (SPEC \u00a71.1.22 and similar, 567 across 175 files) need a widened oracle and a further successor. SERIALIZER: touches api.rs (ECR-73 lane), traits.rs (EV-3g lane) and files in nearly every crate, so it runs ALONE behind both sets of twins with no suite in flight anywhere; comment-only, so it runs only fmt and cargo check --workspace. Report the attachment PRESENT/ABSENT. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-SPECCITE2"
@@ -32,5 +32,38 @@
   "target_id": "D25-SPECCITE2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited; D25-SPECCITE2 not RISKY). VERDICT REFUTED (1 BLOCKING, 2 MAJOR, 3 MINOR, 1 NIT), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, one sizing call; attachment ABSENT). BLOCKING-1, byte-verified by the orchestrator: SPEC.md:143-145 DES-101 DOES hold the flat-indexed-columns design (\"flat, individually indexed columns, not projections out of a JSON blob\"), so the predecessor lens's claim that neither SPEC nor the adapter has it was half false and the orchestrator promoted it into the objective verbatim; the replacement sentence at enrichment.rs:18 (\"fields the per-node ready predicate reads directly\") is false, since ready.rs:95 reads node.enrichment.is_some(), the whole record's presence off the blob. Owed: cite DES-101 as the design and INV-217 for the one index shipped today. MAJOR-2, byte-verified: api.rs:534 now says the fe-api rank is identical to the MCP leg per INV-006, but hylla-mcp search.rs:513 calls vector_search directly and only :546 enters search_weighted, so MCP vector mode bypasses the blend (HYLLA.md section 10's own record); INV-006's gate is still owed, and citing it as shipped equality is the INV-216 class. MAJOR-3 (record defect, planner-owned): the oracle's single survivor, xtask/src/env_guard.rs:66, is an anyhow::bail! message that prints \"SPEC \u00a714.3\" to an operator at runtime, a dangling reference at the most user-visible site; quoting it satisfies the clause's escape hatch, so clause 1 could never fail on it; a successor must change that string. MINOR-4: harness.rs:34 cites INV-204 for output_mode, which INV-204 does not state. MINOR-5: pdf_gate.rs:2 cites DES-171 for caps resolved through the cascade, which DES-171 does not hold. MINOR-6: three DES-171 cites from shipped gate code read as authority for shipped behaviour while DES means not yet built (declared residual: the pre-parse gate is shipped, the sandbox is roadmap). NIT: two added comment lines overrun the width. SURVIVED: comment-only (zero non-comment, attribute, literal or fence changes), fmt clean, no narrative on added lines, the four INV-117 deletions land and the two survivors are provenance rows, all eighteen ids exist, INV-118/202/205/001, DES-151, DES-183 and DES-185 are exact-subject matches, every deletion kept a WHY, the single-digit conversions rode on forced lines. NOT VERIFIED by the twin (brief forbade suites): the workspace check, which the orchestrator ran clean. Telemetry: 136/127 not 143/133; single-digit residual 454 across 153 files. DISPOSITION: D25-SPECCITE2 FAILED with work KEPT; successor D25-SPECCITE3 repairs enrichment.rs:18, api.rs:534, env_guard.rs:66, harness.rs:34 and pdf_gate.rs:2."
+    ],
+    "ts": "2026-09-05T17:18:15Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T17:15:59Z",
+      "by": "qa-falsification",
+      "basis": "re-derived from git diff -U0 of the uncommitted tree: 56 files, 136 insertions / 127 deletions, every changed line a comment (zero non-comment, zero #[attr], zero string literal, zero doc-fence). test_loc 13 = added lines under tests/ (fresh_install_e2e.rs 2, isolation_live.rs 2, contract.rs 6) plus mod tests doc lines (settings_boundary.rs 1, mcp search.rs 1, env_guard.rs 1); prod_loc 123 = 136 - 13; prod_files 53 = 56 - 3 tests/ files. Target record claims 110/56; dispatch brief claimed 143/133. DL-241: reported telemetry, never a veto.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 123,
+        "test_loc": 13,
+        "prod_files": 53
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 123
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 13
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 53
+        }
+      }
+    }
+  ]
 }

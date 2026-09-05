@@ -1,5 +1,5 @@
-//! NON-VERSIONED activation side-table — the `activation` table (SPEC §14.4
-//! layer 3, §1.1.27 weight separation).
+//! NON-VERSIONED activation side-table — the `activation` table (INV-118's
+//! third axis, never written through `apply()`).
 //!
 //! Activation is the THIRD weight axis (after `veracity` and `confidence`): a
 //! LIVE usage statistic — "how often / how recently was this node served to an

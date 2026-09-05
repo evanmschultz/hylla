@@ -1,4 +1,4 @@
-//! Normalized run events + terminal outcome (SPEC §14.1).
+//! Normalized run events + terminal outcome.
 //!
 //! The output parsers (H5) fold each harness's raw stdout — claude
 //! stream-json / codex JSONL / plaintext — into a single harness-agnostic
@@ -90,7 +90,7 @@ pub enum RunEvent {
 /// Terminal disposition of a harness run.
 ///
 /// Distinguishes clean success from every failure mode the runner must report
-/// distinctly (SPEC §14.1). Wire form is `snake_case`.
+/// distinctly. Wire form is `snake_case`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutcomeStatus {

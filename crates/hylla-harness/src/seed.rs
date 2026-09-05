@@ -19,7 +19,7 @@
 //! `CODEX_HOME/auth.json`. A symlink back to the parent `~/.codex/auth.json`
 //! would let the harness's token-refresh writes mutate the caller's real
 //! credential file; an owner-only copy keeps refresh churn confined to the
-//! short-lived run tree (universal-isolation invariant, SPEC §14.1).
+//! short-lived run tree (INV-200's universal-isolation default).
 
 use std::fmt;
 use std::fs::{File, OpenOptions};
@@ -160,7 +160,7 @@ impl SensitiveCopy {
     /// Copy `source` → `dest` as a REGULAR file with owner-only (0600) perms.
     ///
     /// Copy — never symlink — so the harness's token-refresh writes mutate the
-    /// isolated run copy, never the caller's parent `auth.json` (SPEC §14.1).
+    /// isolated run copy, never the caller's parent `auth.json` (INV-200).
     /// `dest` is opened with `create_new` (O_CREAT|O_EXCL): it MUST NOT
     /// pre-exist — a freshly-seeded run tree never has one, so a pre-existing
     /// `dest` (regular file OR planted symlink) is always a bug, and O_EXCL

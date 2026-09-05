@@ -17,7 +17,7 @@
 //!   coverage   cargo llvm-cov ... --fail-under-lines 70
 //!   doctests   cargo test --doc --workspace (nextest cannot run doctests)
 //!   size       release-build hylla-cli, run the full-CLI size regression tripwire (DL-111)
-//!   env-guard  deny std::env::var/vars reads outside hylla-config (SPEC §14.3)
+//!   env-guard  deny std::env::var/vars reads outside hylla-config (INV-010)
 //!   test-doubles-guard
 //!              deny any non-[dev-dependencies] edge enabling the `test-doubles` feature
 //!   doc-counts HYLLA.md §10's crate table must match the real workspace (DL-203)

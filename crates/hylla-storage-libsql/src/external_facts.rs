@@ -1,5 +1,5 @@
 //! External-fact + DOI-binding side-store — the `external_facts` and
-//! `doi_nodes` tables (INV-117).
+//! `doi_nodes` tables.
 //!
 //! Backs `veracity` WITHOUT touching the graph. `veracity` is a poisoning-
 //! defended weight: it may only ever be set from an

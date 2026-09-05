@@ -403,7 +403,7 @@ pub fn resolve_provider_model(
 /// Resolves a DECLARED secret variable NAME to its value, at call time.
 ///
 /// WHY HERE: `hylla-config` is the SOLE reader of the process environment
-/// (SPEC §14.3, enforced by `cargo xtask env-guard`, which allowlists nothing).
+/// (INV-010, enforced by `cargo xtask env-guard`, which allowlists nothing).
 /// Adapter boundaries that need an API key call THIS instead of `std::env::var`.
 ///
 /// WHY SAFE: the value is RETURNED, never retained. It is not a field of

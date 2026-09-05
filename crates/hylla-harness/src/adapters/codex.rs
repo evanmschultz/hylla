@@ -35,7 +35,7 @@
 //!   per-server `default_tools_approval_mode = "auto"` key ([`render_config_toml`]),
 //!   which auto-permits the (lagom-gated) tools unattended while
 //!   `sandbox_mode = "read-only"` + the tmp-dir + lagom containment stay in force
-//!   (SPEC §14.1). We still do NOT use
+//!   (INV-200, INV-201). We still do NOT use
 //!   `--dangerously-bypass-approvals-and-sandbox` (would forfeit the sandbox).
 //!   NOTE (DL-83 gate 2): codex 0.144.6 lazy-loads MCP tools via `tool_search` —
 //!   tools are NOT auto-injected; the agent must be PROMPTED to search. That

@@ -530,7 +530,7 @@ impl HyllaServer {
                     snapshot: Some(bounded.at),
                     after: params.cursor.map(hylla_model::Cursor::new),
                 };
-                // Weighted rank (SPEC §14.4): fold the durable veracity + non-versioned
+                // Weighted rank (INV-117): fold the durable veracity + non-versioned
                 // activation axes into the ranking with the server's resolved weights.
                 let weights = {
                     let w = self.weights();
@@ -1798,7 +1798,7 @@ mod tests {
         n
     }
 
-    /// SPEC §14.4 acceptance, end-to-end through the MCP tool over real libsql:
+    /// INV-117's `g(veracity)` factor, end-to-end through the MCP tool over real libsql:
     /// a retracted paper (`veracity 0.0`) drops BELOW an otherwise-equal-scored
     /// clean hit once the weighted blend gates it.
     #[tokio::test]

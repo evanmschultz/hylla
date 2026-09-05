@@ -172,7 +172,7 @@ pub struct IngestArgs {
     /// given; no effect on non-git ingests (which already record no row).
     #[arg(long)]
     pub allow_dirty: bool,
-    /// Bind this DOI to the ingested paper's `doc.Doc` root (OQ5, INV-117)
+    /// Bind this DOI to the ingested paper's `doc.Doc` root (OQ5)
     /// so a later `hylla ingest retractions` run can match a retraction-source
     /// fact to the node whose `veracity` it grounds. The DOI is NORMALIZED
     /// ([`normalize_doi`]) before binding so it keys identically to the

@@ -1,6 +1,6 @@
 //! Gate: `std::env::var`/`var_os`/`vars`/`vars_os` reads are banned outside
-//! `hylla-config`, the SOLE env/config reader (HYLLA.md §10, SPEC §14.3's
-//! "no `std::env` read outside hylla-config" acceptance clause).
+//! `hylla-config`, the SOLE env/config reader (HYLLA.md §10; INV-010's
+//! falsifier is "a `std::env` read outside `hylla-config`").
 //!
 //! A textual scan, not a `syn`-based AST walk (no new deps; agents may not
 //! `cargo add` — orchestrator-only) — good enough for a merge-gate lint:
@@ -24,7 +24,7 @@
 //!    HISTFILE/APPDIR/etc. to EMULATE a terminal — terax's own env
 //!    conventions, not hylla config. The HYLLA integration edge
 //!    (`app/src-tauri/src/hylla.rs`, `lib.rs`) stays GUARDED: it must
-//!    still route env through `hylla-config` (SPEC §14.3).
+//!    still route env through `hylla-config` (INV-010).
 //!
 //! `xtask` itself is exempt by construction: [`scan_roots`] only walks
 //! `crates/*/src` and `app/src-tauri/src`, never `xtask/`.
@@ -585,7 +585,7 @@ mod tests {
     /// Exemption (5), both directions: a read under the terax fork's
     /// `app/src-tauri/src/modules/**` is exempt, but the HYLLA integration
     /// edge (`app/src-tauri/src/hylla.rs`) is NOT — it must still route env
-    /// through hylla-config (SPEC §14.3) — and `crates/*/src` stays guarded.
+    /// through hylla-config (INV-010) — and `crates/*/src` stays guarded.
     #[test]
     fn terax_modules_exempt_but_hylla_edge_and_crates_still_guarded() {
         let dir = tempfile::tempdir().unwrap();

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "no comment cites a SPEC.md line or two-digit section, and every id cite resolves to the contract it names",
   "objective": "SUCCESSOR OF D25-SPECCITE (FAILED, work KEPT; both lenses converged on a MINTING defect: the oracle was workspace-wide while paths held 19 files). PROSE ONLY, comment lines and Cargo.toml comment lines, no code, no string literal, no #[doc]. THREE PARTS, ONE ORACLE. (A) REPAIR five wrong-target cites the falsification lens byte-verified: crates/hylla-model/src/enrichment.rs near :17-19 attributes an indexed-column set to DES-101 that neither SPEC (INV-217 at SPEC.md:139 says the only enrichment index is enrichment_status) nor the adapter has and contradicts the module doc near :11 -> restore the WHY (the node-level predicate the flat fields exist for) without the index claim; INV-117 (SPEC.md:403, the rerank blend formula) is cited for DOI binding at crates/hylla-storage/src/traits.rs near :121 and :1676, crates/hylla-storage-libsql/src/external_facts.rs near :2 and crates/hylla-cli/src/cmd/ingest.rs near :175 -> delete the cite and keep the WHY (SPEC holds no block for external_facts or doi_nodes). Also strip the DL-10 and WAVE2 narrative from the touched lines at crates/hylla-workflow/src/audit_agent.rs:1-2 and event.rs:2. (B) SWEEP the 50 survivor files (every other path on this record): for each hit of the oracle regex, cite by INV-nnn or DES-nnn ONLY where a SPEC.md block actually holds the referenced contract (quote the block header AND the clause in the report), else delete the cite and keep the WHY; skip non-prose hits (test panic strings) and quote them. (C) DECLARED RESIDUAL, NOT THIS DROPLET: single-digit SPEC section cites (SPEC \u00a71.1.22 and similar, 567 across 175 files) need a widened oracle and a further successor. SERIALIZER: touches api.rs (ECR-73 lane), traits.rs (EV-3g lane) and files in nearly every crate, so it runs ALONE behind both sets of twins with no suite in flight anywhere; comment-only, so it runs only fmt and cargo check --workspace. Report the attachment PRESENT/ABSENT. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-SPECCITE",
@@ -93,5 +93,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT (56 files, comment-only, about 95 cites re-targeted to stable ids and 15 deleted, fmt and workspace check clean, oracle at one string-literal survivor), on the build-QA twins: proof SUPPORTED with 4 INFO (eighteen sampled sites read against their SPEC blocks with zero mismatches, five sampled deletions with WHY kept, zero non-comment lines) and falsification REFUTED (OPUS FALLBACK LENS; 1 BLOCKING: the enrichment.rs:18 repair the orchestrator prescribed from a half-false predecessor finding replaced a correct DES-101 design cite with a false sentence about the ready predicate; 2 MAJOR: INV-006 cited at api.rs:534 for an equality MCP vector mode breaks, and the operator-facing bail message at env_guard.rs:66 still prints a section number while the acceptance's escape hatch let it pass; 3 MINOR on INV-204, DES-171 and the DES register). The lenses converge on the sweep's mechanics and diverge on five sites' truth; three of those five are the orchestrator's own prescriptions or acceptance wording. Builder conduct: clean stream (one Edit retry), attachment PRESENT and REFUSED. Successor D25-SPECCITE3: the five sites. Declared residuals: the single-digit SPEC section class (454 sites), DL-10 and WAVE2 narrative on untouched lines in hylla-workflow, and the DES-versus-shipped register question."
+    ],
+    "ts": "2026-09-05T17:18:15Z"
+  }
 }

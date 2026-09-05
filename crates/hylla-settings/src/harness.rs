@@ -1,4 +1,4 @@
-//! The `harness_profiles` repo: the harness tuple (SPEC §14.1), fully
+//! The `harness_profiles` repo: the harness tuple (INV-204), fully
 //! user-customizable, FE-editable. Ships idempotent provisional defaults
 //! for `claude` / `codex` / `omp`.
 //!
@@ -30,7 +30,7 @@ use crate::retry::execute_with_lock_retry;
 use crate::util::{self, Listing};
 use crate::{SettingsDb, SettingsError};
 
-/// How a spawned harness parses its own stdout (SPEC §14.1 output_mode).
+/// How a spawned harness parses its own stdout (INV-204's declared `output_mode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputMode {
     /// One JSON document on stdout (e.g. claude `-p` json).
@@ -64,7 +64,7 @@ impl OutputMode {
     }
 }
 
-/// How a spawned harness authenticates (SPEC §14.1 api.auth_mode).
+/// How a spawned harness authenticates (INV-205 keeps the VALUE out of this row).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApiAuthMode {
     /// Uses the harness's own subscription/OAuth (claude, codex) — no key.
@@ -116,7 +116,7 @@ pub struct HarnessProfile {
     pub argv: Vec<String>,
     /// Environment overrides (JSON object on disk).
     pub env: BTreeMap<String, String>,
-    /// Working directory; `None` = per-run tmp dir (SPEC §14.1 isolation).
+    /// Working directory; `None` = per-run tmp dir (INV-200 isolation).
     pub cwd: Option<Utf8PathBuf>,
     /// Config dir seeded with a clean MCP profile (defeats parent inherit).
     pub config_dir: Utf8PathBuf,
@@ -341,7 +341,7 @@ impl SettingsDb {
     }
 
     /// Idempotently seeds the provisional default profiles for `claude`,
-    /// `codex`, and `omp` (SPEC §14.1). Uses `INSERT … ON CONFLICT(name) DO
+    /// `codex`, and `omp` (INV-204). Uses `INSERT … ON CONFLICT(name) DO
     /// NOTHING`, so an existing row — default OR user-modified — is left
     /// untouched: re-seeding never creates duplicates and never clobbers user
     /// edits. Returns the count actually inserted.
@@ -704,7 +704,7 @@ fn row_to_profile(row: &Row) -> Result<HarnessProfile, SettingsError> {
     })
 }
 
-/// The three provisional default profiles (SPEC §14.1). Values are PROVISIONAL
+/// The three provisional default profiles (INV-204). Values are PROVISIONAL
 /// — flags/model choices firm up as the harness runner lands; `updated_at` is
 /// overwritten at seed time.
 fn default_profiles() -> Vec<HarnessProfile> {

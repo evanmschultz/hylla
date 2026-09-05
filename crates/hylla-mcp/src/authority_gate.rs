@@ -492,8 +492,8 @@ pub(crate) struct SettingsAdminForbidden {
 /// REQUIRES a bound session identity, an Sm settings op FORBIDS a bound spawn.
 ///
 /// `binding == None` = an UNBOUND (manual) serve — the orchestrator's own
-/// full-authority connection (SPEC §14.1: only the orchestrating consumer harness
-/// runs unbound) → `Ok(())`. `binding == Some(_)` = ANY lagom-pinned spawn (a
+/// full-authority connection (only the orchestrating consumer harness runs
+/// unbound) → `Ok(())`. `binding == Some(_)` = ANY lagom-pinned spawn (a
 /// gated internal/workflow agent) → refused [`SettingsAdminForbidden`].
 ///
 /// Structural, not policy-configurable: there is no Sm pin dimension a lagom

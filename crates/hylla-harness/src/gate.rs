@@ -1,6 +1,6 @@
-//! lagom gatekeeper seam (unit H6) — the per-spawn mint → persist → refire
-//! lifecycle over lagom's narrow-only projection engine (SPEC §14.1;
-//! §1.1.28-29 sandboxed spawns).
+//! lagom gatekeeper seam — the per-spawn mint → persist → refire
+//! lifecycle over lagom's narrow-only projection engine (INV-201's seal plus
+//! pinned-argument policy; INV-202's removal from the advertised set).
 //!
 //! Every harness spawn gets an EPHEMERAL sealed MCP projection: a sealed
 //! integrator `base` policy (the ceiling every role starts from —
@@ -45,7 +45,7 @@ pub use lagom_core::{MintRecord, Policy, ResolvedPolicy, ToolDef, UpstreamComman
 const MINT_FILE: &str = "mint.json";
 
 /// The lagom binary a seeded `.mcp.json` entry launches (wraps the upstream
-/// `hylla serve` child; SPEC §14.1 isolation).
+/// `hylla serve` child; INV-200 isolation).
 const LAGOM_CMD: &str = "lagom";
 
 /// Failures across the mint → persist → refire → verify lifecycle. Typed
@@ -577,7 +577,7 @@ pub fn verify_narrows(
 
 /// Build the `.mcp.json` `mcpServers` seed for a minted spawn: a single entry
 /// keyed by `server_name` launching `lagom refire --record <mint.json> --
-/// <upstream>` (SPEC §14.1).
+/// <upstream>` (INV-201).
 ///
 /// **Refire, not `serve --config`.** The per-run artifact is a [`MintRecord`]
 /// (JSON), not a `lagom.toml`; only `lagom refire --record` consumes it, and

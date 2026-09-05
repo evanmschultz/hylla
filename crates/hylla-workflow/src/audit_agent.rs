@@ -1,5 +1,5 @@
-//! W8 — end-of-workflow audit agent (MAST taxonomy, INV-209's declared
-//! failure taxonomy; INV-213, DL-10).
+//! End-of-workflow audit agent (MAST taxonomy, INV-209's declared
+//! failure taxonomy; INV-213).
 //!
 //! Consumes a workflow's audited streams (per-agent tool calls + self-reports +
 //! produced-output sizes) and emits a TYPED [`AuditReport`]:

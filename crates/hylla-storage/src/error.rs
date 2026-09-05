@@ -481,7 +481,8 @@ pub enum StorageError {
     /// [`crate::traits::Storage::record_external_facts`] /
     /// `list_external_facts` / `record_doi_binding` / `doi_bindings`'s DEFAULT
     /// reject: an adapter that does not back the external-fact + DOI-binding
-    /// side-store (SPEC §14.4, the DOI-keyed evidence `veracity` grounds on)
+    /// side-store (INV-117's poisoning defense: `veracity` derives from
+    /// external DOI-keyed facts only)
     /// inherits a fail-loud "unsupported" rather than a silent success (write
     /// legs) or a silent empty `Vec` (read legs — which would falsely assert "no
     /// evidence/binding exists"). The embedded libsql adapter OVERRIDES all four
@@ -492,7 +493,7 @@ pub enum StorageError {
 
     /// [`crate::traits::Storage::record_activation`] / `activations`'s DEFAULT
     /// reject: an adapter that does not back the NON-VERSIONED activation
-    /// side-table (SPEC §14.4 layer 3, §1.1.27 — the usage signal owned by
+    /// side-table (INV-118's third axis — the usage signal owned by
     /// `hylla-search`, never carried through `apply()`) inherits a fail-loud
     /// "unsupported" rather than a silent success (write leg) or a silent
     /// empty map (read leg, which would falsely assert "no node was ever

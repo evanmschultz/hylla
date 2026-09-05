@@ -1,5 +1,5 @@
 # hylla-settings — settings.db (settings, harness tuples, prompt templates, workflow defs).
-# Direct libsql (corpus Storage trait NOT reused — single-impl, per YAGNI + SPEC §14.3).
+# Direct libsql (corpus Storage trait NOT reused — single-impl, per YAGNI).
 # Deps kept slim: Q4 sidecar-friendly.
 [package]
 name = "hylla-settings"

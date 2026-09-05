@@ -1,6 +1,6 @@
 //! The `prompt_templates` repo: per node-TYPE × ACTION templates.
 //!
-//! HARD invariant (HYLLA.md §1, SPEC §14.3): there is NO generic fallback
+//! HARD invariant (HYLLA.md §1, INV-101): there is NO generic fallback
 //! template. A `(node_type, action)` miss is [`SettingsError::PromptNotFound`]
 //! — never a silently-substituted default — so a misconfigured enrichment
 //! action fails loudly instead of running the wrong prompt.

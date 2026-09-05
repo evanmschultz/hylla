@@ -36,8 +36,8 @@ pub const GEN_OPEN: &str = "<!-- HYLLA:GENERATED:tools -->";
 /// Close marker of the protected GENERATED tool block (see [`GEN_OPEN`]).
 pub const GEN_CLOSE: &str = "<!-- HYLLA:/GENERATED:tools -->";
 
-/// Which harness a rendered skill is destined for — the Hs1 per-harness
-/// destination matrix selector (SPEC §14.1). Kept local to avoid a
+/// Which harness a rendered skill is destined for — DES-151's per-harness
+/// destination matrix selector. Kept local to avoid a
 /// `hylla-harness` dependency (this crate is BELOW the harness layer); the
 /// seeding wiring maps its `HarnessKind` onto this. The only behavioral
 /// difference today is codex's lazy MCP loading (DL-83 gate 2): codex agents

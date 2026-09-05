@@ -127,7 +127,7 @@ pub enum WorkflowAction {
 pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
     let json = cli.json;
     let config_path = cli.config.as_deref();
-    // Startup probe (SPEC §14.3): one stderr warning iff legacy `.hylla/` data
+    // Startup probe: one stderr warning iff legacy `.hylla/` data
     // sits unmigrated at the default location; advisory-only + silent otherwise
     // (see `data::warn_if_legacy_present`), so it never gates the subcommand.
     data::warn_if_legacy_present(config_path);

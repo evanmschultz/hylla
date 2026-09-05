@@ -213,7 +213,7 @@ pub enum SkillError<E: std::error::Error + Send + Sync + 'static> {
 /// rather than the skill def itself — see [`SkillDef`]'s doc for why a skill
 /// def carries policy, not identity.
 ///
-/// `at` is the resolved authority pin (SPEC §14.1): the MCP tool passes the
+/// `at` is the resolved authority pin (INV-201): the MCP tool passes the
 /// snapshot its call-authority resolves to, so EVERY edge the walk traverses
 /// is bounded to that snapshot — a pin-N skill cannot reach a node an N+1
 /// edge would add. `None` = HEAD (the unbounded/manual CLI path).

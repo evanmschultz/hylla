@@ -531,7 +531,7 @@ impl FeApi for LiveFeApi {
     }
 
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, FeError> {
-        // Weighted rank (SPEC §14.4), identical to the MCP leg: unweighted, a
+        // Weighted rank (INV-117), identical to the MCP leg per INV-006: unweighted, a
         // retracted node (veracity 0) MCP suppresses stays visible here, and
         // retraction is a correctness feature the UI would silently defeat.
         // Recency is measured from the query's OWN upper bound wherever it has

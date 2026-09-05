@@ -67,7 +67,7 @@ pub enum DocLoadError {
 
     /// The pure-Rust structural pre-parse gate rejected these bytes as a hostile
     /// PDF — rejected bytes are never parsed, so pdfium's parser, the attack
-    /// surface, is never handed an adversarial document (SPEC §12.24). See
+    /// surface, is never handed an adversarial document (DES-171). See
     /// [`crate::gate::PdfGateError`].
     #[error("pdf rejected by structural gate: {0}")]
     Gate(#[from] PdfGateError),
@@ -171,7 +171,7 @@ impl DocLoader for PdfiumDocLoader {
     ) -> Result<LoadedDoc, DocLoadError> {
         // Gate, Layer0 store and parse are ordered by `screen_then_parse` rather
         // than here, so the order is held by that function's own tests instead
-        // of by this comment (SPEC §12.24). `bytes` moves in, so pdfium cannot be
+        // of by this comment (DES-171). `bytes` moves in, so pdfium cannot be
         // handed them ahead of the gate without an explicit clone. The native
         // library and its process-global are already live — set up in `bind_at` —
         // and that residency is not the hazard; reaching pdfium's parser is.

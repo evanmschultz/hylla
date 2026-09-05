@@ -15,7 +15,7 @@
 //! columns are a redundant, always-co-written query surface.
 //!
 //! `summary` carries the grounded prose text itself, beside the flat
-//! `enrichment_*` provenance fields DES-101 keeps as indexed columns —
+//! `enrichment_*` fields the per-node ready predicate reads directly —
 //! `summary` is prose Hylla never filters on, so it stays in the blob.
 //! Without it, `hylla_submit_summary` had
 //! nowhere to put the text an agent actually wrote, and

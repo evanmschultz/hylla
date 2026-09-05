@@ -1,6 +1,7 @@
 //! `settings.db` — Hylla's second database (distinct from the corpus
 //! `hylla.db`): user settings, harness profiles, per node-TYPE × ACTION prompt
-//! templates, and workflow-definition envelopes (SPEC §14.1 / §14.3).
+//! templates, and workflow-definition envelopes (INV-204's declared harness
+//! tuple, INV-101's no-generic-fallback template registry).
 //!
 //! Deliberately a *direct* [`libsql`] client, NOT the corpus `Storage` trait:
 //! settings.db is single-implementation, has no versioned-graph / time-travel

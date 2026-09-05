@@ -1,4 +1,4 @@
-//! Transcript promotion to `audit.db` + crash-safe idempotency (unit W6a, SPEC §14.5).
+//! Transcript promotion to `audit.db` + crash-safe idempotency (INV-213).
 //!
 //! A finished run's rundir transcript is the ground-truth tool-call stream; it must land in the
 //! durable [`audit.db`](hylla_audit) BEFORE the isolated rundir is GC'd, and the promotion must
@@ -107,7 +107,7 @@ struct PromotionMarker {
 /// for `result_digest` / `result_bytes` / `is_error`. A call with no result yet
 /// (crashed mid-tool) still records — never dropped (fail-loud); its result
 /// fields read empty. The row count therefore equals the transcript's tool-call
-/// count (SPEC §14.5 verbatim).
+/// count — INV-213 says the FULL stream persists.
 ///
 /// `base_ts_ms` stamps every record: the normalized stream carries no per-event
 /// wall clock, so audit ordering is by `seq` (exact) and `ts_ms` is the coarse

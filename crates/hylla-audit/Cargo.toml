@@ -1,4 +1,4 @@
-# hylla-audit — audit.db (per-agent tool-call audit stream, SPEC §14.5).
+# hylla-audit — audit.db (per-agent tool-call audit stream, INV-213).
 # The THIRD database, distinct from corpus hylla.db + settings.db.
 # Direct libsql (corpus Storage trait NOT reused — audit is not the versioned
 # graph, has no ChangeSet write model; reusing the port = YAGNI ceremony).

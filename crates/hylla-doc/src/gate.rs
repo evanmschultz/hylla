@@ -1,7 +1,7 @@
 /*!
  * Pure-Rust STRUCTURAL pre-parse gate: the hostile-PDF cheap-reject layer that
  * runs on raw bytes before those bytes reach pdfium's parser
- * (SPEC §12.24; HYLLA.md trust-boundary "pdfium hostile-PDF class").
+ * (DES-171; HYLLA.md trust-boundary "pdfium hostile-PDF class").
  *
  * pdfium is a large C++ codebase parsing an adversarial format in-process; a
  * malicious PDF that reaches it can trigger memory-unsafe bugs the pure-Rust
