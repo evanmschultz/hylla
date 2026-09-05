@@ -58,5 +58,49 @@
       "body": "LANDED by the orchestrator after re-running every gate (audit digest errors 0, git mutations 0, out of scope 0, no python3/sed; attachment PRESENT bare in the first tool result's MCP-instructions block and REFUSED). RE-RUN: nextest -p hylla-mcp -p hylla-skill -p hylla-checks 557/557; clippy over those plus hylla-cli -D warnings clean; fmt clean; cargo check --workspace --all-targets --all-features clean; numstat exactly graphcheck.rs 2/1, skill.rs 108/32, hylla-skill lib.rs 11/19, DEFERRED.md 1/1; section-8 filter exit 1 over the four paths; rg for HEAD-committed|COMMITTED HEAD in production strings exits with only a docstring at skill.rs ~:1815 (see fold) and an unrelated gdd.rs docstring. CAVEAT OWNER hylla-mcp: run_skill_with_checks is generic over the registry and cannot know the read point, so hylla-skill mints no read-point unknown; hylla-mcp gates on the RESOLVED predicate (matches!(bounded.at, At(s) if s.is_working()), ~:806-809) so release: and git_hash: pins reach it; text at ~:811-816: 'checks resolve every working row at or below the pin (version_pin=...) - the check pack reads at this call's pin, so an in-flight edit is part of what it saw'. FIVE LOCKS re-derived (the brief's coordinates had all drifted): skill.rs ~:1808, ~:2154 (unknowns empty with no checks), ~:2536, ~:2554 now !mentions_head (lowercased, folds MINOR-1); hylla-skill lib.rs ~:915 renamed pinned_run_with_checks_mints_no_read_point_caveat asserting unknowns empty. ORACLE check_pack_at_a_committed_pin_caveats_no_head_read (~:1827) over real libsql asserting findings non-empty then no head mention; POSITIVE CONTROL at ~:2095-2108 inside the working-pin arm asserts the residual IS emitted. graphcheck.rs:48 now says the check reads at whatever point the store answers at. DEFERRED.md AF13 row rewritten (id kept): pin-correctness rests on the hylla-mcp wrapper covering every content read; unblocked_by a checks-snapshot-awareness unit threading SnapshotPredicate through CheckRegistry::run_check. FALSIFIER executed RED in both crates (old sentence restored in hylla-skill: 2 failed) and restored. FOLD to EV-3q (same file): the docstring on mentions_head at ~:1813-1816 names the two prior spellings as history ('were HEAD-committed and COMMITTED HEAD') - section 8 forbids describing a prior version; reword to the WHY (a spelling-insensitive check because a caveat is prose, not a token)."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T07:23:32Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show 7efebeae: prod added 16 skill.rs (caveat block 797-816) + 5 hylla-skill lib.rs docstring 251-255 + 2 graphcheck.rs 48-49; test added 92 skill.rs + 6 hylla-skill; DEFERRED.md 1/1 is docs not prod. Planner stated 12/16/3 before the graphcheck.rs fold and before the oracle + positive control were written.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 23,
+        "test_loc": 98,
+        "prod_files": 3
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 23
+        },
+        "test_loc": {
+          "recorded": 16,
+          "measured": 98
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T10:05:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show --numstat 7efebeae: graphcheck.rs 2/1 (docstring only, 2 prod), skill.rs 108/32 (16 prod added in run_skill_run 797-816, 92 test), hylla-skill lib.rs 11/19 (5 prod docstring, 6 test); DEFERRED.md excluded from LOC. prod_symbols 0 - the only new binding is the local working_pin; mentions_head is a cfg(test) fn",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 23,
+        "test_loc": 98,
+        "prod_files": 3
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 23
+        },
+        "test_loc": {
+          "recorded": 16,
+          "measured": 98
+        }
+      }
+    }
+  ]
 }

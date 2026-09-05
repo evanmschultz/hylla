@@ -1,0 +1,41 @@
+{
+  "id": "EV-3r-build-qa-falsification",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EV-3r build falsification: is the band-aware gate true on every reachable pin",
+  "objective": "OPUS FALLBACK LENS (Sol usage-limited; EV-3r not RISKY). Attack the EV-3r commit in crates/hylla-mcp/src/tools/skill.rs. Hunt: (1) redo the EV-3o predicate-shape table against the new gate value() >= SCALE: negative raw pins, a working pin in band 0 (value between 1 and SCALE-1 with seq - is that a legacy raw value or a band-0 working value, and what does reads.rs do with it), release: and git_hash: resolutions landing on a working mapping row, @LATEST collapse; for each say fires/true; (2) the caveat text 'rows whose window contains the pin - committed and working alike': exactly what reads.rs ~:685-690 does for a working At, including version_end handling; (3) caveats_check_read matches the const prefix - can an unrelated unknowns entry contain it; is the two-direction lock genuinely non-stub-satisfiable (enumerate constant and pin-independent stubs); (4) the shared check_band_fixture change (seed in the legacy band) - does it alter what the pre-existing working-band test proves; (5) the oracle's equality leak_lines(legacy) == leak_lines(committed) - is it vacuous if both are empty (the non-empty assertion precedes it - confirm order), and does it hold for the right reason (reads.rs working arm at a legacy value); (6) any test removed or weakened by the rename. Mutation table analytic (no Edit). Sizing via node.py sizing --by build-qa-falsification on EV-3r. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EV-3r"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; the predicate-shape table; each finding with file:line re-derived at the target commit and a concrete refuting observation; mutation table."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast (once, baseline); everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3r",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

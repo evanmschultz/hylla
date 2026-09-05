@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4w-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4w build proof: the log tests range over a minted declaration and own their child by name",
+  "objective": "Grade the EB-B4w change to crates/hylla-fe-api/src/lib.rs (mod logging_tests only; the change sits in the working tree uncommitted because a sibling's WIP holds the commit guard - grade git diff HEAD -- crates/hylla-fe-api/src/lib.rs, which will be committed byte-identical) against EB-B4w acceptance and the landing comment. Execute: cargo test --lib (56), the same with HYLLA_FE_API_LOG_TEST_CHILD=1 (56, isolated - observe via --nocapture that the parent stdout carries no sentinel), nextest (80), clippy, fmt, tauri check, xtask env-guard. Byte-verify: marker equality with the derived name; the minted token and distinct sibling prefix; installed_admits over runtime Metadata (confirm Metadata::new borrows the target at tracing-core 0.1.36 metadata.rs and that static directives match on target+level at tracing-subscriber filter/directive.rs); the post-body sentinel printed from inside the body; the bounded wait; the Leave test's assertions against tracing-core's literal. Re-derive both falsifiers analytically. Zero production change (hunk headers). Section 8. Sizing via node.py sizing --by build-qa-proof on EB-B4w. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4w"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Every EB-B4w acceptance clause byte-verified or refuted with file:line against the working-tree diff; all runners re-run verbatim; verdict token first line."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo test -p hylla-fe-api --all-features --lib; HYLLA_FE_API_LOG_TEST_CHILD=1 CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo test -p hylla-fe-api --all-features --lib; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; cargo clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4w",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

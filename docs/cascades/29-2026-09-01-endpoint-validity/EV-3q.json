@@ -13,10 +13,12 @@
     "EV-3p-build-qa-proof",
     "EV-3p-build-qa-falsification",
     "EV-3q-a",
-    "EV-3o"
+    "EV-3o",
+    "EV-3r"
   ],
   "paths": [
-    "crates/hylla-mcp/src/tools/skill.rs"
+    "crates/hylla-mcp/src/tools/skill.rs",
+    "docs/DEFERRED.md"
   ],
   "crates": [
     "hylla-mcp"
@@ -45,6 +47,11 @@
       "ts": "2026-09-05T08:10:00Z",
       "author": "orchestrator",
       "body": "BUILDER RETURNED BLOCKED, correctly, with zero edits (audit digest errors 0, git mutations 0, out of scope 0; attachment PRESENT and REFUSED). Objective (b) and (c) need a typed StorageError saying the view is read-only and answers only at its pin; the six existing *Unsupported variants each state a capability fact that is FALSE here (the inner store is the libsql adapter and backs the band; apply/apply_cas are committed-band writes, not working-advance), WorkingBandApply asserts a working version_start, and Backend is documented non-branchable. StorageError is not non_exhaustive (error.rs ~:83-84) and is matched across many crates including hylla-fe-api/src/api.rs, so adding the variant is a hylla-storage droplet owing the workspace --all-features check. PLANNER DEFECT recorded: EV-3q named crates/hylla-mcp only while its seam needs an error variant in hylla-storage (scope-paths-to-the-fix). RE-CUT: EV-3q-a adds StorageError::ReadOnlyView { method } in crates/hylla-storage/src/error.rs (alone on the Rust tree - every crate recompiles); EV-3q keeps its seam unchanged, blocked_by EV-3q-a, paths unchanged. Coordinates re-derived by the builder at HEAD: struct ~:156, false universal ~:146-155, vector ~:363-365, graph_head ~:347-349 over head_count_max reads.rs ~:273-306 (only version_end IS NULL), GraphHead fields traits.rs ~:1188-1197 (node_count, edge_count, max_snapshot), apply ~:269-271, apply_cas ~:273-279, get_node ~:281-301."
+    },
+    {
+      "ts": "2026-09-05T10:00:00Z",
+      "author": "orchestrator",
+      "body": "FOLDED from the EV-3o proof MINOR-1 and MINOR-2 (add docs/DEFERRED.md to paths at dispatch): (1) docs/DEFERRED.md ~:161 why_deferred says the wrapper 'overrides every node/edge read' - after EV-3q the true sentence is that the view answers every content read at the pin or refuses it; reword to match the landed policy. (2) skill.rs ~:1813-1816 mentions_head docstring names the two prior spellings as history; reword to the WHY (a caveat is prose, so the lock is spelling-insensitive). Both are one-line prose edits riding with the same-file seam."
     }
   ],
   "outcome": null

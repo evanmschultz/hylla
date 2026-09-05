@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the log-seam tests range over the declaration and own their child process by name",
   "objective": "SUCCESSOR TO the EB-B4v falsification MAJOR-1 and MINOR-1/2/3/4 (verdict supported; these are guard-strength). crates/hylla-fe-api/src/lib.rs, mod logging_tests only - ZERO production change. Re-derive every line. (1) MAJOR-1: the live-filter oracle enumerates shapes; make it RANGE - the parent mints a declaration at runtime (a target name carrying a fresh per-run token, e.g. hylla_probe_<pid or nanos>=trace) and passes it to the child through a second env var; the child declares exactly that and asserts TRACE enabled for that target and INFO denied for a sibling target, so no compiled constant can equal the declaration. (2) MINOR-1: the child env var carries the TEST NAME and the child branch runs only when the value EQUALS the derived name; an ambient value then matches nothing and every test takes the parent branch. Prove by running the suite with the marker set to 1 in the environment: both runners stay green and isolated. (3) MINOR-2: a second sentinel printed AFTER the body, required by the parent, so an empty or early-returning body reddens. (4) MINOR-3: a test driving LogBridge::Leave's refusal arm (claim the global dispatcher first, call init_logging_with(Some(...), Leave), assert AlreadyInstalled whose text carries the nothing-installed wording and tracing-core's literal), in its own process. (5) MINOR-4: bound the child wait (spawn, then poll try_wait against a generous deadline, kill on expiry, and fail with the captured output). WHY-only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B4v"
@@ -37,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T10:50:00Z",
+      "author": "orchestrator",
+      "body": "LANDED by the orchestrator after re-running every gate (audit digest errors 0, git mutations 0, out of scope 0, no python3/sed; attachment PRESENT bare in the first tool result's context7 envelope and REFUSED). RE-RUN: cargo test --lib 56/56; the same with HYLLA_FE_API_LOG_TEST_CHILD=1 prefixed 56/56; nextest 80/80 (79 -> 80, the Leave test); clippy clean; fmt clean; tauri check clean; xtask env-guard clean; numstat exactly lib.rs 219/28; every hunk header inside mod logging_tests (zero production change); section-8 filter exit 1. AS BUILT: OWN_PROCESS (~:243) carries the derived test name and the child branch requires equality (~:371), the parent sets it explicitly so an inherited value matches nothing; MINTED_TOKEN (~:247) carries a per-run pid_nanos token; Minted (~:263) derives target hylla_probe_<token> and a sibling with a DISTINCT prefix (a directive matches by starts_with); OwnProcess (~:331) hands the minted declaration to the body and finished() (~:340) prints the post-body sentinel from inside the body so an emptied body cannot satisfy it; in_its_own_process (~:358) spawns with piped stdio, polls try_wait at 20 ms against a 60 s deadline (~:251), kills on expiry, then asserts success plus both sentinels. RANGING: event_enabled! needs a compiled literal target, so installed_admits (~:316) builds runtime Metadata over one shared callsite (Metadata::new borrows the target, tracing-core metadata.rs ~:252-261) and asks the installed dispatcher; a static directive matches on target+level alone (filter/directive.rs ~:138-144), by_cs only serves span dynamics (filter/env/mod.rs ~:504-516). The log-taken test declares the minted value and asserts TRACE admitted for the minted target and INFO denied for the minted sibling (self-controlling pair). LEAVE TEST (~:557) claims the dispatcher with a warn-filtered registry, calls init_logging_with(Some(minted), Leave), asserts AlreadyInstalled with the nothing-installed wording and tracing-core's literal, and the minted declaration not live. FALSIFIERS executed RED with output pasted: (a) hardcoded hylla_llm::guard=trace reddens the minted-target assertion at ~:498; (b) an emptied tauri body exits ok with the entered sentinel printed and reddens only the post-body sentinel at ~:426 (MINOR-2 exactly). ISOLATION observed two ways: with the marker =1 and --nocapture the parent stdout carries zero sentinels while 56 pass; positive control with the marker set to a test name and a control token shows that body's sentinels in-process."
+    }
+  ],
   "outcome": null
 }

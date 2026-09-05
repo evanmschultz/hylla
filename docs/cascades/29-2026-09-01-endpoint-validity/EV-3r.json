@@ -1,0 +1,49 @@
+{
+  "id": "EV-3r",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the check-pack caveat fires only on a genuine working pin, and its silence at a committed pin is locked",
+  "objective": "SUCCESSOR TO the EV-3o falsification MAJOR-1/2/3 and MINOR-1. crates/hylla-mcp/src/tools/skill.rs only, the caveat gate at ~:797-816 and its tests (re-derive); do NOT touch the CommittedOnlyReads impl (~:146-370, EV-3q). (1) MAJOR-1: the gate s.is_working() fires on a LEGACY RAW committed pin (snapshot:n, 1 <= n < SCALE; Snapshot::is_working is true there by DL-71, said at ~:140-142) where the working arm of reads.rs ~:685-690 excludes every scaled overlay, so the caveat is false; gate band-aware: a working pin at or above SCALE (the complement of push_exclude_working_band, reads.rs ~:740-744; re-derive whether hylla-model exposes a helper - Snapshot::band or value >= SCALE - and use the model's vocabulary, never a bare literal). (2) MAJOR-2: lock the SILENCE - a checks-bearing run at a committed pin (and at a legacy raw pin) has NO unknowns entry equal to or containing the caveat's fixed prefix (assert on the caveat text, not on the word head). (3) MAJOR-3: a firing test for mentions_head (a hand-built SkillRunOutput carrying HEAD in mixed casing returns true) so a stub cannot pass; or replace mentions_head with an assertion on the exact caveat string in both directions and delete it - say which. (4) MINOR-1: reword the first clause to what the working arm resolves: rows whose window contains the pin, committed and working, so an in-flight edit is part of what it saw. WHY-only; section 8.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "EV-3o-build-qa-proof",
+    "EV-3o-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE, one named test: a checks-bearing hylla_skill_run at a LEGACY RAW pin (snapshot:1 over the existing band fixture) emits no caveat and its findings equal the committed-pin findings, while the same run at working(1,1) emits it; REFUTING OBSERVATION: the caveat at snapshot:1, or absent at working(1,1).",
+    "GUARDS, may only say NO: a committed-pin checks-bearing run asserts NO unknowns entry carrying the caveat prefix (drop working_pin from the gate - reddens); mentions_head has a firing test or is gone; the first clause names window containment; mcp suite grows, none removed; clippy, fmt -p clean; section-8 filter exits 1."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 8,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; cargo clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check. FALSIFIERS, RUN AND OBSERVE RED, restore with Edit: (a) gate back to bare is_working - the legacy-pin assertion reddens; (b) gate to checks-non-empty only - the committed-pin silence assertion reddens. SERIALIZER: skill.rs after the EV-3o twins; before EV-3q; mcp mutated so no mcp/cli reader meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-05T11:20:00Z",
+      "author": "orchestrator",
+      "body": "LANDED by the orchestrator after re-running every gate (audit digest errors 0, git mutations 0, out of scope 0, no python3/sed; attachment PRESENT in the first tool result's MCP-instructions envelope and REFUSED). RE-RUN: nextest -p hylla-mcp 504/504 (503 -> 504, none removed; the committed-pin oracle renamed not removed); clippy -p hylla-mcp -p hylla-cli clean; cargo fmt --all --check clean; workspace check run at the records commit; numstat exactly skill.rs 176/57; no hunk in the CommittedOnlyReads region (~:146-370); section-8 filter exit 1. GATE ~:816-820: At(s) if s.is_working() && s.value() >= Snapshot::SCALE - hylla-model exposes SCALE (~:50), value (~:61), is_working (~:175), band (~:181) but no band-class helper, so value() >= SCALE is the model's own spelling of push_exclude_working_band's complement; a legacy raw pin (authority.rs ~:63-65, snapshot:1 -> Snapshot::new(1)) no longer fires. CAVEAT prefix hoisted to a production const CHECK_READ_CAVEAT_PREFIX (~:383) 'checks resolve rows whose window contains the pin', emitted ~:822-826 with '(version_pin=...) - committed and working alike, so an in-flight edit is part of what it saw' (MINOR-1 closed: window containment, both bands). mentions_head DELETED; caveats_check_read (~:1829-1833) matches the const and is asserted in BOTH directions (true at working(1,1) ~:2149 and ~:2212; false at legacy, committed and @LATEST at ~:1818, ~:1882, ~:2138, ~:2144, ~:2226, ~:2655, ~:2673), so a constant-body stub cannot pass. ORACLE check_pack_caveat_tracks_the_bands_not_is_working (~:2105) over check_band_fixture (~:2008, extracted so the working-band test shares it; the seed applied in the legacy band too at ~:2032-2038 because the pairing check is containment-presence and the legacy-pin run was otherwise silent for the wrong reason - observed): legacy-pin findings non-empty, leak_lines(legacy) == leak_lines(committed), no caveat at either, caveat at working. FALSIFIERS executed RED with output pasted: (a) bare is_working reddens the legacy-pin silence at ~:2136; (b) working_pin dropped reddens the committed-pin silence at ~:1881 (2 failed)."
+    }
+  ],
+  "outcome": null
+}
