@@ -258,10 +258,10 @@ interface CosmosRuntimeEvidence {
 }
 
 /**
- * Parses `nodes: N`, `rendered: R` and the renderer readiness word from ONE
- * graph-data-summary snapshot. Readiness rides here rather than in a fresh read
- * because a further `textContent()` is a further snapshot: counts and readiness
- * would again be two observations of two page states, which is the hazard.
+ * Parses `nodes: N`, `rendered: R` and the renderer readiness word out of ONE
+ * graph-data-summary string. Takes text rather than a locator so the caller
+ * owns WHEN the page is observed: every gate term must come from a single
+ * observation, and a locator read here would be a second one.
  * The word bound rejects a longer term merely starting with `ready`.
  */
 function parseSummary(text: string): {
@@ -1099,12 +1099,24 @@ async function loadExactScale(
     );
   }
 
-  const summaryText = (await summary.textContent()) ?? "";
+  // ONE synchronous browser task, so the event loop cannot move the renderer
+  // between the terms: DOM counts, seam count and both readiness signals all
+  // witness the SAME page state. Separate reads are separate states.
+  const observed = await page.evaluate(() => {
+    const textOf = (testid: string) =>
+      document.querySelector(`[data-testid="${testid}"]`)?.textContent ?? "";
+    const seam = (window as unknown as CosmosWindow).__hyllaCosmos;
+    return {
+      summaryText: textOf("graph-data-summary"),
+      hudText: textOf("graph-rendered-count"),
+      ready: seam?.ready === true,
+      nodeCount: seam?.nodeCount ?? -1,
+    };
+  });
+  const summaryText = observed.summaryText;
+  const runtimeNodeCount = observed.nodeCount;
   const { nodes, rendered, rendererReady } = parseSummary(summaryText);
-  const hudRendered = await hudCount(page, "graph-rendered-count");
-  const runtimeNodeCount = await page.evaluate(
-    () => (window as unknown as CosmosWindow).__hyllaCosmos?.nodeCount ?? -1,
-  );
+  const hudRendered = parseCountLine(observed.hudText);
   if (capture) {
     capture.counts = {
       summaryNodes: nodes,
@@ -1115,12 +1127,13 @@ async function loadExactScale(
   }
   // Readiness is a PRECONDITION of camera timing, and the counts reach their
   // exact value inside the rAF window before the renderer marks itself ready —
-  // so the count terms alone cannot witness it. Asserted off the counted
-  // snapshot, carrying its own cause so it never reads as a count drift.
-  if (!rendererReady) {
+  // so the count terms alone cannot witness it. Both the rendered word and the
+  // seam flag come from the counted observation, and readiness carries its own
+  // cause so it never reads as a count drift.
+  if (!rendererReady || !observed.ready) {
     throw finding(
-      `renderer readiness gate unavailable: the counted snapshot reports ` +
-        `renderer not ready: ${summaryText.trim()}`,
+      `renderer readiness gate unavailable: the counted observation reports ` +
+        `renderer not ready: seam=${observed.ready}, summary=${summaryText.trim()}`,
     );
   }
   if (
@@ -1167,10 +1180,14 @@ async function loadExactScale(
   };
 }
 
-/** Reads a `data-testid` count line (`label: N`) as a number. */
-async function hudCount(page: Page, testid: string): Promise<number> {
-  const text = (await page.getByTestId(testid).textContent()) ?? "";
+/** `label: N` as a number; NaN on a miss so a gate fails rather than passes. */
+function parseCountLine(text: string): number {
   return Number(/:\s*(\d+)/.exec(text)?.[1] ?? "NaN");
+}
+
+/** Reads a `data-testid` count line as its own observation of the page. */
+async function hudCount(page: Page, testid: string): Promise<number> {
+  return parseCountLine((await page.getByTestId(testid).textContent()) ?? "");
 }
 
 /** Waits until a paint opportunity follows Cosmos's first user transform. */
