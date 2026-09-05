@@ -1,0 +1,35 @@
+{
+  "id": "CW-N29b-build-qa-proof",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "CW-N29b build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF CW-N29 (FAILED, work KEPT). Three refutations, all byte-verified: (1) the comment above WORD_BREAK_RE in .claude/hooks/agent_audit.py (near :101-106, RE-DERIVE) claims the git_mut flag ranges over shell word boundaries, but the break set is [|;&()<>\\n]+ and omits quoting characters, so backtick substitution, eval with a quoted command, a quoted or escaped git word, and variable expansion execute git unflagged; narrow the comment to the implemented break set and name those spellings as unflagged (the audit is a boundary, section 6, so an overclaim here stops the search). (2) .claude/hooks/agent_audit_test.py:8 pins the hook by absolute path under main/; use Path(__file__).with_name so a sibling worktree grades its own hook. (3) the test file is absent from subagent_gate.py EXEMPT_SUITES (near :961-965), so no planner or QA persona can run the named oracle; add the one line. Also add a parse-miss fixture (no tool_uses_total line returns the full toon) and a fixture that asserts the declared false-positive class (a quoted spelling flags). Should: render_digest states its event, or the module doc declares that a non-empty snapshot at PostToolUse time can still be partial. HOOK LANE: both files are executed by every agent (PreToolUse and PostToolUse), so this builds ALONE with no agent in flight.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N29b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE, in .claude/hooks/agent_audit_test.py run through the gate by a QA persona: the suite is in subagent_gate.py EXEMPT_SUITES (re-derive; near :961-965) so `python3 -B .claude/hooks/agent_audit_test.py` runs for planner and QA personas (a QA twin executing it is the proof), and it carries: a parse-miss case (a toon with no tool_uses_total line returns the full toon unchanged); a declared false-positive case (a quoted spelling such as echo \"(git add)\" is flagged, asserted as the KNOWN cost of ignoring quotes, so a future change that starts honouring quotes must revisit it deliberately); and the hook located by Path(__file__).with_name(\"agent_audit.py\"), never an absolute path. GUARDS, may only say NO: the comment above WORD_BREAK_RE names exactly the characters the regex breaks on and names quoting characters and variable expansion as unflagged spellings, with no universal about shell word boundaries; the 15 existing cases keep their verdicts; the gate suite (678 today, re-derive) stays green and its exempt-set change is the ONLY subagent_gate.py hunk; the digest render states its event when the stream is non-empty at PostToolUse time OR the module doc declares the partial-stream residual; WHY-only, no history. REFUTING OBSERVATION: a QA persona's run of the suite refused by the gate; a comment sentence about the flag's reach that a quoted or escaped spelling contradicts; the hook path resolving outside the test file's own directory."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N29b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

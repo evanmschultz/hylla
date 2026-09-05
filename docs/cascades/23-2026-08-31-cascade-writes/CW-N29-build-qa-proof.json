@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "CW-N29 build proof",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: FOUND BY A DOC-QA LENS GRADING DL-288 AND VERIFIED AT THE BYTES: .claude/hooks/agent_audit.py git_mutates (near :95-118 - RE-DERIVE) splits the command on whitespace and requires a token equal to git or ending in /git, so the two EXECUTED gate bypasses - 'case x in x)git apply --check /dev/null;; esac' and 'if true;then(git apply --check /dev/null);fi', both in .claude/agent-audits/agent-abab35efddb35010e.toon rows 23-24 - carry NO git_mut flag and the stream's git_mutations table lists only the two spaced controls. The audit is a BOUNDARY (HYLLA.md section 6, DL-288) where the gate is not, so this flag must range over shell word boundaries rather than whitespace. Make the tokenizer break on whitespace AND the shell metacharacters ; ( ) | & < > and newline before matching git, and add the two executed spellings plus the spaced control as fixtures so the digest flags all three. Do NOT touch subagent_gate.py (queued, DL-288). Also state, in the module doc, the 77-character command truncation near :169-170 as a declared limit of the DIGEST, not of the calls rows. ONE SERIALIZER, NAMED: this hook EXECUTES on every agent completion (PostToolUse), so it is edited only on a quiesced tree with no agent in flight - the orchestrator dispatches it alone. Report the shell-I/O attachment as refused or ABSENT.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N29"
@@ -33,5 +33,11 @@
   "target_id": "CW-N29",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 1 MAJOR process, 1 MINOR, 2 NIT), landed by the orchestrator from the twin's plain-text report. Stream audit: git mutations 0; the twin could not execute agent_audit_test.py (the gate exempts only the cascade suites and subagent_gate_test.py), so its executed evidence is the gate suite 678/678 and the orchestrator's own run of the new suite, 15/15, is the acceptance evidence; attachment ABSENT. Twin bytes: WORD_BREAK_RE at agent_audit.py:106 used at :118; the three fixtures byte-identical to toon rows 22-24 of agent-abab35efddb35010e (preserved in docs/evidence/DL288_EXECUTED_BYPASS_ROWS.txt); the change is monotone-widening so no previously flagged command unflags; the non-empty digest is byte-identical to HEAD's apart from the inserted tool_uses_total line (DIGEST_HEADER equals the old literal minus its trailing newline); the parse-miss contract holds three ways; the empty-stream test asserts identity with EMPTY_STREAM_HEADER, not a substring; errors counting untouched at :217-220, :420, :427, :437 (the brief's coordinates were about 14 lines stale); subagent_gate.py has no hunk; the module doc declares the 77 and 97 cuts as rendering limits. MAJOR-1 (process): the named oracle is unrunnable by every planner and QA persona because agent_audit_test.py is not in the gate's exempt set; routed to the successor. MINOR-1: the doc names the cut lengths but not the 80 and 100 trigger thresholds. NIT-1: the \"two EXECUTED bypasses\" sentence is WHY under the section 8 carve-out. NIT-2: the builder's no-baseline residual is overstated, HEAD is the baseline. Advisory acted on: the bypass toon is destructible by --agent; rows copied to docs/evidence. Sizing telemetry: prod 3 symbols, +43/-4, 1 file; test 97 lines; record 1/15/25 predates the premise correction."
+    ],
+    "ts": "2026-09-05T18:58:15Z"
+  }
 }

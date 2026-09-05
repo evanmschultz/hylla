@@ -27,6 +27,12 @@ Delivery: printed via hookSpecificOutput.additionalContext (inline for the
 orchestrator) AND appended to .claude/agent-audits/<agent_id>.toon so
 workflow-agent audits survive even where additionalContext isn't surfaced.
 
+DECLARED LIMIT OF THE RENDERING, NEVER OF THE TRANSCRIPT: a `calls` row's
+input value is cut to 77 characters plus `...` (brief_input), and any TOON
+cell — including a digest git_mutations command — is cut to 97 (toon_val). A
+reader needing the untruncated command reads the JSONL transcript, which is
+never abridged.
+
 Fail-safe: any exception logs to .claude/hooks/agent_audit_errors.log and
 exits 0. Never blocks the session.
 """
@@ -92,6 +98,14 @@ GIT_MUTATING_VERBS = frozenset({
 })
 
 
+# A shell word ends at whitespace OR at punctuation, so `x)git` and `then(git`
+# are each two words to every shell and one token to a whitespace split. Two
+# EXECUTED bypasses therefore carried no flag. The audit is a boundary where
+# the gate is not (HYLLA.md section 6), so it ranges over shell word
+# boundaries; a redirection or a newline ends a command word just as `;` does.
+WORD_BREAK_RE = re.compile(r"[|;&()<>\n]+")
+
+
 def git_mutates(cmd: str) -> bool:
     """True when a segment invokes git with a MUTATING subcommand.
 
@@ -101,7 +115,7 @@ def git_mutates(cmd: str) -> bool:
     streams. A mutation detector that cries wolf is one the reader learns to
     skip, so precision here IS the safety property.
     """
-    for seg in re.split(r"[|;&]+", cmd):
+    for seg in WORD_BREAK_RE.split(cmd):
         toks = seg.split()
         for i, tok in enumerate(toks):
             if tok != "git" and not tok.endswith("/git"):
@@ -492,6 +506,21 @@ def persist_audit(_cwd: str, agent_id: str, toon: str) -> None:
         pass
 
 
+DIGEST_HEADER = (
+    "AGENT AUDIT DIGEST — exceptions only. Full call-by-call stream:")
+
+# A PostToolUse digest for an ASYNC launch renders while the child transcript
+# is still empty, so every total is 0 BY CONSTRUCTION rather than by conduct.
+# Read as a result, that zero is the strongest possible acceptance evidence
+# for exactly the streams nobody has audited, so the header has to say what it
+# is and send the reader to the toon SubagentStop persists afterwards.
+EMPTY_STREAM_HEADER = (
+    "AGENT AUDIT DIGEST — LAUNCH-TIME SNAPSHOT OVER AN EMPTY STREAM. Zero "
+    "tool calls were recorded when this rendered, so every total below is 0 "
+    "BY CONSTRUCTION and supplies NO ACCEPTANCE EVIDENCE. The audit source is "
+    "the post-completion .toon, written on SubagentStop:")
+
+
 def render_digest(toon: str, agent_id: str) -> str:
     """The exceptions plus a pointer, not the whole call table.
 
@@ -506,6 +535,10 @@ def render_digest(toon: str, agent_id: str) -> str:
     """
     path = hook_home() / "agent-audits" / f"agent-{agent_id}.toon"
     try:
+        m = re.search(r"^\s*tool_uses_total:\s*(\d+)\s*$", toon, re.MULTILINE)
+        if m is None:
+            return toon
+        tool_uses_total = int(m.group(1))
         keep, section = [], None
         for line in toon.splitlines():
             head = line.split("[", 1)[0].split(":", 1)[0]
@@ -521,10 +554,16 @@ def render_digest(toon: str, agent_id: str) -> str:
                 keep.append(line)
             elif not line.strip():
                 section = None
-        if not any(ln.startswith("totals") for ln in keep):
+        totals_at = next((i for i, ln in enumerate(keep)
+                          if ln.startswith("totals")), None)
+        if totals_at is None:
             return toon
-        return ("AGENT AUDIT DIGEST — exceptions only. Full call-by-call stream:\n"
-                f"  {path}\n"
+        # Without it the reader cannot tell totals earned over a real stream
+        # from totals ranging over none at all.
+        keep.insert(totals_at + 1, f"  tool_uses_total: {tool_uses_total}")
+        if tool_uses_total == 0:
+            return (EMPTY_STREAM_HEADER + f"\n  {path}\n" + "\n".join(keep))
+        return (DIGEST_HEADER + f"\n  {path}\n"
                 "Read it before accepting any result whose totals below are non-zero, and "
                 "whenever the agent's own account of what it did is load-bearing.\n"
                 + "\n".join(keep))
