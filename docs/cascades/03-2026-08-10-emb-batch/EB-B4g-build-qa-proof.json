@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: EB-B4g",
   "objective": "Grade EB-B4g: the raw RUST_LOG accessor distinguishes unset, empty and set; env-guard passes; falsifier RED.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B4g"
