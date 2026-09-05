@@ -1,0 +1,39 @@
+{
+  "id": "MD-27x-build-qa-falsification",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "MD-27x build falsification: does the scoped claim still overclaim",
+  "objective": "Refute aefd9869: 'no other test asserts the label enrichment submit CAS, present or absent' (rg across every crate, tests/ dirs, doctests, app/src-tauri, xtask); 'the clobber clause as a production constant string-matched and locked in hylla-ingest' (is the lock through the real producer, or a fixture?); 'rewording either reddens THOSE crates, never this one' (could a reword make THIS test red via the absence needle, e.g. a reword that introduces the other label?); the frontier description's five predicates; section 8 and density.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Every universal attacked with a constructed counterexample or confirmed at the bytes; verdict SUPPORTED or REFUTED with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 15,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(working_clobber_refusal_carries_the_real_adapters_remedy_tail)' only."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27x",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

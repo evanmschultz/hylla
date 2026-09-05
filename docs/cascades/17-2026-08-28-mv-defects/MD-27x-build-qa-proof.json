@@ -1,0 +1,39 @@
+{
+  "id": "MD-27x-build-qa-proof",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "MD-27x build proof: the coverage claim is scoped to the route",
+  "objective": "Grade aefd9869 (enrich.rs comments only, 15/8): each sentence of the docstring tail (~:1629-1643) and the contains-edge comment (~:1662-1669) verified at storage-libsql apply.rs ~:8093-8096, hylla-ingest retraction/apply.rs ~:79/:1006-1007/:2182/:2221, apply.rs ~:2690-2698, the route labels ~:2649/:2742 and the workspace rg for the label; non-comment diff empty; 499 to 499; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-mcp 499 passed; clippy, fmt -p clean; every sentence traced to re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 15,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check; git show aefd9869"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27x",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

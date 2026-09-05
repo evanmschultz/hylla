@@ -38,7 +38,18 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-04T22:25:00Z",
+      "author": "orchestrator",
+      "body": "/private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla-main/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/seb36-count.txt"
+    },
+    {
+      "ts": "2026-09-04T22:26:00Z",
+      "author": "orchestrator",
+      "body": "Corpus re-measured by the orchestrator after landing 2de1d3ec (scratchpad wolfcount.py, subprocess harness over all 32 cascade dirs): 'the name written next' advisories 420 -> 420, matching the builder's per-record set-equality diff (zero records changed). The ANY rule restored the NonZeroU32-shaped names at no corpus cost because every such citation at HEAD is byte-correct."
+    }
+  ],
   "outcome": {
     "verdict": "landed",
     "evidence": [

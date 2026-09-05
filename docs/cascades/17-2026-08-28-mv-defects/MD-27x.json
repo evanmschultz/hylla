@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the clobber test prose claims only what is unlocked on its own route",
   "objective": "SUCCESSOR TO MD-27w falsification MAJOR-1, MINOR-1, MINOR-2, MINOR-3, comments only in the crates/hylla-mcp/src/tools/enrich.rs test module (re-derive lines ~:1623-1637 and ~:1656-1662). The sentence 'both producer labels carry an absence needle and no positive assertion' is byte-false: the frontier clause is positively asserted at hylla-storage-libsql apply.rs ~:8094 and the clobber clause is duplicated as a PRODUCTION constant in hylla-ingest retraction/apply.rs ~:79, string-matched at ~:1007 and locked at ~:2182/:2221; only the enrichment-submit route's own label ('enrichment submit CAS', apply.rs ~:2649/:2742) has no positive assertion anywhere. THE SEAM, prose: (1) that sentence scoped to the truth - this test is the only cover for THIS route's arm, not for the shared clauses, which are locked in storage-libsql and hylla-ingest; (2) 'no test in the workspace reddens if this test goes' replaced by the falsifiable form: no other test asserts this route's arm; (3) 'Live race guard' bound explicitly to the TARGET arm (the test itself is sequential) or dropped; (4) the frontier filter named as live containment children OUT OF the target (five predicates, not one). WHY-only, present tense; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-27w"
@@ -38,5 +38,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "landed",
+    "evidence": [
+      "LANDED (docs(mcp): scope the clobber test's coverage claim to its own route), enrich.rs test module, comments only, 15/8; non-comment diff EMPTY (orchestrator's filter exit 1). Docstring tail (~:1629-1643): the TARGET arm still fires under concurrency (the pinned read and the CAS transaction are separate operations, the write gate serializes each write rather than spanning the read) but this fixture is sequential so the CHILD arm carries the lock; sole cover for THIS route's arm - no other test asserts the label enrichment submit CAS present or absent - while the two SHARED clauses are locked outside this crate (the frontier clause positively in hylla-storage-libsql apply.rs:8093-8096, the clobber clause as a production constant string-matched and locked in hylla-ingest retraction/apply.rs:79/:1006-1007/:2182/:2221), so rewording either reddens those crates, never this one; 'Live race guard, and the only one' dropped. Contains-edge comment (~:1662-1669): the frontier query reads the LIVE containment children OUT of the target - open contains edges whose from_id is the target, in this scope and branch (apply.rs:2690-2698). Orchestrator re-ran: nextest -p hylla-mcp 499 passed 0 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls. Attachment PRESENT and refused per builder."
+    ],
+    "ts": "2026-09-04T22:40:00Z"
+  }
 }
