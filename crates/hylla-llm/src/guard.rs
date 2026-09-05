@@ -315,8 +315,10 @@ struct ProviderErrorBody {
 /// envelope on such a body, taking every other typed field down with it and
 /// leaving the classifier nothing but raw bytes to read.
 ///
-/// JSON null never reaches the enum at all — the `Option` wrapper resolves it to
-/// `None` first. The third arm absorbs every REMAINING non-string, non-number
+/// JSON null never reaches the enum at all — the `Option<Discriminant>` read
+/// here resolves it to `None` ahead of the untagged arms; the field's own
+/// `Option<String>` decides nothing, this reader replaces it. The third arm
+/// absorbs every REMAINING non-string, non-number
 /// shape — boolean, array, object — as ABSENT, so an unreadable discriminant
 /// costs ONE FIELD instead of the whole envelope and its siblings, reopening the
 /// loss above. Not infallible: bytes that are no value at all still error
@@ -389,9 +391,11 @@ fn mentions_code_token(text: &str, token: &str) -> bool {
 
 /// True iff `text` carries the provider's TYPED per-request code, quoted from
 /// the EB-P1 capture of the real OpenRouter-relayed rejection
-/// (`docs/evidence/EB_P1_CAPTURE.txt:237`) — never guessed. Scanned as text
-/// because that body nests the upstream JSON as a STRING behind an integer
-/// outer `code`, so no field lookup reaches the code that decides this.
+/// (`docs/evidence/EB_P1_CAPTURE.txt:237`) — never guessed. Substring, not
+/// equality, because the caller feeds this the TYPED fields first and the raw
+/// body last: a field lookup is what decides the captured relay, and the scan is
+/// what still reaches the same code where no field carries it — a body with no
+/// envelope at all, or the code surviving only inside message text.
 ///
 /// Deliberately NOT a prose marker: "tokens per request" is ordinary wording a
 /// per-ITEM refusal may carry, and the aggregate arm is batch-fatal, so a
@@ -477,7 +481,8 @@ fn classify_length_fault(err: &LlmError) -> Option<LengthFault> {
     if typed.into_iter().flatten().any(is_input_code) {
         return Some(LengthFault::Item);
     }
-    // The raw body is scanned unconditionally below because a gateway may relay
+    // The raw body is CHAINED unconditionally below, and read only where the
+    // typed fields and the message decide nothing, because a gateway may relay
     // the upstream JSON as escaped message text.
     let text = || {
         typed
@@ -831,9 +836,10 @@ mod tests {
             "per-request prose with no typed code must not classify"
         );
 
-        // Same prose reaching the last-resort raw scan, where a gateway relays
-        // text rather than an envelope — the arm the captured body lands in, so
-        // the arm where a loose prose marker would do its damage.
+        // Same prose with no envelope at all, so only the last-resort raw scan
+        // can see it — the arm where a loose prose marker would do its damage.
+        // NOT the arm the captured body lands in: that one stops on a typed
+        // field, below.
         let raw_prose = LlmError::Status {
             status: 400,
             body: "maximum request size is 300000 tokens per request".to_string(),
@@ -879,8 +885,8 @@ mod tests {
     #[test]
     fn typed_per_request_code_reaches_aggregate_in_every_envelope_shape() {
         // (a) The captured relay body, byte-identical except the outer `code` is
-        // a STRING: the outer discriminant moves without moving the verdict,
-        // which stays with the relayed typed code.
+        // a STRING naming something else: its shape AND its value both move, the
+        // verdict does not — it stays with the relayed typed code.
         let string_outer_code = LlmError::Status {
             status: 400,
             body: r#"{"error":{"message":"HTTP 400: {\n    \"error\": {\n        \"message\": \"Requested 8359489 tokens, max 300000 tokens per request\",\n        \"type\": \"max_tokens_per_request\",\n        \"param\": null,\n        \"code\": \"max_tokens_per_request\"\n    }\n}\n","code":"upstream_error"}}"#
@@ -904,10 +910,13 @@ mod tests {
             "the typed discriminant may live in `type` with a null `code`"
         );
 
-        // The raw scan alone would satisfy the arm above, because the type
-        // field's own bytes carry the code. This body separates the two: only a
-        // discriminant READ FROM `type` outranks the per-item message marker
-        // below it, so the assertion fails if `type` is merely scanned as text.
+        // A per-item message marker beside the aggregate discriminant: the
+        // aggregate tier sits ABOVE the prose tier, so the marker must not move
+        // the verdict. These bytes cannot separate a typed read from a raw scan
+        // — the raw body carries the aggregate code either way. The body that
+        // CAN is arm (4) of
+        // `relayed_envelope_decides_by_its_own_typed_fields_and_a_numeric_code_still_parses`,
+        // where `Item` is unreachable without a field lookup.
         let type_outranks_message_marker = LlmError::Status {
             status: 400,
             body: r#"{"error":{"message":"This model's maximum context length is 8192 tokens","type":"max_tokens_per_request","code":null}}"#
