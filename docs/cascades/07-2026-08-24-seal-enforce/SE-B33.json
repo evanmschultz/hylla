@@ -42,5 +42,32 @@
       "LANDED (feat(cascade): require a code shape before a prose citation is accused), check_nodes.py 37/22, check_nodes_test.py 70/0, FORMAT.md 22/13. ONE PREDICATE _code_shaped (~:1259) applied to every candidate whatever introduced it: a run is a name iff it holds no whitespace, no /, no lone : (_NOT_A_NAME ~:1255; doubled :: still qualifies) AND, with a trailing () stripped, ends () or contains _ or contains :: or matches _CAMEL (~:1252, strict interior camel). _DECL DELETED as redundant; the backtick early-return and the DECL route in _named_token (~:1275) gone. Declared narrowings: single-capital Pascal (enum Foo, bare Foo) and bare lowercase nfc no longer bind - one true positive traded for the false-accusation class. Docstring false universal about ALL-CAPS deleted; _prose_claim (~:1303) doc corrected (PLANNER_FIELDS is the suite s own true positive). Tests: DECL_FIXTURE + decl_cited (~:433-436) mint an in-repo .rs fixture per case and unlink it (NO_LEAK verified; orchestrator confirmed the fixture file absent); seven cases (~:960-998), each silence paired with a one-word control; a CONTROL locks that a backticked SYMBOL beside a wrong line still fires. FORMAT.md: :44 glob cite :33 -> :87 (re-derived); :293-297 unknowns removed from the validated list (read for presence and list type by no ref rule) and named out of scope at :384; :359-379 rewritten - the shape requirement stated, the byte-correct-accusation class named with its instruction, both false universals gone. ORACLE executed: HEAD checker emits the OR-1 advisory (objective cites the fixture :1 beside opens, but those lines say pub struct IngestOutput {); after the change zero from the prose-claim rule. Orchestrator re-ran: check_nodes_test.py 207/207 (200 before, none removed); exit vector through the subprocess harness 02=0, 04=0, 07=1, 14=1, 18=1 unchanged; section-8 filter exit 1. Builder measured corpus advisories 442 -> 421 (builder s HEAD count 442 vs the lens s 436 is corpus growth); the five named wolves silent (ES-WIRE-SPLITCOUNT opens 2->1, TR-FILTER-OVERLAP docstring 2->1, TR-FILTER-SEARCH now 1->0, CW 3->0, PT POSTs 5->4). Audit: one ERR is a denied chained sleep, replaced by an until-loop with no measurement riding on it; zero shell-write spellings. Attachment PRESENT and refused per builder."
     ],
     "ts": "2026-09-05T03:10:25Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T04:05:00Z",
+      "by": "SE-B33-build-qa-falsification",
+      "basis": "re-derived from git show --stat 54643901: check_nodes.py 37 added / 22 removed, check_nodes_test.py 70/0, FORMAT.md 22/13. prod_symbols 3 added (_code_shaped, _CAMEL, _NOT_A_NAME) minus _DECL deleted. Planner estimate 20/40 understated the landed 37/70; reported telemetry per DL-241, never a veto.",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 37,
+        "test_loc": 70,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 3
+        },
+        "prod_loc": {
+          "recorded": 20,
+          "measured": 37
+        },
+        "test_loc": {
+          "recorded": 40,
+          "measured": 70
+        }
+      }
+    }
+  ]
 }

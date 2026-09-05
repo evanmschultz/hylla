@@ -42,5 +42,41 @@
       "LANDED (docs(storage-libsql): declare the quoting styles the close recogniser does not track), sweep_wiring_coverage.rs only, 27/3, comment lines only (non-comment filter empty). Header universal (~:21-25) restated to SINGLE-QUOTED text, byte-true against set_list (~:525-541, the single quote is the only quote state). New exclusions: ~:120-128 the three untracked quoting styles (double-quoted, square-bracket, backtick identifiers) - a where inside any cuts the list early, silent direction, named rather than tracked, zero instances (rg: two escaped-quote hits in src are advance.rs:3662 expect_err and search.rs:406 FTS format!, neither an UPDATE nodes literal; bracket/backtick hits inside a 20-line window after every UPDATE nodes are all comments or vec! past the terminator); ~:130-137 a where at index 0 is UNREACHABLE (cut needs a leading space and the prefix strip consumed it) and row-value SET (kind, version_end) = (?1, ?2) is valid SQLite the comma split cannot read, zero instances (rg 'SET (' exit 1); reopens_window docstring (~:547-550) says only the empty arm is load-bearing, the comma and paren arms are defensive and no control distinguishes them. Orchestrator re-ran: nextest -p hylla-storage-libsql 421 passed 0 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls, zero shell-write spellings. Attachment PRESENT (context7 MCP-instructions block) and refused per builder. EV-2 sweep-guard chain CLOSED per the record: further header findings are declared residuals on EV unless they name a silent miss with a live instance."
     ],
     "ts": "2026-09-05T03:24:32Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T03:41:00Z",
+      "by": "EV-2i-build-qa-proof",
+      "basis": "proof re-derived from git show --stat 915aaa16: 27 insertions / 3 deletions, one test file, all comment lines; planner recorded 12",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 27,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 12,
+          "measured": 27
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T03:40:00Z",
+      "by": "EV-2i-build-qa-falsification",
+      "basis": "re-derived from git show --stat 915aaa16: 27 insertions / 3 deletions, one test file, comment lines only (non-comment diff filter exit 1); planner recorded 12",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 27,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 12,
+          "measured": 27
+        }
+      }
+    }
+  ]
 }

@@ -44,5 +44,24 @@
       "LANDED (test(llm): lock a non-string provider type as a typed discriminant), guard.rs 14/0, single hunk inside mod tests at ~:1122-1135; production diff empty (both deserialize_with attributes present at :305 and :307). Arm (0') added beside the numeric-code precondition in relayed_envelope_decides_by_its_own_typed_fields_and_a_numeric_code_still_parses: body {\"error\":{\"code\":\"context_length_exceeded\",\"type\":400,\"message\":\"m\"}} asserts [code, kind] == [Some(\"context_length_exceeded\"), Some(\"400\")] with a WHY comment (the two fields share one reader and only a non-string type observes the second attribute). FALSIFIER executed in three states: kind s deserialize_with removed and arm absent -> 67/67 GREEN (lock missing); removed with the arm -> 66 passed 1 failed, panic at guard.rs:1128:14 Error(\"invalid type: integer 400, expected a string\"); attribute restored with Edit -> 67 passed 2 skipped. Orchestrator re-ran: nextest -p hylla-llm --all-features 67 passed 2 skipped (67 -> 67); clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls, zero shell-write spellings. Attachment PRESENT and refused per builder."
     ],
     "ts": "2026-09-05T03:32:04Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T21:05:00Z",
+      "by": "EB-B5n-build-qa-proof",
+      "basis": "re-derived from git show 6767a5bf --numstat: 14 added 0 removed, one file crates/hylla-llm/src/guard.rs, single hunk inside mod tests; planner stated test_loc 4 (the arm body) vs 14 actual including the 4-line WHY comment and blank line",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 14,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 4,
+          "measured": 14
+        }
+      }
+    }
+  ]
 }

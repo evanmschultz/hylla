@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a range citation whose end is past EOF is reported by the resolution rule",
   "objective": "SUCCESSOR TO SE-B28 falsification MINOR-4 (proof MINOR-2 converges), same files as SE-B33 (blocked_by SE-B33). rule_prose_refs_resolve (~:1012) tests only the START line of a citation against the file length and PROSE_REF (~:901-903) captures only the first number, while rule_prose_ref_matches_its_claim (~:1334) skips any citation whose LAST line is past EOF as the resolution rule s business - so x.rs:10-99999 on a 50-line file is reported by neither rule. THE SEAM: the resolution rule owns the whole range - capture the end line and report a past-EOF END as the existing past-EOF problem. Keep the claim rule s skip. Also declare the :: tail retry (~:1343-1344, Bar::new() satisfies Foo::new()) in the docstring as accept-more. Section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "SE-B33"
