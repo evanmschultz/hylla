@@ -19,9 +19,10 @@
 //! POSITION in that list — `SET kind = ?1, version_end = ?2` closes the same
 //! window as `SET version_end = ?1` — and a `DELETE FROM nodes`
 //! followed by a separator, so `nodes_fts` never matches. THE LIST ENDS AT THE
-//! TOP-LEVEL `WHERE`, outside parentheses and outside quoted text, so a `WHERE`
-//! belonging to a subquery or to a string literal does not truncate it and a
-//! `version_end` comparison in the predicate still assigns nothing.
+//! TOP-LEVEL `WHERE`, outside parentheses and outside SINGLE-QUOTED text, so a
+//! `WHERE` belonging to a subquery or to a single-quoted literal does not
+//! truncate it and a `version_end` comparison in the predicate still assigns
+//! nothing. SQLite's three other quoting styles are excluded by name below.
 //! `version_end = NULL` is a reopen, not a close — the BARE token at a token
 //! boundary, so `version_end = NULLIF(?1, ?2)` and a column merely beginning
 //! `null` still close. A `DELETE FROM nodes` whose
@@ -115,6 +116,24 @@
 //! characters, not a space, so a close written across one does not match. Named
 //! rather than parsed — each widening buys one spelling, and an alias or
 //! qualified-name parser is a SQL front end this recogniser is not.
+//!
+//! THREE MORE ARE THE QUOTING STYLES THE CUT DOES NOT TRACK, all zero-instance
+//! here. [`set_list`] toggles on the SINGLE quote only, while SQLite also
+//! accepts double-quoted, square-bracket and backtick identifiers, and reads a
+//! double-quoted identifier as text when no column matches. A `where` inside any
+//! of the three cuts the `SET` list early, so `SET "a where b" = ?1, version_end
+//! = ?2` reads as assigning one column and its close is invisible — the silent
+//! direction. Named rather than tracked: a column name carrying the token
+//! `where` is not a shape this crate writes, and three further quote states buy
+//! exactly that one spelling.
+//!
+//! TWO MORE ARE `SET`-LIST SHAPES. A `where` at index 0 of the list is
+//! UNREACHABLE rather than merely absent — the cut requires a LEADING space and
+//! the prefix strip already consumed the one before the list — so no off-by-one
+//! hides there and it is declared to close the question, not to excuse a miss.
+//! And row-value assignment, `SET (kind, version_end) = (?1, ?2)`, is valid
+//! SQLite the comma split cannot read: no element begins `version_end =`, so
+//! that close is invisible too. Zero instances here.
 //!
 //! THE REQUIRED-OWNER KEY BELOW IS (FILE BASENAME, FN NAME), AND THE PAIR IS
 //! NOT UNIQUE IN GENERAL. It holds in this tree because `src` is flat and each
@@ -524,6 +543,11 @@ fn set_list(rest: &str) -> &str {
 /// A `version_end` value that REOPENS the window: the bare token `null`, ending
 /// at a boundary. A prefix test with no boundary refuses `nullif(?1, ?2)` and a
 /// column named `null_end_col` as reopens, and a refused close is a silent hole.
+///
+/// Only the empty arm is load-bearing on this guard's inputs: [`admitted_close`]
+/// splits on every comma before calling here, so no value carries one, and a
+/// value spelled `null)` needs an unmatched paren. Both are defensive against a
+/// caller that hands over an unsplit element, and no control distinguishes them.
 fn reopens_window(value: &str) -> bool {
     value
         .strip_prefix("null")
