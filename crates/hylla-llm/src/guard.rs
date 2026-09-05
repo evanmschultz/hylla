@@ -315,10 +315,10 @@ struct ProviderErrorBody {
 /// envelope on such a body, taking every other typed field down with it and
 /// leaving the classifier nothing but raw bytes to read.
 ///
-/// INFALLIBLE by construction: any other shape — boolean, array, object —
-/// reads as ABSENT rather than failing, because a discriminant we cannot read
-/// costs one field, while a parse error costs every sibling field and reopens
-/// the very loss above.
+/// The third arm absorbs every other VALUE SHAPE — boolean, array, object — as
+/// ABSENT, so an unreadable discriminant costs ONE FIELD instead of the whole
+/// envelope and its siblings, reopening the loss above. Not infallible: bytes
+/// that are no value at all still error through the `?`.
 fn de_discriminant<'de, D>(de: D) -> Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -959,10 +959,11 @@ mod tests {
     /// the upstream wording of a DIFFERENT refusal — so a typed envelope FIELD
     /// decides where it EQUALS a known per-item code, or where it carries the
     /// per-request token; a field naming neither (`upstream_error`) decides
-    /// nothing and the ladder reads on to the raw bytes, then to prose. The
-    /// fields read are the RELAYED envelope's whenever `message` nests one,
-    /// since the gateway's own fields describe the relay rather than the
-    /// refusal. The per-item field outranks the aggregate one because lowering
+    /// nothing and the ladder reads on to the raw bytes, then to prose. WHICH
+    /// envelope supplies those fields — the relayed one when it types anything,
+    /// else the outer one — is stated once on `classify_length_fault` and not
+    /// restated here; arm (ii) nests a field-less envelope and is that ELSE.
+    /// The per-item field outranks the aggregate one because lowering
     /// an aggregate fault into a per-item slot flags an innocent node, while
     /// every weaker ambiguity falls the other way, to the loud batch-fatal arm.
     #[test]
