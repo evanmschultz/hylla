@@ -81,6 +81,31 @@
           "measured": 33
         }
       }
+    },
+    {
+      "ts": "2026-09-04T00:00:00Z",
+      "by": "SE-B35-build-qa-falsification",
+      "basis": "re-derived from git show --numstat 9faa8453: check_nodes.py 34/16, FORMAT.md 6/4 (prod 40 over 2 files), check_nodes_test.py 33/4; one new symbol _range_tail at check_nodes.py:995",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 40,
+        "test_loc": 33,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 6,
+          "measured": 40
+        },
+        "test_loc": {
+          "recorded": 30,
+          "measured": 33
+        }
+      }
     }
   ]
 }

@@ -1,0 +1,43 @@
+{
+  "id": "EB-B4p",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a RUST_LOG segment is judged after trimming, so surrounding whitespace never becomes a target",
+  "objective": "SUCCESSOR TO EB-B4l falsification MAJOR-1, CONFIRMED BY EXECUTION: RUST_LOG=' info' ran the devserver at b29d5272 for 15 seconds with ZERO bytes on both streams while RUST_LOG=info printed the bind line. Mechanism at the pinned bytes: crates/hylla-fe-api/src/lib.rs ~:116 trims per segment only to classify blank, then hands the RAW value to EnvFilter::try_new; tracing-subscriber 0.3.23 builder.rs:175 keeps any non-empty segment; directive.rs:143 iterates from.trim() so its indices are relative to the trimmed slice, but :159/:215/:228 slice the UNTRIMMED segment, so ' info' reaches LevelFilter::from_str(' info') (tracing-core metadata.rs:783-808, no trim), fails, and :217-221 falls back to target ' info' at TRACE - a target no callsite can start with. Result Ok, declared_blank false, no WARN, every event dropped: the operator wrote a LEVEL and the seam converted it into a silent target. Reachable from any .env, compose, launchd or CI value with surrounding whitespace. THE SEAM, one rule beside declaration_is_blank: each comma-separated segment is trimmed before parsing (join the trimmed non-empty segments with ',' and hand THAT to try_new), so the value the parser sees is the value the classifier judged; hylla_config keeps returning the declaration verbatim (log_directive.rs:22-24 says why trimming there would decide meaning where no caller sees it) and the seam is the sole owner of whitespace semantics. The docstring says WHY: the parser half-trims. fe-api lib.rs only; WHY-only comments; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4l"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE, one named test: default_log_filter_from over Some(' info'), Some('info '), Some(' hylla_llm::guard=warn ') and Some('info, warn') yields a filter that admits INFO (respectively WARN for hylla_llm::guard) under thread-local with_default, with a NEGATIVE control (DEBUG not admitted for ' info') so a permissive filter cannot pass it. REFUTING OBSERVATION: any of them yielding a filter that admits nothing, or an Err.",
+    "GUARD, may only say NO: Some('hylla_llm::guard=offf') stays Err(Directive); the blank forms (', ', ' , ', '') still take the blank arm; Some('off') still installs OFF (the operator's explicit silence); 72 to 73, none removed; clippy, fmt -p clean; cargo check --workspace --all-targets --all-features clean.",
+    "GUARD, executed by the orchestrator after landing with the standing probe harness: devserver under RUST_LOG=' info' prints the bind line; RUST_LOG=info control unchanged."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 30,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast (72 to 73); clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check; cargo check --workspace --all-targets --all-features. FALSIFIER, RUN AND OBSERVE RED, restore with Edit: hand the raw value to try_new again - the new test reddens on ' info' (admits nothing) while every other test stays green. SERIALIZER: fe-api mutated, sole editor of lib.rs, ahead of EB-B4m; no fe-api, tauri or cli suite reader meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

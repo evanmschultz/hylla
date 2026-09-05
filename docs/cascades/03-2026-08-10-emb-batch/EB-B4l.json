@@ -41,6 +41,11 @@
       "ts": "2026-09-04T18:42:00Z",
       "author": "orchestrator",
       "body": "EXECUTED RE-PROBE by the orchestrator after landing b29d5272 (devserver rebuilt from HEAD, scratchpad eb_b4h_probe2.py, port 4978, PID kill, 20s bound): RUST_LOG=',' now prints WARN hylla_fe_api: RUST_LOG is set but blank; using the compiled default, then INFO devserver: hylla-fe-api devserver listening addr=127.0.0.1:4978 (before this droplet: zero bytes). RUST_LOG=' , ' now the same two lines (before: exit 1, Directive error). RUST_LOG=garbage still runs with zero bytes on both streams - the declared not-caught class (a valid directive for a target nothing emits), enforced as declared per the docstring. BLOCKING-1 of the EB-B4h falsification is CLOSED by execution; MAJOR-5's semantic class is DECLARED, not fixed."
+    },
+    {
+      "ts": "2026-09-04T20:00:00Z",
+      "author": "orchestrator",
+      "body": "EB-B4l VERDICT: proof SUPPORTED (1 MAJOR docstring, folded into EB-B4n), falsification REFUTED (MAJOR-1 a live silent cap: RUST_LOG=' info' becomes a target-only directive that admits nothing). ORCHESTRATOR EXECUTION at b29d5272 (eb_b4h_probe3.py, port 4979, PID kill, 15s bound): RUST_LOG=' info' -> zero bytes on stdout and stderr, no bind line; RUST_LOG=info control -> INFO devserver: hylla-fe-api devserver listening addr=127.0.0.1:4979; RUST_LOG=off -> zero bytes (declared silence, the operator's own directive). Work KEPT; successor EB-B4p minted ahead of EB-B4m on the same file. The EB-B4l outcome's falsifier coordinate ':281' is ':283' (recorded on EB-B4n)."
     }
   ],
   "outcome": {
@@ -49,5 +54,49 @@
       "LANDED (fix(fe-api): treat a separator-only RUST_LOG as blank instead of a silent drop-all filter), crates/hylla-fe-api/src/lib.rs only, 61/5. New predicate declaration_is_blank (~:84-94): a declaration is blank when no comma-separated segment is non-blank after trimming - the same split EnvFilter::try_new applies (tracing-subscriber 0.3.23 builder.rs:168-179, verified at the registry bytes: :170 early-returns only on an empty string, :173-177 drops EMPTY segments only, so ' , ' previously reached Directive::parse and was the observed Err while ',' parsed to zero directives). default_log_filter_from (~:116) uses it; docstring (~:96-108) states the rule as WHY and names the class NOT caught: a valid directive for a target nothing emits (RUST_LOG=garbage) is the operator's declaration, enforced as declared. Tests: whitespace coverage added to the blank test (~:248-253); ONE new test a_declaration_of_only_separators_falls_back_like_an_empty_one (~:275-304) drives ',' ',,' ' , ' asserting declared_blank and WARN admitted for hylla_llm::guard under thread-local with_default; Some('info') stays non-blank; Some('hylla_llm::guard=offf') stays Err. FALSIFIER executed: predicate reverted to trim().is_empty() -> the new test RED at :281 on ',', 71 passed 1 failed; restored. Orchestrator re-ran: nextest -p hylla-fe-api --all-features 72 passed 0 skipped (71 -> 72); clippy clean; fmt -p clean; section-8 filter exit 1; numstat scope lib.rs only; audit zero denied calls, workspace check by builder clean. Attachment PRESENT and refused per builder. Executed re-probe by the orchestrator after landing recorded as a comment."
     ],
     "ts": "2026-09-04T18:40:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T19:10:00Z",
+      "by": "EB-B4l-build-qa-proof",
+      "basis": "re-derived from git show b29d5272 (61/5, lib.rs only): prod hunks add 12 (declaration_is_blank + its 6-line rustdoc) + 10 (default_log_filter_from rustdoc) + 1 (call site :116) = 23 added, 5 removed; cfg(test) mod logging_tests = :171-305, test additions 7 (whitespace block :248-253) + 31 (new test :275-304) = 38. Plan said 8 prod / 20 test; 16 of the 23 prod lines are rustdoc. DL-241 telemetry, not a veto.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 23,
+        "test_loc": 38,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 8,
+          "measured": 23
+        },
+        "test_loc": {
+          "recorded": 20,
+          "measured": 38
+        }
+      }
+    },
+    {
+      "ts": "2026-09-04T19:20:00Z",
+      "by": "EB-B4l-build-qa-falsification",
+      "basis": "Re-derived from git show b29d5272 numstat 61/5 on crates/hylla-fe-api/src/lib.rs: prod added 23 (12 for declaration_is_blank plus its docstring, 10 replacing the default_log_filter_from docstring, 1 match arm), of which 16 are doc lines and 7 are code; test added 38 (7 whitespace coverage, 31 the new test). Plan carried 1/12/40/1. DL-241: telemetry, no veto.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 23,
+        "test_loc": 38,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 8,
+          "measured": 23
+        },
+        "test_loc": {
+          "recorded": 20,
+          "measured": 38
+        }
+      }
+    }
+  ]
 }
