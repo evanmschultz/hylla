@@ -1,0 +1,42 @@
+{
+  "id": "EV-3t-build-qa-falsification",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EV-3t build falsification: can a refusal still reach the wire untagged through production",
+  "objective": "Attack the EV-3t commit (git log -1 -- crates/hylla-mcp/src/tools/skill.rs). Hunt: (1) RefusingReads: does its refusal really originate where a real pinned CommittedOnlyReads would refuse, or does it short-circuit run_check before the box it claims to exercise (trace each pair to its exact box line); (2) does the ResourceLeakCheck pair actually reach the CheckError box, or could an earlier scope/lookup failure produce the same -32602 for a different reason (a false-positive tag); (3) a FOURTH CheckRunError::Failed site or a fourth boxed type that arrives later - what reddens, and is the exhaustive JoinError match really exhaustive over the current enum (read hylla-deps join.rs); (4) the String site guard: can it pass while the site silently boxes an error type (what would the test observe); (5) the LocalRegistry: with its mirror claim gone, does it still lock anything the production oracle does not, or is it now dead weight the docstring over-justifies; (6) refused_method: with two pairs, can a mapping that returns the FIRST refused door name for every check pass (order-dependent); (7) the AF13 sentence: count the VERBATIM doors in the docstring yourself and confirm six. Mutation table analytic with a RED/GREEN prediction each. Sizing via node.py sizing --by build-qa-falsification on EV-3t. Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EV-3t"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs",
+    "docs/DEFERRED.md"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; each finding with file:line and a concrete refuting observation; mutation table."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast (once); everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3t",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

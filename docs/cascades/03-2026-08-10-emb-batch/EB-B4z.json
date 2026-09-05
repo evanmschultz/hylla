@@ -7,7 +7,7 @@
   "lens": null,
   "title": "two log-seam docstrings stop naming a deleted symbol and a false dependency set",
   "objective": "SUCCESSOR TO the EB-B4o falsification MINOR-1 and MINOR-2 (docstring-only, zero behaviour change). (1) crates/hylla-cli/src/cmd/serve.rs ~:6 (re-derive) says every diagnostic goes to stderr via main.rs's init_tracing; that fn no longer exists - main.rs installs hylla-log's seam with LogSink::Stderr. Reword to the true mechanism, WHY-only. (2) crates/hylla-log/src/lib.rs ~:6-7 says the deps are exactly tracing, tracing-subscriber and hylla-config; Cargo.toml declares four, thiserror is load-bearing for the derive. Either name all four or drop the enumeration and state the property (no external crate a host does not already carry) - never a false universal. GUARD: rg init_tracing over crates/ and app/ exits 1 afterwards; the two touched crates build, clippy and fmt clean; no test count moves; section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B4o-build-qa-proof",

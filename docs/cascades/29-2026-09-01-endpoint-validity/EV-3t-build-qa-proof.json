@@ -1,0 +1,42 @@
+{
+  "id": "EV-3t-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-3t build proof: is the refusal recovered on every production box site",
+  "objective": "Verify the EV-3t commit (git log -1 -- crates/hylla-mcp/src/tools/skill.rs; read the LANDED comment on EV-3t). Re-run the validation_plan verbatim (hylla-mcp must be 513, +3 named tests). Re-derive the THREE CheckRunError::Failed construction sites in Tier2CheckRegistry::run_check and confirm read_only_view_method recovers the CheckError and JoinError boxes by type with the JoinError match exhaustive (no wildcard), and that the String site is documented as unable to carry a storage refusal. Verify the ORACLE drives the PRODUCTION Tier2CheckRegistry (not LocalRegistry) through run_skill_with_checks with RefusingReads, that the two pairs really route through the two different box sites (trace ResourceLeakCheck to the CheckError box and CI_WORKFLOW_EXPOSURE_CHECK through cross_surface_findings to the JoinError box), and that refused_method is asserted equal to the method per pair so a hardcoded name reddens. Re-derive the falsifier: production CheckError box to a String box reddens the new test while the LocalRegistry test stays green. Verify the two guards (JoinError unit recovery with its None control; the scope-guard site downcasts to none of the three types) and that LocalRegistry's docstring no longer claims to mirror production. Verify DEFERRED.md AF13 names six HEAD-answering doors including list_artifacts. Section-8 over added lines. Sizing via node.py sizing --by build-qa-proof on EV-3t (planner 1/25/60/1). Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EV-3t"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs",
+    "docs/DEFERRED.md"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Verdict token first line; every claim with file:line re-derived at the EV-3t commit; suite counts pasted verbatim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3t",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
