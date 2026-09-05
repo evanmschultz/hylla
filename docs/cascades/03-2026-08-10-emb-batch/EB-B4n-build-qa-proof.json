@@ -7,9 +7,11 @@
   "lens": null,
   "title": "EB-B4n build proof: install order stated true, quoting and raw declaration locked",
   "objective": "Grade commit c604ee19 (crates/hylla-fe-api/src/lib.rs only) against EB-B4n acceptance and its four folded comments. Re-run nextest -p hylla-fe-api --all-features (78, none added, two widened), clippy --all-features -D warnings, fmt -p, and CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets. Byte-verify every prose claim against the vendored tracing-subscriber 0.3.23 sources under ~/.cargo/registry (util.rs:61-77 order, builder.rs:175 empty-only filter, filter/directive.rs:414-424 no-declaration rendering) and against hylla-cli/src/main.rs (its own init). Verify the has_been_set assertion sits in the existing refusal test and the two folded assertions (padded raw declaration quoted with its whitespace; the quoted form not merely the substring) sit in the quoting test; analytically re-derive that the three recorded mutations redden exactly the assertions the builder reported. Verify the AlreadyInstalled payloads: Capture conditional wording is TRUE on both try_init failure paths (taken log logger; taken dispatcher slot) and Leave wording is true. Section 8 on added lines. Sizing via node.py sizing --by build-qa-proof on EB-B4n. Report plain text; NEVER outcome/comment/set.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "EB-B4n"
+  ],
   "paths": [
     "crates/hylla-fe-api/src/lib.rs"
   ],
@@ -35,5 +37,11 @@
   "target_id": "EB-B4n",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 0 MINOR, 3 INFO), landed by the orchestrator from the twin's plain-text report after auditing its stream (digest errors 0, git mutations 0, out of scope 0; one redirect to the scratchpad denied by the persona gate, not retried; one node.py sizing call; no outcome written; attachment ABSENT). EXECUTED by the twin at c604ee19: nextest -p hylla-fe-api --all-features 78/78; clippy -D warnings exit 0 unpiped; fmt -p exit 0; tauri cargo check clean. ORACLE: assert has_been_set() at lib.rs ~:264-267 inside the existing refusal test ~:253-268 after the AlreadyInstalled matches! - util.rs:62 set_global_default before :69-74 LogTracer, the shipped comment ~:173-174 TRUE. PROSE byte-verified: Directive docstring ~:70-73 cites filter/directive.rs:414-424 whose four Display arms never interpolate the declaration (env/directive.rs:1 re-exports that ParseError, so it IS the rendered type); builder.rs:173-175 filters only empty segments so ',' empties and ' , ' rejects (env/directive.rs:143 trims for iteration, :234 returns ParseError on Start), the superset sentence at ~:96-101 and ~:111-116 TRUE with REJECT scoped to the all-blank arm; half-trim at ~:118-126 TRUE (:215/:228 slice untrimmed) and 'no realistic module path' replaces the false 'no callsite'; init_logging docstring ~:194-198 TRUE (hylla-cli/src/main.rs:13-21 own init; no with_writer at ~:169-171 so stdout); blank-arm comment ~:187-188 TRUE (:139 installs the info default unconditionally). AlreadyInstalled payloads: Capture ~:176-178 conditional, true on both try_init failure paths; Leave ~:181-183 unconditionally true. Display {0} at ~:83; consumers devserver.rs:494 and tauri lib.rs:138 render Display. Quoting test ~:330-351 widened: padded declaration ~:333, raw substring ~:343-346, quoted form ~:347-350; #[test] 10 -> 10; section-8 filter exit 1 over added lines. MUTATIONS re-derived: trimmed.clone() reddens ~:344; dropping :? reddens ~:348 only; the record falsifier reddens at ~:258 expect_err (not at the matches!, INFO-3 planner imprecision). SIZING re-derived 40 prod (11 code, 29 doc) / 12 test / 1 file / 0 symbols vs planner 12/4, recorded with DRIFT - telemetry (DL-241). INFO-1: on the taken-dispatcher path the Capture antecedent does not fire and the reader tells the paths apart by the appended source error - deliberate, not false. INFO-2: ASCII hyphens in the verbatim lens sentence where the file uses em-dashes. Graph stale for lib.rs (no init_logging node)."
+    ],
+    "ts": "2026-09-05T05:10:00Z"
+  }
 }

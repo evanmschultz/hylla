@@ -9,7 +9,9 @@
   "objective": "OPUS FALLBACK LENS (Sol usage-limited; SE-B38 not RISKY). Attack commit cccb51fd (check_nodes.py, FORMAT.md, prose only). This is the LAST round of the SE-B33..B38 chain by planner ruling: findings become declared residuals, so rank them by whether the user-facing FORMAT.md predicts a BIND the regex refuses or a SILENCE the regex binds. Hunt: (1) construct tokens over [A-Za-z0-9] whose prose prediction differs from _CAMEL.fullmatch - drive a scratchpad python3 -B file (never -c) over a generated population (every pattern of upper/lower/digit up to length 6) and report every disagreement with the sentence at fault; (2) the collect-rule sentence at ~:1415-1420 against the actual code paths at ~:1504-1544 including _covers and the kind/status return - any record class it still misdescribes; (3) whether the two-shape silence inventory now reads as exhaustive and which silent shapes it omits; (4) the six known residuals from SE-B37 - confirm each is still present and unrepaired (this is expected; say so). Mutation table analytic. Sizing via node.py sizing --by build-qa-falsification on SE-B38. Report plain text; NEVER outcome/comment/set.",
   "status": "in_progress",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "SE-B38"
+  ],
   "paths": [
     ".claude/skills/cascade/check_nodes.py",
     "docs/cascades/FORMAT.md"

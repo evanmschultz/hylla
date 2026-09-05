@@ -1,0 +1,42 @@
+{
+  "id": "EB-B4u",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the Capture refusal is proven by the global slot, and both try_init exits are named true",
+  "objective": "SUCCESSOR TO the EB-B4n falsification (MAJOR-1, MAJOR-2, MAJOR-3, MINOR-4; MINOR-5/6 as guards). crates/hylla-fe-api/src/lib.rs only; re-derive every line. (1) THE SEAM/ORACLE: in the_devserver_seam_refuses_when_the_log_logger_is_already_claimed replace the has_been_set() assertion (tracing-core 0.1.36 dispatcher.rs:338-341 is doc(hidden), reads a never-cleared EXISTS that scoped set_default at :849 also stores, so it is monotone and scope-blind) with the predicate that names the claim: after the Capture refusal a fresh tracing::subscriber::set_global_default(...) returns Err (the global slot is occupied by the filter this call installed); add the positive control that BEFORE the call the same set_global_default would succeed is NOT possible in-process, so instead assert the refusal's Display carries the Capture wording and the installed filter is live (event_enabled or a callsite check under the declared filter). (2) MAJOR-3: add a second test driving the OTHER try_init exit - a fresh process state is unavailable, so the test claims the global dispatcher first via set_global_default with a registry, then calls init_logging_with(Some(debug), Capture) and asserts AlreadyInstalled whose text says nothing this call built is installed; make the Capture payload true on BOTH exits (say which was taken by the appended source error, or split the arm by inspecting whether set_global_default succeeds before try_init - re-derive the smallest honest shape; TryInitError is opaque so do not string-match it). Note nextest runs each test in its own process, so global-slot tests do not collide. (3) MAJOR-1: lib.rs ~:100-101 - delete 'Either way it yields ZERO directives, and a zero-directive filter injects no default and drops every event'; the true sentence is that ',' parses to zero directives (silent drop of every event) while ' , ' is REJECTED by the parser, and the seam's fallback covers both. (4) MINOR-4: ~:194-198 - condition the desktop claim on a bundled app launched without a terminal, matching the residual at ~:212-214, not an unconditional 'only the devserver'. GUARD FOLDS: MINOR-5 delete the bare-substring assertion ~:343-346 (implied by the quoted-form line) or keep it with a message that says so; MINOR-6 add a second padded input carrying a trailing newline to the quoting test so trim_end_matches newline at ~:158 reddens. WHY-only; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4n"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE, one named assertion: after LogBridge::Capture refuses under a claimed log logger, tracing::subscriber::set_global_default(a fresh registry) returns Err, asserted in the existing refusal test in place of has_been_set; REFUTING OBSERVATION: Ok, meaning nothing was installed and the Capture wording is false.",
+    "GUARDS, may only say NO: a new test drives the dispatcher-taken exit of try_init and asserts AlreadyInstalled with the arm's text true on that exit; lib.rs carries no sentence claiming ' , ' yields a zero-directive filter (rg for zero-directive exits 1); the desktop-stdout claim is conditional on a terminal-less launch; the quoting test carries a trailing-newline input; suite 78 to 79; clippy, fmt -p clean; tauri cargo check clean; section-8 filter exits 1."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 20,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features --no-fail-fast; cargo clippy -p hylla-fe-api --all-targets --all-features -- -D warnings; cargo fmt -p hylla-fe-api -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets. FALSIFIERS, RUN AND OBSERVE RED, restore with Edit: (a) Capture arm to a filterless tracing_subscriber::fmt().finish().try_init() - the live-filter assertion reddens; (b) declared: v.trim_end_matches(newline) - the trailing-newline input reddens. SERIALIZER: fe-api mutated, no fe-api/tauri/cli suite reader meanwhile; before EB-B4o and EB-B4t (same file)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "EB-B4n"
+    "EB-B4n",
+    "EB-B4u"
   ],
   "paths": [
     "crates/hylla-cli/src/main.rs",

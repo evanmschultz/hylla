@@ -7,9 +7,11 @@
   "lens": null,
   "title": "EB-B4n build falsification: can a false sentence or an unguarded property survive",
   "objective": "OPUS FALLBACK LENS (Sol usage-limited; EB-B4n not RISKY). Attack commit c604ee19 in crates/hylla-fe-api/src/lib.rs. Hunt: (1) every rewritten sentence for a claim a reader cannot verify or that is false at tracing-subscriber 0.3.23 (read the vendored util.rs, builder.rs, filter/env/directive.rs, filter/directive.rs under ~/.cargo/registry); especially the Capture payload's conditional - enumerate the try_init failure paths (dispatcher slot taken, log logger taken, both) and state for each what is installed afterwards and whether the sentence holds; (2) the has_been_set assertion - is it discriminating or does has_been_set already hold from an earlier test in the same process (tests share one process under nextest? no - nextest is one process per test; but the with-default scoped dispatcher and a prior set_global_default in the SAME test body must be checked); could the assertion pass while the order claim is false; (3) the padded-declaration assertion - does it lock the RAW value or would a construction that trims only the TRAILING blank segment still pass; craft the narrowest mutation that keeps both new assertions green while the declared value differs from what the operator typed; (4) the init_logging docstring's claim that only the devserver writes where an operator watches - verify against devserver.rs and app/src-tauri; (5) the unchanged residual paragraph vs EB-B4t's premise; (6) section 8 over every added line. Mutation table analytic (no Edit). Sizing via node.py sizing --by build-qa-falsification on EB-B4n. Report plain text; NEVER outcome/comment/set.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "EB-B4n"
+  ],
   "paths": [
     "crates/hylla-fe-api/src/lib.rs"
   ],
@@ -35,5 +37,11 @@
   "target_id": "EB-B4n",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited); EB-B4n not RISKY. VERDICT REFUTED (0 BLOCKING, 2 MAJOR verified, 1 MAJOR suspected, 3 MINOR, 2 INFO), landed by the orchestrator from the twin's plain-text report after auditing its stream (digest errors 0, git mutations 0, out of scope 0; one node.py sizing call; no outcome written; attachment ABSENT) and byte-checking both verified MAJORs. Baseline 78/78 at c604ee19 = HEAD for the file. MAJOR-1 (guard violation, orchestrator-confirmed at lib.rs:100-101): 'Either way it yields ZERO directives, and a zero-directive filter injects no default and drops every event' is false for ' , ' - EnvFilter::try_new returns Err (builder.rs:175 keeps the two blank segments, env/directive.rs:143 iterates the trimmed empty string and :234 returns ParseError), so there is no filter on that arm and the declaration is a loud refusal without the seam; contradicts the correct sibling sentence at ~:113-115; the EB-B4l fold stopped at 'or reject it' and the appended generalization is the planner's, not the lens's; no test reaches it (~:357 drives ' , ' through the fallback). MAJOR-2 (orchestrator-confirmed at tracing-core 0.1.36 dispatcher.rs:192, :327, :338-341, :849): has_been_set() is doc(hidden) and reads EXISTS, a never-cleared AtomicBool that scoped set_default also stores true, so the oracle at lib.rs:264-267 is monotone and scope-blind - a scoped set_default earlier in the same test body makes it vacuous, and no positive control exists (deleting the assertion reddens nothing). The predicate that names the claim is a second set_global_default returning Err. MAJOR-3 (suspected): only the LogTracer exit of try_init is driven; on the set_global_default exit (dispatcher taken) the Capture payload's opening clause 'a global logger is already installed' and the Leave arm's 'a tracing subscriber is already installed' describe one state in two vocabularies and the declared filter is dropped, with no test on that branch. MINOR-4: ~:194-198 'only the devserver writes anywhere an operator watches' is unconditional while the residual at ~:212-214 conditions it on a bundled .app without a terminal; under tauri dev the desktop stdout is watched. MINOR-5: the bare-substring assertion ~:343-346 is implied by the quoted-form assertion ~:347-350 (dead, message-only). MINOR-6: the padded lock is single-input; trim_end_matches newline at ~:158 keeps both green while a heredoc-set RUST_LOG is echoed differently. INFO-7: the String payload is defensible (TryInitError opaque over Box dyn Error, a typed discriminant would string-match). INFO-8: section 8 clean over 52 insertions; every 0.3.23 citation re-derived true. MUTATION TABLE 13 rows: 4 (newline trim), 8 (Capture arm to a filterless try_init - 78/78 green while ~:177 is false on the tested path), 10 (delete the oracle), 11 (scoped set_default), 13 (Display envelope) UNGUARDED. SIZING 0/11/12/1 recorded. SUCCESSOR EB-B4u carries MAJOR-1, MAJOR-2, MAJOR-3 and MINOR-4 with MINOR-5/6 as guard folds; work KEPT."
+    ],
+    "ts": "2026-09-05T05:30:00Z"
+  }
 }
