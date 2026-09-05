@@ -561,26 +561,35 @@ mod error_render_tests {
 /// reading `env::var` unlocked is exactly the case a passing suite would not
 /// notice, which is why the oracle reads the bytes instead.
 ///
-/// The claim is bounded by what a line scan can see, and the exclusions are
-/// stated so nobody reads more into a green run: an aliased import
-/// (`use std::env::var as v`), a call split across lines, a lock taken then
-/// released (`let _ = lock_env()`, `drop(_guard)`) or taken in an inner scope,
-/// the fn-NAME exemption for the guard's own methods in `lib.rs`, the
-/// non-recursive walk (a future `src/sub/` is unscanned), and `tests/`, which
-/// is outside the walk entirely.
+/// The claim is bounded by what a PER-LINE lexer can see, and the exclusions
+/// are stated so nobody reads more into a green run. The lexer carries no
+/// state across a line boundary, so any body left open at a line end — a
+/// multi-line string or raw string, a block comment — is read as code on its
+/// continuation lines, and a `lock_env()` there reads as a lock. Beyond that:
+/// an env call reached through a binding or fn pointer rather than one of the
+/// [`ENV_CALLS`] spellings; an aliased import (`use std::env::var as v`); a
+/// call split across lines; a lock taken then released (`let _ = lock_env()`,
+/// `drop(_guard)`) or taken in an inner scope; the fn-NAME exemption for the
+/// guard's own methods in `lib.rs`; the non-recursive walk (a future `src/sub/`
+/// is unscanned); and `tests/`, which is outside the walk entirely.
 ///
-/// The lock these tests police binds only under `cargo test --lib`: nextest
-/// runs one process per test, so a mutation there cannot race a sibling and
-/// [`ENV_MUTEX`] excludes nothing. The single-process shape is the one that
-/// exercises it.
+/// The lock these tests police binds only under a single-process run of the
+/// lib tests: nextest runs one process per test, so a mutation there cannot
+/// race a sibling and [`ENV_MUTEX`] excludes nothing. That shape is reachable
+/// from the gate through `xtask/src/main.rs`'s nextest-less fallback, which
+/// runs `cargo test --workspace` and so runs every lib test in one process —
+/// on a machine with nextest installed, only that fallback or a hand-run of
+/// `cargo test --lib` reaches the race this lock excludes.
 #[cfg(test)]
 mod env_lock_scan_tests {
-    /// Every process-environment call shape, as spelled in this crate — the
-    /// guard's own constructors included, since they read and write it just as
-    /// directly and carry the same lock precondition, and this crate's own
-    /// production readers, which read the whole environ with no `env::` text
-    /// at the call site and would otherwise be invisible to the scan.
-    const ENV_CALLS: [&str; 13] = [
+    /// Every process-environment call shape the scan searches for — the
+    /// guard's own constructors AND its mutators, since they read and write the
+    /// environment just as directly and carry the same lock precondition, and
+    /// this crate's own readers, which reach it with no `env::` text at the
+    /// call site and would otherwise be invisible to the scan. Entries with no
+    /// call site in the crate today are deliberate: a listed shape that nobody
+    /// writes costs nothing, an unlisted one that someone writes is a hole.
+    const ENV_CALLS: [&str; 16] = [
         "env::var(",
         "env::var_os(",
         "env::vars(",
@@ -590,15 +599,22 @@ mod env_lock_scan_tests {
         "RestoreVar::capture(",
         "RestoreVar::set(",
         "RestoreVar::unset(",
+        ".overwrite(",
+        ".clear(",
         "Layer::from_env(",
+        "Self::from_env(",
         "Cascade::standard(",
         "resolve_log_directive(",
         "resolve_secret_from_env(",
     ];
 
     /// [`super::RestoreVar`] methods that touch the environment ON BEHALF of a
-    /// caller already holding the lock. Nothing else may skip it.
-    const GUARD_FNS: [&str; 4] = ["capture", "overwrite", "clear", "drop"];
+    /// caller already holding the lock. Nothing else may skip it. Every guard
+    /// method [`ENV_CALLS`] spells belongs here because the guard calls itself:
+    /// `RestoreVar::set` reaches `.overwrite(` and `RestoreVar::unset` reaches
+    /// `.clear(`, both [`ENV_CALLS`] entries, so without the exemption those
+    /// two bodies redden the scan with no unlocked site existing.
+    const GUARD_FNS: [&str; 6] = ["capture", "set", "unset", "overwrite", "clear", "drop"];
 
     struct Site {
         file: String,
@@ -607,7 +623,8 @@ mod env_lock_scan_tests {
         enclosing: String,
         /// `lock_env()` appears between the enclosing `fn` header and the call.
         locked: bool,
-        /// At or after the file's first `#[cfg(test)]`, i.e. test-only code.
+        /// At or after the file's first `cfg` attribute naming `test`, i.e.
+        /// test-only code.
         in_test_region: bool,
     }
 
@@ -633,23 +650,244 @@ mod env_lock_scan_tests {
         sites.iter().map(|s| s.describe()).collect()
     }
 
-    /// An env call in code, not in a comment and not quoted — `providers.rs`
-    /// keeps these very spellings as string literals for its own scanner.
-    fn code_env_call(line: &str) -> Option<&'static str> {
-        if line.trim_start().starts_with("//") {
-            return None;
-        }
-        ENV_CALLS.iter().copied().find(|marker| {
-            line.match_indices(marker)
-                .any(|(at, _)| !matches!(line[..at].chars().next_back(), Some('"' | '`')))
-        })
+    /// Which literal or comment, if any, is open at a character. The shape is
+    /// ported from `xtask/src/env_guard.rs` (`code_lines`, `try_open_string`,
+    /// `char_literal_end`) rather than imported: hylla-config is upstream of
+    /// xtask and must not depend on it.
+    #[derive(Clone, Copy)]
+    enum Lex {
+        Code,
+        Str,
+        RawStr(usize),
+        Block(u32),
     }
 
-    /// A `lock_env()` inside a comment holds nothing, so the lock search drops
-    /// the same lines [`code_env_call`] does — otherwise prose about the lock
-    /// marks an unlocked site locked.
+    /// Keeps `for`/`error` from reading as an `r`/`b` string prefix.
+    fn is_ident_char(c: char) -> bool {
+        c.is_alphanumeric() || c == '_'
+    }
+
+    fn raw_close_matches(chars: &[char], at: usize, hashes: usize) -> bool {
+        (0..hashes).all(|k| chars.get(at + k) == Some(&'#'))
+    }
+
+    /// A string opening at `i` — normal `"`, byte `b"`, raw `r#"…`, byte-raw
+    /// `br#"…` — as its carry plus the delimiter's char width.
+    fn try_open_string(chars: &[char], i: usize) -> Option<(Lex, usize)> {
+        let mut k = i;
+        if chars.get(k) == Some(&'b') {
+            k += 1;
+        }
+        if chars.get(k) == Some(&'r') {
+            let mut h = k + 1;
+            let mut hashes = 0;
+            while chars.get(h) == Some(&'#') {
+                hashes += 1;
+                h += 1;
+            }
+            return (chars.get(h) == Some(&'"')).then_some((Lex::RawStr(hashes), h + 1 - i));
+        }
+        (chars.get(k) == Some(&'"')).then_some((Lex::Str, k + 1 - i))
+    }
+
+    /// The index just past a char literal starting at `i`, or `None` for a
+    /// lifetime tick. `'"'` and `'\''` are the shapes a bare quote count reads
+    /// backwards, and both occur in this crate.
+    fn char_literal_end(chars: &[char], i: usize) -> Option<usize> {
+        if chars.get(i + 1) == Some(&'\\') {
+            let mut k = i + 2;
+            if chars.get(k) == Some(&'u') {
+                while k < chars.len() && chars[k] != '}' {
+                    k += 1;
+                }
+                if k < chars.len() {
+                    k += 1;
+                }
+            } else {
+                k += 1;
+            }
+            return (chars.get(k) == Some(&'\'')).then_some(k + 1);
+        }
+        (chars.get(i + 2) == Some(&'\'')).then_some(i + 3)
+    }
+
+    /// One line seen through the lexer: `blanked` is the line with every
+    /// literal and block-comment body replaced by spaces, `comment_at` the byte
+    /// offset of its first code-context `//`.
+    ///
+    /// Blanks, not deletions, so the surviving text cannot join across a
+    /// removed literal and mint a marker nobody wrote. Comment TEXT survives in
+    /// `blanked` on purpose: dropping comments is [`code_only`]'s decision and
+    /// dropping literals is [`unquoted`]'s, so a revert of either one stays
+    /// visible to a test instead of being masked by the other.
+    struct LineCode {
+        blanked: String,
+        comment_at: Option<usize>,
+    }
+
+    fn lex_line(line: &str) -> LineCode {
+        fn blank(out: &mut String, chars: &[char], from: usize, to: usize) {
+            for c in &chars[from.min(chars.len())..to.min(chars.len())] {
+                for _ in 0..c.len_utf8() {
+                    out.push(' ');
+                }
+            }
+        }
+
+        let chars: Vec<char> = line.chars().collect();
+        let mut blanked = String::with_capacity(line.len());
+        let mut comment_at = None;
+        let mut lex = Lex::Code;
+        let mut byte = 0usize;
+        let mut i = 0usize;
+
+        while i < chars.len() {
+            let c = chars[i];
+            let width = |from: usize, to: usize| -> usize {
+                chars[from.min(chars.len())..to.min(chars.len())]
+                    .iter()
+                    .map(|c| c.len_utf8())
+                    .sum()
+            };
+            match lex {
+                Lex::Block(nest) => {
+                    let step = if c == '*' && chars.get(i + 1) == Some(&'/') {
+                        lex = if nest <= 1 {
+                            Lex::Code
+                        } else {
+                            Lex::Block(nest - 1)
+                        };
+                        2
+                    } else if c == '/' && chars.get(i + 1) == Some(&'*') {
+                        lex = Lex::Block(nest + 1);
+                        2
+                    } else {
+                        1
+                    };
+                    blank(&mut blanked, &chars, i, i + step);
+                    byte += width(i, i + step);
+                    i += step;
+                }
+                Lex::Str => {
+                    let step = if c == '\\' { 2 } else { 1 };
+                    if c == '"' {
+                        lex = Lex::Code;
+                    }
+                    blank(&mut blanked, &chars, i, i + step);
+                    byte += width(i, i + step);
+                    i += step;
+                }
+                Lex::RawStr(hashes) => {
+                    let step = if c == '"' && raw_close_matches(&chars, i + 1, hashes) {
+                        lex = Lex::Code;
+                        1 + hashes
+                    } else {
+                        1
+                    };
+                    blank(&mut blanked, &chars, i, i + step);
+                    byte += width(i, i + step);
+                    i += step;
+                }
+                Lex::Code => {
+                    if c == '/' && chars.get(i + 1) == Some(&'/') {
+                        // The rest is prose; it is kept verbatim so `unquoted`
+                        // can still see it, and lexing stops so an apostrophe
+                        // or quote in prose cannot open a literal.
+                        comment_at = Some(byte);
+                        blanked.extend(&chars[i..]);
+                        break;
+                    }
+                    if c == '/' && chars.get(i + 1) == Some(&'*') {
+                        lex = Lex::Block(1);
+                        blank(&mut blanked, &chars, i, i + 2);
+                        byte += width(i, i + 2);
+                        i += 2;
+                        continue;
+                    }
+                    let prefix_ok = i == 0 || !is_ident_char(chars[i - 1]);
+                    if prefix_ok && let Some((new_lex, consumed)) = try_open_string(&chars, i) {
+                        lex = new_lex;
+                        blank(&mut blanked, &chars, i, i + consumed);
+                        byte += width(i, i + consumed);
+                        i += consumed;
+                        continue;
+                    }
+                    if c == '\''
+                        && let Some(next) = char_literal_end(&chars, i)
+                    {
+                        blank(&mut blanked, &chars, i, next);
+                        byte += width(i, next);
+                        i = next;
+                        continue;
+                    }
+                    blanked.push(c);
+                    byte += c.len_utf8();
+                    i += 1;
+                }
+            }
+        }
+
+        LineCode {
+            blanked,
+            comment_at,
+        }
+    }
+
+    /// The executable part of a line: everything from a code-context `//` on is
+    /// prose, leading or trailing alike. A `//` inside a string, a raw string
+    /// or a char literal is not a comment — and a quote inside a char literal
+    /// (`'"'`) or an escaped quote inside a string must not shift that
+    /// judgement, since a REAL trailing comment left unstripped marks an
+    /// unlocked site LOCKED, the dangerous direction.
+    fn code_only(line: &str) -> &str {
+        match lex_line(line).comment_at {
+            Some(at) => &line[..at],
+            None => line,
+        }
+    }
+
+    /// Quoted text is data, not a call — `providers.rs` keeps these very
+    /// spellings as string literals for its own scanner. Which literal is OPEN
+    /// at the match decides it, not the one character before it: a marker
+    /// anywhere inside a string is data, and one after that string closes on
+    /// the same line is a call.
+    fn unquoted(code: &str, marker: &str) -> bool {
+        lex_line(code).blanked.contains(marker)
+    }
+
+    /// An env call in code, not in a comment and not quoted.
+    fn code_env_call(line: &str) -> Option<&'static str> {
+        let code = code_only(line);
+        ENV_CALLS
+            .iter()
+            .copied()
+            .find(|marker| unquoted(code, marker))
+    }
+
+    /// A `lock_env()` in prose or in a string literal holds nothing, so the
+    /// lock search drops exactly what [`code_env_call`] drops: text from a
+    /// code-context `//` to the line's end, and the body of any string, raw
+    /// string, char literal or block comment opened and closed on that line. A
+    /// mention the drop misses marks an unlocked site locked and the scan goes
+    /// green over the case it exists to catch.
     fn code_lock_mention(line: &str) -> bool {
-        !line.trim_start().starts_with("//") && line.contains("lock_env()")
+        unquoted(code_only(line), "lock_env()")
+    }
+
+    /// `#[cfg(all(test, unix))]` opens test code exactly as `#[cfg(test)]`
+    /// does; keying on the bare spelling leaves such a file wholly unchecked.
+    /// The inner form `#![cfg(test)]` gates a whole file, so it opens the
+    /// region at its own line. `test` must be its own token, or
+    /// `feature = "test-doubles"` would open a region that is not one.
+    fn opens_test_region(line: &str) -> bool {
+        let t = line.trim_start();
+        (t.starts_with("#[cfg(") || t.starts_with("#![cfg("))
+            && t.match_indices("test").any(|(at, _)| {
+                let before = t[..at].chars().next_back();
+                let after = t[at + "test".len()..].chars().next();
+                !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '"')
+                    && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+            })
     }
 
     fn fn_name(header: &str) -> String {
@@ -667,9 +905,7 @@ mod env_lock_scan_tests {
     fn scan_file(path: &std::path::Path, sites: &mut Vec<Site>) {
         let src = std::fs::read_to_string(path).expect("crate source is readable");
         let lines: Vec<&str> = src.lines().collect();
-        let test_start = lines
-            .iter()
-            .position(|l| l.trim_start().starts_with("#[cfg(test)]"));
+        let test_start = lines.iter().position(|l| opens_test_region(l));
         let file = path
             .file_name()
             .expect("source file has a name")
@@ -721,6 +957,103 @@ mod env_lock_scan_tests {
             sites.len()
         );
         sites
+    }
+
+    /// A quote living inside a char literal must not flip the comment split:
+    /// the trailing comment IS prose, so its lock mention is not a lock and the
+    /// site reads unlocked. A bare quote count reads this backwards.
+    #[test]
+    fn a_char_literal_quote_before_a_trailing_comment_still_strips_the_comment() {
+        let line = "let q = '\"'; // lock_env()";
+        assert_eq!(code_only(line), "let q = '\"'; ");
+        assert!(!code_lock_mention(line));
+    }
+
+    /// `'\''` is the other char-literal shape whose quote is not a delimiter.
+    #[test]
+    fn an_escaped_quote_char_literal_before_a_trailing_comment_still_strips_it() {
+        let line = "let q = '\\''; // lock_env()";
+        assert_eq!(code_only(line), "let q = '\\''; ");
+        assert!(!code_lock_mention(line));
+    }
+
+    /// An escaped quote inside a string closes nothing, so the string's real
+    /// closer is what ends it and the trailing comment is still prose.
+    #[test]
+    fn an_escaped_quote_inside_a_string_before_a_trailing_comment_still_strips_it() {
+        let line = "let s = \"a \\\" b\"; // lock_env()";
+        assert_eq!(code_only(line), "let s = \"a \\\" b\"; ");
+        assert!(!code_lock_mention(line));
+    }
+
+    /// The converse direction: a `//` inside a string is data, so nothing after
+    /// it may be dropped as prose.
+    #[test]
+    fn a_double_slash_inside_a_string_is_not_a_comment() {
+        let line = "let url = \"https://example.invalid\"; let _ = url;";
+        assert_eq!(code_only(line), line);
+    }
+
+    /// A single-line raw string is a literal like any other; its `//` is data.
+    #[test]
+    fn a_double_slash_inside_a_single_line_raw_string_is_not_a_comment() {
+        let line = r##"let s = r#"a // b"#; let _ = s;"##;
+        assert_eq!(code_only(line), line);
+    }
+
+    /// A block comment opened and closed on one line is prose too.
+    #[test]
+    fn a_lock_mention_inside_a_single_line_block_comment_is_not_a_lock() {
+        assert!(!code_lock_mention("let x = 1; /* lock_env() */ let y = 2;"));
+    }
+
+    /// The whole-string case: the mention sits well inside a literal, so the
+    /// character before it decides nothing and only the open literal does.
+    #[test]
+    fn a_lock_mention_inside_a_string_literal_is_not_a_lock() {
+        assert!(!code_lock_mention(
+            "let s = \"callers must lock_env() first\";"
+        ));
+    }
+
+    /// Same shape through a macro argument, which is how this crate's own
+    /// scanner prose is spelled.
+    #[test]
+    fn a_lock_mention_inside_a_concat_argument_is_not_a_lock() {
+        assert!(!code_lock_mention(
+            "let s = concat!(\"call \", \"lock_env() first\");"
+        ));
+    }
+
+    /// Both shapes on one line: the quoted mention is data, the call after the
+    /// string closes is the lock. A lock decided by parity sees this; one
+    /// decided by the preceding character cannot.
+    #[test]
+    fn a_lock_call_after_a_closed_string_on_the_same_line_is_a_lock() {
+        assert!(code_lock_mention("let _g = (\"lock_env()\", lock_env());"));
+    }
+
+    /// Any `cfg` attribute naming `test` as its own token gates test code,
+    /// inner form included.
+    #[test]
+    fn every_cfg_attribute_naming_test_as_a_token_opens_the_region() {
+        for line in [
+            "#[cfg(test)]",
+            "    #[cfg(all(test, unix))]",
+            "#[cfg(any(test, feature = \"x\"))]",
+            "#![cfg(test)]",
+        ] {
+            assert!(opens_test_region(line), "{line}");
+        }
+    }
+
+    /// `test` inside a feature name or inside a longer word gates nothing —
+    /// opening a region that is not one exempts real production code.
+    #[test]
+    fn a_cfg_attribute_naming_test_only_within_a_word_does_not_open_the_region() {
+        for line in ["#[cfg(feature = \"test-doubles\")]", "#[cfg(latest)]"] {
+            assert!(!opens_test_region(line), "{line}");
+        }
     }
 
     #[test]

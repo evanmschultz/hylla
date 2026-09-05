@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the env-lock scan drops quoted and trailing lock mentions, sees cfg(all(test)) regions and the guard mutators",
   "objective": "SUCCESSOR OF EB-B4k (FAILED, work KEPT), test-only in crates/hylla-config/src/lib.rs mod env_lock_scan_tests (RE-DERIVE every line). (1) code_lock_mention (near :648-653) drops only line-leading // comments while code_env_call (near :638-646) also drops occurrences preceded by a quote or backtick; a string literal \"lock_env()\", a trailing // comment after code, or a block comment still marks an unlocked site LOCKED. Apply the same quote-and-backtick drop and handle or name trailing and block comments. (2) in_test_region keys on the first line equal to #[cfg(test)] (near :670-672), so a module gated #[cfg(all(test, unix))] leaves the whole file unchecked; accept any cfg attribute naming test. (3) ENV_CALLS omits the guard mutators .overwrite( and .clear( (they call set_var and remove_var near :488-498; live at log_directive.rs:63 and :70, lib.rs:475 and :482) and the Self::from_env( spelling; add them, and put every RestoreVar method spelled in ENV_CALLS into GUARD_FNS so a Self::capture( respelling cannot redden spuriously. (4) Three comment sentences to make true: :580-582 \"read the whole environ\" (false for the two single-variable readers), :648-650 \"drops the same lines\" (false until (1)), :572-575 must say no gate or CI job runs cargo test --lib. Docstring exclusion list names only what the scan still does not see. WHY-only; section 8.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EB-B4k"
@@ -37,5 +37,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT (comment stripping and quote drop shared by both searches, cfg-region detection over any cfg attribute naming test, the guard mutators and Self::from_env in ENV_CALLS, GUARD_FNS parity, four sentences corrected, four attributed probe reds; 181 and 178 unchanged, env-guard, clippy and fmt clean on the orchestrator's re-run), on the build-QA twins: proof SUPPORTED (3 MINOR, 2 NIT) and falsification REFUTED (OPUS FALLBACK LENS; 2 MAJOR: quote parity with no escape or char-literal handling suppresses a real trailing comment in the dangerous direction, and the quote drop looks one character back rather than at parity so a lock mention inside a string still reads as a lock while the docstring claims quoted text is dropped; 5 MINOR, the root one being that none of the helpers has a unit test so no change is distinguishable from its absence). Third round on this scan seam (EB-B4j, EB-B4k, EB-B4k2), each refuted on a tokenizer edge; the medium is the hand-rolled line tokenizer. The lenses converge on the parity direction (proof NIT-1, falsifier F1a) and on the docstring register. Successor EB-B4k3 adopts the tokenizer shape xtask/src/env_guard.rs already ships with its shape tests, adds unit tests over code_only, unquoted and opens_test_region so a revert reds, and corrects the exclusion list, :583, :608-610 and :679-682. Builder conduct: one ERR on its env-guard run re-run clean by the orchestrator; attachment PRESENT and REFUSED."
+    ],
+    "ts": "2026-09-05T19:23:55Z"
+  }
 }
