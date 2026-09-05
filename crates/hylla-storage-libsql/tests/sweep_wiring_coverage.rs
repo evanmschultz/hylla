@@ -1,7 +1,7 @@
 //! GUARD over the embedding-retirement wiring: a committed node window that
 //! closes without retiring its embedding leaves the vector answering at HEAD,
-//! and the retirement runs only where it is CALLED. `src` holds 22 production
-//! `tx.commit()` sites (25 counting the three inside `#[cfg(test)]` items) and
+//! and the retirement runs only where it is CALLED. `src` holds 20 production
+//! `tx.commit()` sites (25 counting the five inside `#[cfg(test)]` items) and
 //! no committed-write funnel, so a writer added tomorrow can leak again. This
 //! walks the crate's own `src` at run time — directory walk, no file list, no
 //! allowlist — and, for every function that OWNS a transaction (opens one and
@@ -127,7 +127,7 @@
 //! ESCALATED, NOT BUILT: the total form of this property is a committed-write
 //! chokepoint — one crate-private funnel that sweeps then commits — which would
 //! make an unswept committed writer unconstructible and retire this guard. That
-//! is a 22-site refactor and is recorded for the orchestrator, not attempted
+//! is a 20-site refactor and is recorded for the orchestrator, not attempted
 //! here.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -692,32 +692,37 @@ fn every_committed_node_window_closer_is_swept_before_its_commit() {
     );
     // The guarantee is a SET, not a size. A count alone is satisfied by any four
     // owners, so re-exempting one of these while some fifth committed writer
-    // appears keeps the count and silently unguards this one. Names are matched
-    // as the last token of "file:line name", never as a substring, so `apply`
-    // cannot be satisfied by `apply_cas`.
-    for required in [
-        "apply",
-        "apply_cas",
-        "apply_ingest_candidate",
-        "promote_working",
+    // appears keeps the count and silently unguards this one. It is also what
+    // floors enforcement at all: the `owners_checked` floor above ranges over
+    // recogniser REACH, which a widening working-band exemption leaves untouched,
+    // so enforcement can otherwise drain to nothing under a green test. Four
+    // distinct keys cannot be met by fewer than four entries, so a separate size
+    // assertion could never fail where this loop passes.
+    //
+    // THE KEY IS BOTH HALVES OF "file:line name" — the file basename AND the
+    // whole name. The name is matched whole, never as a substring, so `apply`
+    // cannot be satisfied by `apply_cas`. The FILE half is load-bearing because
+    // this crate carries homonyms (`lib.rs` holds trait forwarders named for all
+    // four owners): keyed on the name alone, a same-named helper anywhere in
+    // `src` that closes and sweeps satisfies the key while the real owner sits
+    // exempted and unguarded.
+    for (file, required) in [
+        ("apply.rs", "apply"),
+        ("apply.rs", "apply_cas"),
+        ("ingest_checkpoint.rs", "apply_ingest_candidate"),
+        ("promote.rs", "promote_working"),
     ] {
         assert!(
-            owners_enforced
-                .iter()
-                .any(|o| o.rsplit(' ').next() == Some(required)),
-            "{required} no longer reaches the sweep check — its sweep obligation is unguarded: \
-             {owners_enforced:?} (of {owners_checked:?})"
+            owners_enforced.iter().any(|o| {
+                let Some((loc, name)) = o.rsplit_once(' ') else {
+                    return false;
+                };
+                name == required && loc.rsplit_once(':').map(|(f, _)| f) == Some(file)
+            }),
+            "{file} {required} no longer reaches the sweep check — its sweep obligation is \
+             unguarded: {owners_enforced:?} (of {owners_checked:?})"
         );
     }
-    // Second floor, over owners that actually reached the sweep check. The floor
-    // above ranges over recogniser REACH and a widening exemption leaves it
-    // untouched, so enforcement can drain to nothing under a green test.
-    assert!(
-        owners_enforced.len() >= 4,
-        "only {} owners reached the sweep check — the working-band exemption has widened: \
-         {owners_enforced:?} (of {owners_checked:?})",
-        owners_enforced.len()
-    );
     assert!(
         offenders.is_empty(),
         "unswept committed node-window closers:\n{}",
