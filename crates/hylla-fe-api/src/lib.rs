@@ -430,4 +430,28 @@ mod logging_tests {
             "the hollow segment changed what the operator's real directives admit"
         );
     }
+
+    /// The guard's directive is FIRST here, so an implementation keeping only
+    /// the last segment silently discards it while every other case still
+    /// passes.
+    #[test]
+    fn a_declared_directive_that_is_not_last_still_reaches_the_parser() {
+        for declared in [
+            "hylla_llm::guard=warn,hylla_ingest=debug",
+            " hylla_llm::guard=warn , hylla_ingest=debug",
+        ] {
+            let resolved = default_log_filter_from(Some(declared)).unwrap_or_else(|e| {
+                panic!("two target directives are a declaration: {declared:?}: {e}")
+            });
+            assert!(
+                !resolved.declared_blank,
+                "{declared:?} carries two directives, so it is not blank"
+            );
+            assert_eq!(
+                guard_admits(resolved.filter),
+                (false, true, false),
+                "{declared:?} lost the guard's own directive: it is not the last segment"
+            );
+        }
+    }
 }
