@@ -1627,14 +1627,20 @@ mod tests {
     /// PURE working open row with no committed row, refused earlier still
     /// because the pinned read skips working starts and returns `NotFound`.
     /// A context-builder failure renders that same string, so the observed
-    /// message cannot identify its producer. The arm still FIRES under
-    /// concurrency: the pinned read and the CAS transaction are separate
+    /// message cannot identify its producer. The TARGET arm still fires under
+    /// concurrency — the pinned read and the CAS transaction are separate
     /// operations, and the write gate serializes each write rather than
     /// spanning the read that anchored it, so an `advance_working` landing
-    /// between them puts a working open row under the CAS. Live race guard,
-    /// and the only one: no test in the workspace reddens if this test goes —
-    /// both producer labels carry an absence needle and no positive assertion.
-    /// So the CHILD arm carries the lock here: same producer, same rendering.
+    /// between them puts a working open row under the CAS — but this fixture
+    /// is sequential, so the CHILD arm carries the lock here: same producer,
+    /// same rendering.
+    ///
+    /// Sole cover for THIS route's arm: no other test asserts the label
+    /// `enrichment submit CAS`, present or absent. The two SHARED clauses are
+    /// locked outside this crate — the frontier clause positively in
+    /// hylla-storage-libsql, the clobber clause as a production constant
+    /// string-matched and locked in hylla-ingest — so rewording either reddens
+    /// THOSE crates, never this one.
     #[tokio::test]
     async fn working_clobber_refusal_carries_the_real_adapters_remedy_tail() {
         use hylla_storage::WorkingAdvance;
@@ -1655,8 +1661,9 @@ mod tests {
         storage.ensure_schema().await.expect("ensure_schema");
         // The containment edge stays COMMITTED because a working-band edge on
         // the TARGET'S frontier, at any band, refuses through the sibling
-        // frontier producer first — that query filters `from_id` = the target,
-        // so only the target's own children reach it — and that producer
+        // frontier producer first — that query reads the LIVE containment
+        // children OUT of the target: open `contains` edges whose `from_id` is
+        // the target, in this scope and branch — and that producer
         // satisfies this test's remedy tail and every absence needle below, so
         // the test would pass without reaching the clobber gate it exists to
         // lock.
