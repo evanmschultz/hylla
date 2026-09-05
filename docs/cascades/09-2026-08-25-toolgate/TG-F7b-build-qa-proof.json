@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "TG-F7b build proof",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF TG-F7 (FAILED, work KEPT). TG-F7 added three deny arms (undecodable stdin, invalid JSON, non-object JSON) before identity resolution, but the outer except handler still returns 0 when no subagent was identified (near subagent_gate.py:2080-2085, RE-DERIVE), so any pre-identity exception outside UnicodeDecodeError and ValueError (the lens names RecursionError from json.loads on deep nesting, a RuntimeError) still ALLOWS silently, with the logged traceback suppressing even the stderr write; empty or whitespace stdin (near :2002-2003) also allows and is untested; and the new module docstring (near :22-28) states a universal those two arms falsify while the repealed rationale (near :2080-2082) still argues the opposite policy sixty lines below. Close all four in one change: the outer handler denies for an unidentified actor, empty stdin denies, docstring true, repealed rationale gone, executed deep-nesting fixture, per-arm unique assertions. MD-32 (mv-defects) closes by reference. Hook lane: every subagent EXECUTES this hook, so it builds alone on a quiesced tree.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TG-F7b"
@@ -31,5 +31,11 @@
   "target_id": "TG-F7b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 0 MINOR, 3 NIT), landed by the orchestrator from the twin's plain-text report. Stream audit: git mutations 0; ERR rows are the gate refusing two nested-quoted rg invocations (re-issued simplified) and a write-only sizing call exiting 2; attachment ABSENT; the orchestrator's own run is the acceptance evidence: 678/678. Twin bytes: deny() at subagent_gate.py:1376-1382 prints the decision JSON to stdout; five pre-identity arms each with an arm-unique detail (:2004 UTF-8, :2006-2007 empty or whitespace, :2011 invalid JSON, :2013-2015 non-object, :2087-2089 outer handler); six test cases at subagent_gate_test.py:1833-1860 each pinned to its arm through _unidentified_verdict :88-101; the deep-nesting case provably reaches the OUTER handler because its asserted detail exists nowhere else and the handler's log write ran (rg -c RecursionError on the error log = 14); _recursion_bomb :104-119 seeds from sys.getrecursionlimit(), doubles, and has no literal depth; every return 0 in main() (:2020, :2022, :2025, :2051, :2060) is downstream of a completed read, so the docstring's read-to-completion sentence is true; the identified-subagent arm :2074-2083 is byte-identical; the repealed rationale is gone; main-session controls :822-823 green. NIT-1: test:1839-1840 pre-existing clause names a construct the diff deletes. NIT-2: the ceiling AssertionError aborts the suite rather than failing one case (fails loud). NIT-3: the outer-handler cases append a traceback to the gitignored error log every run. Sizing telemetry: prod 0 symbols, +18/-14, 1 file; test +45/-6; record 12/30 under-recorded."
+    ],
+    "ts": "2026-09-05T18:42:13Z"
+  }
 }

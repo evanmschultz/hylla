@@ -85,17 +85,38 @@ def _invoke_bytes(stdin_bytes, argv=None):
                      r.stderr.decode("utf-8", "replace"))
 
 
-def _unidentified_verdict(payload):
-    """DENY only when the reason names the identification failure.
+def _unidentified_verdict(payload, detail):
+    """DENY only when the reason names THIS arm's own read failure.
 
     The internal-failure handler denies too, so a bare DENY would be satisfied
     by a crash anywhere in the gate — the opposite of what these cases hold.
+    `detail` is unique to one arm, so routing one arm's message through another
+    reddens the case instead of passing on the shared prefix.
     """
     got, reason = (_invoke_bytes(payload) if isinstance(payload, bytes)
                    else _invoke(payload))
-    if got == "DENY" and "could not identify the caller" in reason:
+    if (got == "DENY" and "could not identify the caller" in reason
+            and detail in reason):
         return "DENY-UNIDENTIFIED", reason
     return got, reason
+
+
+def _recursion_bomb():
+    """JSON nested past the parser's own recursion ceiling.
+
+    Grown until the parser in THIS process refuses, then doubled for the child's
+    stack: a literal depth stops being a bomb the moment the ceiling moves, and
+    the case would then pass by parsing cleanly.
+    """
+    depth = sys.getrecursionlimit()
+    ceiling = depth * 4096
+    while depth <= ceiling:
+        try:
+            json.loads("[" * depth + "]" * depth)
+        except RecursionError:
+            return "[" * (depth * 2) + "]" * (depth * 2)
+        depth *= 2
+    raise AssertionError("json.loads never hit its recursion ceiling")
 
 
 def _payload(command, agent_type=None, agent_id=None, tool_input=None):
@@ -1810,14 +1831,32 @@ EXTRA = [
     # A payload the gate cannot read names no actor, so it cannot claim the
     # pass-through only the main session gets.
     ("malformed JSON denies — an unreadable payload is not the main session",
-     lambda: _unidentified_verdict("{not json"), "DENY-UNIDENTIFIED"),
+     lambda: _unidentified_verdict("{not json", "not valid JSON"),
+     "DENY-UNIDENTIFIED"),
     ("valid JSON that is not an object denies",
-     lambda: _unidentified_verdict("[1,2]"), "DENY-UNIDENTIFIED"),
+     lambda: _unidentified_verdict("[1,2]", "not an object"),
+     "DENY-UNIDENTIFIED"),
     # Bytes that never decode: the read fails before any field is available,
     # which is the earliest point the allow-return was reachable from.
     ("stdin carrying an undecodable byte denies",
      lambda: _unidentified_verdict(json.dumps(
-         _payload("git status", BUILD, "test-agent")).encode() + b"\xff"),
+         _payload("git status", BUILD, "test-agent")).encode() + b"\xff",
+         "did not decode as UTF-8"),
+     "DENY-UNIDENTIFIED"),
+    # No payload at all is no identity at all. The gate is wired as a hook, so
+    # nothing downstream distinguishes this silence from an allow.
+    ("empty stdin denies",
+     lambda: _unidentified_verdict("", "carried no payload"),
+     "DENY-UNIDENTIFIED"),
+    ("whitespace-only stdin denies",
+     lambda: _unidentified_verdict("   \n\t ", "carried no payload"),
+     "DENY-UNIDENTIFIED"),
+    # An exception class the gate never anticipated, reached before identity:
+    # RecursionError is a RuntimeError, so neither the decode arm nor the JSON
+    # arm sees it and only the outer handler can answer for it.
+    ("JSON nested past the parser's recursion ceiling denies",
+     lambda: _unidentified_verdict(
+         _recursion_bomb(), "raised before it could read an identity"),
      "DENY-UNIDENTIFIED"),
     ("a vanished process cwd allows cleanly for a non-confined persona",
      lambda: _cwd_gone_verdict("git log", BUILD), "ALLOW"),

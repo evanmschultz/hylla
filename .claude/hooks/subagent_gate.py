@@ -21,13 +21,16 @@ Main-session calls (no agent_id) pass through untouched.
 
 Fail-CLOSED: once the payload names a subagent, ANY unexpected exception DENIES
 with the real error in the reason — a crash inside the gate is not evidence the
-command was safe, and a subagent can report BLOCKED. A payload that never gets
-that far (undecodable stdin, unparseable JSON, non-object) DENIES for the same
-reason: it carries no identity, so it cannot be shown to be the main session,
-and a denial nobody sees is indistinguishable from success. Only a well-formed
-payload naming no subagent passes through untouched.
-Exceptions log to .claude/hooks/subagent_gate_errors.log; a log write that fails
-falls through to stderr. Malformed GIT segments (unparseable) are DENIED.
+command was safe, and a subagent can report BLOCKED. EVERY failure before
+identity resolution DENIES for the same reason, whatever its class: empty or
+whitespace stdin, undecodable stdin, unparseable JSON, a non-object body, and
+any other exception raised before the caller is known. Such a payload carries
+no identity, so it cannot be shown to be the main session, and a denial nobody
+sees is indistinguishable from success. Nothing reaches a pass-through without
+being read to completion.
+Exceptions log to .claude/hooks/subagent_gate_errors.log; the deny reason names
+that log, or says the log write failed too, so the traceback is never merely
+lost. Malformed GIT segments (unparseable) are DENIED.
 
 Wired in .claude/settings.json: PreToolUse, matcher "Bash".
 """
@@ -2000,7 +2003,8 @@ def main() -> int:
         except UnicodeDecodeError as exc:
             return deny(_unidentified(f"stdin did not decode as UTF-8: {exc}"))
         if not raw.strip():
-            return 0
+            return deny(_unidentified(
+                "stdin carried no payload: it was empty or whitespace only"))
         try:
             hook_input = json.loads(raw)
         except ValueError as exc:
@@ -2077,12 +2081,12 @@ def main() -> int:
                         f"cannot {scope} — denied. Real error: "
                         f"{detail.strip().splitlines()[-1]}. Full traceback: "
                         f"{where}. Report BLOCKED to the orchestrator.")
-        # No actor is identified yet, so denying would hard-stop the main
-        # session — the one actor this gate never gates — and name a cause that
-        # is not the real one. Surface the error instead of swallowing it.
-        if not logged:
-            sys.stderr.write(detail)
-        return 0
+        # No actor is identified, so this payload cannot be shown to be the main
+        # session and gets no pass-through: an exception class the gate does not
+        # anticipate must not decide authority by escaping it.
+        return deny(_unidentified(
+            f"the gate raised before it could read an identity: "
+            f"{detail.strip().splitlines()[-1]}. Full traceback: {where}"))
 
 
 if __name__ == "__main__":
