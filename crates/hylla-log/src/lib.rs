@@ -848,10 +848,10 @@ mod logging_tests {
         const BRIDGED_DEBUG: &str = "capture-log-debug";
         const BRIDGED_TRACE: &str = "capture-log-trace";
 
-        // A real target the CLI's stdout carries in production, so a prefix key
-        // that keeps this probe on stderr keeps the `rmcp::service` subtree with
-        // it. The sibling rmcp modules (`rmcp::transport`, `rmcp::handler`) emit
-        // no record here, so their routing is outside what this probe decides.
+        // A target really present in the CLI process; production keeps off stdout,
+        // so a prefix key keeping this probe on stderr keeps the `rmcp::service`
+        // subtree with it. The sibling rmcp modules (`rmcp::transport`, `rmcp::handler`)
+        // emit no record here, so their routing is outside what this probe decides.
         const FOREIGN_TARGET: &str = "rmcp::service";
         const FOREIGN_NEEDLE: &str = "capture-foreign-warn";
 

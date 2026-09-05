@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the foreign-target comment says where production keeps the record",
   "objective": "SUCCESSOR TO EB-B4aj (falsification MAJOR-1, a planner clause defect: the EB-B4aj objective dictated the false phrase). crates/hylla-log/src/lib.rs, the comment above const FOREIGN_TARGET near :851-854. Its first clause says the target is one the CLI stdout carries in production; production installs LogSink::Stderr in hylla-cli/src/main.rs:15, so every rmcp::service record goes to stderr and stdout carries MCP JSON-RPC (locked by crates/hylla-cli/tests/serve_stdout_purity.rs). ONE SEAM: change that clause to say the target is one really present in the CLI process, which production keeps off stdout; keep the rest of the comment. Comment lines only; no literal, docstring or code change. WHY only, no history. Rust only, hylla-log only, no e2e. Refuse and report the auto-mode block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; Edit only; no git mutation; do not run node.py.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B4aj-build-qa-proof"
@@ -19,7 +19,7 @@
     "hylla-log"
   ],
   "acceptance": [
-    "ORACLE: the FOREIGN_TARGET comment states that production keeps the record off stdout and contains no clause saying stdout carries it. GUARDS: rg -n -F \"stdout carries\" crates/hylla-log/src/lib.rs exits 1; rg -n -F \"keeps off stdout\" crates/hylla-log/src/lib.rs exits 0 with one hit in the comment; cargo nextest run -p hylla-log 17 passed; clippy -D warnings; fmt; git diff --numstat crates/hylla-log/src/lib.rs shows comment lines only at the const. REFUTING OBSERVATION: any clause in that comment placing log records on stdout, or a change outside comment lines."
+    "ORACLE: the FOREIGN_TARGET comment states that production keeps the record off stdout and contains no clause saying stdout carries it. GUARDS: rg -n -F \"stdout carries\" crates/hylla-log/src/lib.rs returns exactly one hit, the pre-existing LogSink rustdoc near :50 (stdout carries the JSON-RPC stream), and none inside :840-870; rg -n -F \"keeps off stdout\" crates/hylla-log/src/lib.rs exits 0 with one hit in the comment; cargo nextest run -p hylla-log 17 passed; clippy -D warnings; fmt; git diff --numstat crates/hylla-log/src/lib.rs shows comment lines only at the const. REFUTING OBSERVATION: any clause in that comment placing log records on stdout, or a change outside comment lines."
   ],
   "context_blocks": [],
   "sizing": {
@@ -37,5 +37,30 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "COMPLETE on the build-QA twins: proof SUPPORTED (17/17, clippy and fmt -p clean, both rg guards as corrected, numstat 4/4 comment-only, production-keeps-off-stdout verified against hylla-cli main.rs:15, sizing 0/0/4/0 DRIFT 2 -> 4 telemetry) and falsification SUPPORTED (OPUS FALLBACK LENS; the two Stdout-sink hosts cannot carry rmcp so \"production\" is bounded by the sentence's subject; 1 MINOR: the relative pronoun \"which\" the record prescribed was dropped, leaving a clause whose default parse is false; declared residual on EB-B4 for the next comment pass of lib.rs). Builder conduct: 40-row stream, git mutations 0, one rejected rg flag (exit 2, discarded), attachment PRESENT and REFUSED. Planner clause defect (orchestrator): the original guard \"stdout carries exits 1\" was over-broad against the true LogSink rustdoc at :50 and was corrected before the twins graded."
+    ],
+    "ts": "2026-09-05T19:01:00-07:00"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T00:00:00Z",
+      "by": "EB-B4ak-build-qa-proof",
+      "basis": "measured from git diff",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 4,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 2,
+          "measured": 4
+        }
+      }
+    }
+  ]
 }
