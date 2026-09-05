@@ -43,6 +43,11 @@
       "ts": "2026-09-04T15:35:04Z",
       "author": "orchestrator",
       "body": "Re-derived: git_mutates at agent_audit.py:95 splits on [|;&]+ then whitespace (:104-105), so x)git and then(git stay unflagged. NO test surface exists for this hook; the acceptance's fixture test requires creating agent_audit_test.py (convention: subagent_gate_test.py). Paths widened. PostToolUse-executed by every dispatch: builds alone on a quiesced tree."
+    },
+    {
+      "ts": "2026-09-05T13:50:00Z",
+      "author": "orchestrator",
+      "body": "MEASURED 2026-09-05 during EB-B4x (agent audit agent-a312c12f66bdc2d57): the PostToolUse digest reported errors: 0 while the verbatim calls[] row 15 carries status ERR for a DENIED sed -n read (command=sed -n '1,80p' xtask/src/env_guard.rs 2>/dev/null | head -0; rg ...). The digest's errors total therefore does not count a permission-layer denial recorded as ERR on a compound command, in the same way the git_mut flag misses glued metacharacters (DL-288). Consequence: an orchestrator reading only the digest accepts a builder whose self-report is VOID under the denied-call rule. Widening owed to this node alongside git_mut: the errors total must count every row whose status is ERR regardless of how the command string tokenizes. Verification: rg -n ',ERR,' on that toon returns the row; the digest printed 0."
     }
   ],
   "outcome": null
