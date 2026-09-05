@@ -1247,19 +1247,41 @@ _WORD = re.compile(r"`([^`\n]+)`|([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z0-9_]+)*(?:\
 # Words that JOIN a name to its citation and assert nothing themselves, so the scan steps over them.
 _JOINERS = {"at", "in", "on", "of", "the", "a", "an", "and", "is", "are", "to", "from", "see",
             "line", "lines", "per", "its", "it", "this", "that", "these", "those", "which"}
-# A declaration keyword makes the next word a NAME however plain it reads: `fn foo` claims `foo`.
-_DECL = {"fn", "def", "struct", "enum", "trait", "impl", "mod", "const", "static", "type",
-         "class", "let", "macro"}
+# Interior camel: every capital past the first OPENS a run of lower-case letters or digits.
+# `IngestOutput` and `RunDir` qualify; `SQLite`, `INSERTs`, `POSTs` and `Default` are English.
+_CAMEL = re.compile(r"[A-Za-z][a-z0-9]*(?:[A-Z][a-z0-9]+)+")
+# Whitespace is a phrase, `/` is a path, and a LONE `:` is a `path:line` — none of them a name.
+# A doubled `::` is the one colon a name carries, so the lookarounds must stay exactly this narrow.
+_NOT_A_NAME = re.compile(r"\s|/|(?<!:):(?!:)")
 _JOINER_HOPS = 3
+
+
+def _code_shaped(run: str) -> bool:
+    """Does <run> read as a code NAME rather than as English prose or a path?
+
+    ONE TEST, TAKEN BY EVERY CANDIDATE WHATEVER INTRODUCED IT. A word after a declaration keyword
+    and a run inside backticks take it too, or English words and file paths bind as names and the
+    rule accuses citations whose own quoted bytes prove them right: `struct opens`, `enum
+    docstring`, a backticked `TP-2-A.json:51`, a backticked `now`, and the `rs` of a preceding
+    `mod.rs:109` seeding the citation beside it in a comma list.
+    """
+    if not run or _NOT_A_NAME.search(run):
+        return False
+    body = run[:-2] if run.endswith("()") else run
+    return (run.endswith("()") or "_" in body or "::" in body
+            or _CAMEL.fullmatch(body) is not None)
 
 
 def _named_token(seg: str, backwards: bool) -> str | None:
     """-> the nearest CODE NAME in <seg> | None when the nearest words are ordinary prose.
 
-    An English word is not a claim. The name must LOOK like code — backticked, introduced by a
-    declaration keyword, or carrying `_`, `::`, `()` or interior camel case — or a citation
-    followed by 'claiming a symbol' would assert that its lines say 'claiming'. ALL-CAPS is
-    excluded on the same ground: these records shout for emphasis constantly.
+    An English word is not a claim, or a citation followed by 'claiming a symbol' would assert
+    that its lines say 'claiming'.
+
+    THE FALSE-ACCUSATION CLASS THAT REMAINS, and it is why this rule is advisory: an English word
+    written in a code SHAPE still binds — a lone `_` or `()` is enough, and a proper noun spelled
+    like a type does it too. A record whose citation is byte-correct is then told to re-derive a
+    correct line, so an advisory here is a question, never a finding.
 
     The first non-joiner word DECIDES. Scanning past a word that fails the test would reach a
     name from a different clause of the same sentence.
@@ -1268,20 +1290,13 @@ def _named_token(seg: str, backwards: bool) -> str | None:
     hops = 0
     for k in (range(len(toks) - 1, -1, -1) if backwards else range(len(toks))):
         quoted, bare = toks[k].group(1), toks[k].group(2)
-        if quoted is not None:
-            return quoted
-        if bare.lower() in _JOINERS:
+        if quoted is None and bare.lower() in _JOINERS:
             hops += 1
             if hops > _JOINER_HOPS:
                 return None
             continue
-        prev = toks[k - 1].group(2) if k else None
-        body = bare[:-2] if bare.endswith("()") else bare
-        if ((prev or "").lower() in _DECL or bare.endswith("()")
-                or "_" in body or "::" in body
-                or (any(c.isupper() for c in body[1:]) and any(c.islower() for c in body))):
-            return bare
-        return None
+        run = quoted if quoted is not None else bare
+        return run if _code_shaped(run) else None
     return None
 
 
@@ -1292,12 +1307,12 @@ def _prose_claim(text: str, i: int, j: int) -> str | None:
     the search for the drift it misses. A citation with NO name beside it — `bounds-checks the
     refs` following a path, the commonest shape in these records — carries no extractable claim
     and is NEVER advised. Neither is a name the author put in an adjacent SENTENCE, a name
-    spelled only in English words, an ALL-CAPS name, or a claim about what the lines MEAN rather
-    than which bytes they contain. The rule catches drift where a record writes a symbol next to
-    a line number; it says nothing about the rest, and silence here certifies nothing.
+    spelled in ordinary words, an all-caps word carrying no `_`, or a claim about what the lines
+    MEAN rather than which bytes they contain. The rule catches drift where a record writes a
+    CODE-SHAPED name next to a line number; it says nothing else, and silence certifies nothing.
 
-    LEFT ADJACENCY WINS, because `fn foo at x.rs:12` is the shape authors write; the right side
-    is the fallback for `x.rs:12 foo`. A citation wrapped in backticks has no left neighbour: the
+    LEFT ADJACENCY WINS, because `emit_report at x.rs:12` is the shape authors write; the right
+    side is the fallback for `x.rs:12 emit_report`. A citation in backticks has no left neighbour: the
     opening backtick belongs to the citation, not to a name.
     """
     if i == 0 or text[i - 1] != "`":

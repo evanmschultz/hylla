@@ -41,7 +41,7 @@ holds the bytes but not the shape — a reader auditing a decision needs the rec
 decision was made, not reconstructed from sixteen separate deleting commits.
 
 When a record stops being live, **move it to `<cascade>/superseded/`**. The checker globs `*.json`
-NON-RECURSIVELY (`check_nodes.py:33`), so a subdirectory removes a record from validation while
+NON-RECURSIVELY (`check_nodes.py:87`), so a subdirectory removes a record from validation while
 leaving it in place for audit. Same mechanism serves `deferred/` for work ruled out of scope.
 
 **THIS IS A BYPASS OF EVERY STRUCTURAL RULE AND IT IS BOUNDED BY DISCIPLINE ALONE.** A record that
@@ -290,10 +290,11 @@ added it goes RED on that same input, and GREEN at 13 once the QA nodes exist.
 
 ## Quoting a BAD ref inside a record
 
-Every `<path>:<line>` in `objective`, `acceptance`, `unknowns` and `context_blocks[].ref` is
-validated: the path must resolve inside the repository and the line must be in range. Prose carries
-no escaping convention, so **a ref quoted as an EXAMPLE is indistinguishable from a ref cited as an
-anchor**, and backticks do not exempt it — the pattern's left boundary matches after one.
+Every `<path>:<line>` in `objective`, `acceptance` and `context_blocks[].ref` is validated: the path
+must resolve inside the repository and the line must be in range. `unknowns` is checked for presence
+and list type and by no ref rule, so a ref written there is unvalidated. Prose carries no escaping
+convention, so **a ref quoted as an EXAMPLE is indistinguishable from a ref cited as an anchor**,
+and backticks do not exempt it — the pattern's left boundary matches after one.
 
 So a record describing a broken ref reports itself. Write the example without a `:N` suffix:
 
@@ -356,22 +357,30 @@ reference.
 checked for existence and bounds and nothing else. Measured against real bytes across two cascades,
 roughly 85% of prose citations no longer point at what they claim, and most of those sit in prose.
 
-So the checker reads the name you write NEXT TO the citation. Write `fn foo at x.rs:12`, or
-`x.rs:12 foo`, or put the name in backticks, and on a record that can still dispatch the checker
-asserts lines 12 of `x.rs` contain `foo` — reporting an **ADVISORY**, never a FAIL, when they do
-not. A range is a reading window: `x.rs:12-40` is satisfied by the name appearing anywhere inside it.
+So the checker reads the name you write NEXT TO the citation, and it reads it only if that name
+LOOKS like code: carrying `_` or `::` or `()`, or spelled in interior camel case where every capital
+past the first opens a run of lower-case letters or digits. Write `emit_report at x.rs:12`, or `x.rs:12
+IngestOutput`, or put such a name in backticks, and on a record that can still dispatch the checker
+asserts lines 12 of `x.rs` contain it — reporting an **ADVISORY**, never a FAIL, when they do not.
+A range is a reading window: `x.rs:12-40` is satisfied by the name appearing anywhere inside it.
 A QUALIFIED name is matched on its tail as well, because a record writes `Type::method()` where the
 file declares the method bare, and a literal compare there accuses a correct citation.
 
+**It can accuse a citation that is BYTE-CORRECT, which is why it only ever advises.** The shape test
+is all that separates a name from a word, so an English word written in a code shape still binds —
+a snake_case word, a `()` suffix, or a proper noun spelled like a type such as `RunDir`. When the
+advisory quotes lines that plainly contain what you meant, the advisory is the thing that is wrong:
+say so in the record rather than re-deriving a line that was already right.
+
 **What it CANNOT catch, and the silence is not a certificate.** A citation with no name beside it
 (`x.rs:12 bounds-checks every ref`) carries no claim to compare and is never advised. Neither is a
-name in the SENTENCE next door, a name spelled only in English words, an ALL-CAPS name, or a claim
-about what the lines MEAN rather than which bytes they hold. An English word beside a citation is
-not treated as a name, or the rule would accuse every sentence in the corpus.
+name in the SENTENCE next door, a name spelled in ordinary words, an all-caps word carrying no `_`,
+a run holding whitespace, `/` or a lone `:` — those are phrases and paths, never names — or a claim
+about what the lines MEAN rather than which bytes they hold.
 
 **Not double-reported.** A citation that does not resolve, or that points past EOF, is the existence
 rule's finding and this one stays quiet — one cause, one line. That is also why a synthetic fixture
 literal quoted as INPUT is safe here: a path that does not exist is a missing path, never a drifted
-anchor. `validation_plan` and `comments[]` are out of scope; the latter is the append-only audit
+anchor. `unknowns`, `validation_plan` and `comments[]` are out of scope; the last is the append-only
 trail, where a withdrawn claim is supposed to stay as it was written. A `complete` or `failed`
 record is out of scope too, for the reason the `anchor_text` advisory gives.

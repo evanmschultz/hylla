@@ -430,6 +430,31 @@ def drifted(name, lines):
     return cited(name, DRIFTED.format(lines), CHECKER)
 
 
+DECL_FIXTURE = "prose_decl_fixture.rs"
+
+
+def decl_cited(name, text):
+    """Cite a minted in-repo file whose line 1 reads `pub struct IngestOutput {`.
+
+    MINTED, not borrowed from a crate: a case that cites production code turns an unrelated
+    refactor into a red suite, and this case is about the SENTENCE beside the citation, not
+    about that file. An existing file is FATAL rather than reused, for the reason
+    `escaping_candidate` gives.
+
+    <text> takes the repo-relative path as its one format slot.
+    -> a teardown callable; the file must outlive the checker subprocess.
+    """
+    def mutate(d):
+        f = HERE / DECL_FIXTURE
+        if f.exists():
+            raise AssertionError(f"{f} already exists — a leftover from a dead run")
+        f.write_text("pub struct IngestOutput {\n    pub nodes: usize,\n}\n")
+        rel = str(f.relative_to(REPO))
+        cited(name, text.format(rel), rel)(d)
+        return lambda: f.unlink(missing_ok=True)
+    return mutate
+
+
 # Class tags: RB/GA = RED before this rule set, GREEN after. GG = GREEN/GREEN
 # control, unaffected by it. Untagged cases below are GG controls.
 RESULTS = [
@@ -927,6 +952,51 @@ RESULTS = [
     case("[SE-B28] GUARD a COMPLETE record is not advised", "RED",
          lambda d: (complete("PC-B2.json")(d), drifted("PC-B2.json", 10)(d)),
          absent="the name written next"),
+
+    # --- THE FALSE ACCUSATION: a citation whose own quoted bytes prove it right. Every candidate
+    # takes ONE shape test, so neither a word after a declaration keyword nor a run inside
+    # backticks bypasses it. Each silent case is paired with a control differing in ONE word, because
+    # a silence proves nothing while the citation, the bounds or the rule might be dead. ---
+    case("[SE-B33] a DECL keyword does NOT make an English word a name", "GREEN",
+         decl_cited("PC-B2.json",
+                    "The IngestOutput struct opens at {}:1 and the field list follows."),
+         absent="the name written next"),
+    case("[SE-B33] CONTROL the same citation with a code-shaped name still fires", "GREEN",
+         decl_cited("PC-B2.json",
+                    "The schema list PLANNER_FIELDS at {}:1 names the planner fields."),
+         needle="beside 'PLANNER_FIELDS'"),
+    # A backticked run exempt from the shape test makes a path a symbol.
+    # RED for the resolution rule, which is where a nonexistent path belongs. The quoted basename
+    # is deliberately unfindable: a real one resolves by rglob and the case would then rest on a
+    # live record this suite does not own.
+    case("[SE-B33] a backticked PATH is not a name", "RED",
+         cited("PC-B2.json",
+               "See " + CHECKER + ":10 `TP-2-Z-ghost.json:51` carries the same claim.", CHECKER),
+         needle="NO SUCH FILE", absent="the name written next"),
+    case("[SE-B33] CONTROL a backticked SYMBOL beside a wrong line still fires", "GREEN",
+         cited("PC-B2.json", "See " + CHECKER + ":10 `PLANNER_FIELDS` is the schema list.",
+               CHECKER),
+         needle="beside 'PLANNER_FIELDS'"),
+    # `_WORD` splits `fusion/mod.rs:109` into `fusion`, `mod`, `rs`, so a declaration-keyword route
+    # makes that `rs` the name of whatever citation comes NEXT in the comma list. A citation
+    # fragment must never seed the citation after it.
+    case("[SE-B33] a preceding citation's `mod.rs` does not seed the next one", "GREEN",
+         lambda d: (prose("PC-B2.json", "See crates/hylla-workflow/src/fusion/mod.rs:109, " +
+                          CHECKER + ":10 for the seam.")(d),
+                    anchor("PC-B2.json", CHECKER)(d),
+                    anchor("PC-B2.json", "crates/hylla-workflow/src/fusion/mod.rs")(d)) and None,
+         absent="the name written next"),
+    # The right-side fallback reads the words AFTER a parenthetical citation, where a proper noun
+    # and a pluralised acronym read as camel case. An interior capital must open a lowercase run.
+    case("[SE-B33] a camelCase proper noun after a citation is not a name", "GREEN",
+         cited("PC-B2.json",
+               "The engine is documented (see " + CHECKER + ":10) SQLite is the store.", CHECKER),
+         absent="the name written next"),
+    case("[SE-B33] CONTROL the right-side fallback still binds a code-shaped name", "GREEN",
+         cited("PC-B2.json",
+               "The engine is documented (see " + CHECKER + ":10) PLANNER_FIELDS is the store.",
+               CHECKER),
+         needle="beside 'PLANNER_FIELDS'"),
 
     # --- carried residuals of the anchor_text comparison itself ---
     # The message must name the bytes the run SEARCHED FOR. Naming the raw field sends the author
