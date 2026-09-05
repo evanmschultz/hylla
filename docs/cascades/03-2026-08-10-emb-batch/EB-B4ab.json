@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the hylla-log crate docstring states only what its tests and cargo tree lock",
   "objective": "SUCCESSOR TO the EB-B4aa falsification MAJOR-1 and MINOR-1 (docstring-only, crates/hylla-log/src/lib.rs crate docstring ~:1-9, re-derive). The sentence 'one crate owns the subscriber, so no host can install a rival filter' is FALSE: the desktop-seam test in this file installs a rival subscriber and asserts the seam REFUSES (~:558-613, re-derive), the desktop host runs tauri-plugin-log's own filter which LogBridge::Leave yields to, and nothing guards the dependency property. REWRITE the paragraph so that EVERY factual clause names the executable lock it rests on: the dependency clause names the cargo tree command (cargo tree -e normal -i tracing-subscriber --workspace) and scopes itself to the NORMAL edge (hylla-cli carries a dev edge); the ownership clause states the property the tests assert - a host that claims the tracing dispatcher or the log logger FIRST makes this seam refuse by type (name the refusing tests), and LogBridge::Leave exists so the desktop yields to tauri-plugin-log. FORBIDDEN in the new text: any modal universal (can, cannot, never, nowhere, no host) that no named test or command asserts. Zero code change. WHY-only, no history, no dates, no DL numbers.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B4aa-build-qa-proof",
@@ -38,6 +38,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T15:00:00Z",
+      "author": "orchestrator",
+      "body": "LANDED by the orchestrator after re-running every gate and READING the paragraph (builder stream: one ERR row = a git diff pipeline whose rg matched nothing; git mutations 0; out of scope 0; no node.py; no python3 -c in any spelling; attachment PRESENT bare-appended and REFUSED). RE-RUN: hylla-log 14/14 unchanged; fmt clean; every added line matches ^//! (24 lines, numstat 24/8, one file, zero code change); each of the five cited test fns exists exactly once by rg. AS LANDED (~:1-25): the CLI stderr arm cites the_stderr_sink_writes_no_record_to_stdout; the desktop Leave arm cites the_tauri_seam_installs_over_an_already_claimed_log_logger; the leaf-not-fe-api clause cites cargo tree -e normal -i axum --workspace; the dependency clause cites cargo tree -e normal -i tracing-subscriber --workspace, scopes itself to the NORMAL edge, names hylla-cli's dev edge and app/src-tauri's out-of-workspace position, and states the command is the whole check (measured, not gate-enforced); the ownership clause states fail-loud refusal on a taken slot rather than exclusive ownership and cites the three refusing tests. Orchestrator's own rg over the added lines for no host|never|nowhere|cannot|can: zero matches. Twins minted; the verdict is theirs."
+    }
+  ],
   "outcome": null
 }

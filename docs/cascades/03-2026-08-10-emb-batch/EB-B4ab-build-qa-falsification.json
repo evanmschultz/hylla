@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4ab-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4ab build falsification: is any clause locked by something that does not assert it",
+  "objective": "Attack the EB-B4ab commit (git log -1 -- crates/hylla-log/src/lib.rs). Docstring-only; analytic plus cargo tree. For each of the five cited tests, read its assertions and try to construct a code change that would falsify the docstring clause WITHOUT reddening the cited test (if one exists, the lock is not a lock); for the two cargo tree commands, state what tree change would falsify the clause and whether anything would notice. Hunt in particular: (1) 'the install still succeeds' for the Leave arm - does the tauri test assert success of init_logging_with with Leave, or something weaker; (2) 'both bridges refuse by type' - do the two dispatcher tests cover BOTH bridges (Capture and Leave), or one each; (3) 'the declared filter stays live' - what exactly does the log-logger test assert about the filter; (4) 'sole workspace parent on the NORMAL edge' - re-run the tree and check whether -e normal excludes build-dependency edges that could carry it; (5) any remaining clause with no named lock, including the first sentence. Report plain text; NEVER outcome/comment/set. Sizing via node.py sizing --by build-qa-falsification on EB-B4ab. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4ab"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; each finding names the clause, the cited lock, and the concrete change that falsifies the clause while the lock stays green."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo tree -e normal -i tracing-subscriber --workspace; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo tree -e all -i tracing-subscriber --workspace; everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4ab",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
