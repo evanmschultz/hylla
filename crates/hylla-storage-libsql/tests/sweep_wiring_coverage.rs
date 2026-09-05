@@ -18,8 +18,13 @@
 //! whose `SET` list assigns `version_end` to anything but `NULL`, AT ANY
 //! POSITION in that list — `SET kind = ?1, version_end = ?2` closes the same
 //! window as `SET version_end = ?1` — and a `DELETE FROM nodes`
-//! followed by a separator, so `nodes_fts` never matches.
-//! `version_end = NULL` is a reopen, not a close. A `DELETE FROM nodes` whose
+//! followed by a separator, so `nodes_fts` never matches. THE LIST ENDS AT THE
+//! TOP-LEVEL `WHERE`, outside parentheses and outside quoted text, so a `WHERE`
+//! belonging to a subquery or to a string literal does not truncate it and a
+//! `version_end` comparison in the predicate still assigns nothing.
+//! `version_end = NULL` is a reopen, not a close — the BARE token at a token
+//! boundary, so `version_end = NULLIF(?1, ?2)` and a column merely beginning
+//! `null` still close. A `DELETE FROM nodes` whose
 //! own predicate restricts to rows off a committed `SCALE` boundary
 //! (`version_start % ... != 0`) purges GDD working residue: that band IS in the
 //! literal, so it is not a committed close. THAT CARVE-OUT READS ONLY THE `%`
@@ -101,6 +106,24 @@
 //! with a BOUND parameter, `UPDATE node_embeddings SET version_end = ?1` with
 //! `NULL` bound, reads as accounting for embedding windows and excuses its
 //! closer; only the literal `NULL` is visible to a text recogniser.
+//!
+//! FOUR MORE ARE SPELLINGS OUTSIDE THE PREFIXES, all zero-instance here. The
+//! close prefix is exactly `UPDATE nodes SET`, so `UPDATE main.nodes SET`,
+//! `UPDATE nodes AS n SET` and `UPDATE OR REPLACE nodes SET` are outside it and
+//! their closes are invisible. And [`normalise`] collapses REAL whitespace
+//! only: an escaped `\n` inside a NORMAL string literal is two source
+//! characters, not a space, so a close written across one does not match. Named
+//! rather than parsed — each widening buys one spelling, and an alias or
+//! qualified-name parser is a SQL front end this recogniser is not.
+//!
+//! THE REQUIRED-OWNER KEY BELOW IS (FILE BASENAME, FN NAME), AND THE PAIR IS
+//! NOT UNIQUE IN GENERAL. It holds in this tree because `src` is flat and each
+//! required owner's name occurs once in its file. A SECOND function of that
+//! name in the SAME file — a nested helper, a second impl block — or a
+//! same-basename file in a future subdirectory satisfies the key while the real
+//! owner sits exempted and unguarded. Declared rather than re-keyed: keying on
+//! the line makes the assertion brittle to any edit above the owner and still
+//! cannot tell the real owner from a decoy.
 //!
 //! TWO MORE ARE FIRST-COLUMN ANCHORS KEPT DELIBERATELY. Only the close
 //! recogniser reads the whole `SET` list; the working-band exemption
@@ -470,27 +493,63 @@ fn parse_file(path: &Path) -> Vec<Fun> {
     out
 }
 
+/// The `SET` list, cut at the TOP-LEVEL `WHERE` — depth 0 outside parentheses
+/// and outside single-quoted text.
+///
+/// Cutting at the FIRST `where` in the whole statement truncates the list at a
+/// `where` belonging to a subquery or to a string literal, dropping every
+/// assignment after it. A closer spelled `SET kind = (SELECT k FROM t WHERE
+/// id = ?1), version_end = ?2` then reads as assigning `kind` only and never
+/// enters the walk, which is the silent direction: the guard stays green over
+/// an unswept close. Cutting too LATE only lets predicate text read as an
+/// assignment, which adds an obligation and reddens.
+fn set_list(rest: &str) -> &str {
+    let bytes = rest.as_bytes();
+    let mut depth = 0usize;
+    let mut quoted = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => quoted = !quoted,
+            b'(' if !quoted => depth += 1,
+            b')' if !quoted => depth = depth.saturating_sub(1),
+            b' ' if !quoted && depth == 0 && rest[i..].starts_with(" where ") => return &rest[..i],
+            _ => {}
+        }
+        i += 1;
+    }
+    rest
+}
+
+/// A `version_end` value that REOPENS the window: the bare token `null`, ending
+/// at a boundary. A prefix test with no boundary refuses `nullif(?1, ?2)` and a
+/// column named `null_end_col` as reopens, and a refused close is a silent hole.
+fn reopens_window(value: &str) -> bool {
+    value
+        .strip_prefix("null")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', ',', ')']))
+}
+
 /// A single literal that closes or removes a `nodes` window.
 ///
 /// The `version_end` assignment is read ANYWHERE in the `SET` list, not only
 /// first: a closer spelled `SET kind = ?1, version_end = ?2` moves the same
 /// window as `SET version_end = ?1`, and anchoring on the first column drops it
 /// out of the walk entirely — the guard then stays green over a real unswept
-/// close. The list ends at `WHERE`, so a `version_end` comparison in the
-/// predicate is not read as an assignment.
+/// close. The list ends at the top-level `WHERE` ([`set_list`]), so a
+/// `version_end` comparison in the predicate is not read as an assignment.
 ///
-/// `version_end = NULL` is a REOPEN, not a close. `nodes_fts` is a different
-/// table and never matches, because `nodes` must be followed by a separator.
-/// The column name must END where the prefix ends, or `version_end_backup`
-/// would read as a close.
+/// `version_end = NULL` is a REOPEN, not a close, and only the BARE token is
+/// ([`reopens_window`]). `nodes_fts` is a different table and never matches,
+/// because `nodes` must be followed by a separator. The column name must END
+/// where the prefix ends, or `version_end_backup` would read as a close.
 fn admitted_close(lit: &str) -> bool {
     if let Some(rest) = lit.strip_prefix("update nodes set ") {
-        let set_list = rest.split(" where ").next().unwrap_or(rest);
-        return set_list.split(',').any(|assignment| {
+        return set_list(rest).split(',').any(|assignment| {
             assignment
                 .trim()
                 .strip_prefix("version_end =")
-                .is_some_and(|value| !value.trim_start().starts_with("null"))
+                .is_some_and(|value| !reopens_window(value.trim_start()))
         });
     }
     lit == "delete from nodes" || lit.starts_with("delete from nodes ")
@@ -619,6 +678,36 @@ fn carve_out_predicates_separate_the_shapes_they_exist_to_separate() {
         !admitted_close(&predicate_only),
         "a version_end comparison in the WHERE clause assigns nothing"
     );
+
+    // Cutting the SET list at the FIRST `where` truncates it at a `where` owned
+    // by a subquery or by a string literal, so every later assignment — the
+    // version_end that makes it a close — disappears.
+    let subquery_where = normalise(
+        "UPDATE nodes SET kind = (SELECT k FROM t WHERE id = ?1), version_end = ?2
+         WHERE node_id = ?3",
+    );
+    assert!(admitted_close(&subquery_where));
+    let literal_where =
+        normalise("UPDATE nodes SET kind = 'a where b', version_end = ?1 WHERE node_id = ?2");
+    assert!(admitted_close(&literal_where));
+
+    // The cut's own falsifier: the predicate carries text that reads as an
+    // assignment, so a recogniser that never cuts admits a statement assigning
+    // nothing.
+    let predicate_literal =
+        normalise("UPDATE nodes SET kind = ?1 WHERE note = 'a, version_end = ?9'");
+    assert!(
+        !admitted_close(&predicate_literal),
+        "text inside the WHERE clause assigns no column"
+    );
+
+    // The reopen is the BARE token; a prefix test refuses these two closes and a
+    // refused close is a hole the walk never reports.
+    let nullif_close = normalise("UPDATE nodes SET version_end = NULLIF(?1, ?2) WHERE id = ?3");
+    assert!(admitted_close(&nullif_close));
+    let null_prefixed_column =
+        normalise("UPDATE nodes SET version_end = null_end_col WHERE id = ?1");
+    assert!(admitted_close(&null_prefixed_column));
 }
 
 #[test]
