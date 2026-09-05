@@ -1206,9 +1206,13 @@ mod tests {
             "one typed inner field is enough to make the relayed envelope the evidence"
         );
 
-        // A boolean, array or object `code` is no discriminant we can read, so
-        // it degrades to absent while the sibling `type` still classifies.
+        // A null, boolean, array or object `code` is no discriminant we can
+        // read, so it degrades to absent while the sibling `type` still
+        // classifies. Null takes a different route than the rest — the
+        // `Option` read, not the ignoring arm — so it is enumerated here and
+        // not left to the fixtures, whose raw bytes classify either way.
         for body in [
+            r#"{"error":{"code":null,"type":"context_length_exceeded","message":"m"}}"#,
             r#"{"error":{"code":true,"type":"context_length_exceeded","message":"m"}}"#,
             r#"{"error":{"code":[],"type":"context_length_exceeded","message":"m"}}"#,
             r#"{"error":{"code":{},"type":"context_length_exceeded","message":"m"}}"#,
