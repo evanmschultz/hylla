@@ -126,6 +126,11 @@
       "ts": "2026-09-05T08:57:00Z",
       "author": "orchestrator",
       "body": "DECLARED RESIDUALS from the EB-B4y twins (both SUPPORTED): (1) the desktop write-failure arm (app/src-tauri/src/lib.rs ~:174-177, 'no durable copy written') executes in no test - only a write-fault injection (read-only or file-shaped HYLLA_DATA_DIR) could see a swallowed io error; (2) the integration test does not drain the child's pipes during its wait loop, has a 60 s deadline during which a regression past Builder::run shows a window, and does not env_clear the spawn (fails safe). None blocks the seam; each is a candidate droplet, not owed by this chain."
+    },
+    {
+      "ts": "2026-09-05T10:42:00Z",
+      "author": "orchestrator",
+      "body": "DECLARED RESIDUALS from the EB-B4o twins (both SUPPORTED, RISKY, Sol pass OWED): (1) the CLI's sink argument (LogSink::Stderr at main.rs) and the blank-declaration WARN emission have no Rust oracle - a mutation to Stdout, or dropping the WARN, stays green in every suite and is caught only by the orchestrator's executed binary probe and the serve_stdout_purity test; (2) Capture -> Leave in the CLI is invisible everywhere (a dependency's log records vanish with no oracle); (3) a C/FFI dependency writing to stdout directly is not statically provable absent; (4) no in-suite test composes init_logging_to with resolve_log_directive (the sink pair deliberately passes None). Each is a candidate droplet, not owed by this chain."
     }
   ],
   "outcome": {

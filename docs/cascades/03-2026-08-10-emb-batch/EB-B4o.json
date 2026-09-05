@@ -76,5 +76,61 @@
       "body": "LANDED by the orchestrator at a64201b7 after re-running every gate and EXECUTING THE RISKY PROBE (builder stream: 76 rows, zero ERR, git mutations 0, out of scope 0, no node.py, no cargo add, no python3 -c in any spelling; attachment PRESENT headed and REFUSED). RE-RUN: nextest -p hylla-log -p hylla-fe-api -p hylla-cli --all-features 226/226 (14 + 68 + 144, hylla-log 12 -> 14, none removed; the 1 skipped is the pre-existing env-gated cli tier); clippy -D warnings for the three crates clean; cargo fmt --all --check clean; cargo check --workspace --all-targets --all-features clean; section-8 filter over added lines exit 1; numstat Cargo.lock 1/0, hylla-cli Cargo.toml 6/1, main.rs 13/18, fe-api lib.rs 3/3, hylla-log lib.rs 154/34. EXECUTED PROBE on /private/tmp/hylla-gate/debug/hylla (built from a64201b7), stdout and stderr captured to separate files: (1) RUST_LOG=hylla_llm::guard=offf --version -> EXIT 1, stdout 0 bytes, stderr the Display 'RUST_LOG=\\\"hylla_llm::guard=offf\\\" is not a valid tracing filter: error parsing level filter: expected one of ...' (174 bytes); (2) RUST_LOG=' , ' --version -> EXIT 0, stdout exactly 'hylla 0.1.0', stderr the WARN record 'RUST_LOG is set but blank; using the compiled default' (a tracing RECORD on stderr = positive control that records route to stderr); (3) RUST_LOG= (empty) -> identical to (2); (4) RUST_LOG=debug trust list -> EXIT 0, stdout only the report line, stderr only the legacy-data eprintln hint. No log byte reached stdout in any arm. AS BUILT: pub enum LogSink {Stdout, Stderr}; init_logging_with(declared, bridge, sink) selects one BoxMakeWriter so both arms stay one subscriber type; pub fn init_logging_to(bridge, sink) is the seam, init_logging(bridge) = init_logging_to(bridge, Stdout) so devserver.rs and app/src-tauri are byte-untouched; hylla-cli main.rs deletes init_tracing and calls init_logging_to(Capture, Stderr), printing the refusal and returning FAILURE; hylla-cli Cargo.toml adds the hylla-log path dep and moves tracing-subscriber to dev-dependencies (its only use is cfg(test) in cmd/common.rs). cargo tree -p hylla-cli -e normal diff = exactly one added line, the workspace-internal hylla-log (ZERO net-new external crates, DL-259); Cargo.lock moved one line. ORACLE: the pair the_stderr_sink_writes_no_record_to_stdout / the_stdout_sink_writes_no_record_to_stderr through the new in_its_own_process_checking(body, streams) (in_its_own_process is now a wrapper over it), each child installs its sink and emits a WARN carrying the minted target in the MESSAGE, the parent asserts presence on the intended stream and absence on the other. FALSIFIER executed RED with output pasted (Stderr arm routed to stdout: the probe visibly on the child's stdout, stderr empty), restored. FOLDS landed: the three renames (rg for the old names over crates/ and app/ = zero); the fe-api re-export docstring sentence; the init_logging_to delivery paragraph names all three hosts with both residuals retained. HYLLA.md section 10 hylla-log cell updated by the orchestrator to the three-host truth. Records that still spell HYLLA_FE_API_LOG_TEST_CHILD are landed historical nodes (EB-B4v, EB-B4w, EB-B4x and their twins) graded at the commits that carried that name; not rewritten. RISKY: the cross-family Sol lens is OWED after the usage limit lifts. Twins minted; the verdict is theirs."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T16:20:00Z",
+      "by": "build-qa-proof",
+      "basis": "Re-derived from git show a64201b7 --unified=0 hunk headers. prod = added lines with new-file line < 245 (the cfg(test) boundary, lib.rs:245): hylla-log 59 (13+5+7+1+1+4+9+2+16+1), of which ~23 are code and ~36 rustdoc/WHY-comment; plus main.rs 13, fe-api lib.rs 3 (docstring only), hylla-cli Cargo.toml 6. prod_symbols 2 = pub enum LogSink (lib.rs:40) + pub fn init_logging_to (lib.rs:228); init_logging_with gained a parameter rather than being new. prod_files 4 = hylla-log/src/lib.rs, hylla-cli/src/main.rs, hylla-cli/Cargo.toml, hylla-fe-api/src/lib.rs (planner counted 3). test_loc 95 = the eight test-side hunks (13+2+1+6+6+59) plus 8 single-line rename/signature edits; planner said 25, so the test half is ~3.8x the estimate, driven by the 59-line sink oracle pair and the 13-line in_its_own_process_checking split. DRIFT REPORTED, not a finding (DL-241): the droplet is one seam with one oracle pair and its guards.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 59,
+        "test_loc": 95,
+        "prod_files": 4
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 59
+        },
+        "test_loc": {
+          "recorded": 25,
+          "measured": 95
+        },
+        "prod_files": {
+          "recorded": 3,
+          "measured": 4
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T16:20:00Z",
+      "by": "build-qa-falsification",
+      "basis": "Re-derived from git show --numstat a64201b7 over the four declared paths. prod_loc 81 = added prod lines: hylla-log 59 (hunks under new-line 245, the cfg(test) boundary) + main.rs 13 + Cargo.toml 6 + fe-api 3; 34 deleted. Non-comment code subcount is about 31; the rest is rustdoc. test_loc 95 = added lines at or past hylla-log lib.rs 245. prod_symbols 5 = 2 new pub items (LogSink, init_logging_to) plus 3 changed (init_logging_with signature, init_logging body, cli main). prod_files 4 counts the manifest the planner excluded. Planner set 2/30/25/3; over on every axis but DL-241 makes counts telemetry, never a veto, and the droplet stayed one seam with one oracle.",
+      "derived": {
+        "prod_symbols": 5,
+        "prod_loc": 81,
+        "test_loc": 95,
+        "prod_files": 4
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 5
+        },
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 81
+        },
+        "test_loc": {
+          "recorded": 25,
+          "measured": 95
+        },
+        "prod_files": {
+          "recorded": 3,
+          "measured": 4
+        }
+      }
+    }
+  ]
 }

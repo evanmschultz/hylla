@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the read-only refusal is recovered on every check-leg box site and proven through the production registry",
   "objective": "SUCCESSOR TO the EV-3s falsification MAJOR-1, MAJOR-2, survivor M6 and MINOR-3 (all in crates/hylla-mcp/src/tools/skill.rs plus docs/DEFERRED.md). THE SEAM: read_only_view_method (~:76-95, re-derive) recovers StorageError::ReadOnlyView from EVERY CheckRunError::Failed construction site in Tier2CheckRegistry::run_check - today three: the CheckError box, the hylla_deps::JoinError box (JoinError::Storage carries a StorageError) and the String-boxed site, which must become a typed box or be shown structurally unable to carry a storage error; the docstring ~:73-75 then states the enumerated truth, never a universal over the check leg. ORACLE, one named test: drive the PRODUCTION Tier2CheckRegistry::run_check (not a mirror) with a registered refusing GraphCheck through run_skill_with_checks over band_fixture and assert the wire mapping yields invalid_params tagged read-only-view with refused_method equal to the door attempted; range the assertion over MORE THAN ONE door name (at least apply and delete_artifact) so a hardcoded refused_method reddens. REFUTING OBSERVATION, executed once and restored: change the production run_check CheckError box to err.to_string().into() - the new test must go RED while the old LocalRegistry oracle stays green (paste both). Retire or keep LocalRegistry only if it still locks something the production path does not. FOLD: DEFERRED.md AF13 adds list_artifacts to the HEAD-answering VERBATIM doors (six, not five). WHY-only comments; section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3s-build-qa-proof",
