@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a paren-led carrier payload is read as the body it wraps",
   "objective": "EXECUTED BYPASS found by the CW-N29i builder trace, out of that comment-only droplet: on the MECHANISM arm (builder, audit and closeout personas) .claude/hooks/subagent_gate.py ALLOWS bash -c \"(cp a HYLLA.md)\", sh -c \"(cp a HYLLA.md)\" and eval \"(cp a HYLLA.md)\" while the paren-free bash -c \"cp a HYLLA.md\" is MECHANISM_DENY. Cause traced: _carrier_payload truncates the eval word list at the first command-position punctuation token (a leading paren), and _carrier_payloads word-breaks BEFORE extracting the -c payload so the payload becomes the paren token. THE SEAM: carrier payload extraction reads the payload as the body the parens wrap, so the existing recursion judges it. Not a paren blocklist: an inert paren-wrapped payload stays ALLOW. The confined arm is unaffected (allowlist non-membership refuses carriers first). Hook lane: builds ALONE. WHY only; section 8.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "CW-SEAL"
@@ -36,5 +36,55 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT and COMMITTED at 92a119f1 (the executed mechanism-arm bypass is closed: a paren-led carrier payload is read as the body it wraps, eleven cause-pinned cases, a 27-shape executed hunt with every ALLOW inert or read-only, 707/707 and 21/21 on the orchestrator's re-run), on the build-QA twins: proof SUPPORTED (1 MINOR) and falsification REFUTED (OPUS FALLBACK LENS; 3 MAJOR, 2 MINOR). The refutation is of the generalized claim, not of the cases: two carrier shapes are predicted by bytes to still escape on the build arm (an eval word list with a NON-leading paren, and a -c payload behind the double-dash option terminator on the shell branch), and the new docstring states the opening-paren rule without the first-word qualifier that makes it true. Both escapes are SUSPECTED, not executed, because the QA persona cannot run carriers; the successor's builder executes them first. Also owed: a cause-pinned git twin, an env-prefix row, and a named here-string residual. Successor CW-N29l, hook lane, alone, ahead of CW-N29k. Builder conduct: no denied calls; attachment PRESENT and REFUSED."
+    ],
+    "ts": "2026-09-05T22:50:01Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T22:43:24Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git diff 5e14f2b8..HEAD: subagent_gate.py +36/-2 (32 non-blank added), 19 code lines once the 13 docstring lines are excluded; symbols = new _paren_body plus modified _carrier_payload; test file +37/-0 = 11 cases; planner said 12/40",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 19,
+        "test_loc": 37,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 19
+        },
+        "test_loc": {
+          "recorded": 40,
+          "measured": 37
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T22:48:06Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git diff 5e14f2b8: _paren_body 13 code lines + _carrier_payload 7 added 1 removed = 20 prod code lines (34 net raw incl docstring); 2 symbols (1 new, 1 modified); 11 test cases = 22 code lines of 37 raw added",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 20,
+        "test_loc": 22,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 20
+        },
+        "test_loc": {
+          "recorded": 40,
+          "measured": 22
+        }
+      }
+    }
+  ]
 }

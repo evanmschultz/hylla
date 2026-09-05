@@ -1,0 +1,36 @@
+{
+  "id": "EV-3o2-build-qa-falsification",
+  "cascade": "EV",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "EV-3o2 build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: DECLARED RESIDUALS of EV-3n (COMPLETE). (1) In crates/hylla-cli/src/cmd/skill.rs the band_fixture comment argues that only a pin above the overlay start leaves the band clause as the sole exclusion, but nothing asserts it: reordering the band-2 apply above the overlay open would mint the overlay above the pin and the negative arm would pass on the window bound while the suite stays green. THE SEAM: after advance_working_set, read the stored overlay back and assert its version_start is below the pin (or equals Snapshot::working(1,1)); the FALSIFIER is that reordering, observed RED on the new assertion, restored. (2) In crates/hylla-skill/src/group.rs the STORAGE OWNS THE BAND RULE clause is byte-identical on node_exists_at and outgoing_edges; carry it once (trait-level or one method with a pointer) so the two cannot drift. WHY only; section 8. RE-DERIVE coordinates.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3o2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: the fixture asserts the stored overlay start lies below the committed pin; the FALSIFIER (band-2 apply moved above the overlay open) reds exactly that assertion, pasted, restored green. REFUTING OBSERVATION: the reorder keeping the suite green.",
+    "GUARD, may only say NO: the MUST-NOT clause appears once in group.rs with both methods covered; cli suite count unchanged or grown; clippy -p hylla-cli -p hylla-skill, fmt clean; WHY-only."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3o2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the write DTO carries the batch budget end to end, declaration to read-back",
   "objective": "ABSORBS EB-B1d, WHICH COULD NOT BUILD ALONE. THE SEAM: an operator-declared batch budget travels the whole write path -- AlgoModelSetting carries max_batch_tokens, validate refuses a non-positive one, to_layer_pairs projects it as a PinnedLeaf::Inferred env pair, and resolve_algo_model reads it back with the declaring layer's provenance. WHY ONE NODE AND NOT TWO: the field and its projection are not separable. A node adding only the field is satisfied by an INERT change -- a DTO field with no projection and no reader -- which DL-242 makes a builder STOP. A node adding only the projection presupposes a field nobody owns, which is exactly why EB-B1d reported BLOCKED. RE-DERIVED BYTES, all in crates/hylla-config/src/models.rs: AlgoModelSetting is at :309-336 with SEVEN fields and no batch leaf; #[serde(deny_unknown_fields)] at :308; to_layer_pairs at :442-473 with the MAX_INPUT_TOKENS arm to mirror at :454-459. The READ side already landed -- ModelEntry.max_batch_tokens at :211 and the resolver arm at :539-558. ADDING THE FIELD BREAKS FOUR EXHAUSTIVE USES THIS NODE MUST OWN, and two of them are on surfaces the workspace gate cannot see: crates/hylla-mcp/src/tools/settings.rs:135 is a construction (E0063) and :149 is a DESTRUCTURE (E0027, a different error class); crates/hylla-fe-api/src/bin/devserver.rs:1339 is visible only under --all-features; and app/src-tauri/src/settings_cmds.rs:802 is in a crate EXCLUDED from the workspace. Six in-file test literals also move: models.rs:1196, :1232, :1259, :1291, :1321, :1357.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-CONF-GREEN",

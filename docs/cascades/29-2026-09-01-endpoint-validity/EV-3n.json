@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the CLI graph source stops second-guessing storage's band rule",
   "objective": "RE-CUT after the EV-3h falsification F3 and F5. crates/hylla-cli/src/cmd/skill.rs ~:104 (re-derive) is the second PRODUCTION GraphSource implementor and still carries skip_working at ~:153 applied at ~:170, with a docstring at ~:149-152 citing read_node_at's deleted skip. That branch is DEAD in production: the sole production construction site (~:209) is called with None at ~:212 (the CLI is the unbounded manual skill surface), so it cannot disagree with storage on any live path - it violates the trait MUST-NOT (group.rs ~:66-71) and misdocuments itself. THE SEAM: delete the skip and the stale docstring so the CLI impl is a pure forwarder like the mcp one; ORACLE calls node_exists_at DIRECTLY with Some(pin) over a fixture built through production advance_working_set (reuse the shape of band_fixture; a hylla-test-support helper if one exists) asserting the legacy Snapshot::new(1) row IS reported at a committed pin and the overlay is not - restoring the skip reddens the legacy arm; there is no edge arm to redden (the CLI outgoing_edges never had a skip). Also (F5): the trait's MUST-NOT is stated on node_exists_at only; add the same clause to outgoing_edges' docstring in group.rs (~:37-44), whose filter was the unconditional one. WHY-only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-3h"
@@ -39,5 +39,63 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "COMPLETE",
+    "evidence": [
+      "COMPLETE on both build-QA twins SUPPORTED (proof 2 INFO; falsification OPUS FALLBACK LENS 2 MINOR 1 INFO): the CLI GraphSource node_exists_at forwards storage's answer with no band test, its docstring says WHY, the trait's MUST-NOT is on outgoing_edges too; the oracle at a committed pin over a production-built fixture (three applies, one advance_working_set) reports the legacy raw row, not the overlay, and reports the overlay at HEAD as its positive control; the builder observed the restored-skip falsifier red at the legacy arm and both twins derived the same arm by construction; the falsifier verified through the read path that the overlay is excluded by the band clause alone; 145 run 145 passed 1 skipped, hylla-skill 32/32, clippy, fmt and the workspace check clean on the orchestrator's re-run; commit 015900b1. Sizing re-derived 0/14/121/2 against 0/6/120/1, the planner omitted group.rs, telemetry. DECLARED RESIDUALS, owned by EV-3o: the fixture's band-versus-window discrimination is argued in prose and not asserted (one assertion pinning the stored overlay start below the pin), and the MUST-NOT clause is duplicated verbatim on two trait methods. Builder conduct: no denied calls; attachment PRESENT and REFUSED."
+    ],
+    "ts": "2026-09-05T22:45:15Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T22:41:55Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show 015900b1 --numstat (128/9 skill.rs, 7/0 group.rs): prod = skill.rs +7/-9 comment+predicate at :147-153,:169 plus group.rs +7 docstring at :45-51 = 2 prod files, 14 added prod lines, 0 new symbols; test = 121 added lines in mod tests (band_fixture :453 + oracle :519). Planner stated 6/120/1.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 14,
+        "test_loc": 121,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 6,
+          "measured": 14
+        },
+        "test_loc": {
+          "recorded": 120,
+          "measured": 121
+        },
+        "prod_files": {
+          "recorded": 1,
+          "measured": 2
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T23:05:00Z",
+      "by": "EV-3n-build-qa-falsification",
+      "basis": "Re-derived from git show 015900b1 --numstat: skill.rs 128/-9, group.rs 7/-0. Production region of skill.rs = +7/-10 (6 comment lines rewritten, let skip_working deleted, any() closure 3 lines to 1); group.rs = +7 trait-docstring lines, a production file the record counted as 0. Test region of skill.rs = +121 (REGION_HEX, band_fixture, one oracle test). Planner recorded prod_loc 6 / prod_files 1, counting only the skill.rs comment rewrite and omitting group.rs entirely. Telemetry only per DL-241; not a veto.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 14,
+        "test_loc": 121,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 6,
+          "measured": 14
+        },
+        "test_loc": {
+          "recorded": 120,
+          "measured": 121
+        },
+        "prod_files": {
+          "recorded": 1,
+          "measured": 2
+        }
+      }
+    }
+  ]
 }

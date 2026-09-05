@@ -131,7 +131,18 @@
 >   (builder, audit, closeout personas) the gate ALLOWS `bash -c "(cp a HYLLA.md)"`, `sh -c` and
 >   `eval` of the same shape while the paren-free spelling is denied, because the carrier payload
 >   extractor truncates at a leading paren; `CW-N29j` owns the executable fix and runs alone on the
->   hook lane ahead of every other dispatch. A routed UNKNOWN from the hook lane: bash 5.3 function substitution is unmasked by the
+>   hook lane ahead of every other dispatch — landed at `92a119f1` (`_paren_body`, 11 cause-pinned
+>   cases, 27-shape executed hunt with every ALLOW inert or read-only; proof SUPPORTED, falsification
+>   REFUTED on the generalized claim: two further carrier shapes are SUSPECTED by bytes to escape the
+>   mechanism arm — an eval word list with a NON-leading paren, and a `-c` payload behind the `--`
+>   option terminator on the shell branch — plus an undocumented here-string residual; `CW-N29l`
+>   executes both first and closes them, hook lane alone, ahead of `CW-N29k`). `CW-N29i` itself then failed-kept on its NINTH prose round (an example printed unquoted
+>   where only the quoted spelling is unseen): the medium is wrong, so `CW-N29k` binds every docstring
+>   example to a locked suite row through a reconciliation case rather than writing another sentence.
+>   `EV-3n` COMPLETE at `015900b1` (the CLI GraphSource forwards storage's band rule; direct
+>   node_exists_at oracle at a committed pin, band-clause discrimination verified through the read
+>   path; residuals to `EV-3o2`: assert the overlay start below the pin, carry the MUST-NOT once).
+>   A routed UNKNOWN from the hook lane: bash 5.3 function substitution is unmasked by the
 >   sibling guard (suspected, unreachable under this host's bash 3.2 and zsh); owed its own CW droplet.
 >   **Shipped, all twin-graded — five of the seven settings/e2e units landed `failed`-with-work-kept
 >   under the refuting-twin rule (`ECR-58`, `ECR-60`, `ECR-61`, `ECR-62`, `ECR-63`), each refutation

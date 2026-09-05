@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the overlap oracle reaches the arm that mints a pair and its doc is true of this table",
   "objective": "SUCCESSOR OF EV-OVERLAP-VEC-b (FAILED, work KEPT and committed at 40001504: six route-driven tests and a pairwise oracle in crates/hylla-storage-libsql/tests/embedding_window_overlap.rs). Both lenses converge on a transposed module-doc sentence (negative version_end read as open belongs to the bounding NODE window, not to node_embeddings, whose production reads define open as IS NULL), and the falsifier found the clause-1 miss: the Embedded arm in crates/hylla-storage-libsql/src/vector.rs (near the EmbeddingOutcome::Embedded match, prior below expected start) is the only place an abutting pair is MINTED in one step and no test reaches it, so an off-by-one on its close bound stays green. THE SEAM: reach that arm with an open head and hand the result to the existing oracle, or prove by trace it is unreachable in production and say so in the miss list. GUARDS as truth conditions: doc sentences true of this table; the one-route sentence true or deleted; the miss list carries the three ruled blind spots; the oracle also flags an inverted end; the migration fixture gives the pairwise loop at least one same-identity pair; the refusal-predicate test names its in-crate sibling. This record dictates NO wording. Deleting a sentence is licensed. RE-DERIVE every coordinate.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-OVERLAP-VEC"

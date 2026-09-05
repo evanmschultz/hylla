@@ -1,0 +1,35 @@
+{
+  "id": "CW-N29k-build-qa-falsification",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "CW-N29k build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR OF CW-N29i (FAILED, work KEPT at 5e14f2b8). Nine rounds of prose on the paren guard docstrings in .claude/hooks/subagent_gate.py have each been refuted on a spelling variant of an EXAMPLE the prose carried (quoted versus unquoted, inner whitespace, tab). The examples are exactly what .claude/hooks/subagent_gate_test.py locks as CASES rows with verdicts, so the medium is wrong: prose examples are unversioned restatements of rows. THE SEAM: a suite case reconciles every backticked shell spelling in the _paren_words and _string_mutates docstrings against a locking row (a CASES row or a dedicated paren-examples table the case owns) whose mechanism-arm verdict matches what the docstring says the guard does with it, so a drifted or false example reds. The docstrings may then keep only examples that are rows and may delete any sentence that quantifies over spellings without a row behind it. The whitespace sentence keeps its examples QUOTED (the falsifier traced unquoted spellings as SEEN). Hook lane: builds ALONE; every Edit leaves the hook importable. WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N29k"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "[\"ONE ORACLE, in .claude/hooks/subagent_gate_test.py: a case that reads the _paren_words and _string_mutates docstrings out of the hook module, extracts every backticked shell spelling in them, and asserts each appears verbatim as a CASES row (or in a dedicated paren-examples table the case owns) whose recorded verdict on the mechanism arm matches what the docstring says the guard does with it (seen or not seen); the FALSIFIER edits one docstring example to a spelling no row carries (or flips the claimed verdict) and shows exactly this case red, restored. REFUTING OBSERVATION: a docstring example with no locking row; the case staying green under the flip.\", \"GUARD, may only say NO: the docstrings keep no prose universal about which spellings the guard sees beyond what the locked examples demonstrate; the whitespace sentence's examples are quoted spellings and are locked rows; an unquoted whitespace spelling, if mentioned, is locked as seen. Deleting an example is licensed. REFUTING OBSERVATION: a universal about spellings with no row behind it.\", \"GUARD, may only say NO: python3 -B .claude/hooks/subagent_gate_test.py green with the new case counted (707 plus additions, re-derive) and python3 -B .claude/hooks/agent_audit_test.py 21/21, each run alone; every existing case keeps its verdict; the hook stays importable after every Edit; WHY-only, no history.\"]"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N29k",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

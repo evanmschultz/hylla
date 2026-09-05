@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "CW-N29i build proof",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF CW-N29h (FAILED, work KEPT and committed; a planner defect: the record dictated a sentence the code does not hold). Comment-only, ONE file: .claude/hooks/subagent_gate.py, the _paren_words and _string_mutates docstrings. This record states NO wording. The builder traces four behaviours in the code (a quoted multi-word paren group behind a confined command word; the same group behind a carrier on each arm; a one-word group with inner whitespace; whether the payload recursion in command_verdict is arm-gated) and then rewrites or DELETES sentences so every one is true under its trace. The lens replacement text on CW-N29h-build-qa-falsification is reference only. Hook lane: builds ALONE; every Edit leaves the hook importable. WHY only; section 8.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N29i"
@@ -31,5 +31,11 @@
   "target_id": "CW-N29i",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 1 MINOR), landed by the orchestrator from the twin's plain-text report; attachment ABSENT; no denied calls. Executed alone: 707/707 (CW-N29j had added 11 cases by then) and 21/21. Diff verified docstring-only (+16/-14, one file), and the later CW-N29j commit did not touch either graded docstring, so HEAD bytes are this droplet's text. Sentence by sentence against the code: the segment-level gate and the re-split make a quoted space-free mutating name cost the exemption, and the cost is real through sibling_mutation; a group with inner whitespace survives as one token whose basename is no key of the mutating set, and no key there contains whitespace; the confined-tools set is disjoint from the shell and eval sets and the pinned exempt runs are the only escape; the carrier recursion is unconditional and the confined refusal returns first, so the mechanism arm is what reaches it, which is what the sentence says. The four deleted universals are absent. Sizing re-derived identical to the planner's. MINOR: the record's validation_plan names 696 where HEAD reads 707; the orchestrator applies the field edit."
+    ],
+    "ts": "2026-09-05T22:46:58Z"
+  }
 }

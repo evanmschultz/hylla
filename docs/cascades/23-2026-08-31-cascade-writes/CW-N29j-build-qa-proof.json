@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "CW-N29j build proof",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: EXECUTED BYPASS found by the CW-N29i builder trace, out of that comment-only droplet: on the MECHANISM arm (builder, audit and closeout personas) .claude/hooks/subagent_gate.py ALLOWS bash -c \"(cp a HYLLA.md)\", sh -c \"(cp a HYLLA.md)\" and eval \"(cp a HYLLA.md)\" while the paren-free bash -c \"cp a HYLLA.md\" is MECHANISM_DENY. Cause traced: _carrier_payload truncates the eval word list at the first command-position punctuation token (a leading paren), and _carrier_payloads word-breaks BEFORE extracting the -c payload so the payload becomes the paren token. THE SEAM: carrier payload extraction reads the payload as the body the parens wrap, so the existing recursion judges it. Not a paren blocklist: an inert paren-wrapped payload stays ALLOW. The confined arm is unaffected (allowlist non-membership refuses carriers first). Hook lane: builds ALONE. WHY only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N29j"
@@ -31,5 +31,11 @@
   "target_id": "CW-N29j",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 1 MINOR, 3 INFO), landed by the orchestrator from the twin's plain-text report; attachment ABSENT; two denied probes (direct hook invocation through a pipe, refused by the persona allowlist, substituted with byte tracing), so the twin's conduct self-report is void and its findings are graded as claims corroborated by the orchestrator's own 707/707 and 21/21 re-run. Executed alone by the twin: 707/707 and 21/21. Verified from bytes: the three mechanism-arm cases pin the reason token to the message, not the verdict; the fix returns the wrapped body into the SAME carrier recursion with no paren name-check anywhere on the deny path, so the read-only ALLOW control is a real control that any blocklist would flip; the confined branch is byte-unchanged and the test file adds 37 lines with no existing case edited; the nested shapes (doubled, brace, substituted, assignment-prefixed, subshell) are all present and denied, the assignment prefix for a real reason on the segment recursion rather than the new path. Falsifier red set INFERRED consistent (without the new branches the payload is the bare paren token and the recursion is a no-op). MINOR: the git twin case expects a bare DENY rather than a cause-pinned reason, matching the suite's convention for every git case; by code order the git verdict runs before the mechanism arm so the reason is the git one. INFO: sizing re-derived prod_loc 19 and test_loc 37 against the planner's 12 and 40, telemetry; the docstring and test comments state prior behaviour without dates, rounds or DL numbers, inside the section 8 carve-out, routed to the falsifier; the commit also carries an orchestrator-authored HANDOFF hunk."
+    ],
+    "ts": "2026-09-05T22:50:01Z"
+  }
 }

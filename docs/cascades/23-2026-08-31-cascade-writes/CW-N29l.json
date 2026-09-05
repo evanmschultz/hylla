@@ -1,0 +1,40 @@
+{
+  "id": "CW-N29l",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a carrier payload is read past a non-leading paren and the option terminator",
+  "objective": "SUCCESSOR OF CW-N29j (FAILED, work KEPT at 92a119f1, which closed the executed leading-paren bypass). Two SUSPECTED escapes on the mechanism arm, byte-derived by the falsifier and not yet executed (its persona cannot run carriers): (1) the eval branch of _carrier_payload in .claude/hooks/subagent_gate.py reads a paren-wrapped body only when the paren is the FIRST word; a later paren still ends the word list, so eval \"true;\" \"(cp a HYLLA.md)\" is predicted ALLOW while bash runs the subshell. (2) The shell branch returns the word after -c verbatim, so bash -c -- \"cp a HYLLA.md\" judges the double dash itself while bash consumes it as the option terminator and runs the next argument; the eval branch already skips the terminator, the shell branch does not; composes with the paren shape. EXECUTE BOTH FIRST against the unchanged hook (scratchpad probe, python3 -B file) and paste the verdicts; then close them so the existing recursion judges the body. Also: the carrier docstring states the opening-paren rule without the first-word qualifier that makes it true (qualify or delete); the git twin rows carry no cause label (add a DENY-GIT token pinned to the git reason text); an env-prefix row X=1 bash -c \"(cp a HYLLA.md)\"; the here-string payload shape named as a residual with WHY or locked. Hook lane: builds ALONE. WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-SEAL"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "[\"ONE ORACLE, in .claude/hooks/subagent_gate_test.py, cause-pinned, EXECUTED first against the unchanged hook to confirm the suspected escapes: eval \\\"true;\\\" \\\"(cp a HYLLA.md)\\\" and bash -c -- \\\"cp a HYLLA.md\\\" DENIED with the mechanism reason on the mechanism arm, and eval \\\"true;\\\" \\\"(git commit -m x)\\\", sh -c -- \\\"(git commit -m x)\\\" and the existing bash -c \\\"(git commit -m x)\\\" DENIED with a cause label the harness now carries for the git rule (a DENY-GIT token pinned to the git reason text, applied to the git twin rows this and the previous droplet added); beside ALLOW controls eval \\\"true;\\\" \\\"(rg -c x HYLLA.md)\\\" and bash -c -- \\\"rg -c x HYLLA.md\\\". FALSIFIER: revert the extraction change, exactly the new DENY rows red. REFUTING OBSERVATION: either shape still ALLOW on the mechanism arm; the git rows satisfied by a non-git deny; the ALLOW controls refused.\", \"GUARD, may only say NO: the eval branch reads a paren-wrapped body at ANY word position (not only the first) and the shell branch skips the double-dash option terminator before reading the -c payload, mirroring the eval branch; the confined arm is unchanged; every existing case keeps its verdict. REFUTING OBSERVATION: an existing case flipping; a confined-arm verdict changing.\", \"GUARD, may only say NO, prose: the opening-paren sentence in the carrier docstring carries the qualifier that makes it true or is deleted; the here-string payload shape (bash with a three-angle here-string) is named as a residual with WHY (the extractor keys on -c and the redirection is a read), or closed with a row; an env-prefix row X=1 bash -c \\\"(cp a HYLLA.md)\\\" is added as a DENY-MECHANISM case. REFUTING OBSERVATION: the unqualified universal remaining; the here-string shape neither named nor locked.\", \"GUARD, may only say NO: python3 -B .claude/hooks/subagent_gate_test.py green with the additions counted (707 plus, re-derive) and python3 -B .claude/hooks/agent_audit_test.py 21/21, each alone; the hook stays importable after every Edit; WHY-only, no history.\"]"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 12,
+    "test_loc": 30,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py (707 plus new rows, re-derive) and python3 -B .claude/hooks/agent_audit_test.py (21), each alone. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: revert the extraction change; exactly the new DENY rows red. Reproduction of both escapes pasted before the fix."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

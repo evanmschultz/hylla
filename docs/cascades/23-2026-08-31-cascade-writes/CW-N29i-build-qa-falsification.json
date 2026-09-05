@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "CW-N29i build falsification",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR OF CW-N29h (FAILED, work KEPT and committed; a planner defect: the record dictated a sentence the code does not hold). Comment-only, ONE file: .claude/hooks/subagent_gate.py, the _paren_words and _string_mutates docstrings. This record states NO wording. The builder traces four behaviours in the code (a quoted multi-word paren group behind a confined command word; the same group behind a carrier on each arm; a one-word group with inner whitespace; whether the payload recursion in command_verdict is arm-gated) and then rewrites or DELETES sentences so every one is true under its trace. The lens replacement text on CW-N29h-build-qa-falsification is reference only. Hook lane: builds ALONE; every Edit leaves the hook importable. WHY only; section 8.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "CW-N29i"
@@ -31,5 +31,11 @@
   "target_id": "CW-N29i",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited; CW-N29i not RISKY; same family as the builder). VERDICT REFUTED (0 BLOCKING, 1 MAJOR, 1 MINOR), landed by the orchestrator from the twin's plain-text report; attachment ABSENT; one denial by this repo's own gate on an unparseable compound (re-issued as separate read-only git calls), so the twin's conduct self-report is void and its findings are graded here as claims. Executed alone: 707/707 and 21/21; the diff verified docstring-only; the later CW-N29j commit falsifies no graded sentence. Survived, all traced against current bytes: the bare-mutating-name lead with its segment qualifier (./cp, cp;, cp) all seen; a quoted group in a paren-free segment correctly unseen); the allowlist sentence (confined tools disjoint from the shell and eval sets; the validator-run escape admits only python); the ordering sentence including the both-arms unknown-persona case, where the confined arm reaches the carrier word first because the paren word-break runs for every arm before the recursion; the carrier-inert sentence; the three-body-classes sentence; the fail-closed clause; no history narrative in added lines. MAJOR: the whitespace sentence prints its two examples UNQUOTED, and unquoted they split on the space and the guard DOES see cp; the sentence is true only of the quoted spellings, which the preceding paragraph carries but this sentence does not; exact replacement text supplied (quote the examples; say whitespace and any rather than the space). The no-whitespace-in-mutating-names sub-claim verified over all sixteen keys. MINOR: the record's validation_plan and one acceptance guard say 696 where HEAD reads 707; the orchestrator applies the field edit. DISPOSITION: CW-N29i FAILED, work KEPT and committed (5e14f2b8); ninth round of prose on this lane; the successor stops writing examples in prose and binds each example to a suite case."
+    ],
+    "ts": "2026-09-05T22:46:58Z"
+  }
 }
