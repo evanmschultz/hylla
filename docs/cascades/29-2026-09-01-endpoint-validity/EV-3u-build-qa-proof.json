@@ -1,0 +1,41 @@
+{
+  "id": "EV-3u-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EV-3u build proof: does the recovery enumerate only real shapes",
+  "objective": "Verify the EV-3u commit (git log -1 -- crates/hylla-mcp/src/tools/skill.rs; read the LANDED comment on EV-3u and the EV-3t falsification outcome it closes). Re-run the validation_plan verbatim (hylla-mcp 514, +1 named guard). Verify the bare downcast_ref::<StorageError> arm is gone from read_only_view_method (rg: the only remaining hit is the scope-guard test's negative assertion). Verify the docstring and body comment enumerate the three CheckRunError::Failed sites in CODE ORDER against the real bytes of Tier2CheckRegistry::run_check, keep the fourth-type caveat, and state why a bare StorageError is not recovered. Verify the outer match is exhaustive over SkillToolError and hylla_skill::SkillError with no wildcard (read hylla-skill/src/lib.rs for the SkillError variants and confirm SkillError is not non_exhaustive), with Authority a named arm carrying its WHY. Verify the production-registry oracle now uses door names CommittedOnlyReads never mints (nodes, edges - check them against the REFUSED set in the docstring and the impl) and still passes. Verify the guard a_boxed_bare_storage_error_is_not_recovered and re-derive its falsifier (re-adding the arm returns Some). Section-8 over added lines. Sizing via node.py sizing --by build-qa-proof on EV-3u (planner 0/15/25/1). Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EV-3u"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Verdict token first line; every claim with file:line re-derived at the EV-3u commit; suite counts pasted verbatim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3u",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the read-only recovery enumerates only shapes that exist and its oracle names a door the view never mints",
   "objective": "SUCCESSOR TO the EV-3t falsification MAJOR-1, MINOR-2, MINOR-3, MINOR-4 (crates/hylla-mcp/src/tools/skill.rs only). (1) read_only_view_method (~:84-116, re-derive): the bare downcast_ref::<StorageError> arm ~:106 is dead - no CheckRunError::Failed site in the workspace boxes a bare StorageError (the three sites box String, JoinError, CheckError) - DELETE it, and the docstring ~:77-83 plus the body comment ~:90-94 enumerate exactly the two recovered shapes plus the String site, in CODE ORDER (the String scope-guard is the first site, not the third), with the fourth-type caveat. (2) The outer match ~:110 is a wildcard: make it exhaustive over SkillToolError and hylla_skill::SkillError (the Authority arm stays a named arm that documents WHY it is not recovered: authority resolves off the raw store, and ToolError::Storage is its own mapping), so a future SkillError variant wrapping a StorageError fails to compile rather than reaching the wire untagged; if exhaustiveness over SkillError is impossible (foreign non_exhaustive), say so and lock it with a test instead. (3) the_production_check_registry_maps_a_refusal_to_a_tagged_invalid_params ~:2397-2398: use at least one door name CommittedOnlyReads never mints (e.g. nodes) so the assertion discriminates the injected origin from the view's own vocabulary. ORACLE: the existing production-registry test stays green with the door name changed and a NEW guard asserts read_only_view_method returns None for a boxed bare StorageError (the shape the workspace cannot mint - documenting that it is not recovered on purpose). REFUTING OBSERVATION, executed once and restored: re-adding the bare arm makes that guard RED. WHY-only; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-3t-build-qa-proof",
@@ -39,6 +39,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T13:30:00Z",
+      "author": "orchestrator",
+      "body": "LANDED by the orchestrator after re-running every gate (builder stream: zero ERR, git mutations 0, out of scope 0, no node.py, no cargo add, no python3 -c in any spelling; attachment PRESENT and REFUSED). RE-RUN: hylla-mcp nextest 514/514 (513 -> 514, none removed); clippy -p hylla-mcp -D warnings clean; cargo fmt --all --check clean; cargo check --workspace --all-targets --all-features clean; section-8 filter over added lines exit 1; numstat skill.rs 56/20; rg downcast_ref::<StorageError> in the file returns only the scope-guard test's negative assertion. AS BUILT: the bare StorageError arm is deleted (recovery is via_join.or(via_check)); the docstring and body comment enumerate the three CheckRunError::Failed sites in CODE ORDER (String scope guard first, JoinError, CheckError) with the fourth-type caveat and the WHY a bare StorageError is not recovered (no site can mint it); the outer match over SkillToolError and hylla_skill::SkillError is exhaustive with no wildcard (SkillError is not non_exhaustive), Authority a named arm documenting why it is not recovered; the production-registry oracle's door names changed to nodes and edges, both PINNED doors CommittedOnlyReads never refuses, so the assertion discriminates the injected origin. ORACLE a_boxed_bare_storage_error_is_not_recovered asserts None; FALSIFIER executed RED with output pasted (re-adding the bare arm -> Some(apply) vs None), restored. Twins minted; the verdict is theirs."
+    }
+  ],
   "outcome": null
 }

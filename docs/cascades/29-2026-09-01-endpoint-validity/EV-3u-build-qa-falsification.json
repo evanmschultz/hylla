@@ -1,0 +1,41 @@
+{
+  "id": "EV-3u-build-qa-falsification",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EV-3u build falsification: is the enumeration or the exhaustiveness still wrong",
+  "objective": "Attack the EV-3u commit (git log -1 -- crates/hylla-mcp/src/tools/skill.rs). Hunt: (1) is the enumeration now exactly the set of CheckRunError::Failed construction sites in the workspace (rg over crates/ for CheckRunError::Failed outside tests) and in the stated code order; (2) exhaustiveness: enumerate SkillToolError and hylla_skill::SkillError variants at HEAD and confirm every one is a named arm; would a new SkillError variant that wraps a CheckRunError (not a StorageError) still reach the wire untagged despite compiling - state precisely what the compile guarantee covers; (3) the Authority arm's WHY: is ToolError::Storage(ReadOnlyView) genuinely unreachable (rg who mints ReadOnlyView and who constructs the authority store), and is the tagged mapping ToolError owns correct for a ReadOnlyView if one ever arrived; (4) the oracle's nodes/edges names: could RefusingReads' refusal on nodes be swallowed by a check that never reads nodes (does every registered check read nodes first), making the test pass for the wrong reason; (5) the new guard: could read_only_view_method return None for a bare StorageError box because of an unrelated failure (e.g. a wrong CheckRunError variant) rather than the deleted arm - is the guard's precondition asserted; (6) any sentence in the changed docstrings that names a count, symbol or site that does not resolve. Mutation table analytic. Sizing via node.py sizing --by build-qa-falsification on EV-3u. Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EV-3u"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration; each finding with file:line and a concrete refuting observation; mutation table."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast (once); everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3u",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
