@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the non-overlap universal rests on caller discipline and nothing structural holds it",
   "objective": "A CROSS-FAMILY SOL LENS SUPPORTED THE UNCONSTRUCTIBLE CLAIM, AND DID IT TO THE RIGHT STANDARD -- IT ATTEMPTED THE CONSTRUCTION RATHER THAN CONFIRMING THAT KNOWN ROUTES ARE BLOCKED. Production seeded a closed window, reopening the node strictly INSIDE it failed with CasDrift naming both intervals, the enumerated rows were unchanged, and reopening at the legal boundary produced ABUTTING rather than overlapping windows. THE CLAIM HOLDS. WHAT DOES NOT HOLD IS THE EVIDENCE STRUCTURE, AND THAT IS WHAT THIS DROPLET IS FOR. THE MAJOR: the shipped 76-line test module is a meaningful DEPENDENCY LOCK -- it catches missing or wrong structural embedding retirement, removal or weakening of the sibling node-overlap guard, and rejection or mis-stamping of ordinary boundary re-embedding -- but IT IS NOT A UNIVERSAL TEST. It does not exercise migration, candidate application, checkpoint abandonment, promotion, error rollback, or an independent-handle close-open interleaving. THE LENS STATED THE CONSEQUENCE PLAINLY: THIS ENTIRE TEST MODULE COULD PASS WHILE ANOTHER PRODUCTION ROUTE GENUINELY PERMITTED OVERLAP. The universal is supported by a STATIC MUTATION AND CALLER INVENTORY, retained at docs/evidence/EV_OVERLAP_VEC_SOL_FALSIFICATION.txt, NOT by the test. THE MINOR THAT MAKES IT FRAGILE: THERE IS NO SCHEMA-LEVEL NON-OVERLAP GUARANTEE. The only uniqueness rule is a composite primary key INCLUDING version_start, which PERMITS overlapping rows with different starts; there is no interval CHECK, no exclusion constraint, and no unique partial index over open rows. The ANN expression index is not an integrity constraint. So the property rests entirely on CALLER DISCIPLINE, transaction serialization, and the node-window guard -- and a future route added by someone who has not read the inventory would break it with nothing structural to catch them. THIS DROPLET DOES NOT PRESCRIBE THE REMEDY. Weigh at least: a unique partial index over open rows per key, which is cheap and structural but constrains only the open head; a route-ranging test that exercises the six unexercised paths; promoting the inventory into a durable in-repo artifact the next reader can re-run; or something better. RULE, AND STATE WHAT YOUR CHOICE DOES NOT COVER. RE-DERIVE every coordinate; all are hints.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EV-OVERLAP-VEC"
@@ -35,11 +35,7 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql with NO filter, counts BEFORE and AFTER. Baseline 415 passed, 0 skipped, measured by the lens.",
-    "FALSIFIER, MUST GO RED, MUTATING PRODUCTION NOT THE TEST: whatever you ship, name and run the mutation that reintroduces the hazard it prevents. If you add a structural constraint, remove it and confirm an overlapping pair becomes insertable. If you add route coverage, break ONE route and confirm only that route reddens.",
-    "RE-RUN THE LENS CONSTRUCTION ATTEMPT and confirm it still fails the same way: seed a closed window, reopen the node STRICTLY INSIDE it, and confirm CasDrift naming both intervals; then reopen at the legal boundary and confirm the result is ABUTTING, not overlapping. That is the live proof of the claim and it should be re-derived, not inherited.",
-    "SCHEDULING: this crate is a dependency of hylla-cli and hylla-mcp. Do not start while any agent is running either of those suites; the orchestrator owns that ordering.",
-    "cargo clippy -p hylla-storage-libsql --all-targets --all-features -- -D warnings, and cargo fmt -p hylla-storage-libsql -- --check. Capture EACH exit status on its OWN line with NOTHING after the command."
+    "[\"CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql with NO filter, counts BEFORE and AFTER. Baseline 424 passed, 0 skipped, re-derived by -E 'not binary(embedding_window_overlap)'; the earlier 415 figure was the lens's measurement before the crate grew.\", \"FALSIFIER, MUST GO RED, MUTATING PRODUCTION NOT THE TEST: whatever you ship, name and run the mutation that reintroduces the hazard it prevents. If you add a structural constraint, remove it and confirm an overlapping pair becomes insertable. If you add route coverage, break ONE route and confirm only that route reddens.\", \"RE-RUN THE LENS CONSTRUCTION ATTEMPT and confirm it still fails the same way: seed a closed window, reopen the node STRICTLY INSIDE it, and confirm CasDrift naming both intervals; then reopen at the legal boundary and confirm the result is ABUTTING, not overlapping. That is the live proof of the claim and it should be re-derived, not inherited.\", \"SCHEDULING: this crate is a dependency of hylla-cli and hylla-mcp. Do not start while any agent is running either of those suites; the orchestrator owns that ordering.\", \"cargo clippy -p hylla-storage-libsql --all-targets --all-features -- -D warnings, and cargo fmt -p hylla-storage-libsql -- --check. Capture EACH exit status on its OWN line with NOTHING after the command.\"]"
   ],
   "unknowns": [],
   "seams": [],
@@ -47,5 +43,47 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT and COMMITTED at 40001504 (one new 625-line test module: six route-driven tests handed to one pairwise-disjointness oracle over every identity, the abutting pair asserted admitted, the lens construction re-derived live, the schema-constraint option rejected on two byte-verified grounds; 430/430 and clippy clean on the orchestrator's re-run after the builder's denied git stash list voided its self-report), on the build-QA twins: proof SUPPORTED (3 MINOR) and falsification REFUTED (OPUS FALLBACK LENS; 2 MAJOR, 4 MINOR). The twins CONVERGE on the first MAJOR: the module doc attributes the negative-end-is-open reading to this table's production reads while those reads test IS NULL and the convention belongs to the bounding node window. The second MAJOR is the clause-1 miss: the Embedded arm that closes a prior embedding row and inserts its successor in one step is the only place an abutting pair is minted, none of the six tests reach it, and the miss list does not say so. The proof twin's MINOR-2 (three ruled blind spots absent from the doc's miss list) and the falsifier's MINOR-1 through MINOR-3 are prose truth and oracle hardening. Successor EV-OVERLAP-VEC-c owns: the Embedded-arm test as its ORACLE (or a traced sentence that the arm is unreachable in production and why), the doc corrections as truth conditions, the inverted-end hardening, the same-identity migration fixture, and the miss list completed with the three ruled blind spots. Record repair applied here: validation_plan baseline 424. Builder conduct: two denied calls (git stash list inside a compound; a head/sed read), both dropped; attachment PRESENT and REFUSED."
+    ],
+    "ts": "2026-09-05T22:19:13Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T22:13:53Z",
+      "by": "EV-OVERLAP-VEC-b-build-qa-proof",
+      "basis": "re-derived from git show 40001504: one added file crates/hylla-storage-libsql/tests/embedding_window_overlap.rs, 625 insertions, 0 deletions, zero production files touched (vector.rs unchanged)",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 625,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 0,
+          "measured": 625
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T22:16:28Z",
+      "by": "qa-falsification",
+      "basis": "re-derived from git show 40001504 --numstat: ONE added file crates/hylla-storage-libsql/tests/embedding_window_overlap.rs 625/0, vector.rs untouched, so prod_symbols/prod_loc/prod_files are 0 and the whole droplet is test LOC. suite re-derived: -E binary(embedding_window_overlap) 6 passed 0 skipped; -p hylla-storage-libsql 430 passed 0 skipped, against the record's 415 baseline which predates sibling commits in this cascade. counts are telemetry per DL-241, not a veto.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 625,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 0,
+          "measured": 625
+        }
+      }
+    }
+  ]
 }

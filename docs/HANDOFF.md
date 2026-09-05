@@ -115,7 +115,18 @@
 >   it supersedes BEFORE the four-droplet re-cut on that record is planned) · `CW-N29g` COMPLETE
 >   (both twins SUPPORTED: the two guard docstrings state only their real reach and the audit
 >   suite's child exit is locked on BOTH keys, falsifier observed red 20/21; two residual
->   sentences with the lens's exact text are owned by `CW-N29h`, comment-only, hook lane alone).
+>   sentences with the lens's exact text are owned by `CW-N29h`, comment-only, hook lane alone) ·
+>   `CW-N29h` failed-kept (the falsifier refuted a sentence the RECORD had dictated from the previous
+>   lens's replacement text — a lens's replacement is a claim like any other; `CW-N29i` states truth
+>   conditions only and requires a pasted trace per sentence) · `40001504` (`EV-OVERLAP-VEC-b`
+>   failed-kept: a 625-line route-ranging module drives migration, candidate apply, abandon,
+>   promotion, error rollback and two-handle interleaving into one pairwise-disjointness oracle,
+>   the schema-constraint option rejected on two byte-verified grounds; both lenses converge on a
+>   module-doc sentence transposing the node-window negative-end convention onto this table, and the
+>   falsifier found the miss list silent on the one arm that MINTS an abutting pair, which no test
+>   reaches; `EV-OVERLAP-VEC-c` owns that arm, the doc truth conditions and the inverted-end
+>   hardening). A routed UNKNOWN from the hook lane: bash 5.3 function substitution is unmasked by the
+>   sibling guard (suspected, unreachable under this host's bash 3.2 and zsh); owed its own CW droplet.
 >   **Shipped, all twin-graded — five of the seven settings/e2e units landed `failed`-with-work-kept
 >   under the refuting-twin rule (`ECR-58`, `ECR-60`, `ECR-61`, `ECR-62`, `ECR-63`), each refutation
 >   owned by a successor:** `crates/hylla-log` is the ONE process-wide log seam

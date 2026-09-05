@@ -1,0 +1,36 @@
+{
+  "id": "EV-3n-build-qa-falsification",
+  "cascade": "EV",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "EV-3n build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: RE-CUT after the EV-3h falsification F3 and F5. crates/hylla-cli/src/cmd/skill.rs ~:104 (re-derive) is the second PRODUCTION GraphSource implementor and still carries skip_working at ~:153 applied at ~:170, with a docstring at ~:149-152 citing read_node_at's deleted skip. That branch is DEAD in production: the sole production construction site (~:209) is called with None at ~:212 (the CLI is the unbounded manual skill surface), so it cannot disagree with storage on any live path - it violates the trait MUST-NOT (group.rs ~:66-71) and misdocuments itself. THE SEAM: delete the skip and the stale docstring so the CLI impl is a pure forwarder like the mcp one; ORACLE calls node_exists_at DIRECTLY with Some(pin) over a fixture built through production advance_working_set (reuse the shape of band_fixture; a hylla-test-support helper if one exists) asserting the legacy Snapshot::new(1) row IS reported at a committed pin and the overlay is not - restoring the skip reddens the legacy arm; there is no edge arm to redden (the CLI outgoing_edges never had a skip). Also (F5): the trait's MUST-NOT is stated on node_exists_at only; add the same clause to outgoing_edges' docstring in group.rs (~:37-44), whose filter was the unconditional one. WHY-only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3n"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: a direct node_exists_at test on the CLI impl at Some(committed pin) reports the legacy band-0 raw row and not the overlay, and goes RED when the skip is restored (pasted); rg 'skip_working|is_working' over crates/hylla-cli/src/cmd/skill.rs hits only test code or exits 1.",
+    "GUARDS: cli suite grows, none removed; clippy -p hylla-cli, fmt -p hylla-cli -p hylla-skill clean; cargo check --workspace --all-targets --all-features clean; group.rs outgoing_edges docstring carries the MUST-NOT; rg 'impl GraphSource' finds no production implementor carrying a band test."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3n",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
