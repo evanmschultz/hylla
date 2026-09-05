@@ -6,8 +6,8 @@
   "kind": "qa-proof",
   "lens": null,
   "title": "build proof for EV-3i",
-  "objective": "Verify the skill reads answer exactly as storage does at the pin.",
-  "status": "pending",
+  "objective": "Grade commit 57d5325d (crates/hylla-mcp/src/tools/skill.rs only) against EV-3i acceptance. Re-run nextest -p hylla-mcp (expect 501, one added none removed), clippy -p hylla-mcp --all-targets -D warnings, fmt -p hylla-mcp --check. Verify by bytes: CommittedOnlyReads and Tier2CheckRegistry carry a SnapshotPredicate and every NodeQuery/EdgeQuery they issue sets snapshot Some(pin) (hylla-checks builds queries with Default so None is overridden - confirm at tier2_pairing.rs and topology.rs); zero is_working/is_committed in code; band_fixture lands committed band 2 AFTER the overlay and the equality oracle runs 4 pins x 4 ids x 2 methods with two positive controls; the new test hylla_skill_run_check_pack_findings_stop_at_the_pin and the rewritten hylla_skill_run_check_pack_ignores_working_band_sites assert what the acceptance names. Analytically re-derive both recorded falsifiers. Confirm the AF13 caveat at skill.rs ~:744-760 and hylla-skill/src/lib.rs ~:324 is now false at HEAD (EV-3o owns it). Section 8 on added lines. Sizing via node.py sizing --by build-qa-proof on EV-3i. Report plain text; NEVER outcome/comment/set.",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3i"

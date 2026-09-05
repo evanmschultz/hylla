@@ -1,0 +1,39 @@
+{
+  "id": "SE-B38",
+  "cascade": "SE",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the camel-case prose binds exactly what _CAMEL binds, and the collect-rule sentence says what it does",
+  "objective": "SUCCESSOR TO the SE-B37 twins (proof MAJOR-1, falsification MAJOR-1 and MAJOR-2), the LAST round of the SE-B33..B37 prose chain by planner ruling. Three prose replacements, ZERO code or test changes. (1) docs/cascades/FORMAT.md ~:361-363 (re-derive) now binds Default: the sentence dropped the existence requirement for a capital past the first character. Replace with, verbatim from the lens: or spelled in interior camel case - at least one capital past the first CHARACTER, every such capital opening a run of at least one lower-case letter or digit, and at least one capital run, the first included, reaching a lower-case letter. (2) check_nodes.py ~:1363-1364 and FORMAT.md ~:384-385 say a token carrying two ADJACENT capitals stays silent; false at the head pair because the head run may be empty, so BTreeMap, IPv4, CPython BIND. Add the lens clause at both sites: a leading pair is not adjacency here, so BTreeMap and IPv4 are names (the four interior exemplars stay). (3) check_nodes.py ~:1409-1414 says rule_collect_unanchored_citations still LISTS both shapes, unjudged; false three ways - the collect rule returns at ~:1519 for every kind other than build/plan and for status failed, and _covers with _ANCHOR_SLACK covers line 0 from any span starting at or below line 5 or any whole-file ref. Restate to what is true: the two shapes are skipped here and are listed by the collect rule only on a build or plan record that is not failed and whose context blocks do not already cover the cited line; elsewhere they are invisible. Every sentence must be derivable from _CAMEL at ~:1294, _code_shaped ~:1310, and the collect rule ~:1509-1544 at HEAD; re-derive every line. WHY-only, present tense, section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (prose droplet, DL-241 carve-out): for each of Default, BTreeMap, IPv4, FooB the builder pastes the fullmatch outcome of _CAMEL from an executed python3 -B run of a scratchpad file (never -c in any spelling) beside the sentence that now predicts it, and the predictions agree with the regex at every one of the four; REFUTING OBSERVATION: any token whose prose prediction and fullmatch outcome differ.",
+    "GUARDS, may only say NO: check_nodes_test.py 232/232 unchanged (no test added or removed); the checker exit vector over 02,04,07 stays 0,0,1; git diff --numstat touches exactly the two paths and check_nodes.py changes are comment lines only (rg -v over changed lines for non-comment content is empty); the section-8 filter over added lines exits 1; no sentence names a date, round, DL number or prior wording."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 8,
+    "test_loc": 0,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py; python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/02-2026-08-09-demo-flag; same for 04-2026-08-24-doc-consol and 07-2026-08-24-seal-enforce; git diff --numstat. SERIALIZER: check_nodes.py is EXECUTED by every QA persona - no QA twin dispatched on any cascade while this builder holds the file; FORMAT.md held by this builder, so records commit by explicit path."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

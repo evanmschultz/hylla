@@ -62,5 +62,28 @@
       "LANDED (fix(fe-api): the log refusal names RUST_LOG and the declared value on every host), crates/hylla-fe-api/src/lib.rs 63/7, devserver.rs 6/1, app/src-tauri/src/lib.rs 4/2. LogInitError::Directive is a struct variant { declared, parse_error } (~:68-79) whose Display is RUST_LOG={declared:?} is not a valid tracing filter: {parse_error}; the docstring names why the parse text alone cannot identify the directive (tracing-subscriber 0.3.23 filter/directive.rs:417 pads the fixed text 'invalid filter directive' - the brief's env/directive.rs citation was wrong, verified by Read); construction (~:149-152) carries the RAW declaration, not the trimmed join. devserver.rs ~:491-495: a match at the call site prints Display to stderr and exits 1 - chosen over a Debug-is-Display newtype because main's return type carries a dozen other ? sites and wrapping it would change every rendering; exit(1) as the first statement skips no destructors. Tauri ~:136-139: unwrap_or_else with panic!('...: {e}') so the panic carries Display. ORACLE the_refusal_names_rust_log_and_quotes_the_declared_value (~:307-323). FOLDED GUARDS from EB-B4s: 'warn,info' asserting (true,true,false) inside surrounding_whitespace_never_becomes_a_target (~:417-425); the positive event_enabled control inside the case test (~:533-546). THREE FALSIFIERS executed, restored: dropping the declared value from Display -> the oracle RED at :320 (the old !text.is_empty() would still pass, the stub control implied); ascending sort before the join -> :423 RED; dropping uppercase-target segments -> RED at the NEW positive control :547 while the pre-existing all-false assertion PASSED under it (the exact gap the fold closes). Count 77 -> 78 (the guards are assertion lines, not tests; the brief's 79 was the orchestrator's miscount). Orchestrator re-ran: nextest -p hylla-fe-api --all-features 78 passed 0 skipped; clippy clean; fmt -p and tauri fmt clean; cargo check --workspace --all-targets --all-features clean; tauri cargo check clean; section-8 filter exit 1; numstat scope the three files; audit zero denied calls. Attachment PRESENT (bare) and refused per builder. Executed re-probe by the orchestrator after landing recorded as a comment (RUST_LOG=' , ' no longer reaches the Directive arm after EB-B4l, so the probe uses a genuinely unparseable value)."
     ],
     "ts": "2026-09-05T02:20:00Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T00:00:00Z",
+      "by": "EB-B4m-build-qa-falsification",
+      "basis": "Re-derived at 7c921d60 from git show --numstat (lib.rs 63/7, devserver 6/1, tauri 4/2). Prod: lib.rs 9 code + 6 doc lines in the Directive variant and its map_err; devserver 4 code + 2 comment; tauri 3 code + 1 comment = 25. Test: destructure edits 2, new oracle 20, warn,info guard 10, SubscriberExt import 2, positive control 14 = 46. Symbols: LogInitError::Directive reshaped to a struct variant, 1. Plan 1/25/45/3 - no material drift; DL-241 telemetry, not a veto.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 25,
+        "test_loc": 46,
+        "prod_files": 3
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 15,
+          "measured": 25
+        },
+        "test_loc": {
+          "recorded": 15,
+          "measured": 46
+        }
+      }
+    }
+  ]
 }

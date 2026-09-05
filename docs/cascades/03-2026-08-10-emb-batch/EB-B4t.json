@@ -1,0 +1,43 @@
+{
+  "id": "EB-B4t",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the desktop host delivers the log refusal where the operator can read it",
+  "objective": "SUCCESSOR TO EB-B4m falsification MAJOR-3. app/src-tauri/src/lib.rs ~:137-139 (re-derive) panics with the Display of the log refusal BEFORE tauri::Builder (~:144), through the default hook to stderr. On a bundled release that reaches nobody: main.rs:2 sets windows_subsystem = windows (no console) and Cargo.toml ~:123 sets panic = abort, so the process dies with zero readable output; a Finder-launched .app surfaces the OS crash reporter, attributing an operator RUST_LOG typo to an application bug. THE SEAM: the desktop host renders the refusal where the operator can read it and exits non-zero - derive the smallest honest shape in Tauri v2 (a native message dialog before Builder::run via a dialog plugin the app already depends on, if it does - re-derive app/src-tauri/Cargo.toml; or a durable file under the app data dir named on stderr; or both) - NEVER a compiled fallback filter (HARDCODES-NOTHING: the declaration is refused, not replaced). If the only honest shape needs a NEW external dependency, STOP and report BLOCKED naming it (a dep is the orchestrator call, DL-254). Also fold: the residual comment at crates/hylla-fe-api/src/lib.rs ~:195-197 names only tracing records to stdout; it must also name the refusal path on the desktop host and what this droplet does about it. WHY-only; section 8.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EB-B4n"
+  ],
+  "paths": [
+    "app/src-tauri/src/lib.rs",
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE, one named test in app/src-tauri (the crate has its own suite; re-derive the harness): the refusal path produces the operator-visible artifact (the dialog request or the durable file carrying the Display text) and the process exit is non-zero; going RED when the delivery is reverted to a bare panic. REFUTING OBSERVATION: a release-shaped run (no console) with no readable artifact.",
+    "GUARDS: the tauri suite grows, none removed; tauri check and fmt clean; fe-api suite unchanged; no compiled default filter introduced (rg for a fallback EnvFilter in app/src-tauri exits 1)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 40,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast; cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets; cargo fmt --manifest-path app/src-tauri/Cargo.toml -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features. FALSIFIER, RUN AND OBSERVE RED: revert to the bare panic. SERIALIZER: app/src-tauri and fe-api mutated; after EB-B4n (same fe-api file); no fe-api or tauri reader meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

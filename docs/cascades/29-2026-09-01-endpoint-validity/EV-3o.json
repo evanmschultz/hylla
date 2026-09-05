@@ -1,0 +1,45 @@
+{
+  "id": "EV-3o",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the AF13 unknowns caveat says what the checks read now",
+  "objective": "SUCCESSOR TO EV-3i (owed, two crates). Since 57d5325d the check pack reads at the caller's pin, so two shipped unknowns strings are false at HEAD: crates/hylla-mcp/src/tools/skill.rs ~:744-760 pushes 'check findings are read from the HEAD-committed graph regardless of version_pin' (locked by tests ~:2166-2172 and ~:2187-2193) and crates/hylla-skill/src/lib.rs ~:324 pushes 'checks evaluated at the COMMITTED HEAD graph state' (locked by skill.rs ~:1591, ~:1664 and hylla-skill lib.rs ~:946); docs/DEFERRED.md ~:161's AF13 row states the same. Re-derive every line. THE SEAM: the unknowns a skill run emits about its checks state only what is true - remove the HEAD-read caveat from both crates (or replace it with the one true residual: at a working pin the checks see that session's overlay) and rewrite the AF13 row to the same truth; update the locking tests to assert the new text and to assert the old HEAD-read sentence is ABSENT. HARDCODES-NOTHING: no new compiled caveat that a declaration could vary. WHY-only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3i-build-qa-proof",
+    "EV-3i-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs",
+    "crates/hylla-skill/src/lib.rs",
+    "docs/DEFERRED.md"
+  ],
+  "crates": [
+    "hylla-mcp",
+    "hylla-skill"
+  ],
+  "acceptance": [
+    "ORACLE, one named assertion: a hylla_skill_run over the check pack at a committed pin emits NO unknowns entry containing the words HEAD-committed or COMMITTED HEAD, asserted in one test in hylla-mcp; REFUTING OBSERVATION: such an entry present. GUARDS: the hylla-skill test at ~:946 and the mcp tests at ~:2166-2193 updated not deleted; mcp and hylla-skill suites grow or hold, none removed; DEFERRED.md AF13 row no longer claims HEAD reads; clippy, fmt clean; section-8 filter exits 1."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 12,
+    "test_loc": 16,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -p hylla-skill --no-fail-fast; cargo clippy -p hylla-mcp -p hylla-skill --all-targets -- -D warnings; cargo fmt -p hylla-mcp -p hylla-skill -- --check. FALSIFIER: restore the old sentence in either crate, the new assertion reddens. SERIALIZER: after the EV-3i twins (same file); hylla-skill mutated so no mcp/cli/skill suite reader meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
