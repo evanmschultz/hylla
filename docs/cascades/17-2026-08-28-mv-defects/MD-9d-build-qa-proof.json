@@ -1,0 +1,35 @@
+{
+  "id": "MD-9d-build-qa-proof",
+  "cascade": "MD",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build proof for MD-9d",
+  "objective": "DL-213 droplet QA of MD-9d at a65e2943: the residue probe column selection in crates/hylla-cli/src/cmd/serve.rs cfg(test) ranges over the residue table set the probe itself reads, selects a column that is neither a rowid alias nor nullable, fails loud naming the table when none qualifies, and the external_facts case has its own observable; falsifier (unconditional first-column pick) reddens the ranged clause and the named case; no production line, no count(, storage crate diff empty, prose sweep for universals.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "MD-9d"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "verdict on the target's own acceptance clauses, every line number re-derived at HEAD"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-9d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
