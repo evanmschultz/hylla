@@ -1,0 +1,35 @@
+{
+  "id": "EV-3z-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "EV-3z build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF EV-3w (FAILED, work KEPT: the repaired scan is committed green). Falsification MAJOR-1: the scan docs (crates/hylla-search/tests/endpoint_consumer_coverage.rs ~:4-6, :40, :43-44, RE-DERIVE) claim any new edge-only consumer under the analytics root reddens and that a consumer must reach the stream through .edges(, but Storage::edges_page (crates/hylla-storage/src/traits.rs ~:2276) is a second entry point neither part-1 spelling fires on; declare it. MAJOR-2: blank_test_modules (~:251-323) requires the literal token mod right after the attribute loop, so #[cfg(test)] pub mod tests { .. } or pub(crate) mod tests is NOT blanked and a test-side helper call excuses a production consumer; skip a visibility qualifier (pub, pub(crate), pub(super), pub(in ..)) before mod. MINORs folded in: declare #[cfg(all(test, ..))] and #[cfg(any(test, ..))] as not blanked (tried); declare the module-alias and glob-import over-red spellings; fix or delete the false reason at the cfg(test)-fn carve-out (~:297-298). Every claim in the doc comment must be exactly the recogniser. Trials by Edit and restore; a trial file is emptied to a one-line stub and reported for deletion. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3z"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (the scan, with one admitted form closed, and its docs claiming exactly what it does): crates/hylla-search/tests/endpoint_consumer_coverage.rs blank_test_modules blanks a #[cfg(test)] module whose declaration carries a visibility qualifier (pub, pub(crate), pub(super), pub(in path)) exactly as it blanks a bare mod, EXECUTED as a trial (paste, then restore): a production edge-only consumer plus #[cfg(test)] pub(crate) mod tests { endpoint::open_node_ids(..) } in one analytics file -> RED (the test-side call no longer excuses production), and the same file with the pre-repair blanking -> GREEN (the false green reproduced). The doc comment no longer claims that any new edge-only consumer under the root reddens or that a consumer must reach the stream through .edges(; it names the admitted part-1 spellings (EdgeQuery followed by a brace; .edges( ) and lists Storage::edges_page as a DECLARED exclusion (a paginated consumer returning e.from is GREEN; tried and recorded), together with #[cfg(all(test, ..))] and #[cfg(any(test, ..))] (not blanked; tried and recorded) and the module-alias and glob-import over-red spellings; the reason at the cfg(test)-fn carve-out states WHY truthfully or is deleted. EXECUTED FALSIFIER (production mutation via the trial above, never the assertion). GUARDS: the five real analytics files keep their verdicts (87/87 and the scan 1/1); git diff --numstat crates/hylla-search/src empty at the end; every trial file emptied to a one-line stub and reported for deletion; clippy -p hylla-search --all-targets -D warnings; fmt; WHY-only prose. REFUTING OBSERVATION: a visibility-qualified test module still unblanked, a doc sentence wider than the recogniser, or a tried-GREEN form missing from the declared list."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3z",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

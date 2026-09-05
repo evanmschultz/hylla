@@ -5,20 +5,54 @@
 //! `EdgeQuery`, return `edge.from`, and never name `NodeQuery` — invisible to
 //! the command the root claim was graded by. This ranges over what a file DOES.
 //!
-//! WHY the file set is a run-time directory walk: an allowlist would have to be
-//! edited to admit a new module, so a new module would arrive already exempt.
+//! WHY the file set is a run-time RECURSIVE directory walk: an allowlist would
+//! have to be edited to admit a new module, so a new module would arrive already
+//! exempt. A subdirectory is descended into, never skipped, and an entry that is
+//! neither a directory nor a `.rs` file fails the test rather than vanishing.
 //!
 //! NAMED RECOGNISER, per `docs/CASCADE_METHODOLOGY.md` §2.9b — this is a SYNTAX
-//! matcher, not an oracle over every possible consumer. The admitted forms are
-//! in [`Facts`]; the aggregation unit is the FILE, and a second function added
-//! to a file that already contains a helper call evades by construction.
+//! matcher, not an oracle over every possible consumer. The admitted spellings
+//! are in [`Facts`]; the aggregation unit is the FILE.
+//!
+//! THE ONE STRUCTURAL SKIP is `endpoint.rs`, matched on its path relative to the
+//! analytics root, because it IS the helper: a helper that satisfied its own
+//! requirement would be circular. Nothing else is exempt by name, and `mod.rs`
+//! is scanned exactly like any other file.
+//!
+//! DECLARED EXCLUSIONS — every shape below was EXECUTED against this scan and
+//! observed GREEN, so it is admitted as out of scope rather than claimed away:
+//! - a SECOND function in a file that ALREADY calls the helper (the aggregation
+//!   unit is the file, so the file still contains its required call);
+//! - a consumer that RECEIVES a drained edge collection as a parameter and
+//!   constructs no query itself (part 1 never fires);
+//! - an endpoint reached through a METHOD call (`edge.to()`, `edge.source()`),
+//!   deliberately excluded so `.to_string()` and friends stay green;
+//! - a MACRO INVOCATION, whose endpoint read exists only after expansion. Only
+//!   the invocation site evades; the file holding the macro's DEFINITION is
+//!   caught normally when it lives under this root;
+//! - a consumer living OUTSIDE `crates/hylla-search/src/analytics/`;
+//! - a named-field struct pattern (`Edge { from: src, .. }`), because the
+//!   binding introduced is `src` and `from` appears in field position;
+//! - `#[cfg(test)]` written with inner whitespace (`#[cfg( test )]`), which the
+//!   literal attribute match does not see.
+//!
+//! A LOCALLY RENAMED `EdgeQuery` IMPORT IS **NOT** AN EXCLUSION: it was tried and
+//! went RED, because a consumer must still reach the stream through `.edges(`,
+//! which is the second admitted spelling of part 1.
+//!
+//! WHAT DOES redden, all executed: a new edge-only consumer file anywhere under
+//! the analytics root including a subdirectory and including `mod.rs`; an
+//! existing consumer whose `endpoint::` call is deleted; a file whose only
+//! `endpoint` token is a STRUCT FIELD named `endpoint:`; and a production
+//! consumer in a file whose test module carries a second attribute or is a bare
+//! `mod tests;` declaration.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// Modules exempt from the walk: the helper itself, and a re-export module that
-/// carries no logic. NOT an exemption for a consumer — both are structural.
-const SKIP: [&str; 2] = ["endpoint.rs", "mod.rs"];
+/// The ONE structural skip, matched on the path relative to the analytics root:
+/// the helper module itself. NOT an exemption for a consumer.
+const SKIP: [&str; 1] = ["endpoint.rs"];
 
 fn analytics_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -28,6 +62,33 @@ fn analytics_dir() -> PathBuf {
 
 fn is_ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn skip_ws(c: &[char], mut i: usize) -> usize {
+    while i < c.len() && c[i].is_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+/// Index of the `}` closing the `{` at `open`, or the last index if unbalanced.
+fn matching_brace(c: &[char], open: usize) -> usize {
+    let mut depth = 0usize;
+    let mut k = open;
+    while k < c.len() {
+        match c[k] {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return k;
+                }
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    c.len().saturating_sub(1)
 }
 
 /// Blanks comments and literal bodies, preserving byte positions' line breaks.
@@ -174,15 +235,23 @@ fn blank_comments_and_literals(src: &str) -> String {
     out
 }
 
-/// Blanks every `#[cfg(test)] mod … { … }` body.
+/// Blanks every `#[cfg(test)] … mod NAME { … }` body, and the `#[cfg(test)] mod
+/// NAME;` declaration form down to its semicolon.
 ///
 /// WHY: test code constructs edge queries and reads endpoints on purpose. Left
 /// in, a test-module call to the helper would satisfy the requirement for a
 /// production consumer that makes none — the guard would grade the wrong bytes.
+///
+/// FURTHER ATTRIBUTES between `#[cfg(test)]` and `mod` are skipped, so a second
+/// attribute cannot leave the module unblanked. `mod` must be the whole token,
+/// so `module` is not mistaken for it. A `mod NAME;` DECLARATION owns no body,
+/// so blanking stops at the semicolon and the next item is left intact — seizing
+/// its brace would blank production code. The attribute is matched literally, so
+/// `#[cfg( test )]` is a declared exclusion.
 fn blank_test_modules(src: &str) -> String {
     const ATTR: &str = "#[cfg(test)]";
-    let mut out: Vec<char> = src.chars().collect();
-    let chars: Vec<char> = out.clone();
+    let chars: Vec<char> = src.chars().collect();
+    let mut out = chars.clone();
     let attr: Vec<char> = ATTR.chars().collect();
     let mut starts: Vec<usize> = Vec::new();
     for i in 0..chars.len() {
@@ -193,33 +262,58 @@ fn blank_test_modules(src: &str) -> String {
 
     for start in starts {
         let mut i = start + attr.len();
-        while i < chars.len() && chars[i].is_whitespace() {
-            i += 1;
+        // Any number of further attributes may sit between the cfg and the item.
+        loop {
+            i = skip_ws(&chars, i);
+            let mut k = i;
+            if k < chars.len() && chars[k] == '#' {
+                k += 1;
+                if k < chars.len() && chars[k] == '!' {
+                    k += 1;
+                }
+                if k < chars.len() && chars[k] == '[' {
+                    let mut depth = 0usize;
+                    while k < chars.len() {
+                        match chars[k] {
+                            '[' => depth += 1,
+                            ']' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    k += 1;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        k += 1;
+                    }
+                    i = k;
+                    continue;
+                }
+            }
+            break;
         }
+
         // Only a `mod` item is blanked; any other `#[cfg(test)]` item is left
         // alone, because brace-matching from it would swallow unrelated code.
         if !chars[i..].starts_with(&['m', 'o', 'd']) {
             continue;
         }
-        let Some(open) = (i..chars.len()).find(|&k| chars[k] == '{') else {
+        let after = i + 3;
+        if after < chars.len() && is_ident_char(chars[after]) {
             continue;
-        };
-        let mut depth = 0usize;
-        let mut k = open;
-        while k < chars.len() {
-            match chars[k] {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                _ => {}
-            }
+        }
+        let mut k = skip_ws(&chars, after);
+        while k < chars.len() && is_ident_char(chars[k]) {
             k += 1;
         }
-        for slot in out.iter_mut().take(k.min(chars.len() - 1) + 1).skip(start) {
+        k = skip_ws(&chars, k);
+        let end = match chars.get(k) {
+            Some(';') => k,
+            Some('{') => matching_brace(&chars, k),
+            _ => continue,
+        };
+        for slot in out.iter_mut().take(end + 1).skip(start) {
             if *slot != '\n' {
                 *slot = ' ';
             }
@@ -295,6 +389,65 @@ fn tokenize(src: &str) -> Vec<Tok> {
     toks
 }
 
+/// Every identifier the file names through a GENUINE `endpoint::` path.
+///
+/// WHY read the source bytes rather than one lookahead character: a struct field
+/// spelled `endpoint:` is followed by a single colon, and a one-char lookahead
+/// cannot tell it from a path. Both colons are required here, so
+/// `Cfg { endpoint: normalize(scope) }` names no helper and cannot excuse a file.
+///
+/// Both the path form (`endpoint::open_node_ids`) and the import form
+/// (`use …endpoint::{open_node_ids}`) yield the same identifier, so a bare call
+/// of an imported name is recognised. Every identifier inside a `{…}` group is
+/// taken, including a rename's `as` target and any nested sub-group.
+fn helper_idents(src: &str) -> BTreeSet<String> {
+    let c: Vec<char> = src.chars().collect();
+    let n = c.len();
+    let mut out = BTreeSet::new();
+    let mut i = 0usize;
+
+    let read_ident = |c: &[char], k: &mut usize| -> String {
+        let s = *k;
+        while *k < c.len() && is_ident_char(c[*k]) {
+            *k += 1;
+        }
+        c[s..*k].iter().collect()
+    };
+
+    while i < n {
+        if !is_ident_char(c[i]) || c[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let word = read_ident(&c, &mut i);
+        if word != "endpoint" || (start > 0 && is_ident_char(c[start - 1])) {
+            continue;
+        }
+        let mut k = skip_ws(&c, i);
+        if !(k + 1 < n && c[k] == ':' && c[k + 1] == ':') {
+            continue;
+        }
+        k = skip_ws(&c, k + 2);
+        if k < n && c[k] == '{' {
+            let close = matching_brace(&c, k);
+            k += 1;
+            while k <= close && k < n {
+                if is_ident_char(c[k]) && !c[k].is_ascii_digit() {
+                    let name = read_ident(&c, &mut k);
+                    out.insert(name);
+                } else {
+                    k += 1;
+                }
+            }
+        } else if k < n && is_ident_char(c[k]) && !c[k].is_ascii_digit() {
+            let name = read_ident(&c, &mut k);
+            out.insert(name);
+        }
+    }
+    out
+}
+
 /// The recogniser's verdict for one file. Every field names an ADMITTED
 /// spelling; anything else is a declared exclusion, not a miss.
 struct Facts {
@@ -303,31 +456,19 @@ struct Facts {
     /// Part 2: a field read spelled `.from`/`.to` on a binding — `.to_string`
     /// and friends are excluded because the identifier tokenizes as `to_string`
     /// and never as `to`, and `.to(` is excluded as a method call — or a
-    /// struct-pattern shorthand binding of `from`/`to` directly inside braces.
+    /// struct-pattern SHORTHAND binding of `from`/`to` directly inside braces. A
+    /// named-field pattern (`Edge { from: src, .. }`) is a declared exclusion.
     reads_endpoint: bool,
-    /// A call to an identifier the file names through `endpoint::…`, whether
-    /// spelled path-qualified (`endpoint::open_node_ids(`) or imported and
-    /// called bare. A `use` line alone is NOT a call.
+    /// A call to an identifier the file names through a genuine `endpoint::`
+    /// path, whether spelled path-qualified (`endpoint::open_node_ids(`) or
+    /// imported and called bare. A `use` line alone is NOT a call, and a struct
+    /// field spelled `endpoint:` names nothing — see [`helper_idents`].
     calls_helper: bool,
 }
 
 fn facts(stripped: &str) -> Facts {
     let toks = tokenize(stripped);
-
-    let mut helper_idents: BTreeSet<String> = BTreeSet::new();
-    let mut expect_helper_name = false;
-    for t in &toks {
-        if expect_helper_name {
-            helper_idents.insert(t.text.clone());
-        }
-        // `endpoint` immediately followed by `::` introduces helper names; a
-        // `endpoint::{a, b}` group keeps the flag until the group closes.
-        expect_helper_name = if t.text == "endpoint" && t.next == Some(':') {
-            true
-        } else {
-            expect_helper_name && t.next == Some(',')
-        };
-    }
+    let helper_idents = helper_idents(stripped);
 
     let mut constructs = false;
     let mut reads = false;
@@ -360,42 +501,77 @@ fn facts(stripped: &str) -> Facts {
     }
 }
 
-/// A file that constructs an edge query AND reads an endpoint must call the
-/// endpoint helper somewhere in it.
-///
-/// The claim is exactly this wide: what reddens is a FILE with no helper call
-/// anywhere in it. A second function in a file that already calls the helper is
-/// an ADMITTED, declared residual — per-function aggregation needs an AST walk
-/// and a `syn` dependency no manifest in this workspace carries.
-#[test]
-fn every_analytics_file_reading_an_edge_endpoint_calls_the_endpoint_helper() {
-    let dir = analytics_dir();
-    let mut scanned: Vec<String> = Vec::new();
-    let mut violators: Vec<String> = Vec::new();
+/// Every `.rs` file under the analytics root, keyed by its path relative to that
+/// root, RECURSIVELY. An entry that is neither a directory nor a `.rs` file is
+/// collected into `unexpected` so the caller can fail on it: a silently dropped
+/// entry is a hole the walk exists to prevent.
+fn collect_sources(
+    dir: &Path,
+    prefix: &str,
+    files: &mut Vec<(String, PathBuf)>,
+    unexpected: &mut Vec<String>,
+) {
+    let read = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("readable analytics dir {}: {e}", dir.display()));
+    let mut entries: Vec<PathBuf> = read.map(|e| e.expect("dir entry").path()).collect();
+    entries.sort();
 
-    let entries = std::fs::read_dir(&dir).expect("analytics dir must exist");
-    for entry in entries {
-        let path = entry.expect("dir entry").path();
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-            continue;
-        }
+    for path in entries {
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .expect("utf-8 file name")
             .to_string();
-        if SKIP.contains(&name.as_str()) {
+        let rel = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        if path.is_dir() {
+            collect_sources(&path, &rel, files, unexpected);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            files.push((rel, path));
+        } else {
+            unexpected.push(rel);
+        }
+    }
+}
+
+/// A file that constructs an edge query AND reads an endpoint must call the
+/// endpoint helper somewhere in it.
+///
+/// The claim is exactly this wide: what reddens is a FILE with no helper call
+/// anywhere in it, anywhere under the analytics root including a subdirectory
+/// and including `mod.rs`. A second function in a file that already calls the
+/// helper is an ADMITTED, declared residual — per-function aggregation needs an
+/// AST walk and a `syn` dependency no manifest in this workspace carries.
+#[test]
+fn every_analytics_file_reading_an_edge_endpoint_calls_the_endpoint_helper() {
+    let dir = analytics_dir();
+    let mut sources: Vec<(String, PathBuf)> = Vec::new();
+    let mut unexpected: Vec<String> = Vec::new();
+    collect_sources(&dir, "", &mut sources, &mut unexpected);
+
+    assert!(
+        unexpected.is_empty(),
+        "the walk met entries it neither scanned nor descended into, so a consumer could hide in one: {unexpected:?}"
+    );
+
+    let mut scanned: Vec<String> = Vec::new();
+    let mut violators: Vec<String> = Vec::new();
+    for (rel, path) in sources {
+        if SKIP.contains(&rel.as_str()) {
             continue;
         }
         let src = std::fs::read_to_string(&path).expect("readable source");
         let stripped = blank_test_modules(&blank_comments_and_literals(&src));
         let f = facts(&stripped);
         scanned.push(format!(
-            "{name}: edge_query={} endpoint_read={} helper_call={}",
+            "{rel}: edge_query={} endpoint_read={} helper_call={}",
             f.constructs_edge_query, f.reads_endpoint, f.calls_helper
         ));
         if f.constructs_edge_query && f.reads_endpoint && !f.calls_helper {
-            violators.push(name);
+            violators.push(rel);
         }
     }
 
