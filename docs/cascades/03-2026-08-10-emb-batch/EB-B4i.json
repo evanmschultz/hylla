@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the log-directive accessor fails loud on non-unicode and its env tests share one crate lock",
   "objective": "SUCCESSOR TO EB-B4g (kept work), from its falsification MAJOR-1 and MAJOR-2. (1) crates/hylla-config/src/log_directive.rs ~:26 maps std::env::var's Err(NotUnicode) through .ok() to None, collapsing a PRESENT but non-UTF-8 RUST_LOG into 'unset', which EB-B4h would then silently default - the coercion class EB-B4f faulted EB-B4e for. THE SEAM: read with var_os and return Result<Option<String>, ConfigError> with a typed non-unicode variant naming the KEY (never the bytes); None/Some(empty)/Some(value) semantics unchanged. (2) The SAFETY comment at ~:47-48 claims the module-local ENV_MUTEX keeps sibling env tests out of the binary; it does not - layers.rs ~:240 and cascade.rs ~:118 lock different statics and all three test modules share one lib binary. Replace the three module-local statics with ONE crate-level cfg(test) static that every env test in hylla-config locks, and delete every comment claiming cross-module exclusion that the code does not provide. Re-derive every line number. WHY only in comments.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -41,5 +41,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (fix(config): fail loud on a non-unicode RUST_LOG and share one env-test lock): lib.rs ConfigError::NonUtf8EnvVar { var } (~:412-424, renders the KEY only) and ONE crate-level cfg(test) ENV_MUTEX (~:434) with lock_env() (~:438); log_directive.rs resolve_log_directive -> Result<Option<String>, ConfigError> via var_os (~:31-41), RestoreRustLog captures/restores an OsString (~:51-70), module lock and the false SAFETY claim deleted, oracle a_non_unicode_rust_log_fails_loud_naming_the_key_and_never_the_bytes (~:113-141, cfg(unix)); layers.rs and cascade.rs module locks and their cross-binary claims deleted, tests call crate::lock_env(). Builder-pasted falsifier RED at :120 (Ok(None) on non-unicode). Orchestrator re-ran: nextest -p hylla-config 179 passed 0 skipped (178 before); env-guard clean; clippy -D warnings clean; fmt clean; cargo check --workspace --all-targets --all-features clean; section-8 filter exit 1; rg 'static ENV_MUTEX' = exactly one hit; numstat 5/12 cascade.rs, 8/21 layers.rs, 31/0 lib.rs, 77/23 log_directive.rs. Audit: zero denied calls (one Read of a non-existent error.rs). Attachment PRESENT and refused. NOTE the record's paths named error.rs, which does not exist - ConfigError lives in lib.rs."
+    ],
+    "ts": "2026-09-05T00:42:41Z"
+  }
 }

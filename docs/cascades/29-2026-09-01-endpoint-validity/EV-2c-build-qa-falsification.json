@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: EV-2c",
   "objective": "Grade EV-2c: the sweep-wiring guard keyed on transaction owners is green at HEAD, reddens on an unswept committed owner, discriminates the working-band owner structurally, and lists its evaders by name.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-2c"

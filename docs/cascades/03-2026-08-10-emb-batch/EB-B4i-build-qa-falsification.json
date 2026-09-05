@@ -1,0 +1,35 @@
+{
+  "id": "EB-B4i-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build falsification for EB-B4i",
+  "objective": "DL-213 droplet QA of EB-B4i: resolve_log_directive returns Ok(None)/Ok(Some(empty))/Ok(Some(value)) and Err(NonUtf8EnvVar naming RUST_LOG, never the bytes) on non-UTF-8 input; exactly one crate-level env-test lock exists and every set_var/remove_var in hylla-config runs under it; the drop guard restores an OsString; falsifier (map non-unicode back to Ok(None)) reddens.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4i"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "verdict on the target's own acceptance clauses, every line number re-derived at HEAD"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4i",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

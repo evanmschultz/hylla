@@ -7,7 +7,7 @@
   "lens": null,
   "title": "typed per-item length codes are equality on envelope fields, and ambiguity fails loud as aggregate",
   "objective": "SUCCESSOR TO EB-B5d (kept work), from its falsification MAJORs (a), (a'), (f). In crates/hylla-llm/src/guard.rs classify_length_fault (~:385-420, re-derive) tier 1 runs marks_input_code, a lowercased SUBSTRING test, over the envelope fields AND the whole raw body, so a per-item code merely MENTIONED in prose, or a superstring code such as batch_context_length_exceeded, outranks a typed aggregate code in error.code/error.type and drives embed_bisect (~:262) to mark an innocent node TooLong (~:275) - the data-corrupting direction. RULING (supersedes the EB-B5d binding comment): tier 1 = EQUALITY of a typed envelope field (code, kind) against LENGTH_CODES -> Item; tier 2 = the aggregate token anywhere (fields or raw body, substring, relays included) -> Aggregate; tier 3 = per-item prose markers or a per-item code token appearing only in message/raw text -> Item; tier 4 None. Ambiguity resolves to Aggregate because Aggregate is batch-fatal and fail-loud while Item silently marks a node. Delete the dead duplicate (LENGTH_CODES[0] == MARKERS[1]) so one vocabulary is matched once per tier. Correct the docstrings at ~:332-334 and ~:376-384 to state exactly this. WHY only; section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [
