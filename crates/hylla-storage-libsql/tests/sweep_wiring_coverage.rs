@@ -19,13 +19,16 @@
 //! POSITION in that list — `SET kind = ?1, version_end = ?2` closes the same
 //! window as `SET version_end = ?1` — and a `DELETE FROM nodes`
 //! followed by a separator, so `nodes_fts` never matches. THE LIST ENDS AT THE
-//! TOP-LEVEL `WHERE`, outside parentheses and outside SINGLE-QUOTED text, so a
-//! `WHERE` belonging to a subquery or to a single-quoted literal does not
-//! truncate it and a `version_end` comparison in the predicate still assigns
-//! nothing. SQLite's three other quoting styles are excluded by name below.
+//! TOP-LEVEL SPACE-DELIMITED `WHERE`, outside parentheses and outside
+//! SINGLE-QUOTED text, so a `WHERE` belonging to a subquery or to a
+//! single-quoted literal does not truncate it and a `version_end` comparison in
+//! the predicate still assigns nothing. SQLite's three other quoting styles, and
+//! the unspaced `WHERE(`, are excluded by name below.
 //! `version_end = NULL` is a reopen, not a close — the BARE token at a token
 //! boundary, so `version_end = NULLIF(?1, ?2)` and a column merely beginning
-//! `null` still close. A `DELETE FROM nodes` whose
+//! `null` still close. That boundary set is end-of-value, space, comma and `)`,
+//! so a trailing `;` falls outside it and `version_end = NULL;` scores as a
+//! close — an obligation added, never one hidden. A `DELETE FROM nodes` whose
 //! own predicate restricts to rows off a committed `SCALE` boundary
 //! (`version_start % ... != 0`) purges GDD working residue: that band IS in the
 //! literal, so it is not a committed close. THAT CARVE-OUT READS ONLY THE `%`
@@ -127,13 +130,17 @@
 //! `where` is not a shape this crate writes, and three further quote states buy
 //! exactly that one spelling.
 //!
-//! TWO MORE ARE `SET`-LIST SHAPES. A `where` at index 0 of the list is
-//! UNREACHABLE rather than merely absent — the cut requires a LEADING space and
-//! the prefix strip already consumed the one before the list — so no off-by-one
-//! hides there and it is declared to close the question, not to excuse a miss.
+//! THREE MORE ARE `SET`-LIST SHAPES. A `where` at index 0 of the list is
+//! UNREACHABLE rather than merely absent — [`normalise`] collapses the run to
+//! ONE space and the prefix strip consumes exactly that one, so the LEADING
+//! space the cut requires cannot survive at index 0 — and it is declared to
+//! close the question, not to excuse a miss. Second, the cut's needle carries
+//! BOTH spaces, so an unspaced `WHERE(` at depth 0 never cuts and the whole
+//! predicate reads as `SET` list; elements are only ADDED there, never dropped,
+//! so a close standing before it is still found and the miss can only redden.
 //! And row-value assignment, `SET (kind, version_end) = (?1, ?2)`, is valid
 //! SQLite the comma split cannot read: no element begins `version_end =`, so
-//! that close is invisible too. Zero instances here.
+//! that close is invisible too. Zero instances of any of the three here.
 //!
 //! THE REQUIRED-OWNER KEY BELOW IS (FILE BASENAME, FN NAME), AND THE PAIR IS
 //! NOT UNIQUE IN GENERAL. It holds in this tree because `src` is flat and each
@@ -153,7 +160,12 @@
 //! than excused: the miss can only ADD a sweep obligation. The close
 //! recogniser is an ENTRANCE, where a miss is instead a silent hole, so it
 //! alone reads the whole `SET` list. Zero instances of either evading spelling
-//! exist in this `src`.
+//! exist in this `src`. Two further imprecisions sit on those same exits and run
+//! the same way: [`working_inplace_advance`] cuts at the FIRST ` where ` rather
+//! than the top-level one, so a truncated list can only lose the second
+//! assignment and fail the exemption; and [`accounts_for_embedding_windows`]
+//! tests `null` with no token boundary, so `version_end = NULLIF(?1, ?2)` reads
+//! as a reopen and excuses nothing.
 //!
 //! THREE MORE ARE OWNER SPELLINGS THE PREDICATE CANNOT SEE. An owner is found
 //! by the literal `transaction_with_behavior` plus `.commit()` in one body, so
@@ -544,10 +556,14 @@ fn set_list(rest: &str) -> &str {
 /// at a boundary. A prefix test with no boundary refuses `nullif(?1, ?2)` and a
 /// column named `null_end_col` as reopens, and a refused close is a silent hole.
 ///
-/// Only the empty arm is load-bearing on this guard's inputs: [`admitted_close`]
-/// splits on every comma before calling here, so no value carries one, and a
-/// value spelled `null)` needs an unmatched paren. Both are defensive against a
-/// caller that hands over an unsplit element, and no control distinguishes them.
+/// The COMMA arm alone is unreachable: [`admitted_close`] splits on every comma
+/// before calling here, so no value carries one. The other two are not merely
+/// defensive — what arrives here is a post-split FRAGMENT of the `SET` list, not
+/// a whole statement. A BALANCED nested paren, `SET kind = coalesce(?1,
+/// version_end = null) WHERE ...`, hands this the fragment `null)` and the `)`
+/// arm decides; `SET version_end = NULL RETURNING id`, having no `WHERE` to cut
+/// at, hands it `null returning id` and the SPACE arm decides. No control
+/// distinguishes the three, and this `src` holds neither shape.
 fn reopens_window(value: &str) -> bool {
     value
         .strip_prefix("null")
