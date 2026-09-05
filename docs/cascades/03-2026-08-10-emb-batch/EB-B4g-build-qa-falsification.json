@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: EB-B4g",
   "objective": "Grade EB-B4g: the raw RUST_LOG accessor distinguishes unset, empty and set; env-guard passes; falsifier RED.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B4g"
@@ -29,5 +29,11 @@
   "target_id": "EB-B4g",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT: SUPPORTED. OPUS FALLBACK LENS (Sol usage-limited). The named claim (empty and unset stay distinguishable) is not refuted; two MAJORs stand against the file as landed -> successor EB-B4i, and EB-B4h is re-blocked behind it because the accessor signature changes.\nEXECUTED: -E 'test(log_directive)' selected 1, 1 passed 177 skipped; ambient RUST_LOG= (EMPTY) PASS; ambient RUST_LOG=warn PASS - the test owns its state (RestoreRustLog :67, remove_var :70) and restores on unwind; full suite 178 passed 0 skipped; nextest list shows layers::tests, cascade::tests and log_directive::tests co-resident in ONE lib binary.\nMAJOR-1 log_directive.rs:47-48 SAFETY comment 'the mutex above keeps any sibling env test in this binary out while it runs' is FALSE: ENV_MUTEX :39 is module-local, a different static from layers.rs:240 and cascade.rs:118. Constructible race (ANALYTIC): under cargo test --lib, layers.rs:372 set_var or Layer::from_env's env::vars() at layers.rs:90 concurrent with :51/:52/:70/:74/:82 is the environ data race set_var was made unsafe for. The same false guarantee pre-exists at layers.rs:236-239 and cascade.rs:115-118 - three copies of one restated-semantics defect. Fix: one crate-level static every env test locks.\nMAJOR-2 log_directive.rs:26 with docstring :23-24: a PRESENT but non-UTF-8 declaration (std::env::var -> Err(NotUnicode) -> .ok() -> None) is collapsed into 'unset'; EB-B4h's contract then admits WARN and rejects DEBUG with NO diagnostic - the silent coercion EB-B4f's F3 faulted EB-B4e for, one input class over. providers.rs:417-427 stays loud on the same input. The docstring's 'nothing a caller could do with lossy bytes' is a non-sequitur: var_os preserves them and the caller can fail loud. EB-B4h cannot fix it - the information is destroyed at the accessor. Fix: var_os plus a typed NotUnicode arm (Result<Option<String>, ConfigError>).\nMINOR :41-42 'neither leaks into nor is destroyed by this test' is false for a non-UTF-8 ambient value: :67 reads None so Drop :52 REMOVES the operator's variable (process-local under nextest).\nINFO falsifier discriminates (ANALYTIC): filter empty -> None leaves :71 green, reddens exactly :75-79 (left None, right Some(\"\")), :83 unreached. INFO bare env read bypasses the layered cascade: RUST_LOG is unprefixed so Layer::from_env never sees it and no log.* key exists in any defaults TOML; not a HARDCODES-NOTHING violation here (returns verbatim); the compiled 'info' fallback lives in EB-B4h - routed there: consider a logging.directive cascade key with env as the top layer. INFO resolve_log_directive has zero production callers (enabler; pub suppresses dead-code).\nSection 8 clean. SIZING recorded prod_symbols 2, prod_loc 6, test_loc 38, prod_files 2 (telemetry).\nCONDUCT: zero denied calls; graphify-first; git read-only; no Edit/Write; attachment ABSENT."
+    ],
+    "ts": "2026-09-05T00:23:11Z"
+  }
 }

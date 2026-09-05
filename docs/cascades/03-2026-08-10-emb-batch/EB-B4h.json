@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "EB-B4g"
+    "EB-B4g",
+    "EB-B4i"
   ],
   "paths": [
     "crates/hylla-fe-api/src/lib.rs",
@@ -40,6 +41,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T00:23:11Z",
+      "author": "orchestrator",
+      "body": "RE-BLOCKED behind EB-B4i: the accessor becomes Result<Option<String>, ConfigError> (non-unicode fails loud with a typed variant naming the key). EB-B4h's F2 contract must consume that shape: Err -> fail loud at startup naming RUST_LOG (never default), Ok(None) -> default, Ok(Some(empty)) -> recorded, Ok(Some(v)) -> parsed, invalid -> fail loud. Also routed from the EB-B4g falsification INFO: RUST_LOG bypasses the layered cascade (unprefixed, no log.* defaults key); argue in EB-B4h's record whether a logging.directive cascade key with env as the top layer is owed or deferred, and cite HARDCODES-NOTHING for the compiled fallback."
+    }
+  ],
   "outcome": null
 }

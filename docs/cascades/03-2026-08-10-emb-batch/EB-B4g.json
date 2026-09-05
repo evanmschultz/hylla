@@ -69,6 +69,31 @@
           "measured": 61
         }
       }
+    },
+    {
+      "ts": "2026-09-05T00:21:41Z",
+      "by": "EB-B4g-build-qa-falsification",
+      "basis": "re-derived from numstat 2/0 lib.rs + 89/0 log_directive.rs (91 added): prod = const RUST_LOG :4 and fn resolve_log_directive :25-27 plus 2 lib.rs lines = 6 code lines (29 incl. the 22-line docstring); tests :29-89 = 38 code lines (61 incl. comments); planner said 1 prod symbol, actual 2 (the const is pub and re-exported)",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 6,
+        "test_loc": 38,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 20,
+          "measured": 6
+        },
+        "test_loc": {
+          "recorded": 25,
+          "measured": 38
+        }
+      }
     }
   ]
 }
