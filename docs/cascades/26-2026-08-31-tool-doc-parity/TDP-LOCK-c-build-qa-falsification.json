@@ -1,0 +1,35 @@
+{
+  "id": "TDP-LOCK-c-build-qa-falsification",
+  "cascade": "tool-doc-parity",
+  "parent": "TDP",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "TDP-LOCK-c build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR TO TDP-LOCK-b (falsification MAJOR-1, MINOR-1, MINOR-2). crates/hylla-mcp/src/registry.rs docstrings only (near :472-485, :492-509, :828-835; re-derive). Three sentences say the unmarked residual is owned by the marker policy (cascade TDP-MARK); the record id is process narrative HYLLA.md \u00a78 bans in shipped rustdoc and the named node does not own that ruling. ONE SEAM: rewrite those sentences to say the unmarked residual (hylla_gdd_abandon drift refusal) is outside this lock and is decided by the marker policy, without any cascade or node id; also state at :495 that a routed tool with no description is passed over as well as one without the marker (tool_doc_parity has three continues: no description, no marker, unresolved name). Keep the ONE routed tool today, hylla_ingest sentence. Doc-comment lines only; the lib.rs positional sentinel must stay valid (do not remove a backticked name; if the deepest span moves, say so and stop). Refuse and report the auto-mode block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; Edit only; no git mutation; do not run node.py.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TDP-LOCK-c"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: rg -n -F \"TDP-\" crates/hylla-mcp/src/registry.rs exits 1; rg -n -F \"no description\" crates/hylla-mcp/src/registry.rs exits 0 with a hit in the tool_doc_parity docstring; the three docstrings still name the marker-carrying set and the unmarked residual. GUARDS: git diff on registry.rs confined to doc-comment lines; cargo nextest run -p hylla-mcp 514 passed including the positional canary; clippy; fmt. REFUTING OBSERVATION: a record id surviving in any docstring, or a non-comment hunk."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TDP-LOCK-c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

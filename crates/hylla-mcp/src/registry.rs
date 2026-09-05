@@ -469,8 +469,16 @@ pub fn find(wire_name: &str) -> Option<&'static ToolSpec> {
 /// so it has to reach the point of use intact.
 const WARNING_MARKER: &str = "WARNING:";
 
-/// Routed tools whose catalogue summary drops part of the warning their wire
-/// description carries, each mapped to the span that went missing.
+/// The routed tools whose DESCRIPTION carries the [`WARNING_MARKER`] and whose
+/// catalogue summary drops part of that warning, each mapped to the span that
+/// went missing.
+///
+/// The marker gates the population, so this covers ONE routed tool today,
+/// `hylla_ingest`. A hazard sentence written without the marker — such as
+/// `hylla_gdd_abandon`'s drift refusal, worded one way in its `tools::gdd`
+/// description and another in its summary here — is invisible to this report
+/// and outside this lock; which hazard prose MUST carry a marker is the
+/// marker policy's question (cascade TDP-MARK), never this type's.
 ///
 /// Empty is the only healthy value: the summary is what the generated
 /// agent-facing docs render, so a warning that survives on the wire and not in
@@ -481,8 +489,14 @@ pub struct ParityReport {
     pub missing_warning: BTreeMap<String, String>,
 }
 
-/// Reports every routed tool whose registry summary fails to carry the COMPLETE
-/// warning its wire description carries.
+/// Reports each routed tool whose description carries the [`WARNING_MARKER`]
+/// and whose registry summary fails to carry that warning COMPLETE.
+///
+/// The marker is the population gate, not a formatting detail: a description
+/// without it is passed over, so the set examined here is ONE routed tool
+/// today, `hylla_ingest`. Unmarked hazard prose — `hylla_gdd_abandon`'s drift
+/// refusal is the live case — is NOT locked by this function; deciding which
+/// prose must carry a marker belongs to the marker policy (cascade TDP-MARK).
 ///
 /// Takes the ROUTER rather than a tool list because the enumeration stage is
 /// where coverage is lost: a check fed an already-enumerated set cannot observe
@@ -811,9 +825,14 @@ mod tests {
     const SYNTHETIC_SUMMARY: &str =
         "Synthetic control tool. WARNING: this tool runs code from its input.";
 
-    /// The routed description and the catalogue summary of every tool the
-    /// dispatch router yields must agree on the COMPLETE warning, and a tool
+    /// A routed tool whose description carries the marker must carry that
+    /// warning COMPLETE into its catalogue summary, and a marker-carrying tool
     /// the check has never seen must be judged the moment it is routed.
+    ///
+    /// The marker gates the population, so the accept arm examines ONE routed
+    /// tool today, `hylla_ingest`; an unmarked hazard sentence such as
+    /// `hylla_gdd_abandon`'s drift refusal is outside this lock and belongs to
+    /// the marker policy (cascade TDP-MARK).
     ///
     /// EXTRACTION RULE: find the warning marker IN THE DESCRIPTION, take
     /// everything from it to the end of the description, and require the

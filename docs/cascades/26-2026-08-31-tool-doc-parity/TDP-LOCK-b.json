@@ -7,18 +7,19 @@
   "lens": null,
   "title": "the parity lock's docstrings claim only the marker-carrying set",
   "objective": "SUCCESSOR TO TDP-LOCK (falsification MAJOR-1, MAJOR-2). crates/hylla-mcp/src/registry.rs docstrings ONLY, no executable change. (1) The ParityReport and tool_doc_parity docstrings (~:472-473, ~:496) and the test docstring (~:814-816) state the population as the routed tools whose DESCRIPTION carries the WARNING: marker, name that today this is one tool, and say plainly that a hazard sentence carrying no marker (hylla_gdd_abandon's drift refusal, tools/gdd.rs vs registry.rs) is outside this lock and owned by TDP-MARK's marker policy. (2) No universal over every tool the dispatch router yields survives. ORACLE: rg -n -F 'every tool the dispatch router yields' registry.rs exits 1; rg -n -F 'carries the' registry.rs hits the qualified sentence; mcp suite count unchanged, none removed; clippy; fmt. Section 8, WHY-only, no history.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "TDP-LOCK"
   ],
   "paths": [
-    "crates/hylla-mcp/src/registry.rs"
+    "crates/hylla-mcp/src/registry.rs",
+    "crates/hylla-mcp/src/lib.rs"
   ],
   "crates": [],
   "acceptance": [
-    "ORACLE: no docstring in registry.rs claims the parity lock over every routed tool; each names the marker-carrying set and the unmarked residual; mcp suite count unchanged. REFUTING OBSERVATION: a surviving unqualified universal, or an executable line changed.",
-    "GUARD, may only say NO: git diff confined to doc-comment lines; clippy and fmt clean. REFUTING OBSERVATION: a non-comment hunk or a red run."
+    "ORACLE: no docstring in registry.rs claims the parity lock over every routed tool; each names the marker-carrying set (one tool today, hylla_ingest) and the unmarked residual (hylla_gdd_abandon drift refusal, owned by TDP-MARK); mcp suite count unchanged. REFUTING OBSERVATION: a surviving unqualified universal, or an executable line changed in registry.rs.",
+    "GUARD, may only say NO: git diff in registry.rs confined to doc-comment lines; the ONE non-comment change permitted is the positional sentinel in lib.rs SOURCES (the registry.rs entry naming the deepest backticked hylla_ span), re-baselined to the new deepest span so every_wire_name_in_the_registry_and_error_prose_names_a_registry_entry stays green by naming the span, never by dropping backticks; clippy and fmt clean. REFUTING OBSERVATION: a non-comment hunk in registry.rs, an unbackticked wire name introduced to evade the span scanner, or a red run."
   ],
   "context_blocks": [],
   "sizing": {
@@ -36,5 +37,30 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "FAILED, work KEPT, on the build-QA twins: proof SUPPORTED (514/514, canary and parity lock PASS, clippy and fmt clean, registry.rs comment-only, lib.rs one-line sentinel naming the new deepest span at :497 with eighteen backticks added and none removed, sizing 0/0/1/1 DRIFT 8 -> 1) and falsification REFUTED (OPUS FALLBACK LENS; 1 MAJOR: the ownership sentence \"(cascade TDP-MARK)\" is false against TDP-MARK's acceptance, which never obliges a ruling on unmarked hazard prose; 4 MINOR incl. a cascade id in shipped rustdoc). Both defects were dictated by this node's own acceptance clause 1 (orchestrator planner defect). Builder conduct: one correct BLOCKED return on the positional canary (scope defect, widened), 52-row stream, git mutations 0, attachment PRESENT and REFUSED. Successor TDP-LOCK-c drops the record id from the three docstrings and names the marker policy as the owner without it; TDP-MARK's acceptance gains the oracle that decides the unmarked residual."
+    ],
+    "ts": "2026-09-05T21:46:00-07:00"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T13:59:35Z",
+      "by": "TDP-LOCK-b-build-qa-proof",
+      "basis": "measured from git diff",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 1,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 8,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

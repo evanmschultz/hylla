@@ -2803,7 +2803,7 @@ mod tests {
             (
                 "registry.rs",
                 include_str!("registry.rs"),
-                "hylla_shadow_delete",
+                "hylla_gdd_abandon",
             ),
             (
                 "error.rs",

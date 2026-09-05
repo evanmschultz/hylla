@@ -1,0 +1,35 @@
+{
+  "id": "TDP-RES-build-qa-proof",
+  "cascade": "tool-doc-parity",
+  "parent": "TDP",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "TDP-RES build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR from the TDP-LOCK-b falsification (MAJOR-1): the parity lock covers only descriptions carrying the WARNING: marker (registry.rs:520), and TDP-MARK owns the marker-CARRYING set only, so a hazard sentence written without the marker (live case: hylla_gdd_abandon, tools/gdd.rs:1840 description vs registry.rs:387 summary) is owned by nobody while three docstrings say the marker policy owns it. ONE SEAM: decide it in code. Either add the WARNING: marker to hylla_gdd_abandon description AND make its summary carry the same complete warning so the existing parity lock takes it (the marker set becomes two, and TDP-MARK equality arms must be updated in the same droplet if TDP-MARK has landed, else TDP-MARK is blocked_by this), or record in the registry.rs ParityReport docstring that hazard prose without the marker is deliberately outside the lock and name the surviving unmarked sentence as the accepted residual. Prefer marking: the drift refusal is a data-safety warning that must reach the point of use (DL-250 shape). Rust only, hylla-mcp only; the wire description and summary literals change together. Refuse and report the auto-mode block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; Edit only; no git mutation; do not run node.py.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TDP-RES"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE: after this droplet, tool_doc_parity reports hylla_gdd_abandon in its marker-carrying set with an empty violation map (executed by the existing parity test plus one named test asserting the set equals {hylla_ingest, hylla_gdd_abandon}), OR the ParityReport docstring names hylla_gdd_abandon as the accepted unmarked residual and no docstring claims another owner. EXECUTED FALSIFIER (marking path; paste, then restore): drop one sentence from the hylla_gdd_abandon summary -> the parity test RED on the violation map. GUARDS: -p hylla-mcp green, count plus one on the marking path; clippy; fmt; the lib.rs positional sentinel still names the deepest span. REFUTING OBSERVATION: a docstring still routing the residual to a node id, or a marker added to the description without the summary carrying the complete warning."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TDP-RES",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
