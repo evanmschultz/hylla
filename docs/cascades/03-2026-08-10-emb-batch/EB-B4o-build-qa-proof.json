@@ -1,0 +1,45 @@
+{
+  "id": "EB-B4o-build-qa-proof",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B4o build proof: does the CLI host log to stderr through the seam",
+  "objective": "Verify commit a64201b7 (git show a64201b7 --stat). Re-run the validation_plan verbatim: hylla-log (must be 14, +2 named sink tests), hylla-fe-api --all-features (68), hylla-cli (144), clippy for hylla-log and hylla-cli, fmt, cargo check --workspace --all-targets --all-features. Verify the ORACLE pair the_stderr_sink_writes_no_record_to_stdout and the_stdout_sink_writes_no_record_to_stderr run in child processes through in_its_own_process_checking, that the PARENT (not the child) asserts presence on the intended stream and absence on the other, and that the positive control cannot be satisfied by the harness sentinels alone (the minted target must appear in a RECORD line). Re-derive the falsifier analytically: routing the Stderr arm to stdout must redden the first test. Verify init_logging(bridge) = init_logging_to(bridge, Stdout) so devserver.rs and app/src-tauri are byte-untouched (git show a64201b7 --stat must not list them) and their behaviour is unchanged. Verify hylla-cli main.rs has no tracing_subscriber, try_from_default_env or fmt::init (rg exits 1), calls init_logging_to(Capture, Stderr) BEFORE Cli::parse, prints the refusal to stderr and returns FAILURE. Verify cargo tree -p hylla-cli -e normal against a64201b7^ shows exactly one added line (hylla-log) and no new external crate; verify tracing-subscriber moved to dev-dependencies and its only cli use is under cfg(test). Verify the three renames have zero hits under the old names in crates/ and app/. Verify the init_logging_to delivery paragraph names three hosts with what each does and keeps both residuals, WHY-only, no history. Read the orchestrator's probe evidence in the LANDED comment and state whether the four arms cover the acceptance oracle. Section-8 filter. Sizing via node.py sizing --by build-qa-proof on EB-B4o (planner 2/30/25/3). Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4o"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs",
+    "crates/hylla-cli/src/main.rs",
+    "crates/hylla-cli/Cargo.toml",
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log",
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "Verdict token first line; every claim with file:line re-derived at a64201b7; suite counts pasted verbatim; the cargo tree diff pasted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log -p hylla-fe-api -p hylla-cli --all-features --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-log -p hylla-cli --all-targets -- -D warnings; cargo fmt -p hylla-log -p hylla-cli -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo tree -p hylla-cli -e normal"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4o",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

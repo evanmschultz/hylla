@@ -1,0 +1,45 @@
+{
+  "id": "EB-B4o-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4o build falsification: can a log byte still reach the MCP stdout",
+  "objective": "OPUS FALLBACK LENS on a RISKY unit (Sol usage-limited; declare first line; the cross-family pass stays owed). Attack commit a64201b7. Hunt: (1) any path by which a tracing or log record reaches STDOUT in the hylla binary after the seam installs on stderr - tracing-subscriber default writer anywhere else in the cli tree, a dependency installing its own subscriber or log logger, println! of diagnostics in serve, panic hooks, the rmcp transport's own logging; (2) the sink test pair: can the harness sentinels (entered/completed lines) satisfy the presence assertion without a record, is the absence assertion vacuous if the child emits nothing, is the WARN level guaranteed admitted under the child's filter (what RUST_LOG does the child inherit, and does the parent scrub it), and does the parent read stdout and stderr to EOF before asserting; (3) BoxMakeWriter: does boxing change flush or line-buffering semantics such that a record is emitted after process exit or interleaved; does the Capture arm (log bridge) route dependency log records to the same sink; (4) the CLI refusal path: eprintln then FAILURE - is anything printed to stdout before or after, and does clap's own --help/--version output (stdout) run BEFORE the seam for any argv shape; (5) the blank arm: RUST_LOG with only whitespace or commas warns and continues - does the WARN go to stderr (the orchestrator's probe says yes; re-derive from the code path); (6) devserver and desktop: does init_logging keep exactly the prior behaviour (diff init_logging_with against a64201b7^) - any change to the stdout writer construction; (7) dev-dependency move of tracing-subscriber: does any non-test cli code still reference it under a feature; (8) the three-host docstring: is any sentence a false universal. Mutation table analytic with a RED/GREEN prediction each. Sizing via node.py sizing --by build-qa-falsification on EB-B4o. Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4o"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs",
+    "crates/hylla-cli/src/main.rs",
+    "crates/hylla-cli/Cargo.toml",
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log",
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "Verdict token first line with the fallback-lens declaration on a RISKY unit; each finding with file:line and a concrete refuting observation; mutation table."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log --no-fail-fast (once); everything else analytic"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4o",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
