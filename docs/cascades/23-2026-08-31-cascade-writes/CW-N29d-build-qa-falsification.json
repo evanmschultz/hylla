@@ -1,0 +1,41 @@
+{
+  "id": "CW-N29d-build-qa-falsification",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "CW-N29d build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR OF CW-N29c (FAILED, work KEPT in the tree, uncommitted). BLOCKING: .claude/hooks/subagent_gate.py:1061 (RE-DERIVE) applies os.path.normpath before realpath; normpath collapses .. lexically while the kernel collapses it physically after following links, so with a directory symlink L under docs/cascades pointing at a persona-writable chain, the operand docs/cascades/L/../../../.claude/hooks/agent_audit_test.py normalises to the pinned suite (ALLOW) while the kernel runs docs/cascades/z/.claude/hooks/agent_audit_test.py, the persona file. Pre-diff realpath on the raw path DENIED. Remove normpath; resolve the parent from the RAW joined dirname and compare join(realpath(dirname(raw)), basename(raw)) to realpath(raw), keeping the leaf-link refusal and the pinned equality. Add the composed DENY case with a same-cwd ALLOW control and a same-basename leaf-link DENY. MAJOR: agent_audit.py:9-11 still says SubagentStop fires for Workflow-spawned children and is the primary channel, contradicting :43-45 and sweep(); rewrite :9-11. MINOR: _planted_verdict (subagent_gate_test.py near :1696-1715) returns _invoke rather than _cause_verdict so a crash passes as DENY; route it through _cause_verdict. MINOR: refusal text near :1325-1326 claims every link is refused while a directory-link spelling stays exempt; say so. Hook lane: builds ALONE; every Edit must leave each hook importable; edit subagent_gate.py in one complete Edit and run its suite immediately.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "CW-N29d"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE, in .claude/hooks/subagent_gate_test.py: a DENY case for a directory symlink under the fake root's docs/cascades pointing at a persona-writable chain, invoked as docs/cascades/L/../../../.claude/hooks/agent_audit_test.py from a QA persona (the shape where lexical and physical collapse of .. differ), cause-pinned on the allowlist refusal through _cause_verdict, beside a same-cwd ALLOW control for the real path; and a DENY case for a leaf link carrying the pinned basename. REFUTING OBSERVATION: the composed route allowed, or the ALLOW control missing, or either DENY satisfiable by a gate crash. GUARDS, may only say NO: _is_validator_run contains no lexical normalisation (rg -n normpath .claude/hooks/subagent_gate.py exits 1) and resolves the parent from the RAW joined path; every existing case keeps its verdict (682 today plus the new ones); _planted_verdict returns through _cause_verdict so a crash reads ERROR, not DENY; agent_audit.py:9-11 no longer says SubagentStop fires for Workflow-spawned children or is the primary channel, and agrees with :43-45 and sweep(); the refusal text near :1325-1326 does not claim every link is refused (a directory-link spelling of a pinned path stays exempt by design, and that is named in the docstring near :1027-1034); the audit suite stays 19; WHY-only, no history."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N29d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "REFUTED",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited; CW-N29d not RISKY). VERDICT REFUTED (1 BLOCKING, 2 MAJOR, 4 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0; attachment ABSENT; the twin created nothing, both probes named non-existent paths). The oracle executed: 19/19 allowed, 684/684. BLOCKING-1, EXECUTED by the lens: python3 -B docs/cascades/gf_probe_absent_n29d/../../../.claude/hooks/agent_audit_test.py from the worktree root was ALLOWED by the gate (python then ENOENT'd on the raw string) while the same shape onto a non-exempt file was DENIED, so the allow came from the exemption: os.path.realpath collapses .. LEXICALLY past a component that does not exist, and the docstring at :1036-1042 asserts the parent resolution keeps .. physical, a false guarantee on the exact seam the droplet claims to close. Composition: ln -s docs/cascades/evil/a/b/c docs/cascades/gf_x && python3 -B docs/cascades/gf_x/../../../.claude/hooks/agent_audit_test.py in ONE string; the gate decides the whole string before any segment runs (:2050, :2090), ln is LAST-operand confined, so at decision time gf_x is absent and .. collapses to the pinned suite, and at exec time the kernel resolves through the new link into persona bytes. No case covers the missing-component route. MAJOR-1: the directory-link exemption (:1044-1047, :1338-1341) is safe only on a static filesystem; ln -sfn can repoint a persona link between decision and exec, and no ALLOW case locks the spelling the docstring blesses; the exemption serves no legitimate need since the cwd is harness-supplied. MAJOR-2: agent_audit_test.py:23-26 exits green on an inherited AGENT_AUDIT_TEST_CHILD environment variable before any case runs; not persona-reachable through the gate (ENV_ASSIGN :1361) but an environment-dependent oracle; an argv sentinel removes it. MINOR-1: subagent_gate.py:958-959 says the suite creates a link under docs/cascades, false (every fixture is under mkdtemp). MINOR-2: the cause marker is the generic allowlist refusal, so it pins against a crash and other rules but not against a different python3 refusal; discrimination rests on the paired ALLOW control, present. MINOR-3: the fail-safe log under the payload cwd would break _planted_verdict's cleanup, unreachable at HEAD and loud. MINOR-4: agent_audit.py:607 carries a dated observation, pre-existing. SURVIVED: dot components, doubled separators, trailing slash, leaf .., hard links, case variants, tilde and variable prefixes, an absolute spelling through a link, a forged or linked cwd (harness-supplied and realpath'd); the composed case reds under normpath and is a lock against a future normpath; _cause_verdict passes non-DENY through and ERROR stays distinct; the planted persona file is never executed by the suite; agent_audit.py:9-12 and :43-46 true. DISPOSITION: CW-N29d FAILED with work KEPT, still NOT committed; the medium changes: successor CW-N29e pins exempt scripts by exact string with no filesystem resolution."
+    ],
+    "ts": "2026-09-05T20:41:17Z"
+  }
+}

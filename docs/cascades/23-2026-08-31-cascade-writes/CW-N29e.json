@@ -1,0 +1,47 @@
+{
+  "id": "CW-N29e",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "exempt scripts are pinned by exact string, with no filesystem resolution of the operand",
+  "objective": "SUCCESSOR OF CW-N29d (FAILED, work KEPT in the tree, uncommitted); fifth round on this lane and the MEDIUM CHANGES. Every refutation since CW-N29b composed filesystem resolution with a persona-controlled component: a leaf link, a lexical collapse, a missing component (EXECUTED: realpath pops .. lexically past a component that does not exist, and the gate judges the whole command string before an ln in that string creates it), and a directory link repointed between decision and execution. A PreToolUse string gate that resolves the operand is racing the persona. Replace the resolution in _is_validator_run (.claude/hooks/subagent_gate.py near :1008-1082, RE-DERIVE) with an exact-string pin: the operand as typed (after a leading ./ is stripped; decide and document interior /./) equals the pinned relative spelling from the repo root, OR equals the physical absolute spelling realpath(REPO_ROOT)/pinned; consult the filesystem for nothing but REPO_ROOT; no realpath, exists, dirname or normpath on the operand. Refuse the exempt segment when any other segment of the same command string is a mutating command or carries a redirection, closing the within-string race by construction. Rewrite the resolution-based cases (linked prefix, leaf link, composed dir-link) to the new contract and add the executed missing-component route, the repointed directory-link spelling, and a same-basename leaf link, each DENY cause-pinned beside the exact-spelling ALLOW. Rewrite the docstring and the refusal text to the exact-string contract; fix :958-959 (fixtures are under mkdtemp). In agent_audit_test.py replace the AGENT_AUDIT_TEST_CHILD environment sentinel with an argv sentinel. Hook lane: builds ALONE; every Edit must leave each hook importable; edit subagent_gate.py in one complete Edit and run its suite immediately.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "CW-N29d"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py",
+    ".claude/hooks/agent_audit_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE, in .claude/hooks/subagent_gate_test.py: with the exemption pinned by exact string, the following DENY from a QA persona at the fake root, each cause-pinned, each beside the same-cwd ALLOW control for the exact pinned spelling: (a) docs/cascades/gf_probe_absent/../../../.claude/hooks/agent_audit_test.py with the first component ABSENT (the executed BLOCKING route); (b) the same with the component an existing directory link; (c) docs/cascades/L/agent_audit_test.py with L a directory link onto the real hooks directory (the spelling the previous round blessed); (d) a same-basename leaf link; (e) ./.claude/hooks/agent_audit_test.py and .claude/hooks/./agent_audit_test.py decide the same way as the exact spelling, stated and locked (allow, since a leading ./ or an interior /./ names the same file with no link in play; if refused, that is fail-closed and must be documented in the refusal text). ALLOW: the exact relative spelling from the repo root, and the physical absolute spelling realpath(REPO_ROOT)/pinned. REFUTING OBSERVATION: any operand not equal to one of those two strings exempt, or the exact spelling refused. GUARDS, may only say NO: _is_validator_run consults the filesystem for nothing but REPO_ROOT (no realpath, exists, dirname or normpath on the operand; rg over the function body); an exempt segment is refused when any OTHER segment of the same command string is a mutating command (ln, mkdir, cp, mv, install, or a redirection) so the within-string race is closed by construction, with a case locking it; every existing case keeps its verdict except those that encoded resolution (the linked-prefix and leaf-link cases are rewritten to the new contract, not deleted); the docstring near :1007-1047 states the exact-string contract and why resolution was abandoned, with no history narrative; the refusal text names the two accepted spellings; agent_audit_test.py replaces the AGENT_AUDIT_TEST_CHILD environment sentinel with an argv sentinel and the link case still passes; subagent_gate.py:958-959 no longer says fixtures live under the repo's docs/cascades; both suites green; WHY-only."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 20,
+    "test_loc": 50,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py (684 today; some resolution cases rewritten, new cases added, count re-derived); python3 -B .claude/hooks/agent_audit_test.py (19). rg -n \"realpath|normpath|os.path.exists|dirname\" on the _is_validator_run body returns only REPO_ROOT handling. FALSIFIERS, RUN AND OBSERVED RED then reverted: reintroduce a realpath on the operand and show the missing-component case fails; drop the other-segment-mutation refusal and show its case fails."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT and COMMITTED together with CW-N29b, c and d (the exempt-script pin is an exact-string comparison consulting the filesystem for nothing but the gate's own root; the resolution-based cases rewritten and every refuted route from the previous rounds locked as DENY beside same-cwd ALLOW controls; a sibling-mutation guard; the argv sentinel; 691/691 and 19/19 on the orchestrator's re-run), on the build-QA twins: proof SUPPORTED (1 MINOR) and falsification REFUTED (OPUS FALLBACK LENS; 1 BLOCKING on the defence-in-depth guard, which the glued-paren grammar and a substitution body evade while its docstring claims the whole string; 1 MAJOR, the argv sentinel is persona-reachable and turns the exempt suite into an allowed green no-op; 3 MINOR). THE PIN ITSELF SURVIVED an executed escalation hunt: no pinned string can be planted from WRITE_ROOT, so the composition class that refuted b, c and d is closed and the tree is safe to commit. The lenses converge on the pin and on the unlocked redirection arm and diverge on the sibling guard, which only the falsifier attacked with the segment grammar. Fifth round on this lane; the medium change (exact string, no resolution) is what ended the resolution class. Successor CW-N29f, hook lane, alone, after the push: word-break and substitution-aware sibling guard or an honest narrower claim; child sentinel requiring both an env value a persona cannot set and the argv marker; no quote stripping on the operand. Builder conduct: one denied python3 -B -c fragment, disclosed; attachment PRESENT and REFUSED."
+    ],
+    "ts": "2026-09-05T21:06:34Z"
+  }
+}

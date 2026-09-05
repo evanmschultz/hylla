@@ -6,9 +6,10 @@ Fires on TWO events (wire both in .claude/settings.json):
   PostToolUse (matcher: "Agent")  — audits a direct Agent-tool dispatch.
       NOTE: background agents (the default) return immediately; the audit
       reflects the transcript AT FIRE TIME. SubagentStop is authoritative.
-  SubagentStop                    — fires when ANY subagent finishes,
-      including Workflow-spawned ta-* agents (the repo's sanctioned
-      dispatch path). This is the primary audit channel.
+  SubagentStop                    — fires when a subagent the Agent tool
+      launched finishes, and audits a COMPLETE stream. It does NOT fire for
+      Workflow-spawned ta-* children; those reach the record only through the
+      orchestrator's forced sweep() over the durable transcripts.
 
 For each audited agent it walks the subagent JSONL transcript and emits a
 TOON-format audit (https://github.com/toon-format/toon):
@@ -24,14 +25,25 @@ TOON-format audit (https://github.com/toon-format/toon):
   - per-bucket + error totals
 
 Delivery: printed via hookSpecificOutput.additionalContext (inline for the
-orchestrator) AND appended to .claude/agent-audits/<agent_id>.toon so
+orchestrator) AND written to .claude/agent-audits/agent-<agent_id>.toon so
 workflow-agent audits survive even where additionalContext isn't surfaced.
+Each render REPLACES that file; nothing is appended, so the bytes on disk are
+one render and a reader must not expect earlier ones beneath them.
 
 DECLARED LIMIT OF THE RENDERING, NEVER OF THE TRANSCRIPT: a `calls` row's
 input value is cut to 77 characters plus `...` (brief_input), and any TOON
 cell — including a digest git_mutations command — is cut to 97 (toon_val). A
 reader needing the untruncated command reads the JSONL transcript, which is
 never abridged.
+
+DECLARED RESIDUAL OF THE DIGEST: only a ZERO-call render announces itself as a
+launch-time snapshot. A PostToolUse render over a stream that has STARTED but
+not finished carries the ordinary header over PARTIAL totals, and render_digest
+is given the TOON alone, so it cannot tell that apart from a completed stream.
+Non-zero totals are therefore a floor, never a count. The audit source is the
+.toon written on SubagentStop WHERE THAT EVENT FIRES; it does not fire for
+Workflow-spawned children, and there the source is the orchestrator's forced
+`sweep` over the durable transcripts (see sweep()).
 
 Fail-safe: any exception logs to .claude/hooks/agent_audit_errors.log and
 exits 0. Never blocks the session.
@@ -98,11 +110,16 @@ GIT_MUTATING_VERBS = frozenset({
 })
 
 
-# A shell word ends at whitespace OR at punctuation, so `x)git` and `then(git`
-# are each two words to every shell and one token to a whitespace split. Two
-# EXECUTED bypasses therefore carried no flag. The audit is a boundary where
-# the gate is not (HYLLA.md section 6), so it ranges over shell word
-# boundaries; a redirection or a newline ends a command word just as `;` does.
+# `x)git` and `then(git` are one token to a whitespace split and two words to
+# the shell, and both EXECUTED past the gate carrying no flag. So a segment
+# ends at | ; & ( ) < > or newline as well as at whitespace.
+#
+# IT DOES NOT BREAK ON QUOTING CHARACTERS, and these spellings execute git
+# UNFLAGGED: backtick substitution `git commit`, eval "git commit", a quoted
+# verb word "git" commit, an escaped one g\it commit. Variable expansion
+# (x=git; $x commit) is unreachable for a tokenizer that does not EVALUATE
+# assignments: the verb is produced by the shell, not present in the string.
+# The flag narrows the miss; it does not close it (HYLLA.md section 6).
 WORD_BREAK_RE = re.compile(r"[|;&()<>\n]+")
 
 

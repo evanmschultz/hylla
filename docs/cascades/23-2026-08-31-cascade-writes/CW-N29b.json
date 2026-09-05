@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the audit test runs under the gate, pins no absolute path, and the flag comment names its reach",
   "objective": "SUCCESSOR OF CW-N29 (FAILED, work KEPT). Three refutations, all byte-verified: (1) the comment above WORD_BREAK_RE in .claude/hooks/agent_audit.py (near :101-106, RE-DERIVE) claims the git_mut flag ranges over shell word boundaries, but the break set is [|;&()<>\\n]+ and omits quoting characters, so backtick substitution, eval with a quoted command, a quoted or escaped git word, and variable expansion execute git unflagged; narrow the comment to the implemented break set and name those spellings as unflagged (the audit is a boundary, section 6, so an overclaim here stops the search). (2) .claude/hooks/agent_audit_test.py:8 pins the hook by absolute path under main/; use Path(__file__).with_name so a sibling worktree grades its own hook. (3) the test file is absent from subagent_gate.py EXEMPT_SUITES (near :961-965), so no planner or QA persona can run the named oracle; add the one line. Also add a parse-miss fixture (no tool_uses_total line returns the full toon) and a fixture that asserts the declared false-positive class (a quoted spelling flags). Should: render_digest states its event, or the module doc declares that a non-empty snapshot at PostToolUse time can still be partial. HOOK LANE: both files are executed by every agent (PreToolUse and PostToolUse), so this builds ALONE with no agent in flight.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "CW-N29"
@@ -37,5 +37,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT in the working tree and deliberately NOT committed (the flag comment narrowed to the implemented break set, the partial-stream residual declared, the relative hook path, the false-positive and parse-miss cases, the exempt-set entry that let a QA persona execute the suite through the gate at 17/17; gate suite 678/678 on the orchestrator's re-run after the builder's denied python3 -B -c fragment voided its self-report), on the build-QA twins: proof SUPPORTED (2 MINOR) and falsification REFUTED (OPUS FALLBACK LENS; 1 BLOCKING: the exempt suite locates its hook with with_name and no resolve() while the gate exempts by realpath and admits a confined-destination ln, so a symlink under a writable directory would execute a persona-written sibling inside the exemption; 3 MAJOR: no gate-suite control over the new exempt entry, a false universal about tokenizers, and a residual naming a SubagentStop toon the Workflow path never writes). The lenses converge on the oracle having executed and diverge because only the falsifier composed the exemption with the symlink primitive. SECURITY NOTE for the developer: the composition (realpath exemption plus a symlink whose source is unchecked plus an un-resolved __file__) is a gate-bypass class distinct from the DL-288 grammar bypasses; it is closed by the successor and the exempt entry stays out of history until then. Successor CW-N29c, hook lane, builds alone. Builder conduct: one denied python3 -B -c fragment, disclosed; attachment PRESENT and REFUSED."
+    ],
+    "ts": "2026-09-05T19:58:06Z"
+  }
 }

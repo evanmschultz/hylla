@@ -3,9 +3,35 @@
 Every case asserts a verdict. A case that only prints is not a test — that is
 the exact defect docs/cascades/FORMAT.md records about the node checker.
 """
-import importlib.util, sys
+import importlib.util
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 
-HOOK = "/Users/evanschultz/Developer/hylla/hylla/main/.claude/hooks/agent_audit.py"
+# Sibling worktrees run their OWN hook: an absolute path under main/ would make
+# every lane grade main's copy instead of the bytes it is changing.
+#
+# RESOLVED FIRST, as node_test.py:16 and check_nodes_test.py:17 are. This suite
+# is EXEMPT in subagent_gate.py, so what it IMPORTS carries that authority: an
+# unresolved __file__ points the sibling lookup at whatever sits beside the name
+# it was invoked under, and a link's directory is one a write-confined persona
+# may create. Resolving pins the import to this file's real directory, which
+# holds independently of how the gate spells its exemption.
+HOOK = Path(__file__).resolve().with_name("agent_audit.py")
+
+# The child half of the link case below, and it must answer BEFORE the import:
+# the whole question is which file the import would reach, and reaching it is
+# how the wrong answer executes.
+#
+# ARGV, not the environment: an inherited variable would exit this suite green
+# before a single case ran, and the exit would be decided by whatever the
+# operator happened to export. An argument is supplied by the one caller that
+# means it.
+CHILD_SENTINEL = "--report-hook-path"
+if CHILD_SENTINEL in sys.argv[1:]:
+    print(HOOK)
+    raise SystemExit(0)
 
 _spec = importlib.util.spec_from_file_location("agent_audit", HOOK)
 audit = importlib.util.module_from_spec(_spec)
@@ -41,6 +67,45 @@ GIT_CASES = [
     ("git branch without a delete flag is a read",
      "git branch --list", False),
     ("git branch -d stays flagged", "git branch -d topic", True),
+    # THE DECLARED COST of not breaking on quoting characters: the segmenter
+    # treats `(` as a boundary wherever it sits, so a quoted spelling that runs
+    # NO git is flagged. Accepted — a false alarm costs a Read, a missed
+    # mutation costs the boundary. A change that starts honouring quotes must
+    # revisit this case deliberately rather than delete it as noise.
+    ("a QUOTED paren spelling flags though it runs no git — false positive",
+     'echo "(git add)"', True),
+]
+
+# render_digest reduces the toon by locating `tool_uses_total`. A toon it
+# cannot parse must cost tokens, never evidence: the reader gets everything.
+#
+# THE TOTALS SECTION IS PRESENT AND THE COUNT LINE IS NOT, so the miss is the
+# one that actually threatens the digest — a render whose shape is right and
+# whose count is absent. A fixture carrying no totals at all would be refused by
+# the section walk too, so it could not tell the count lookup apart from it.
+NO_TOTALS_TOON = (
+    "audit: fixture-agent\n"
+    "calls[1]{idx,tool}:\n"
+    "  1,Read\n"
+    "totals:\n"
+    "  file_ops: 1\n"
+)
+
+# The SECOND miss, and a different return: the count parses, but no `totals`
+# line survives the section walk, so there is nowhere to insert it. Reducing
+# anyway would publish exception sections under a count the reader would read as
+# theirs.
+MISSING_TOTALS_TOON = (
+    "audit: fixture-agent\n"
+    "calls[1]{idx,tool}:\n"
+    "  1,Read\n"
+    "tool_uses_total: 1\n"
+)
+
+PARSE_MISS_CASES = [
+    ("a totals section with no tool_uses_total line comes back whole",
+     NO_TOTALS_TOON),
+    ("a count with no totals section comes back whole", MISSING_TOTALS_TOON),
 ]
 
 
@@ -65,6 +130,27 @@ DIGEST_CASES = [
     ("one call: no empty-stream header, and the count is carried",
      ONE_CALL, False, "  tool_uses_total: 1"),
 ]
+
+def _hook_under_a_link():
+    """Which agent_audit.py this suite would import when its own path is a link.
+
+    THE SECOND HALF OF THE GATE'S PAIR. subagent_gate.py refuses a linked
+    invocation of an exempt script; this holds the property that makes the
+    refusal defence in depth rather than the only thing standing there — an
+    unresolved __file__ imports the file beside the LINK, and a link's directory
+    is one a write-confined persona may create.
+    """
+    with tempfile.TemporaryDirectory() as d:
+        link = Path(d) / "linked_suite.py"
+        link.symlink_to(Path(__file__).resolve())
+        (Path(d) / "agent_audit.py").write_text(
+            "raise SystemExit('decoy')\n", encoding="utf-8")
+        r = subprocess.run([sys.executable, "-B", str(link), CHILD_SENTINEL],
+                           capture_output=True, text=True)
+    got = r.stdout.strip()
+    return ("RESOLVED" if got == str(HOOK) else got or "NO-OUTPUT",
+            r.stderr.strip())
+
 
 fails = 0
 
@@ -91,6 +177,24 @@ for label, calls, header_expected, total_line in DIGEST_CASES:
         print(f"        header={has_header} first_line={lines[:1]}")
         print(f"        want_line={total_line!r} lines={lines}")
 
-total = len(GIT_CASES) + len(DIGEST_CASES)
+for label, fixture in PARSE_MISS_CASES:
+    got = audit.render_digest(fixture, "fixture-agent")
+    ok = got == fixture
+    if not ok:
+        fails += 1
+    print(f"{'ok  ' if ok else 'FAIL'}  [True ] DIGEST: {label}")
+    if not ok:
+        print(f"        got={got!r}")
+
+got, detail = _hook_under_a_link()
+ok = got == "RESOLVED"
+if not ok:
+    fails += 1
+print(f"{'ok  ' if ok else 'FAIL'}  [RESOLVED] LINK: "
+      "invoked through a link, the suite still imports its own hook")
+if not ok:
+    print(f"        got={got} stderr={detail}")
+
+total = len(GIT_CASES) + len(DIGEST_CASES) + len(PARSE_MISS_CASES) + 1
 print(f"\n{total - fails}/{total} passed")
 sys.exit(1 if fails else 0)

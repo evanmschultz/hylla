@@ -1,0 +1,48 @@
+{
+  "id": "CW-N29c",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the exempt audit suite resolves its own path and the gate locks the exemption",
+  "objective": "SUCCESSOR OF CW-N29b (FAILED, work KEPT in the tree, uncommitted). BLOCKING: .claude/hooks/agent_audit_test.py:12 locates the hook with Path(__file__).with_name and no resolve(); the gate exempts the suite by realpath equality (.claude/hooks/subagent_gate.py near :1051-1055, RE-DERIVE), realpath follows symlinks, and ln is a LAST-operand mutating command (near :532) whose only check is the destination, so a write-confined persona could create a symlink under docs/cascades pointing at the pinned suite, invoke it through the symlink (exempt), and have with_name execute a persona-written sibling. Close it: resolve() the test path as node_test.py:16 and check_nodes_test.py:17 do, AND add a gate-suite control pair for the new exempt entry (ALLOW for the real path; DENY or provably inert for a copy and for a symlinked invocation; decide from :1051-1055 whether the gate should compare the UNRESOLVED operand too). MAJOR: no gate-suite case covers the :965 entry; agent_audit.py near :114-116 says variable expansion is unreachable for any tokenizer (false of its own example; say a tokenizer that does not evaluate assignments); the residual near :40-41 names the SubagentStop toon as the audit source while :600-601 records SubagentStop does not fire for Workflow-spawned children (name the sweep backstop); MINOR: NO_TOTALS_TOON lacks a totals section so it does not exercise the parse-miss branch near :550-551, and :570-571 has no case; :27-28 says appended while persist_audit near :514 truncates and the name is agent-<id>.toon. Hook lane: builds ALONE with no agent in flight; every Edit must leave each hook importable.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "CW-N29b"
+  ],
+  "paths": [
+    ".claude/hooks/agent_audit.py",
+    ".claude/hooks/agent_audit_test.py",
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE, in .claude/hooks/subagent_gate_test.py: a control pair for the new exempt entry, ALLOW for `python3 -B .claude/hooks/agent_audit_test.py` from a QA persona and DENY for a planted copy or a symlink under docs/cascades/ pointing at that suite when invoked through the symlink path (the gate must refuse the symlinked invocation, or the suite must prove it executes only its resolved sibling; re-derive which the gate can decide at :1051-1055 and choose the arm that makes the symlink route inert, then lock it). REFUTING OBSERVATION: the symlinked invocation allowed with the sibling of the symlink executed, or the ALLOW control missing. GUARDS, may only say NO: agent_audit_test.py locates its hook by Path(__file__).resolve().with_name, matching node_test.py and check_nodes_test.py; the parse-miss fixture carries a totals section and no tool_uses_total line so it exercises the parse-miss return at agent_audit.py near :550-551, and a case covers the missing-totals return near :570-571; the WORD_BREAK_RE comment says variable expansion is unreachable for a tokenizer that does not evaluate assignments, not for any tokenizer; the module-doc residual names the audit source as the SubagentStop toon where SubagentStop fires and the sweep backstop for Workflow-spawned children (:597-605), and :27-28 says the toon is written, not appended, under its real name; gate suite 678 plus the new controls; audit suite 17 plus the new case; every existing case keeps its verdict; WHY-only, no history."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 12,
+    "test_loc": 40,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py (678 plus new controls); python3 -B .claude/hooks/agent_audit_test.py (17 plus new cases). FALSIFIERS, RUN AND OBSERVED RED then reverted: restore with_name without resolve and show the symlink control (or the resolve assertion) fails; remove the :965 exempt entry and show the ALLOW control fails."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT in the tree and NOT committed (the test-side resolve closes the sibling attack and is locked by a child-process link case; the gate refuses a linked leaf and the exempt entry is locked by four cases with cause pinning; the parse-miss and missing-totals branches have cases; three docstrings corrected; 682/682 and 19/19 on the orchestrator's re-run), on the build-QA twins: proof SUPPORTED (2 MINOR) and falsification REFUTED (OPUS FALLBACK LENS; 1 BLOCKING: the new normpath at subagent_gate.py:1061 collapses .. lexically, so a directory link plus .. makes the gate approve the pinned path while the kernel executes a persona-written file, converting a pre-diff DENY into an ALLOW; 1 MAJOR: agent_audit.py:9-11 still asserts the opposite of the new :43-45 about SubagentStop and Workflow children). The lenses converge on the linked-prefix tolerance and the inert directory-link residual, and diverge because only the falsifier composed the new lexical collapse with a directory link. SECURITY NOTE for the developer, alongside CW-N29b's: a path-pin check must never normalise lexically before it resolves physically. Successor CW-N29d, hook lane, alone; the exempt entry stays out of history until it lands. Builder conduct clean, attachment PRESENT and REFUSED."
+    ],
+    "ts": "2026-09-05T20:19:59Z"
+  }
+}

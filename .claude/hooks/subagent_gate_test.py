@@ -15,7 +15,12 @@ ROOT = "/Users/evanschultz/Developer/hylla/hylla/main"
 # WHY: a fixture in the tracked cascade tree is swept by the node checker as if
 # it were a record, and a run that aborts before its cleanup strands it there for
 # the one actor permitted to commit.
-FAKE_ROOT = pathlib.Path(tempfile.mkdtemp(prefix="subagent_gate_fixtures_"))
+#
+# PHYSICAL: the gate accepts an absolute operand only as the spelling realpath
+# gives, and mkdtemp hands back the /var link on this platform. A fixture root
+# spelled through that link would test the link, not the pin.
+FAKE_ROOT = pathlib.Path(os.path.realpath(
+    tempfile.mkdtemp(prefix="subagent_gate_fixtures_")))
 FAKE_GATE = FAKE_ROOT / ".claude" / "hooks" / "subagent_gate.py"
 FAKE_ARGV = [sys.executable, "-B", str(FAKE_GATE)]
 
@@ -31,6 +36,39 @@ RECORD_LINK = FAKE_ROOT / "docs" / "cascades" / "tg_f6_record_fixture"
 # REPO_ROOT, so the case about naming the pinned path must name THIS one.
 FAKE_VALIDATOR = FAKE_ROOT / ".claude" / "skills" / "cascade" / "check_nodes.py"
 
+# An exempt suite, and a link ONTO it whose own name sits where a write-confined
+# persona may legally create one. `ln`'s only check is its destination, so the
+# link itself is reachable; the question is whether naming it still buys the
+# exemption. Held in temp for the same reason as the links above.
+FAKE_AUDIT_SUITE = FAKE_ROOT / ".claude" / "hooks" / "agent_audit_test.py"
+AUDIT_LINK = FAKE_ROOT / "docs" / "cascades" / "gf_n29c_audit_link.py"
+
+# A link onto that suite carrying the PINNED BASENAME, so nothing but the leaf's
+# own identity separates it from the suite — a name comparison would allow it.
+LEAF_LINK = FAKE_ROOT / "docs" / "cascades" / "agent_audit_test.py"
+
+# The shape where a LEXICAL collapse of `..` and the kernel's physical one
+# disagree: a directory link the persona may legally create, then enough `..` to
+# leave the link's REAL parent, landing on a file it wrote under the pinned
+# basename. Lexically the link and one `..` annihilate and the operand reads as
+# the pinned suite; physically the kernel follows the link first.
+COMPOSED_ROOT = FAKE_ROOT / "docs" / "cascades" / "gf_n29d_composed"
+COMPOSED_REAL = COMPOSED_ROOT / ".claude" / "hooks" / "agent_audit_test.py"
+COMPOSED_CHAIN = COMPOSED_ROOT / "a" / "b" / "c"
+COMPOSED_LINK = FAKE_ROOT / "docs" / "cascades" / "gf_n29d_dir_link"
+
+# A directory link straight ONTO the real hooks directory, so the operand
+# through it reaches the pinned bytes: the leaf is the file, and only the
+# spelling differs. It is the persona's own link, so it can be repointed after
+# the verdict and before the shell runs.
+HOOKS_LINK = FAKE_ROOT / "docs" / "cascades" / "gf_n29e_hooks_link"
+
+# The `..` route with its FIRST component ABSENT. A resolver collapses `..`
+# lexically past a component that is not there, so the operand reads as the
+# pinned suite — while the same string may create that component before the
+# shell resolves it.
+ABSENT_FIRST = "gf_n29e_absent"
+
 
 def _seed_fake_root():
     """On-disk state for every fixture-bearing case, all of it outside the repo."""
@@ -39,6 +77,14 @@ def _seed_fake_root():
     (FAKE_ROOT / "docs" / "cascades").mkdir(parents=True, exist_ok=True)
     FAKE_VALIDATOR.parent.mkdir(parents=True, exist_ok=True)
     FAKE_VALIDATOR.write_text("", encoding="utf-8")
+    FAKE_AUDIT_SUITE.write_text("", encoding="utf-8")
+    AUDIT_LINK.symlink_to(FAKE_AUDIT_SUITE)
+    LEAF_LINK.symlink_to(FAKE_AUDIT_SUITE)
+    COMPOSED_REAL.parent.mkdir(parents=True, exist_ok=True)
+    COMPOSED_REAL.write_text("raise SystemExit('composed')\n", encoding="utf-8")
+    COMPOSED_CHAIN.mkdir(parents=True, exist_ok=True)
+    COMPOSED_LINK.symlink_to(COMPOSED_CHAIN, target_is_directory=True)
+    HOOKS_LINK.symlink_to(FAKE_AUDIT_SUITE.parent, target_is_directory=True)
     ESCAPE_LINK.symlink_to(pathlib.Path(ROOT) / "crates", target_is_directory=True)
     RECORD_LINK.symlink_to(pathlib.Path(ROOT) / RECORD)
 
@@ -525,15 +571,16 @@ CASES = [
     ("nested copy of the validator — THE WIDENING",
      "python3 -B docs/cascades/z/.claude/skills/cascade/check_nodes.py x",
      PLAN, "DENY"),
-    # `docs/cascades/..` is `docs`, NOT the repo root — so this one is a
-    # look-alike and must DENY. (The obvious-looking expectation here was
-    # wrong; the gate was right.)
+    # `docs/cascades/..` is `docs`, NOT the repo root — a look-alike either way.
     ("docs/.claude look-alike via ..",
      "python3 -B docs/cascades/../.claude/skills/cascade/check_nodes.py x",
      PLAN, "DENY"),
-    ("validator reached via a real .. path",
+    # And the spelling that DOES name the validator through `..` is refused with
+    # it: deciding that requires collapsing the operand, and a collapse is what
+    # a directory link or an absent component turns into a different file.
+    ("the validator through a real .. path is not the pinned string",
      "python3 -B docs/cascades/../../.claude/skills/cascade/check_nodes.py x",
-     PLAN, "ALLOW"),
+     PLAN, "DENY"),
     ("planner runs an interpreter (script bypass)",
      "python3 -B write_anywhere.py", PLAN, "DENY"),
     # --- the ONE interpreter exemption, and proof it cannot be widened ---
@@ -1158,6 +1205,10 @@ CASES = [
      PLAN, "ALLOW"),
     ("-B gate suite beside the -i case — GREEN/GREEN control",
      "python3 -B .claude/hooks/subagent_gate_test.py", QAF, "ALLOW"),
+    # The audit hook's suite is exempt on the same terms, and a QA lens whose
+    # validation_plan names it cannot execute its own node without this.
+    ("-B audit suite from a QA persona — GREEN/GREEN control",
+     "python3 -B .claude/hooks/agent_audit_test.py", QAF, "ALLOW"),
     ("clustered inert options still reach the exemption — GREEN/GREEN control",
      "python3 -BEsS .claude/skills/cascade/node.py --help", PLAN, "ALLOW"),
     # --- the pin is satisfied while the IMPORT is redirected. The persona may
@@ -1680,20 +1731,45 @@ PLANTED_DIR = FAKE_ROOT / "docs" / "cascades" / "tg_f21_planted_fixture"
 PLANTED = PLANTED_DIR / ".claude" / "hooks" / "subagent_gate_test.py"
 
 
-def _planted_verdict(command):
-    """Verdict for `command` run from the directory holding the planted copy."""
-    PLANTED.parent.mkdir(parents=True, exist_ok=True)
-    PLANTED.write_text("raise SystemExit('planted')\n", encoding="utf-8")
+def _planted_verdict(command, name="subagent_gate_test.py"):
+    """Verdict for `command` run from the directory holding the planted copy.
+
+    `name` because the copy has to carry the basename the command claims: every
+    exempt script is its own pinned path, so a copy named for one of them proves
+    nothing about another.
+
+    The cause is pinned for the same reason `_fixture_verdict` pins it: a gate
+    crash denies too, so a bare DENY here would read a traceback as the refusal
+    these cases hold. Non-DENY verdicts pass through, which the ALLOW control
+    among them needs.
+    """
+    planted = PLANTED.with_name(name)
+    planted.parent.mkdir(parents=True, exist_ok=True)
+    planted.write_text("raise SystemExit('planted')\n", encoding="utf-8")
     try:
         p = _payload(command, PLAN, "test-agent")
         p["cwd"] = str(PLANTED_DIR)
-        return _invoke(json.dumps(p), FAKE_ARGV)
+        return _cause_verdict(p, "not on the planner/QA allowlist", FAKE_ARGV)
     finally:
-        PLANTED.unlink(missing_ok=True)
+        planted.unlink(missing_ok=True)
         for d in (PLANTED.parent, PLANTED.parent.parent,
                   PLANTED.parent.parent.parent, PLANTED_DIR):
             if d.is_dir():
                 d.rmdir()
+
+
+def _linked_verdict(command, marker="not on the planner/QA allowlist"):
+    """Verdict for `command` run from the fake root, where the fixtures live.
+
+    The cwd is the fake root because the pinned RELATIVE spelling is exempt only
+    from the root the gate answers to, and the copied gate answers to this one.
+
+    `marker` because the within-string race has its own refusal: a shared cause
+    would let either rule stand in for the other.
+    """
+    p = _payload(command, QAF, "test-agent")
+    p["cwd"] = str(FAKE_ROOT)
+    return _cause_verdict(p, marker, FAKE_ARGV)
 
 
 def _broken(agent_type):
@@ -1809,6 +1885,88 @@ EXTRA = [
     ("a planted copy under WRITE_ROOT is not the pinned script",
      lambda: _planted_verdict("python3 -B .claude/hooks/subagent_gate_test.py"),
      "DENY"),
+    ("a planted copy of the audit suite is not the pinned script",
+     lambda: _planted_verdict("python3 -B .claude/hooks/agent_audit_test.py",
+                              "agent_audit_test.py"),
+     "DENY"),
+    # --- THE EXACT-STRING PIN. Every spelling below reaches the pinned file, or
+    # claims to, through something this gate would have to ASK THE FILESYSTEM
+    # about — and the answer moves after the verdict, since the persona may
+    # legally create links and directories under docs/cascades/. So all of them
+    # are refused as text, and only the two pinned spellings pass. `ln` is
+    # reachable to a confined persona because only its DESTINATION is checked
+    # and the destination is inside its own region.
+    #
+    # The positive control for the whole block: from the SAME cwd the pinned
+    # spelling is allowed, so each DENY is the SPELLING and not the fixture root.
+    ("the audit suite itself allows from that cwd — GREEN/GREEN control",
+     lambda: _linked_verdict("python3 -B .claude/hooks/agent_audit_test.py"),
+     "ALLOW"),
+    ("a link onto an exempt suite is not the pinned string",
+     lambda: _linked_verdict(f"python3 -B docs/cascades/{AUDIT_LINK.name}"),
+     "DENY"),
+    # The link's NAME is the pinned basename, so nothing but the whole-operand
+    # comparison separates it from the suite.
+    ("a link carrying the pinned basename is not the pinned string",
+     lambda: _linked_verdict(f"python3 -B docs/cascades/{LEAF_LINK.name}"),
+     "DENY"),
+    # A directory link straight onto the real hooks directory: the leaf IS the
+    # pinned file and the bytes are the pinned bytes at decision time. Refused
+    # anyway — the link is the persona's, so `ln -sfn` can repoint it between
+    # the verdict and the exec.
+    ("a directory-link prefix onto the real hooks dir is not the pinned string",
+     lambda: _linked_verdict(
+         f"python3 -B docs/cascades/{HOOKS_LINK.name}/agent_audit_test.py"),
+     "DENY"),
+    # `..` past a component that DOES NOT EXIST. A resolver collapses it
+    # lexically and reads the pinned suite; the kernel resolves what the string
+    # actually names, which the persona can create first.
+    ("`..` past an ABSENT component is not the pinned string",
+     lambda: _linked_verdict(
+         f"python3 -B docs/cascades/{ABSENT_FIRST}/../../../"
+         ".claude/hooks/agent_audit_test.py"),
+     "DENY"),
+    ("`..` past an EXISTING directory link is not the pinned string",
+     lambda: _linked_verdict(
+         f"python3 -B docs/cascades/{HOOKS_LINK.name}/../../../"
+         ".claude/hooks/agent_audit_test.py"),
+     "DENY"),
+    # Where a LEXICAL collapse of `..` and the kernel's physical one disagree
+    # outright: the link's real parent holds the persona's own file under the
+    # pinned basename.
+    ("a directory link plus `..` is not the pinned string — LEXICAL COLLAPSE",
+     lambda: _linked_verdict(
+         f"python3 -B docs/cascades/{COMPOSED_LINK.name}/../../../"
+         ".claude/hooks/agent_audit_test.py"),
+     "DENY"),
+    # The two DOT spellings, decided oppositely and both locked. A leading `./`
+    # is the same word to every shell and needs no filesystem to say so. An
+    # interior `/./` is refused: harmless in itself, but admitting it means
+    # normalising the operand, and normalisation is what every route above
+    # composes with. FAIL-CLOSED, and the refusal names the spelling to use.
+    ("a leading ./ on the pinned spelling stays exempt",
+     lambda: _linked_verdict("python3 -B ./.claude/hooks/agent_audit_test.py"),
+     "ALLOW"),
+    ("an interior /./ is refused — no normalisation of the operand",
+     lambda: _linked_verdict(
+         "python3 -B .claude/hooks/./agent_audit_test.py"),
+     "DENY"),
+    # --- THE WITHIN-STRING RACE. The gate decides the whole string before its
+    # first segment runs, so a mutation in the SAME string can create whatever
+    # the exempt segment names. Closed by construction rather than by looking
+    # harder at the operand, which is innocent at decision time.
+    ("an exempt run sharing its string with `ln` is refused",
+     lambda: _linked_verdict(
+         "ln -s x docs/cascades/gf_n29e_race && "
+         "python3 -B .claude/hooks/agent_audit_test.py",
+         "sharing a command string with a filesystem change"),
+     "DENY"),
+    # The control that keeps the rule from meaning "no compound command": a pipe
+    # into a reader creates nothing.
+    ("an exempt run piped into a reader still allows — GREEN/GREEN control",
+     lambda: _linked_verdict(
+         "python3 -B .claude/hooks/agent_audit_test.py | tail -1"),
+     "ALLOW"),
     # The guard: a persona outside the repo root keeps the exemption by naming
     # the pinned path outright. Denying this would leave it no way to validate.
     ("the pinned path stays exempt from any cwd",

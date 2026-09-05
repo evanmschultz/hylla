@@ -1,0 +1,41 @@
+{
+  "id": "CW-N29f",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the sibling-mutation guard ranges over the segment grammar and the child sentinel needs two keys",
+  "objective": "SUCCESSOR OF CW-N29e (FAILED, work KEPT and committed: the exact-string pin survived an executed escalation hunt). Refuted on the defence-in-depth layer: (1) _string_mutates (.claude/hooks/subagent_gate.py near :1924-1949, RE-DERIVE) iterates raw tokens without _word_break while command_verdict re-splits parens elsewhere (near :2005-2006 and :1861), and command_verdict computes the flag over the MASKED string (near :1971-1972) without propagating a substitution body mutation upward; EXECUTED: `<suite> && (cp a b)`, `<suite> && case x in x)cp a b;; esac`, and `<suite> $(cp a b)` all ALLOWED and ran cp, while the docstring at :1925 and the refusal at :1347-1353 claim the guard ranges over the whole string. Word-break and scan substitution bodies, and lock the three spellings plus a redirection sibling. (2) agent_audit_test.py:31-34: the argv sentinel --report-hook-path is persona-reachable (trailing non-.py args are unexamined), EXECUTED as an allowed green no-op; make the child exit require BOTH an environment value the parent sets per run and the argv marker, lock with a case. (3) :1052 and :1057 strip quote characters from the operand; compare verbatim. Hook lane: builds ALONE; every Edit must leave each hook importable; edit subagent_gate.py in one complete Edit and run its suite immediately.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N29e"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py",
+    ".claude/hooks/agent_audit_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE, in .claude/hooks/subagent_gate_test.py: the sibling-mutation guard DENIES the three executed spellings, `<exempt suite> && (cp a b)`, `<exempt suite> && case x in x)cp a b;; esac`, and `<exempt suite> $(cp a b)`, each cause-pinned on the race marker beside the same-cwd ALLOW control for the bare suite and for `<exempt suite> | tail -1`; and a redirection sibling `<exempt suite> > docs/cascades/x` DENIES. REFUTING OBSERVATION: any of those allowed, or the guard's docstring still claiming it ranges over the whole string if any documented spelling remains unflagged. GUARDS, may only say NO: _string_mutates word-breaks like the rest of the gate (reuse _word_break) and ranges over substitution bodies (the masked-out bodies are scanned too, or the body verdict propagates its mutation upward); the pin at :1050-1066 does not strip quote characters from the operand (a token carrying a quote is refused); agent_audit_test.py's child exit requires BOTH an environment value the parent sets per run and the argv marker, so neither an inherited stray variable nor a persona-supplied argument alone produces the no-op, locked by a case in the audit suite that runs the suite with the marker alone and asserts the cases still run; the exempt-suite pin still holds (every existing ALLOW and DENY keeps its verdict); both suites green; WHY-only, no history."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 15,
+    "test_loc": 30,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py (691 plus new cases); python3 -B .claude/hooks/agent_audit_test.py (19 plus one). FALSIFIERS, RUN AND OBSERVED RED then reverted: remove the word-break in _string_mutates and show the glued-paren case fails; restore the argv-only sentinel and show the marker-alone case fails."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

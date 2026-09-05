@@ -953,15 +953,16 @@ NODE_WRITER = ".claude/skills/cascade/node.py"
 # The suites of those two scripts, plus this gate's own. A QA lens whose
 # `validation_plan` IS a suite cannot execute its own node without them.
 #
-# STRICTLY MORE authority than the validator exemption: these WRITE. The
-# checker suite builds temp fixtures and resolves symlinks, the node-writer
-# suite allocates a TemporaryDirectory, this gate's suite creates and deletes a
-# symlink fixture under docs/cascades/. None is read-and-print. The narrowing
-# is the same realpath equality — a planted copy is not the pinned path.
+# STRICTLY MORE authority than the validator exemption: these WRITE. Each
+# builds its fixtures under its own mkdtemp root — nothing any of them creates
+# lives in the repo — but none is read-and-print. The narrowing is an EXACT
+# STRING match against the pinned spelling, so a planted copy, a link and every
+# other spelling of the same file are outside it.
 EXEMPT_SUITES = (
     ".claude/skills/cascade/check_nodes_test.py",
     ".claude/skills/cascade/node_test.py",
     ".claude/hooks/subagent_gate_test.py",
+    ".claude/hooks/agent_audit_test.py",
 )
 EXEMPT_SCRIPTS = (VALIDATOR, NODE_WRITER) + EXEMPT_SUITES
 # The command's own directory, from the hook payload. Set in main(). Resolves
@@ -986,7 +987,7 @@ def _python_script_operand(args):
     An ALLOWLIST because the complement is open. `-c`/`-m` replace the program,
     `-i` runs stdin AFTER the script and forces that even off a pipe, `--help`
     and `-V` never run it at all — and in every case the pinned path rides along
-    as an inert operand that still satisfies a realpath equality. A denylist of
+    as an inert operand that still satisfies the pinned equality. A denylist of
     the options known to do this fails OPEN on the next one; an allowlist of the
     options known to be inert fails closed on it. Spelling cannot be matched
     either: `-Bc` is `-c`, `-iB` is `-i`.
@@ -1004,26 +1005,35 @@ def _python_script_operand(args):
 
 
 def _is_validator_run(cmd: str, args) -> bool:
-    """True only when python RUNS a pinned exempt script — never a copy of one.
+    """True only when python RUNS a pinned exempt script, matched AS A STRING.
 
-    A SUFFIX match is exploitable: the persona may legally write under
-    docs/cascades/, so it can create
-    docs/cascades/z/.claude/skills/cascade/check_nodes.py and execute it as
-    arbitrary code. Resolve to one absolute realpath and compare equal.
+    THE OPERAND IS NEVER RESOLVED. This gate judges a whole command string
+    BEFORE the shell runs any of it, so every filesystem question asked of the
+    operand is answered at a moment the persona picks and can move: a link onto
+    the pinned file, a directory link repointed after the verdict, a `..` that
+    a resolver collapses lexically past a component that does not exist yet and
+    an `ln` in the same string then creates. The persona may legally write
+    under docs/cascades/, so it supplies those components. A string comparison
+    has no such moment in it, and `_string_mutates` refuses the exemption when
+    the same string could create anything at all.
 
-    TWO ANCHORS, DELIBERATELY DIFFERENT — this is the whole warrant. The pinned
-    set resolves against REPO_ROOT because the payload cwd is client-supplied
-    and cannot be the authority for the one file this grants arbitrary execution
-    to. The candidate resolves against that cwd because it is the anchor the
-    SHELL will use. Joining BOTH sides to the same client value compares
-    spellings: the equality then holds wherever the cwd points, so the shell runs
-    the planted copy while the gate reads the pinned one.
+    A SUFFIX or BASENAME match is exploitable for the same reason — the persona
+    can plant docs/cascades/z/.claude/skills/cascade/check_nodes.py — so the
+    match is on the WHOLE operand.
 
-    Existence is required because realpath invents a path for a file that is not
-    there, so a name alone would otherwise satisfy the equality.
+    TWO SPELLINGS, both anchored to REPO_ROOT, which is the gate's OWN location:
+    the payload cwd is client-supplied and cannot be the authority for the one
+    file this grants arbitrary execution to. The physical absolute spelling is
+    accepted from anywhere, so a persona outside the root keeps the exemption.
+    The pinned relative spelling is accepted ONLY when the shell's cwd IS that
+    root, because from any other directory that same string names whatever the
+    persona planted under its own.
 
-    A relative candidate under an unknown cwd is undecidable and fails closed;
-    the absolute pinned path stays available from anywhere.
+    A leading `./` is stripped: every shell reads it as the same word, and the
+    exempt runs are spelled both ways. Everything else FAILS CLOSED — an
+    interior `/./`, any `..`, a doubled or trailing separator, a link, a copy —
+    because each names the pinned file only by asking something outside the
+    string. The refusal says how to spell it, so nothing legitimate is stranded.
 
     A lone extra script stays refused even though it is only an argument to the
     pinned one, because nothing here can know what that script does with it.
@@ -1045,12 +1055,14 @@ def _is_validator_run(cmd: str, args) -> bool:
     if script is None:
         return False
     script = script.strip("'\"")
-    if not os.path.isabs(script) and not REPO_CWD:
-        return False
-    target = os.path.realpath(os.path.join(REPO_CWD, script))
-    if not os.path.exists(target):
-        return False
-    return any(target == os.path.realpath(os.path.join(REPO_ROOT, s))
+    if script.startswith("./"):
+        script = script[2:]
+    # The ONE path this function consults the filesystem for, and it is the
+    # gate's own: the pinned spellings must be PHYSICAL, or the operand could
+    # match a spelling of the root that a link decides.
+    root = os.path.realpath(REPO_ROOT)
+    at_root = REPO_CWD.rstrip("/") == root
+    return any(script == f"{root}/{s}" or (at_root and script == s)
                for s in EXEMPT_SCRIPTS)
 
 
@@ -1218,7 +1230,8 @@ def _placeable(target: str, dir_changed: bool) -> bool:
 
 
 def write_segment_verdict(tokens, segment: str, root: str = WRITE_ROOT,
-                          dir_changed: bool = False) -> str | None:
+                          dir_changed: bool = False,
+                          sibling_mutation: bool = True) -> str | None:
     """Deny reason for a write this persona may not make, or None if allowed.
 
     `root` selects the QUESTION, not merely the boundary. WRITE_ROOT asks
@@ -1236,6 +1249,10 @@ def write_segment_verdict(tokens, segment: str, root: str = WRITE_ROOT,
     dropped the quotes, so `rg 'fn foo()'` is indistinguishable from a real
     subshell — and this arm, which refuses an unrecognised command word, would
     turn that ambiguity into a refusal of an ordinary read.
+
+    `sibling_mutation` belongs to the whole command string, which one segment
+    cannot see, so it arrives from the caller — defaulting to the refusing
+    value, since a caller that forgets it must not hand out the exemption.
     """
     mechanism = root == MECHANISM_ROOT
 
@@ -1266,14 +1283,16 @@ def write_segment_verdict(tokens, segment: str, root: str = WRITE_ROOT,
     for i in command_word_indices(tokens):
         if i is None:
             return UNNAMEABLE_CMD_DENY
-        reason = _write_command_verdict(tokens, i, root, mechanism, dir_changed)
+        reason = _write_command_verdict(tokens, i, root, mechanism, dir_changed,
+                                        sibling_mutation)
         if reason:
             return reason
     return None
 
 
 def _write_command_verdict(tokens, i: int, root: str, mechanism: bool,
-                           dir_changed: bool) -> str | None:
+                           dir_changed: bool,
+                           sibling_mutation: bool = True) -> str | None:
     """Deny reason for the single command word at `i`, or None."""
     cmd = os.path.basename(tokens[i])
     # A paren ENDS the simple command, so words past it are not this command's
@@ -1307,15 +1326,31 @@ def _write_command_verdict(tokens, i: int, root: str, mechanism: bool,
                     f"write node records, `python3 -B {VALIDATOR} <dir>` to "
                     "validate them, and their suites plus this gate's: "
                     + ", ".join(f"`python3 -B {s}`" for s in EXEMPT_SUITES)
-                    + ". Each must be the pinned path — a copy is not exempt — "
-                    "and the interpreter must be the bare word `python3`, since "
-                    "a path spelling can name a file the persona wrote. The "
-                    "script path is resolved from THIS command's directory, so "
-                    f"from anywhere but {REPO_ROOT} name it absolutely: "
-                    f"`python3 -B {REPO_ROOT}/{VALIDATOR} <dir>`. "
+                    + ". TWO SPELLINGS ARE ACCEPTED, AS TEXT — the path is "
+                    "compared, never resolved. Either exactly as pinned above "
+                    f"with this command running from {REPO_ROOT}, or that "
+                    "same path absolute: "
+                    f"`python3 -B {REPO_ROOT}/{VALIDATOR} <dir>`. A leading "
+                    "`./` is ignored; everything else is refused, including an "
+                    "interior `/./`, any `..`, a doubled or trailing `/`, a "
+                    "copy, and a link — each of those names the pinned file "
+                    "only if something outside this command decides it. The "
+                    "interpreter must be the bare word `python3`, since a path "
+                    "spelling can name a file the persona wrote. "
                     "Run `node.py --help` for the subcommands. Report BLOCKED "
                     "to the orchestrator if none of these covers what you "
                     "need.")
+        # The exemption is granted to a STRING, before any of that string runs.
+        # A `ln`, `mkdir`, `cp` or redirection elsewhere in it can therefore
+        # create the very path the exemption was just granted for.
+        if sibling_mutation:
+            return ("an exempt script sharing a command string with a "
+                    "filesystem change is refused. This gate decides the whole "
+                    "string before its first segment runs, so another segment "
+                    "can create the path the exemption was granted for. Run "
+                    "the exempt script as a command of its own — a pipe into a "
+                    "reader (`| tail`, `| rg`) is fine. Report BLOCKED to the "
+                    "orchestrator if you genuinely need both in one call.")
         # The exemption's whole warrant is that the path is pinned. An
         # assignment can change what that pinned path IMPORTS, so it defeats
         # the pin without touching it: the persona may legally write a .py
@@ -1329,7 +1364,7 @@ def _write_command_verdict(tokens, i: int, root: str, mechanism: bool,
         # inside what this refuses.
         if any(ENV_ASSIGN.match(t) for t in tokens[:i]):
             return ("environment assignment before an exempt script denied: "
-                    "the exemption is a realpath PIN, and an assignment can "
+                    "the exemption is an exact-string PIN, and an assignment can "
                     "change what the pinned script imports — defeating the pin "
                     "without touching the path. Run it with no `VAR=val` "
                     "prefix. Report BLOCKED to the orchestrator if the "
@@ -1886,9 +1921,38 @@ def _git_command_verdict(tokens, i: int) -> str | None:
             "orchestrator with what you needed.")
 
 
+def _string_mutates(command: str) -> bool:
+    """True if ANY part of this command string can change the filesystem.
+
+    The exemption is decided for a STRING, and the whole string is decided
+    before its first segment runs. So a segment that CREATES the path another
+    segment names is not a race the operand check can win: at decision time the
+    operand is innocent. Refusing the exemption whenever the same string can
+    mutate closes that by construction, and costs nothing legitimate — an
+    exempt suite run alone, or piped into a reader, still runs.
+
+    FAIL CLOSED on anything unreadable: a segment no tokenizer resolves and a
+    command word with no nameable position both hide whatever they would do.
+    """
+    for segment in split_segments(command):
+        tokens = split_tokens(segment)
+        if tokens is None:
+            return True
+        # DEVICE, FD-DUP and FD-CLOSE write no path; FILE and DANGLING either
+        # name one or hide it.
+        if any(kind in ("FILE", "DANGLING")
+               for kind, _target in _redirections(segment)):
+            return True
+        for i in command_word_indices(tokens):
+            if i is None or os.path.basename(tokens[i]) in MUTATING_CMDS:
+                return True
+    return False
+
+
 def command_verdict(command: str, write_confined: bool, depth: int = 0,
                     mechanism: bool = True,
-                    dir_changed: bool = False) -> str | None:
+                    dir_changed: bool = False,
+                    sibling_mutation: bool = False) -> str | None:
     """Deny reason for a whole command string, or None — recursing into shell payloads.
 
     `write_confined` and `mechanism` select the two INDEPENDENT questions of the
@@ -1899,14 +1963,20 @@ def command_verdict(command: str, write_confined: bool, depth: int = 0,
     `dir_changed` is carried FORWARD across segments because that is where a
     directory change acts: `cd x` and the write that follows it are separated by
     `&&`, so no single segment can see both.
+
+    `sibling_mutation` is answered for the WHOLE string, once, and only ever
+    grows: a nested payload's own mutations are its own, but an outer one still
+    reaches whatever the payload names.
     """
     command, substitutions = _mask_substitutions(_prerender(command))
+    sibling_mutation = sibling_mutation or _string_mutates(command)
     for body in substitutions:
         if depth >= MAX_SHELL_DEPTH:
             return (f"nested command substitution past depth "
                     f"{MAX_SHELL_DEPTH} — denied, because what it runs cannot "
                     "be shown permitted. Report BLOCKED to the orchestrator.")
-        reason = command_verdict(body, write_confined, depth + 1, mechanism)
+        reason = command_verdict(body, write_confined, depth + 1, mechanism,
+                                 False, sibling_mutation)
         if reason:
             return reason
     for segment in split_segments(command):
@@ -1941,12 +2011,12 @@ def command_verdict(command: str, write_confined: bool, depth: int = 0,
         # actionable cause for every persona that holds Edit/Write.
         if mechanism:
             reason = write_segment_verdict(tokens, segment, MECHANISM_ROOT,
-                                           dir_changed)
+                                           dir_changed, sibling_mutation)
             if reason:
                 return reason
         if write_confined:
             reason = write_segment_verdict(tokens, segment, WRITE_ROOT,
-                                           dir_changed)
+                                           dir_changed, sibling_mutation)
             if reason:
                 return reason
         for payload in _carrier_payloads(tokens):
@@ -1955,7 +2025,7 @@ def command_verdict(command: str, write_confined: bool, depth: int = 0,
                         "denied, because what it runs cannot be shown "
                         "permitted. Report BLOCKED to the orchestrator.")
             reason = command_verdict(payload, write_confined, depth + 1,
-                                     mechanism, dir_changed)
+                                     mechanism, dir_changed, sibling_mutation)
             if reason:
                 return reason
         # AFTER the segment is judged: a cd binds what FOLLOWS it, and asking
