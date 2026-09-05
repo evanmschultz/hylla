@@ -109,6 +109,10 @@ fn declaration_is_blank(declared: &str) -> bool {
 /// a target no callsite can start with, admitting nothing, with no error. A
 /// leading space would turn a declared LEVEL into silence. `hylla_config` hands
 /// the declaration back verbatim, so this is the sole owner of that semantics.
+/// A segment carrying no directive is not a declaration, so a whitespace-only
+/// one beside real directives is dropped here rather than reaching a parser
+/// that keeps it (`filter/env/builder.rs:175` drops only the EMPTY segment) and
+/// then fails the whole value on it (`directive.rs:234`).
 ///
 /// NOT CAUGHT, and deliberately: a syntactically valid directive naming a
 /// target nothing emits (`RUST_LOG=garbage` parses as that target at TRACE)
@@ -357,12 +361,16 @@ mod logging_tests {
 
         let padded_target = default_log_filter_from(Some(" hylla_llm::guard=warn "))
             .expect("a padded target directive is a directive, not a parse error");
-        let (_, warn, debug) = guard_admits(padded_target.filter);
+        let (info, warn, debug) = guard_admits(padded_target.filter);
         assert!(
             warn,
             "a padded target directive dropped the embeddings guard's partition report: a silent cap"
         );
         assert!(!debug, "a padded target directive admitted DEBUG");
+        assert!(
+            !info,
+            "a padded target directive admitted INFO: guard-at-WARN admits no INFO, so the declaration was discarded for the compiled default"
+        );
 
         let padded_segment = default_log_filter_from(Some("info, warn"))
             .expect("a space after a comma is separator whitespace, never a directive");
@@ -380,6 +388,46 @@ mod logging_tests {
             guard_admits(silenced.filter),
             (false, false, false),
             "the operator declared silence and trimming must not widen it"
+        );
+    }
+
+    /// A separator space belongs to the separator, never to the target that
+    /// follows it: trimming the WHOLE value leaves it inside segment two.
+    #[test]
+    fn a_separator_space_is_not_part_of_the_next_targets_name() {
+        let scoped = default_log_filter_from(Some("info, hylla_llm::guard=warn"))
+            .expect("a target directive after a separator space is a directive, not a parse error");
+        let (info, warn, debug) = guard_admits(scoped.filter);
+        assert!(
+            warn,
+            "the guard's own directive admitted nothing: its leading space became part of the target"
+        );
+        assert!(
+            !info,
+            "the guard's own directive is WARN, so a filter admitting INFO for it is not the declared one"
+        );
+        assert!(
+            !debug,
+            "the guard's own directive is WARN, so DEBUG is not admitted"
+        );
+    }
+
+    /// A segment carrying no directive is not a declaration, so it is dropped
+    /// beside real ones instead of failing the whole value at the parser.
+    #[test]
+    fn a_hollow_segment_beside_real_directives_is_dropped_not_an_error() {
+        let hollow = default_log_filter_from(Some("info, ,warn"))
+            .expect("a segment carrying no directive never fails the operator's real ones");
+        assert!(
+            !hollow.declared_blank,
+            "real directives beside a hollow segment are still a declaration"
+        );
+        let without_it = default_log_filter_from(Some("info,warn"))
+            .expect("the same declaration without the hollow segment is a directive");
+        assert_eq!(
+            guard_admits(hollow.filter),
+            guard_admits(without_it.filter),
+            "the hollow segment changed what the operator's real directives admit"
         );
     }
 }
