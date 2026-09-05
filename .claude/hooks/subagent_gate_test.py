@@ -876,6 +876,32 @@ CASES = [
     # carrier, and the payload it carries is still the wrapped body.
     ("a paren-led payload inside a subshell",
      '(bash -c "(cp a HYLLA.md)")', BUILD, "DENY-MECHANISM"),
+    # --- a here-string into a shell. The payload stands in a REDIRECTION
+    # operand, not behind a flag, and a redirection into a shell is a read — so
+    # the flag-driven extraction found nothing and no write arm ever saw the
+    # body. Measured ALLOWING against the real hook. RED-BEFORE / GREEN-AFTER.
+    ("a here-string bash payload — THE MEASURED BYPASS",
+     'bash <<< "cp a HYLLA.md"', BUILD, "DENY-MECHANISM"),
+    ("its git twin", 'bash <<< "git commit -m x"', BUILD, "DENY-GIT"),
+    ("a here-string sh payload wrapping a subshell",
+     'sh <<< "(cp a HYLLA.md)"', BUILD, "DENY-MECHANISM"),
+    # The guard, which may only say NO: an inert payload keeps running, so the
+    # fix reads the body rather than refusing the operator.
+    ("a here-string payload that only reads — GREEN/GREEN control",
+     'bash <<< "rg -c x HYLLA.md"', BUILD, "ALLOW"),
+    # A here-string on a NON-shell word feeds stdin DATA, not a command string,
+    # so it stays what it is and the operator itself is not the trigger.
+    ("a here-string into a reader is not a carrier — GREEN/GREEN control",
+     "rg <<< x", BUILD, "ALLOW"),
+    # Spellings of the same one redirection: bash reads its stdin script with or
+    # without `-s`, a bare `-` is the same request, and the body may be glued to
+    # the operator.
+    ("a here-string behind the stdin flag", 'bash -s <<< "cp a HYLLA.md"',
+     BUILD, "DENY-MECHANISM"),
+    ("a here-string behind a bare dash", 'bash - <<< "cp a HYLLA.md"', BUILD,
+     "DENY-MECHANISM"),
+    ("a here-string glued to the operator", 'bash <<<"cp a HYLLA.md"', BUILD,
+     "DENY-MECHANISM"),
     ("a loop body of subshells still builds",
      "for p in a b; do (cargo check -p $p); done", BUILD, "ALLOW"),
     ("a function defined to build", "f() { cargo check; }", BUILD, "ALLOW"),

@@ -432,6 +432,35 @@ def _paren_body(args, k: int):
     return " ".join(out) if out else None
 
 
+def _here_string(args):
+    """The here-string body in `args`, or None.
+
+    Read from the REDIRECTION OPERAND rather than from a flag, which is what
+    separates it from every other payload here: a here-string carries no `-c`,
+    so a flag-driven search found nothing while the shell ran the body as a
+    command string. Asked only of a shell command word — on any other word the
+    body is stdin DATA and reading it as a command would invent one.
+
+    An fd prefix (`0<<<`) opens the same operator, and the body is one word
+    whether it is glued to the operator or stands after it.
+
+    A body OPENING with a paren arrives already split into its own tokens, since
+    `_word_break` runs before any payload is extracted — so it is rejoined here,
+    exactly as the `-c` arm rejoins it, or the recursion is handed a bare `(`.
+    """
+    for k, a in enumerate(args):
+        op = a.lstrip("0123456789")
+        if not op.startswith("<<<"):
+            continue
+        if op[3:]:
+            return op[3:]
+        j = k + 1
+        if j >= len(args):
+            return None
+        return _paren_body(args, j) if args[j] == "(" else args[j]
+    return None
+
+
 def _carrier_payload(tokens, i: int):
     """The command string the carrier at `i` will itself run, or None.
 
@@ -453,12 +482,17 @@ def _carrier_payload(tokens, i: int):
     word position, because a paren-led word after a leading one is still the
     subshell the shell runs, and reading only the first left the rest unjudged.
 
-    RESIDUAL, executed and open: a here-string payload — `bash` with a
-    three-angle redirection — reaches no arm here. This reads a FLAG to find
-    the payload, and a here-string carries none: the body is a redirection, and
-    a redirection into a shell is a READ, so the write arms see nothing to
-    name. Closing it means extracting a payload from the redirection instead of
-    from a flag, which is a different seam.
+    TWO CARRIER SHAPES, read from different places and handed to the same
+    recursion: the `-c` flag's value, and the here-string OPERAND. A shell reads
+    a here-string as its script, so the body is a command string however the
+    shell was told to take it.
+
+    RESIDUALS, both for one reason — the payload is not in the string, so
+    nothing here can read it. A piped script (`cat f | bash`) arrives on stdin
+    from another segment's output. A script FILE (`bash f.sh`) names a path
+    whose bytes this gate never opens, and whose content can change between the
+    verdict and the run. The mechanism arm still refuses the shell WRITE that
+    would author either one, so neither is a route a persona can prepare here.
     """
     name = os.path.basename(tokens[i])
     args = tokens[i + 1:]
@@ -477,7 +511,9 @@ def _carrier_payload(tokens, i: int):
                 if args[j] == "(":
                     return _paren_body(args, j)
                 return args[j]
-        return None
+        # `-c` wins where both stand: bash runs the flag's string and the
+        # here-string is then only its stdin.
+        return _here_string(args)
     if name not in EVAL_CMDS:
         return None
     words = []

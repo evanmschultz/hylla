@@ -136,7 +136,19 @@
 >   REFUTED on the generalized claim: two further carrier shapes are SUSPECTED by bytes to escape the
 >   mechanism arm — an eval word list with a NON-leading paren, and a `-c` payload behind the `--`
 >   option terminator on the shell branch — plus an undocumented here-string residual; `CW-N29l`
->   executes both first and closes them, hook lane alone, ahead of `CW-N29k`). `CW-N29i` itself then failed-kept on its NINTH prose round (an example printed unquoted
+>   executes both first and closes them, hook lane alone, ahead of `CW-N29k`) · `775f6951`
+>   (`CW-N29l`: BOTH suspected escapes REPRODUCED on the unchanged hook and closed — the eval word
+>   list reads a paren body at any position, the shell branch skips one `--` (measured: bash consumes
+>   exactly one); a `DENY-GIT` cause token pins the git twins; 715/715 — and its executed hunt found
+>   the here-string carrier `bash <<< "cp a HYLLA.md"` / `bash <<< "git commit -m x"` OPEN on the
+>   mechanism arm, because the extractor keys on a flag and a here-string carries none; `CW-N29m`
+>   closes it, hook lane alone). `8d6a77f8` (`EV-OVERLAP-VEC-c`: the Embedded arm IS reachable in
+>   production — a backfilled pre-WG6 head with no bounding node row, then a first node row at a later
+>   snapshot, then the re-embed — and only the new test reddens under the close-bound mutation, which
+>   is the executed proof of the previous falsifier's MAJOR-2; the negative-end sentence is now true of
+>   this table; the oracle flags inverted ends; twins pending) · `0fc96ac7` (`EB-B1c`: the batch budget
+>   rides the model setting from declaration to read-back with the declaring layer's provenance,
+>   every exhaustive use on both blind surfaces updated, falsifier red on the read-back; twins pending). `CW-N29i` itself then failed-kept on its NINTH prose round (an example printed unquoted
 >   where only the quoted spelling is unseen): the medium is wrong, so `CW-N29k` binds every docstring
 >   example to a locked suite row through a reconciliation case rather than writing another sentence.
 >   `EV-3n` COMPLETE at `015900b1` (the CLI GraphSource forwards storage's band rule; direct
