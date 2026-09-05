@@ -97,8 +97,9 @@ struct ResolvedFilter {
 /// only the EMPTY segment (tracing-subscriber 0.3.23
 /// `filter/env/builder.rs:175`) — a deliberate superset, so a declaration
 /// carrying no directive falls back whether the parser would empty it (`","`)
-/// or reject it (`" , "`). Either way it yields ZERO directives, and a
-/// zero-directive filter injects no default and drops every event.
+/// or reject it (`" , "`). The two are not one outcome: `","` parses to a
+/// filter holding no directive, which drops every event with no error, while
+/// `" , "` is refused outright. The fallback covers both.
 fn declaration_is_blank(declared: &str) -> bool {
     !declared
         .split(',')
@@ -170,11 +171,15 @@ fn init_logging_with(declared: Option<&str>, bridge: LogBridge) -> Result<(), Lo
         .with_env_filter(resolved.filter)
         .finish();
     match bridge {
-        // `try_init` installs the subscriber FIRST and bridges `log` after, so
-        // a taken `log` logger refuses with the declared filter already live.
+        // `try_init` claims the dispatcher slot FIRST and bridges `log` after
+        // (tracing-subscriber 0.3.23 `util.rs:62` then `:69-74`), so WHICH slot
+        // was already taken decides what survives the refusal. `TryInitError`
+        // is opaque — one `Box<dyn Error>` over both — so the arm cannot branch
+        // on it and names both outcomes, leaving the appended source Display
+        // (`util.rs:137-142`, the inner error verbatim) to say which happened.
         LogBridge::Capture => subscriber.try_init().map_err(|e| {
             LogInitError::AlreadyInstalled(format!(
-                "a global logger is already installed; the subscriber installs before the `log` bridge, so a taken `log` logger leaves the declared filter installed and `log` records unbridged: {e}"
+                "a global logger is already installed: either the tracing dispatcher slot was taken, in which case nothing this call built is installed and the declared filter is discarded, or only the `log` bridge was refused, leaving the declared filter live and `log` records unbridged; the error below names which: {e}"
             ))
         })?,
         LogBridge::Leave => tracing::subscriber::set_global_default(subscriber).map_err(|e| {
@@ -193,9 +198,9 @@ fn init_logging_with(declared: Option<&str>, bridge: LogBridge) -> Result<(), Lo
 
 /// Install the process-wide subscriber for the two FE hosts, devserver and
 /// Tauri. The CLI keeps its own init (`hylla-cli/src/main.rs`), so this is not
-/// yet the one seam every host shares; and only the devserver writes anywhere
-/// an operator watches, so the blank-declaration WARN is loud there and lands
-/// on the desktop's unread stdout.
+/// yet the one seam every host shares. The blank-declaration WARN is loud on
+/// the devserver; on a bundled `.app` launched without a terminal it lands on
+/// a stdout no one reads.
 ///
 /// WHY IT LIVES HERE: `app/src-tauri` takes no `tracing-subscriber` dependency
 /// and reaches it only through this crate, and a per-host filter drifts —
@@ -250,11 +255,19 @@ mod logging_tests {
         );
     }
 
+    /// The `log`-taken exit of `try_init`: the dispatcher slot was free, so the
+    /// DECLARED filter is installed and only the bridge is refused.
+    ///
+    /// The occupancy predicate is a second `set_global_default` returning `Err`.
+    /// `has_been_set` cannot serve: it reads a never-cleared flag that scoped
+    /// `set_default` also raises (tracing-core 0.1.36 `dispatcher.rs:340-341`
+    /// against `:849`), so it is monotone and scope-blind — true even where
+    /// nothing global was ever installed.
     #[test]
     fn the_devserver_seam_refuses_when_the_log_logger_is_already_claimed() {
         claim_the_log_logger();
 
-        let err = init_logging_with(None, LogBridge::Capture)
+        let err = init_logging_with(Some("hylla_llm::guard=warn"), LogBridge::Capture)
             .expect_err("the bridge cannot claim a logger something else owns");
 
         assert!(
@@ -262,8 +275,44 @@ mod logging_tests {
             "the devserver seam must refuse by type, not by silent fallback: {err}"
         );
         assert!(
-            tracing::dispatcher::has_been_set(),
-            "the refusal came before the subscriber was installed, so the arm's message describes a state that never happens: {err}"
+            tracing::subscriber::set_global_default(tracing_subscriber::registry()).is_err(),
+            "the global slot is still free after the refusal, so nothing was installed and the arm's `log`-taken branch is false: {err}"
+        );
+        assert!(
+            tracing::event_enabled!(target: "hylla_llm::guard", tracing::Level::WARN),
+            "the slot is occupied but the guard's declared WARN is dropped, so the occupant is not the declared filter: {err}"
+        );
+        assert!(
+            !tracing::event_enabled!(target: "hylla_llm::guard", tracing::Level::INFO),
+            "INFO is admitted for a target declared at WARN, so the occupant is some other subscriber and the declaration was discarded: {err}"
+        );
+    }
+
+    /// The dispatcher-taken exit of `try_init`: it refuses at `util.rs:62`
+    /// before the bridge, so nothing this call built is installed.
+    #[test]
+    fn the_devserver_seam_refuses_when_the_tracing_dispatcher_is_already_claimed() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::registry().with(tracing_subscriber::EnvFilter::new("warn")),
+        )
+        .expect("nextest gives each test its own process, so the global slot is free here");
+
+        let err = init_logging_with(Some("debug"), LogBridge::Capture)
+            .expect_err("the seam cannot install over a dispatcher something else owns");
+
+        assert!(
+            matches!(err, LogInitError::AlreadyInstalled(_)),
+            "a taken dispatcher must refuse by type, not by silent fallback: {err}"
+        );
+        assert!(
+            tracing::event_enabled!(target: "hylla_llm::guard", tracing::Level::WARN),
+            "the foreign subscriber admits nothing, so the DEBUG denial below would hold whatever this call did"
+        );
+        assert!(
+            !tracing::event_enabled!(target: "hylla_llm::guard", tracing::Level::DEBUG),
+            "the declared DEBUG filter went live over an occupied slot, so the arm's discarded-declaration branch is false: {err}"
         );
     }
 
@@ -329,25 +378,23 @@ mod logging_tests {
     #[test]
     fn the_refusal_names_rust_log_and_quotes_the_declared_value() {
         // Padded and carrying a hollow segment, so the RAW declaration and the
-        // trimmed one the parser saw are different strings.
-        let declared = " hylla_llm::guard=offf , ";
+        // trimmed one the parser saw are different strings. The second ends in
+        // a newline, which a shell-set value carries and which only the raw
+        // form shows.
+        for declared in [" hylla_llm::guard=offf , ", " hylla_llm::guard=offf ,\n"] {
+            let err = default_log_filter_from(Some(declared))
+                .expect_err("a mistyped level is not a filter");
 
-        let err =
-            default_log_filter_from(Some(declared)).expect_err("a mistyped level is not a filter");
-
-        let rendered = err.to_string();
-        assert!(
-            rendered.contains("RUST_LOG"),
-            "the refusal never names the variable the operator set: {rendered}"
-        );
-        assert!(
-            rendered.contains(declared),
-            "the refusal echoes something other than what the operator set, so its own whitespace is invisible: {rendered}"
-        );
-        assert!(
-            rendered.contains(&format!("{declared:?}")),
-            "the declaration is rendered unquoted, so its bounding whitespace cannot be seen: {rendered}"
-        );
+            let rendered = err.to_string();
+            assert!(
+                rendered.contains("RUST_LOG"),
+                "the refusal never names the variable the operator set: {rendered}"
+            );
+            assert!(
+                rendered.contains(&format!("{declared:?}")),
+                "the refusal does not carry the quoted raw declaration, so its bounding whitespace cannot be seen: {rendered}"
+            );
+        }
     }
 
     #[test]
