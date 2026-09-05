@@ -1,0 +1,44 @@
+{
+  "id": "EV-3u",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the read-only recovery enumerates only shapes that exist and its oracle names a door the view never mints",
+  "objective": "SUCCESSOR TO the EV-3t falsification MAJOR-1, MINOR-2, MINOR-3, MINOR-4 (crates/hylla-mcp/src/tools/skill.rs only). (1) read_only_view_method (~:84-116, re-derive): the bare downcast_ref::<StorageError> arm ~:106 is dead - no CheckRunError::Failed site in the workspace boxes a bare StorageError (the three sites box String, JoinError, CheckError) - DELETE it, and the docstring ~:77-83 plus the body comment ~:90-94 enumerate exactly the two recovered shapes plus the String site, in CODE ORDER (the String scope-guard is the first site, not the third), with the fourth-type caveat. (2) The outer match ~:110 is a wildcard: make it exhaustive over SkillToolError and hylla_skill::SkillError (the Authority arm stays a named arm that documents WHY it is not recovered: authority resolves off the raw store, and ToolError::Storage is its own mapping), so a future SkillError variant wrapping a StorageError fails to compile rather than reaching the wire untagged; if exhaustiveness over SkillError is impossible (foreign non_exhaustive), say so and lock it with a test instead. (3) the_production_check_registry_maps_a_refusal_to_a_tagged_invalid_params ~:2397-2398: use at least one door name CommittedOnlyReads never mints (e.g. nodes) so the assertion discriminates the injected origin from the view's own vocabulary. ORACLE: the existing production-registry test stays green with the door name changed and a NEW guard asserts read_only_view_method returns None for a boxed bare StorageError (the shape the workspace cannot mint - documenting that it is not recovered on purpose). REFUTING OBSERVATION, executed once and restored: re-adding the bare arm makes that guard RED. WHY-only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3t-build-qa-proof",
+    "EB-B4z-build-qa-proof",
+    "EB-B4z-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/skill.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE: a named guard asserts a boxed bare StorageError is NOT recovered (None) and re-adding the deleted arm reddens it (executed, pasted, restored); the production-registry oracle stays green with at least one door name the view never mints.",
+    "GUARDS, may only say NO: rg for a bare downcast_ref::<StorageError> in read_only_view_method exits 1; the docstring names exactly the sites that exist, in code order; the outer match over SkillToolError/SkillError is exhaustive (or the impossibility is stated and test-locked); hylla-mcp suite grown or equal, none removed; clippy, fmt clean; cargo check --workspace --all-targets --all-features clean."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 15,
+    "test_loc": 25,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-mcp --all-targets -- -D warnings; cargo fmt -p hylla-mcp -- --check; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. FALSIFIER, RUN AND OBSERVE RED, restore with Edit: re-add the bare StorageError arm. SERIALIZER: hylla-mcp mutated - after the EB-B4z twins (their cli suite compiles hylla-mcp); no hylla-mcp or workspace reader concurrently."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

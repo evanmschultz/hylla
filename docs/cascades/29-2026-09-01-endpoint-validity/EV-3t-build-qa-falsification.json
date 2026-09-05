@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EV-3t build falsification: can a refusal still reach the wire untagged through production",
   "objective": "Attack the EV-3t commit (git log -1 -- crates/hylla-mcp/src/tools/skill.rs). Hunt: (1) RefusingReads: does its refusal really originate where a real pinned CommittedOnlyReads would refuse, or does it short-circuit run_check before the box it claims to exercise (trace each pair to its exact box line); (2) does the ResourceLeakCheck pair actually reach the CheckError box, or could an earlier scope/lookup failure produce the same -32602 for a different reason (a false-positive tag); (3) a FOURTH CheckRunError::Failed site or a fourth boxed type that arrives later - what reddens, and is the exhaustive JoinError match really exhaustive over the current enum (read hylla-deps join.rs); (4) the String site guard: can it pass while the site silently boxes an error type (what would the test observe); (5) the LocalRegistry: with its mirror claim gone, does it still lock anything the production oracle does not, or is it now dead weight the docstring over-justifies; (6) refused_method: with two pairs, can a mapping that returns the FIRST refused door name for every check pass (order-dependent); (7) the AF13 sentence: count the VERBATIM doors in the docstring yourself and confirm six. Mutation table analytic with a RED/GREEN prediction each. Sizing via node.py sizing --by build-qa-falsification on EV-3t. Report plain text; NEVER outcome/comment/set. Report the auto-mode attachment refusal including its absence.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EV-3t"
@@ -38,5 +38,11 @@
   "target_id": "EV-3t",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited); EV-3t not RISKY. VERDICT REFUTED (0 BLOCKING, 1 MAJOR, 4 MINOR; the ORACLE half SUPPORTED, the enumerated-docstring half fails), landed by the orchestrator from the twin's plain-text report after auditing its stream (50 rows; two rg exit-1 rows; git mutations 0; out of scope 0; one node.py sizing call; no outcome written; attachment ABSENT). Suite run once: hylla-mcp 513/513. MAJOR-1 (byte-verified by the orchestrator: rg CheckRunError::Failed over crates/ shows exactly three production construction sites ~:618 String, ~:635 JoinError, ~:661 CheckError, and the downcast_ref::<StorageError> arm at ~:106): the docstring ~:79-81 and comment ~:90-92 name a BARE StorageError as one of three shapes reaching the recovery; no production or test site boxes one and none can (GraphCheck::run is fixed to CheckError, cross_surface_findings returns JoinError), so the arm is dead and untested - removing it reddens nothing (M6). The enumeration replaced a universal with a map that has one fictional entry, the same failure mode. MINOR-1 (pre-existing, outside the diff): CommittedOnlyReads::get_node ~:429-438 mints ReadOnlyView{get_node} for a duplicate-identity fault, which the mapping now tags read-only-view - a false, unactionable tag (already a declared EV residual). MINOR-2: the outer match at ~:110 is a wildcard over SkillToolError/SkillError while the comment ~:93-94 claims the compile-guarantee for the whole; a new SkillError variant wrapping a StorageError reaches the wire untagged (M11); Authority ~:130 bypasses recovery entirely (declared residual). MINOR-3: 'The third site boxes a String' ~:81-82 - in code order the String site is FIRST; the ordinal has no antecedent. MINOR-4: the oracle's door names apply and delete_artifact ~:2397-2398 collide with the view's own refusal vocabulary, so the origin-inside-the-injected-store claim is not discriminated by assertion (a name the view never mints, e.g. nodes, would be). SURVIVED: both pairs reach their exclusive box sites; JoinError and CheckError arms exhaustive; no fourth Failed site; LocalRegistry not dead weight; VERBATIM six correct; no tests removed; M1-M5, M7, M10 all RED. SIZING 1/14/224/1 recorded. DISPOSITION: MAJOR-1, MINOR-2 (outer match), MINOR-3 and MINOR-4 -> successor EV-3u; MINOR-1 and the Authority bypass stay declared residuals on EV. Work KEPT."
+    ],
+    "ts": "2026-09-05T12:20:00Z"
+  }
 }

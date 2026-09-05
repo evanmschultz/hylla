@@ -46,5 +46,49 @@
       "body": "LANDED by the orchestrator after re-running every gate (builder stream: 60 rows, zero ERR, git mutations 0, out of scope 0, no node.py, no cargo add, no python3 -c in any spelling; attachment PRESENT bare-appended and REFUSED). RE-RUN: hylla-mcp nextest 513/513 (510 -> 513, none removed); clippy -p hylla-mcp --all-targets -D warnings clean; cargo fmt --all --check clean; cargo check --workspace --all-targets --all-features clean; section-8 filter over added lines exit 1; numstat skill.rs 281/7, DEFERRED.md 1/1. AS BUILT: read_only_view_method gains a third arm downcasting hylla_deps::JoinError matched EXHAUSTIVELY (Storage / InvalidFinding, no wildcard, so a new JoinError variant carrying a storage error fails to compile); its docstring states the ENUMERATED truth - run_check mints the CheckRunError::Failed box at three sites (String scope-guard, JoinError, CheckError), only named concrete types are recovered, a fourth boxed type reaches the wire untagged; the scope-guard site carries a WHY that its String box cannot carry a storage refusal; Tier2CheckRegistry constructor unchanged. ORACLE the_production_check_registry_maps_a_refusal_to_a_tagged_invalid_params drives the PRODUCTION Tier2CheckRegistry over band_fixture with RefusingReads (a Storage whose node stream yields Err(ReadOnlyView{method})) ranged over two pairs - the shipped ResourceLeakCheck -> CheckError box with apply, and CI_WORKFLOW_EXPOSURE_CHECK -> cross_surface_findings -> JoinError box with delete_artifact - each asserting INVALID_PARAMS, the read-only-view tag and refused_method == method. FALSIFIER executed RED with output pasted: production CheckError box -> err.to_string().into() reddens the new test (-32603 vs -32602) while the LocalRegistry mirror stays GREEN - MAJOR-2 reproduced and now covered; restored. GUARDS: a_read_only_view_inside_a_join_error_is_recovered (positive + a String-box None control); the_scope_guard_site_carries_no_recoverable_error_type (production run_check under Scope::Corpus renders the scope sentence and downcasts to none of the three named types; honest limit stated - a String box is an opaque adapter, not downcastable to String). LocalRegistry KEPT with its false mirror claim replaced by what it locks (a WRITING check the production pack cannot hold, refusal minted by CommittedOnlyReads itself) and naming the production sibling. FOLD: DEFERRED.md AF13 lists list_artifacts' per-artifact latest_version (six HEAD-answering doors). Twins minted; the verdict is theirs."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T09:32:06Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git diff -U0 fa53133b~1 fa53133b: prod hunks +8 (:76) +5 (:90) +11 (:98) +5 (:610) = 29 above mod tests (skill.rs:1058-1059); test hunks +10 (:2161) +242 (:2269) = 252; 281 total matches numstat. prod symbol = read_only_view_method (skill.rs:84) - run_check's change (:610-614) is comment-only. docs/DEFERRED.md 1/1 is prose, uncounted. Planner 1/25/60/1: prod within 4 LOC; test_loc 60 -> 252 driven by the 18-method RefusingReads Storage impl the production-registry oracle requires. Telemetry, not a finding (DL-241).",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 29,
+        "test_loc": 252,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 25,
+          "measured": 29
+        },
+        "test_loc": {
+          "recorded": 60,
+          "measured": 252
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T12:05:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show fa53133b numstat 281/7 over skill.rs: prod hunks @@-73,18+73,39 and @@-586,6+607,11 add 29 lines of which 14 are code (via_check :95-97, via_join :98-104, the chained downcast :105-108), the rest docstring/WHY; test hunks @@-2132 and @@-2234 add 224. One prod symbol touched (read_only_view_method), one prod file. DEFERRED.md 1/1 is doc. Planner test_loc 60 vs measured 224 - reported telemetry, not a veto (DL-241).",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 14,
+        "test_loc": 224,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 25,
+          "measured": 14
+        },
+        "test_loc": {
+          "recorded": 60,
+          "measured": 224
+        }
+      }
+    }
+  ]
 }
