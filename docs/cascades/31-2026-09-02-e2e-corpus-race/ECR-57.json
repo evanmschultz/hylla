@@ -10,7 +10,14 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "ECR-56"
+    "ECR-56",
+    "ECR-13",
+    "ECR-34",
+    "ECR-38",
+    "FE-2",
+    "FE-3",
+    "ECR-38-build-qa-proof",
+    "ECR-38-build-qa-falsification"
   ],
   "paths": [
     "app/tests/e2e/settings-harness.spec.ts"

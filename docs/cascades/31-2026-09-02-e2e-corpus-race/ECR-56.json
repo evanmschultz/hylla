@@ -10,7 +10,17 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "ECR-58"
+    "ECR-58-build-qa-proof",
+    "ECR-35",
+    "ECR-37",
+    "ECR-38",
+    "ECR-39",
+    "ECR-35-build-qa-proof",
+    "ECR-35-build-qa-falsification",
+    "ECR-38-build-qa-proof",
+    "ECR-38-build-qa-falsification",
+    "ECR-39-build-qa-proof",
+    "ECR-39-build-qa-falsification"
   ],
   "paths": [
     "app/tests/e2e/settled-summary.spec.ts"

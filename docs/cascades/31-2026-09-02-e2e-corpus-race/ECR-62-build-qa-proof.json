@@ -7,7 +7,7 @@
   "lens": null,
   "title": "ECR-62 build proof: the docstrings name what each test drives",
   "objective": "Is the ECR-62 claim SUPPORTED at the landed commit (git log for the docs(settings) commit after 8938a785)? Re-derive: the diff on util.rs is comment-only (every changed line begins with ///); the LIMITS docstring and the clears-inside docstring each name exactly the function their test calls; the seven other list_drained callers named in the docstring are the real caller set (rg list_drained across the crate); no universal over surfaces, no history; the retained sentence at ~:57 in the production docstring is a reachability rationale, not a coverage claim; rg -F for the removed phrases exits 1; hylla-settings suite green at the count of the tree you are on (the tree may carry ECR-63 too - report the count you observe and why). Do NOT run node.py at all; sizing by hand from git show --numstat.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "ECR-62"
@@ -37,5 +37,11 @@
   "target_id": "ECR-62",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 2 MINOR informational), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, out of scope 0, no node.py; attachment ABSENT). At 069cd2ba: numstat 12/6 on util.rs, every changed line begins with ///, zero code lines; the LIMITS docstring (~:166-171) and the clears-inside docstring (~:233-239) name exactly what each test calls (harness_list at ~:197 through the exhaustion sibling; list_drained_with_retry_observer at ~:251); the eight production list_drained call sites re-derived (lsp_list, setting_list, trust_list, workflow_list, prompt_list, routes_list, skills_list, harness_list) so the seven named callers are the real set and event_log.rs:107 is correctly a comment not a call; no universal over surfaces, no history. Suite executed at HEAD 67fe90dc: hylla-settings 192/192, both util tests green; 192 = 189 + ECR-61 (2) + ECR-63 (1). MINOR-A (planner record defect): the acceptance's literal rg -F \"every list surface\" exits 0 at util.rs:63, which is the PRODUCTION list_drained docstring's budget-reachability rationale, not the removed coverage claim; the real removed singular-definite phrase is \"the production list surface\" (exit 1). MINOR-B: the planner count 189 predates ECR-61 and ECR-63. Sizing re-derived 0/0/12/0 (comment lines)."
+    ],
+    "ts": "2026-09-05T14:20:00Z"
+  }
 }

@@ -9,9 +9,7 @@
   "objective": "Is the ECR-58 claim SUPPORTED at c6ac2381? Re-derive: util::list_drained routes the statement issue plus its FIRST step through retry.rs run_with_lock_retry in BOTH arms and drains the same statement afterwards; the two named tests drive the production harness_list surface for both arms; the exhaustion test asserts LockRetryExhausted with attempts equal to LOCK_RETRY_MAX_ATTEMPTS; the clears-inside-budget test cannot pass vacuously (a read answering before the release must fail); hylla-settings 189/189, clippy -D warnings, fmt, workspace all-features check; the budget, classifier and backoff remain defined once; no new pub item; docstrings say why, never history. Re-run the suite and the two filters yourself.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [
-    "ECR-58"
-  ],
+  "blocked_by": [],
   "paths": [
     "crates/hylla-settings/src/util.rs",
     "crates/hylla-settings/src/retry.rs"

@@ -1,0 +1,39 @@
+{
+  "id": "ECR-59-build-qa-falsification",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "ECR-59 probe falsification: did the run actually test what the drop needs",
+  "objective": "Can the ECR-59 probe conclusion be FALSE? Hunt, read-only over the artifacts (log at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla-main/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/ecr59-e2e.log, run directory app/test-results/run-2026-09-05T12-16-06-183Z, and the earlier failing run app/test-results/run-2026-09-05T11-15-38-263Z whose five mobile traces carry the drop): (1) did DEBUG=pw:webserver really surface Vite STDOUT, or only stderr - find a line that can only come from stdout; (2) would a socket drop be visible in the probe run at all when no test failed - traces are retained only on failure, so a drop that a test survived leaves no console line anywhere; state exactly what the probe can and cannot exclude; (3) was the load profile comparable (worker count, project order, the same specs run, the corpus seed) - compare the two runs headers; (4) any failed or flaky line the summary rg could have missed (grep the whole log for the cross mark and for retry); (5) the stated next experiment - is it discriminating, or is there a cheaper one (for example --trace on with retain for all tests, or a vite --debug hmr flag) - name the cheapest experiment that would separate a server-side close from a client-side one; (6) is anything in the probe report a claim not backed by a quoted byte. Do NOT run Playwright or cargo; no node.py; the orchestrator lands your verdict. Declare OPUS FALLBACK LENS in line one.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-59"
+  ],
+  "paths": [
+    "app/playwright.config.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "REFUTED if any hunt yields a byte-verified defect in the probe conclusion; SUPPORTED otherwise with each hunt reported and the exclusion boundary stated."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "rg over both run logs and the retained traces; no execution."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-59",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

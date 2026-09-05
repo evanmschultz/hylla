@@ -1,0 +1,48 @@
+{
+  "id": "ECR-63-build-qa-falsification",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "ECR-63 build falsification: can a limit still abort or the page still change",
+  "objective": "Can the ECR-63 claim be FALSE at HEAD? Hunt: (1) other paths from a caller-supplied limit to an allocation or an i64 cast in events_after and the devserver/tauri callers (probe as i64 for usize::MAX becomes -1: is LIMIT -1 the intended unlimited semantics, and does truncated stay correct when the probe cannot exist); (2) any other Vec::with_capacity fed by external input across hylla-settings (rg with_capacity across the crate outside cfg(test)); (3) the new test passes for the wrong reason (a seed smaller than the cap makes the clamp invisible - is the assertion that every row returns and truncated is false enough to discriminate, and would the falsifier the builder ran discriminate); (4) the docstring now names the devserver leg - true at devserver.rs (500 for Backend, 503 for LockRetryExhausted) and the tauri/hylla-workflow statements true; (5) history or narration in changed lines; (6) the PREALLOC_CAP docstring after de-scoping still says why the value is shared. Analytic only; you may run the suite. Do NOT run node.py; sizing by hand. Declare OPUS FALLBACK LENS in line one.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "ECR-63"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/event_log.rs",
+    "crates/hylla-settings/src/util.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "REFUTED if any hunt yields a byte-verified defect; SUPPORTED otherwise with each hunt reported as survived and why."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read event_log.rs, util.rs, devserver.rs, settings_cmds.rs at HEAD; rg with_capacity across the crate; run the suite."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-63",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited; ECR-63 not RISKY). VERDICT REFUTED (0 BLOCKING, 1 MAJOR, 1 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, out of scope 0, no node.py; attachment ABSENT). Suite executed 192/192, the named oracle 1/1. MAJOR-1 (owned by ECR-64): the new test's second assertion assert!(!page.truncated) under limit Some(usize::MAX) is a tautology - truncated is count > n with n == usize::MAX, unsatisfiable for any usize - so a clamp that touched the LIMIT binding (probe.min(PREALLOC_CAP) as i64) keeps the test GREEN on a three-row seed while the docstring at ~:465-468 claims it would cut rows and report truncated; the acceptance's refuting observation (a changed LIMIT semantics) therefore has no oracle. The primary half is sound: removing the hint clamp aborts with capacity overflow, executed by the builder. MINOR-1: the inline comment at ~:189-191 restates the algorithm the code beneath states and duplicates util.rs ~:116-121 verbatim while the constant was deliberately shared. ADJACENT (out of scope, owned by ECR-65): lsp.rs ~:432-435 carries the identical tautological assert under lsp_list(Some(usize::MAX)) and ~:415 narrates the pre-fix abort (section 8 history). SURVIVED: (1) the i64 cast band - every n above i64::MAX binds a negative LIMIT which SQLite treats as unbounded, no n maps to LIMIT 0, truncated correct in every band; (2) the only other with_capacity sites (routes.rs, harness.rs) reserve already-materialized array lengths; (4) devserver 500 for Backend and 503 for LockRetryExhausted, tauri flattens to String, hylla-workflow answers no status - the narrowed docstring is byte-true; (6) PREALLOC_CAP defined once with a why. Sizing re-derived 0/3/32/2 (three changed production lines). DISPOSITION: ECR-63 lands failed with the fix KEPT (the clamp is correct and locked by the executed red-before); ECR-64 and ECR-65 own the tautological asserts and ride the next wave - the orchestrator rules the gate and push proceed on this tree because both successors are test-quality only with no production change."
+    ],
+    "ts": "2026-09-05T14:40:00Z"
+  }
+}

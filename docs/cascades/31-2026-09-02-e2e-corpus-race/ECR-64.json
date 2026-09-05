@@ -1,0 +1,41 @@
+{
+  "id": "ECR-64",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the saturating-limit event test discriminates a LIMIT clamp",
+  "objective": "SUCCESSOR TO ECR-63 (falsification MAJOR-1, MINOR-1). crates/hylla-settings/src/event_log.rs test events_after_with_a_saturating_limit_returns_the_whole_log: its assert!(!page.truncated) is a tautology under limit Some(usize::MAX) (truncated is count > n) and its docstring claims a LIMIT-touching clamp would cut rows and report truncated, which a three-row seed cannot show. ONE SEAM: the test seeds PREALLOC_CAP + 1 rows (1025) and asserts every id returns in order, so a clamp applied to the LIMIT binding instead of the preallocation hint cuts the last row and goes RED on the ids assertion; delete the tautological truncated assert and rewrite the docstring to state exactly what the seed discriminates; trim the inline comment at ~:189-191 that restates the push loop (keep the why, drop the how). Comments and test only; no production line changes beyond deleting comment lines. Rust only; Playwright-free window; no e2e run may compile the devserver while this edits hylla-settings. Refuse and report the auto-mode shell-I/O block if it arrives (report its absence too). No sed/awk/python3 -c in any spelling; edits via Edit only; no git mutation.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-63-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/event_log.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE (named test): events_after_with_a_saturating_limit_returns_the_whole_log seeds PREALLOC_CAP + 1 rows and asserts the returned ids equal the seeded ids in order. EXECUTED FALSIFIER (paste, then restore): bind the LIMIT as probe.min(PREALLOC_CAP) as i64 -> the test RED on the ids assertion (one row missing); a second executed falsifier removing the hint clamp -> capacity overflow as before. GUARDS: rg -n -F \"!page.truncated\" crates/hylla-settings/src/event_log.rs exits 1; cargo nextest run -p hylla-settings green with count 192; clippy -D warnings; fmt; git diff --numstat shows one file and no production code line changed (comment deletions allowed). REFUTING OBSERVATION: a seed at or below PREALLOC_CAP, or a test that passes under the LIMIT-clamp mutation."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 20,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings; the -E filter executed once before written; the two falsifiers; clippy; fmt; numstat. Next wave."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

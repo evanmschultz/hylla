@@ -9,9 +9,7 @@
   "objective": "Is the ECR-61 claim SUPPORTED at the landed commit? Re-derive: events_after keeps its public signature and delegates to a crate-private observer-taking variant; both query sites route the statement issue plus first step through query_cursor_with_lock_retry and drain from the returned first row; probe/truncation/ordering unchanged; the two named tests (clears-inside releasing from inside on_retry with retries >= 1 for both arms and page contents asserted; exhaustion through the public events_after with attempts == LOCK_RETRY_MAX_ATTEMPTS) exist and pass; hylla-settings 191/191 (+2, none removed); clippy, fmt, workspace all-features check clean; no new pub item or constant; docstrings say why, never history; the replacement guard (multiline rg count of budgeted closures equals the conn().query count outside cfg(test)) holds. Run the suite and the filter yourself. Do NOT run node.py at all; re-derive sizing by hand from git show --numstat.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [
-    "ECR-61"
-  ],
+  "blocked_by": [],
   "paths": [
     "crates/hylla-settings/src/event_log.rs"
   ],

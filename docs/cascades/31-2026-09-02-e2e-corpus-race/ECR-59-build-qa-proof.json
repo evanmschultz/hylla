@@ -1,0 +1,45 @@
+{
+  "id": "ECR-59-build-qa-proof",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "ECR-59 probe proof: the captured run supports the report",
+  "objective": "Is the ECR-59 probe report SUPPORTED? Read ECR-59.json (objective, acceptance, outcome evidence). Verify against the artifact bytes only, no re-run: the log at /private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla-main/fcf05181-429b-441a-bb91-2ac868aa1179/scratchpad/ecr59-e2e.log exists, its final summary lines read 180 passed / 78 skipped with no failed or did-not-run line, it carries Vite stdout (the VITE ready line and WebServer-prefixed stdout), rg for server connection lost / server restarted / optimized dependencies / Re-optimizing / full-reload count zero, the run directory app/test-results/run-2026-09-05T12-16-06-183Z exists and its trace directories belong only to skipped graph-scale tests, the settled-summary ledger and settings-harness upsert tests appear as passed on three projects, and git status shows no worktree change from the probe. Read-only; no Playwright, no cargo; you may Read files under that scratchpad path and rg them. Do NOT run node.py; the orchestrator lands your verdict.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "ECR-59"
+  ],
+  "paths": [
+    "app/playwright.config.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "SUPPORTED only if every claim in the ECR-59 outcome is re-derived from the log and run-directory bytes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "rg over the scratchpad log; ls of the run directory; git status."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-59",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 2 MINOR unverifiable-from-artifact), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, out of scope 0, no node.py; attachment ABSENT). Artifact-only re-derivation of every ECR-59 claim: the log's first lines bind it to run-2026-09-05T12-16-06-183Z; pw:webserver lines 57 with a clean teardown; WebServer lines exactly 662; VITE v8.0.16 ready in 188 ms verbatim; 78 skipped / 180 passed with no failed, did-not-run or flaky summary line and Running 258 tests = 180 + 78; 86 rows per project; every trigger grep zero and rg over the run directory for connection lost exits 1; all 62 [vite] lines are (client) forwarding; the settled-summary ledger and settings-harness upsert tests green on three projects; every formerly red mobile test that runs is green and the mobile skips are static project gates re-derived at graph-canvas.spec.ts ~:341-344; the run directory holds only the nine skipped graph-scale traces plus three empty dirs; git status shows only cascade records. MINOR-1: exit 0 is not a token in the log (substance equivalent). MINOR-2: the SHA is not in the artifacts; the earlier failing run directory has since been reaped by the retention rule, so the prior redness rests on ECR-59's record. The conduct claims are the orchestrator's stream audit (done)."
+    ],
+    "ts": "2026-09-05T14:45:00Z"
+  }
+}

@@ -10,7 +10,7 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "ECR-58-build-qa-falsification"
+    "ECR-58-build-qa-proof"
   ],
   "paths": [
     "crates/hylla-settings/src/util.rs"

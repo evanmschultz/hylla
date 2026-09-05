@@ -1,0 +1,48 @@
+{
+  "id": "ECR-63-build-qa-proof",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "ECR-63 build proof: the event page prealloc hint is clamped",
+  "objective": "Is the ECR-63 claim SUPPORTED at HEAD (git log -1, the fix(settings) prealloc commit)? Re-derive: the limit arm of events_after clamps its preallocation hint with n.min(PREALLOC_CAP); PREALLOC_CAP has exactly one definition (util.rs, pub(crate), 1024); LIMIT binding, probe row, truncation and ordering unchanged; the new test events_after_with_a_saturating_limit_returns_the_whole_log passes and the builder pasted a capacity-overflow panic against the pre-change tree; docstring narrowed to the devserver leg with no universal and no history; hylla-settings 192/192 (+1); clippy, fmt, workspace all-features check clean; no wire-shape change. Run the suite and the filter. Do NOT run node.py at all; sizing by hand from git show --numstat HEAD.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "ECR-63"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/event_log.rs",
+    "crates/hylla-settings/src/util.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "SUPPORTED only if every clause is re-derived at the bytes with the suite executed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings; -E test(events_after_with_a_saturating_limit_returns_the_whole_log); rg with_capacity and const PREALLOC_CAP."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-63",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 0 MINOR, 3 INFO), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, out of scope 0, no node.py; attachment ABSENT). EXECUTED at 67fe90dc: hylla-settings 192/192 (+1); events_after_with_a_saturating_limit_returns_the_whole_log 1/1; clippy 0; fmt 0; workspace all-features check 0. Re-derived: event_log.rs:192 Vec::with_capacity(n.min(PREALLOC_CAP)) importing the single pub(crate) const at util.rs:38 (1024, value unchanged); rg with_capacity\\(n\\) exit 1; ORDER BY id, probe n+1, bound as i64, count <= n and truncated: count > n untouched; docstring at ~:110-119 names the devserver leg as 500 (devserver.rs ~:706 puts Backend in the 500 arm), the tauri command returns Result<_, String> flattening both variants, hylla-workflow returns the error with no status - claims narrower than the code, safe direction; no wire-shape change; section 8 clean. Sizing re-derived 0/17/32/2 (prod lines mostly rustdoc, 2 executable). INFO-1 resolved here: the builder's executed red-before is persisted in ECR-63's outcome (capacity overflow at raw_vec/mod.rs:28:5 against the pre-change tree; falsifier removing the clamp reproduced it). INFO-2: the clamp rationale is near-duplicated between the two arms by design. INFO-3: ECR-62 twin records rode the commit."
+    ],
+    "ts": "2026-09-05T14:30:00Z"
+  }
+}

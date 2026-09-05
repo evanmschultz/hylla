@@ -1,0 +1,41 @@
+{
+  "id": "ECR-65",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the saturating-limit lsp test discriminates a LIMIT clamp and drops its history",
+  "objective": "ADJACENT FINDING from the ECR-63 falsification twin (out of ECR-63 scope, pre-existing). crates/hylla-settings/src/lsp.rs test near ~:415-435 (re-derive): lsp_list(Some(usize::MAX)) asserts !listing.truncated, a tautology (truncated is count > n with n == usize::MAX), and its comment narrates the pre-fix abort (Pre-fix Vec::with_capacity(usize::MAX) aborted), section 8 history in source. ONE SEAM, same shape as ECR-64: seed PREALLOC_CAP + 1 rows and assert every row returns in order so a LIMIT-touching clamp in util::list_drained goes RED; delete the tautological assert; replace the history sentence with the why. Test and comments only. Rust only; Playwright-free window; blocked by ECR-64 because both edit hylla-settings and run its suite. Refuse and report the auto-mode shell-I/O block if it arrives (report its absence too). No sed/awk/python3 -c in any spelling; edits via Edit only; no git mutation.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-64"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/lsp.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "ORACLE (named test in lsp.rs): the saturating-limit test seeds PREALLOC_CAP + 1 rows and asserts the returned rows equal the seeded set in order. EXECUTED FALSIFIER (paste, then restore): in util::list_drained bind the LIMIT as probe.min(PREALLOC_CAP) -> the lsp test RED on the row assertion. GUARDS: rg -n -F \"!listing.truncated\" crates/hylla-settings/src/lsp.rs exits 1; rg -n -F \"Pre-fix\" crates/hylla-settings/src/lsp.rs exits 1; cargo nextest run -p hylla-settings green with the same count; clippy; fmt; numstat one file, test and comment lines only. REFUTING OBSERVATION: a seed at or below PREALLOC_CAP, or history narration remaining in the test."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 20,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings; the -E filter executed once before written; the falsifier; clippy; fmt; numstat. Next wave."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
