@@ -1,0 +1,39 @@
+{
+  "id": "EB-B4s-build-qa-falsification",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B4s build falsification: the last lens on the trim oracle",
+  "objective": "Refute 11ae6530: with the full input inventory, is any of the five named impostors (take-last, take-first, reverse, keep-first-and-last, lowercase) still green; does the case test's second half really discriminate lowercasing from HEAD (a filter admitting nothing vs a guard match); does binding info at the 'info, warn' case rest on the last-wins replace being stable across tracing-subscriber's pinned version; section 8. Any further impostor beyond these is a declared residual on EB-B4 - this is the last round.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-fe-api/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Analytic mutation table; verdict SUPPORTED or REFUTED with re-derived lines."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 41,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features -E 'test(a_capital_is_a_level) + test(a_declared_directive_that_is_not_last) + test(surrounding_whitespace)' only."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4s",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

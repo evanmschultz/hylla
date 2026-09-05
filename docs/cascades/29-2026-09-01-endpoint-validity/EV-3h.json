@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the skill graph source answers existence and edges exactly as storage does at the pin",
   "objective": "RE-CUT OF EV-3d's blocked sites 1 and 2 under the orchestrator's ruling. crates/hylla-mcp/src/tools/skill.rs: StorageSource::outgoing_edges drops any edge whose version_start.is_working() (~:107-110) and node_exists_at skips working rows whenever a pin is present (~:124-131); the GraphSource trait contract in crates/hylla-skill/src/group.rs (~:52-68) prescribes that skip and its docstring still cites read_node_at's deleted skip; the sibling impl in crates/hylla-skill/src/lib.rs (~:380-402) carries the same skip. The locking test hylla_skill_run_working_band_edge_never_surfaces (skill.rs ~:1108-1144) mints its 'working' edge with Snapshot::new(1), which is a LEGACY band-0 raw row, not a scaled working overlay - so the test asserts the wrong class. THE FIX, one seam: delete the Rust-side band tests at both impls and the trait contract's prescription; rewrite the trait docstring to say storage owns the band rule; rewrite the locking test's fixture to open a genuine working overlay through production advance_working_set (WorkingSetOp::Open / EdgeOpen) so it keeps asserting that ANOTHER session's in-flight edge never surfaces at a committed pin - which the SQL guard now guarantees - and add the legacy arm (a Snapshot::new(1) edge IS visible at a committed pin, as storage yields it). Sizing and lines re-derived by the builder. WHY only in comments.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3d-build-qa-proof",
