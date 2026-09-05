@@ -1,0 +1,47 @@
+{
+  "id": "EV-3w",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the EV-3b trial table exists: every falsifier and evasion executed and recorded by name",
+  "objective": "SUCCESSOR OF EV-3b (FAILED, work KEPT: the scan crates/hylla-search/tests/endpoint_consumer_coverage.rs stays). Both EV-3b lenses refuted it. The proof twin: acceptance clause 3 requires each falsifier and each evasion shape to be TRIED by mutation and RECORDED BY NAME, and nothing was recorded because the builder report was voided by denied rm/mv calls. The falsification twin, byte-verified by the orchestrator: calls_helper keys on the token endpoint followed by ONE colon (:325, Tok::next is one char), so a struct field endpoint: whitelists the next identifier and any call of it anywhere excuses the file (false GREEN); read_dir (:376) is one level deep and drops directories silently; SKIP (:21) exempts mod.rs by filename while clause 2 denies any per-file list; blank_test_modules (:201) is defeated by a second attribute and mis-blanks production after a bare mod tests; declaration. This droplet repairs those four recogniser defects, makes the walk recursive, executes the WHOLE trial set by Edit-and-restore (never rm: a trial file is emptied to a comment-only stub and reported for the orchestrator to delete, or the trial is done inside an existing file), and records each verdict as OBSERVED. Serial behind EV-3g (endpoint.rs in flight, same crate suite). EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3g-build-qa-proof",
+    "EV-3g-build-qa-falsification",
+    "EV-3j",
+    "EV-3k"
+  ],
+  "paths": [
+    "crates/hylla-search/tests/endpoint_consumer_coverage.rs",
+    "crates/hylla-search/src/analytics/stats.rs",
+    "crates/hylla-search/src/analytics/concept_group.rs"
+  ],
+  "crates": [
+    "hylla-search"
+  ],
+  "acceptance": [
+    "ORACLE (the recorded trial table, each row an EXECUTED mutation of production and its observed verdict, never a derivation): the builder's report carries a table with one row per trial naming the file mutated, the exact shape, the command, and RED or GREEN as observed, for: F1 a NEW file under crates/hylla-search/src/analytics/ constructing EdgeQuery and returning edge.from without calling endpoint:: and without mentioning NodeQuery (RED expected, and rg -n NodeQuery over the directory unchanged by the addition); F2 stats.rs made to read an endpoint field (RED expected); F3 the endpoint:: call deleted from concept_group.rs (RED expected on an existing consumer); F4 a second reachable function in a file that already calls the helper, reading an endpoint without it (GREEN expected, the declared file-aggregation residual); E1 a consumer receiving a drained edge collection as a parameter; E2 a locally renamed import of EdgeQuery; E3 endpoints read through a method call; E4 a macro-generated consumer; E5 a consumer outside the analytics directory; E6 a consumer in a SUBDIRECTORY of analytics (the walk is made recursive in this droplet, so RED expected); E7 a named-field struct pattern Edge { from: src, .. } (tried; RED or GREEN recorded and, if GREEN, declared). Every mutation is restored by Edit before the next trial and the suite ends 87/87 with the scan GREEN. The orchestrator lands the table as a comment on EV-3b and on this node. GUARDS: the only recogniser change is the recursive walk (and, if E7 is chosen, the named-field pattern); the scan's docs name every GREEN evasion as a declared exclusion; no production file differs from HEAD plus EV-3v at the end (git diff --numstat on crates/hylla-search/src matches the EV-3v diff exactly); clippy -p hylla-search --all-targets -D warnings; fmt. REFUTING OBSERVATION: a row whose verdict was derived rather than executed, a trial left in the tree, or a GREEN evasion absent from the declared exclusions.",
+    "RECOGNISER REPAIRS, GRADED BY THE SAME BINARY, EACH WITH AN EXECUTED RED-THEN-GREEN ROW IN THE TRIAL TABLE (never a test-only assertion): (R1) calls_helper fires only on a genuine path token endpoint:: (two colons, verified on the source bytes, not a one-char lookahead) or on an identifier imported through use ...endpoint::{...} and then CALLED; a struct field spelled endpoint: followed by any call must NOT satisfy it (trial: a new file with Cfg { endpoint: normalize(scope) }, an EdgeQuery and an e.to read -> RED). (R2) the walk is recursive over crates/hylla-search/src/analytics/ and a directory entry is never silently dropped (trial: the F1 consumer placed in analytics/<subdir>/mod.rs -> RED). (R3) mod.rs is scanned like every other file and the SKIP list holds ONLY endpoint.rs, which is the helper itself (trial: the F1 consumer body appended to analytics/mod.rs -> RED; the untouched mod.rs stays GREEN because it reads no endpoint). (R4) test-module blanking survives a second attribute between #[cfg(test)] and mod, and a bare #[cfg(test)] mod tests; declaration blanks nothing (trials: a production consumer in a file whose test module carries #[cfg(test)] #[allow(...)] mod tests { open_node_ids(...) } -> RED; a file shaped #[cfg(test)] mod tests; followed by an edge-only consumer -> RED). The scan's own doc comment (~:298-312 and ~:19-20, RE-DERIVE) is corrected so it claims exactly what the code does, and the clause-2 sentence in EV-3b that no per-file list exists becomes true for the one remaining structural skip."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 40,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-search -E binary(endpoint_consumer_coverage) after EVERY trial; full -p hylla-search 87 plus any new scan cases at the end; cargo clippy -p hylla-search --all-targets -- -D warnings; cargo fmt --all -- --check; git diff --numstat crates/hylla-search/src at the end equals the EV-3v diff"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

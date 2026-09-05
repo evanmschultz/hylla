@@ -1,0 +1,35 @@
+{
+  "id": "EV-3w-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "EV-3w build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF EV-3b (FAILED, work KEPT: the scan crates/hylla-search/tests/endpoint_consumer_coverage.rs stays). EV-3b acceptance clause 3 requires each falsifier and each evasion shape to be TRIED by mutation and RECORDED BY NAME, and nothing was recorded because the builder report was voided by denied rm/mv calls. This droplet executes the whole trial set by Edit-and-restore (never rm: a trial file is emptied to a comment-only stub and then reported for the orchestrator to delete, or the trial is done inside an existing file), records each verdict as OBSERVED, and makes exactly two recogniser changes the lenses asked for: the directory walk becomes recursive (a consumer in a subdirectory of analytics was invisible, a silent-skip class), and the named-field struct pattern Edge { from: src, .. } is tried and either recognised or declared. Serial behind EV-3g (endpoint.rs in flight, same crate suite). EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3w"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (the recorded trial table, each row an EXECUTED mutation of production and its observed verdict, never a derivation): the builder's report carries a table with one row per trial naming the file mutated, the exact shape, the command, and RED or GREEN as observed, for: F1 a NEW file under crates/hylla-search/src/analytics/ constructing EdgeQuery and returning edge.from without calling endpoint:: and without mentioning NodeQuery (RED expected, and rg -n NodeQuery over the directory unchanged by the addition); F2 stats.rs made to read an endpoint field (RED expected); F3 the endpoint:: call deleted from concept_group.rs (RED expected on an existing consumer); F4 a second reachable function in a file that already calls the helper, reading an endpoint without it (GREEN expected, the declared file-aggregation residual); E1 a consumer receiving a drained edge collection as a parameter; E2 a locally renamed import of EdgeQuery; E3 endpoints read through a method call; E4 a macro-generated consumer; E5 a consumer outside the analytics directory; E6 a consumer in a SUBDIRECTORY of analytics (the walk is made recursive in this droplet, so RED expected); E7 a named-field struct pattern Edge { from: src, .. } (tried; RED or GREEN recorded and, if GREEN, declared). Every mutation is restored by Edit before the next trial and the suite ends 87/87 with the scan GREEN. The orchestrator lands the table as a comment on EV-3b and on this node. GUARDS: the only recogniser change is the recursive walk (and, if E7 is chosen, the named-field pattern); the scan's docs name every GREEN evasion as a declared exclusion; no production file differs from HEAD plus EV-3v at the end (git diff --numstat on crates/hylla-search/src matches the EV-3v diff exactly); clippy -p hylla-search --all-targets -D warnings; fmt. REFUTING OBSERVATION: a row whose verdict was derived rather than executed, a trial left in the tree, or a GREEN evasion absent from the declared exclusions."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3w",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

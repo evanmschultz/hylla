@@ -27,11 +27,11 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 
 use futures::StreamExt;
-use hylla_model::{Cursor, EdgeQuery, NodeId, NodeQuery, Page, Scope, SnapshotPredicate};
+use hylla_model::{Cursor, EdgeQuery, NodeId, Page, Scope, SnapshotPredicate};
 use hylla_storage::Storage;
 use serde::{Deserialize, Serialize};
 
-use crate::SearchError;
+use crate::{SearchError, analytics::endpoint::open_node_labels};
 
 /// Non-decl container/registry kinds excluded from the default ranking
 /// regardless of language — these are structural bookkeeping nodes
@@ -246,36 +246,25 @@ pub async fn god_nodes(
         *in_degree.entry(edge.to).or_insert(0) += 1;
     }
 
-    let mut labels: HashMap<NodeId, (String, String)> = HashMap::new();
-    let mut nodes = storage.nodes(NodeQuery {
-        scope,
-        snapshot: Some(at),
-        ..Default::default()
-    });
-    while let Some(node) = nodes.next().await {
-        let node = node?;
-        labels.insert(
-            node.core.id,
-            (node.core.name.to_string(), node.core.kind.to_string()),
-        );
-    }
+    let labels = open_node_labels(storage, scope, Some(at)).await?;
 
     let mut ids: Vec<NodeId> = in_degree.keys().chain(out_degree.keys()).cloned().collect();
     ids.sort();
     ids.dedup();
 
-    // `labels` IS the set of nodes open at `at` — same scope, same snapshot,
-    // already drained — so membership in it IS the endpoint-validity test, and
-    // an edge that outlived its endpoint cannot resurrect that endpoint into a
-    // ranking. No second node drain and no per-id existence read: NodeQuery
-    // carries no id filter, so a point check would be a full scope scan per id.
-    // Degree above is still tallied over EVERY edge in scope, so dropping a
-    // vanished endpoint from the candidates leaves every surviving degree
-    // untouched.
+    // `labels` IS the endpoint module's present-at-pin set — same scope, same
+    // snapshot, one drain — so membership in it IS the endpoint-validity test,
+    // and an edge that outlived its endpoint cannot resurrect that endpoint into
+    // a ranking. Labels come from that same drain rather than a second read:
+    // NodeQuery carries no id filter, so a point check would be a full scope
+    // scan per id. Degree above is still tallied over EVERY edge in scope, so
+    // dropping a vanished endpoint from the candidates leaves every surviving
+    // degree untouched.
     let ranked: Vec<NodeRank> = ids
         .into_iter()
         .filter_map(|id| {
-            let (name, kind) = labels.get(&id).cloned()?;
+            let label = labels.get(&id)?;
+            let (name, kind) = (label.name.clone(), label.kind.clone());
             let node_in = in_degree.get(&id).copied().unwrap_or(0);
             let node_out = out_degree.get(&id).copied().unwrap_or(0);
             Some(NodeRank {

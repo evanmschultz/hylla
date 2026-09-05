@@ -1,0 +1,68 @@
+{
+  "id": "EV-3v-build-qa-proof",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "EV-3v build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR ROUTED FROM THE EV-3b FINDING. crates/hylla-search/src/analytics/god_nodes.rs reads edge.from and edge.to (around :245-246, RE-DERIVE) and decides endpoint presence by draining a NodeQuery of its own into a labels map (around :250-261) instead of through the endpoint module, so the EV-3b scan (crates/hylla-search/tests/endpoint_consumer_coverage.rs, uncommitted, DO NOT EDIT) is RED on this file at HEAD and hylla-search is 86 passed 1 failed. That drain is a rival copy of the present-at-pin predicate the endpoint module exists to single-source. god_nodes legitimately needs name and kind per present node, not only membership, and the file already refuses a second drain of one scope for cost reasons, so the fix is NOT to add a helper call beside the existing drain: grow crates/hylla-search/src/analytics/endpoint.rs with a label-bearing projection of the SAME node stream (one drain, two thin projections, or open_node_ids over the labels drain) and make god_nodes call it ONCE. Ranking output unchanged; god_nodes tests unmodified. CO-SCHEDULING: mutates hylla-search, so no twin or builder may run the hylla-search suite while this builder is in flight. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "EV-3v"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (named test, zero test edits): the EV-3b scan crates/hylla-search/tests/endpoint_consumer_coverage.rs test every_analytics_file_reading_an_edge_endpoint_calls_the_endpoint_helper goes from RED to GREEN with the scan file UNTOUCHED, and the whole -p hylla-search suite is 87/87. WHAT CHANGES: crates/hylla-search/src/analytics/god_nodes.rs decides endpoint presence through the endpoint module and no longer owns a NodeQuery drain of its own \u2014 rg -n -F \"storage.nodes(\" crates/hylla-search/src/analytics/god_nodes.rs exits 1. ONE DRAIN, NOT TWO: god_nodes needs name and kind per present node as well as membership, so crates/hylla-search/src/analytics/endpoint.rs grows a label-bearing projection of the SAME node stream (one drain function with two thin projections, or open_node_ids implemented over the labels drain), and god_nodes calls that endpoint:: function ONCE; a solution that calls open_node_ids AND keeps its own labels drain is REFUSED (two drains of one scope). god_nodes ranking output byte-identical: every existing god_nodes test stays green unmodified, and a vanished endpoint still cannot resurrect into a ranking (the existing test that pins that stays green). EXECUTED FALSIFIER (paste, then restore): put the local NodeQuery drain back into god_nodes.rs and drop the endpoint:: call -> the scan RED naming god_nodes.rs. GUARDS: endpoint.rs keeps ONE definition of present-at-pin (the new projection calls no predicate of its own and forwards scope and at unchanged); shortest_path.rs and concept_group.rs untouched; the scan file untouched; clippy -p hylla-search --all-targets -D warnings; fmt; WHY-only comments, no history. REFUTING OBSERVATION: a second storage.nodes( call anywhere in the analytics consumers for the same scope and pin; a label map built from a different query than the membership set; the scan edited to admit the drain."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3v",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 1 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0; conduct: one denied export compound, one denied cd compound, and one REFUSED node.py outcome attempt against the brief's one-sizing-call rule, so the twin's executed tokens are VOID and the orchestrator re-ran the suite (87/87), clippy and fmt itself; attachment ABSENT). Bytes: endpoint.rs drain_open_nodes at :53 is the sole production storage.nodes( call (:58; the :197 hit is inside the test module at :108); open_node_ids (:83-92) and open_node_labels (:100-106) are projections of it; god_nodes.rs imports open_node_labels at :34 and calls it once at :249 with NodeQuery removed from :30; the untracked scan predates the builder edits by mtime; six god_nodes tests untouched and green; shortest_path.rs and concept_group.rs untouched. Falsifier verified by reading the recogniser (endpoint_consumer_coverage.rs:314-361): the pre-edit shape names no endpoint:: path so calls_helper is false while EdgeQuery { at god_nodes.rs:238 and edge.from/.to at :245-246 set both parts, so the pre-edit file is listed at :397-399. MINOR: open_node_ids now allocates two Strings per node and discards them via into_keys(), so shortest_path.rs:108 and concept_group.rs:113 retain name and kind bytes for the whole scope; the storage read itself is unchanged, which is the defect EV-3g targets, and EV-3g now owes a split of open_node_ids off the labels drain plus a correction of the endpoint.rs:33-34 universal. Sizing 3/71 added (33 net)/0/2 with drift recorded (telemetry)."
+    ],
+    "ts": "2026-09-05T14:51:21Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T14:45:43Z",
+      "by": "cas_rs_qa_proof",
+      "basis": "re-derived from git diff --numstat: endpoint.rs +58/-14, god_nodes.rs +13/-24 (71 added, 33 net); prod symbols added = NodeLabel, drain_open_nodes, open_node_labels; zero test lines touched; planner stated 1 symbol / 25 prod LOC",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 71,
+        "test_loc": 0,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 3
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 71
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 2
+        }
+      }
+    }
+  ]
+}

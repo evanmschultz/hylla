@@ -1,0 +1,68 @@
+{
+  "id": "EV-3v-build-qa-falsification",
+  "cascade": "endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "EV-3v build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR ROUTED FROM THE EV-3b FINDING. crates/hylla-search/src/analytics/god_nodes.rs reads edge.from and edge.to (around :245-246, RE-DERIVE) and decides endpoint presence by draining a NodeQuery of its own into a labels map (around :250-261) instead of through the endpoint module, so the EV-3b scan (crates/hylla-search/tests/endpoint_consumer_coverage.rs, uncommitted, DO NOT EDIT) is RED on this file at HEAD and hylla-search is 86 passed 1 failed. That drain is a rival copy of the present-at-pin predicate the endpoint module exists to single-source. god_nodes legitimately needs name and kind per present node, not only membership, and the file already refuses a second drain of one scope for cost reasons, so the fix is NOT to add a helper call beside the existing drain: grow crates/hylla-search/src/analytics/endpoint.rs with a label-bearing projection of the SAME node stream (one drain, two thin projections, or open_node_ids over the labels drain) and make god_nodes call it ONCE. Ranking output unchanged; god_nodes tests unmodified. CO-SCHEDULING: mutates hylla-search, so no twin or builder may run the hylla-search suite while this builder is in flight. EVERY LINE NUMBER IS A HINT TO RE-DERIVE.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "EV-3v"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (named test, zero test edits): the EV-3b scan crates/hylla-search/tests/endpoint_consumer_coverage.rs test every_analytics_file_reading_an_edge_endpoint_calls_the_endpoint_helper goes from RED to GREEN with the scan file UNTOUCHED, and the whole -p hylla-search suite is 87/87. WHAT CHANGES: crates/hylla-search/src/analytics/god_nodes.rs decides endpoint presence through the endpoint module and no longer owns a NodeQuery drain of its own \u2014 rg -n -F \"storage.nodes(\" crates/hylla-search/src/analytics/god_nodes.rs exits 1. ONE DRAIN, NOT TWO: god_nodes needs name and kind per present node as well as membership, so crates/hylla-search/src/analytics/endpoint.rs grows a label-bearing projection of the SAME node stream (one drain function with two thin projections, or open_node_ids implemented over the labels drain), and god_nodes calls that endpoint:: function ONCE; a solution that calls open_node_ids AND keeps its own labels drain is REFUSED (two drains of one scope). god_nodes ranking output byte-identical: every existing god_nodes test stays green unmodified, and a vanished endpoint still cannot resurrect into a ranking (the existing test that pins that stays green). EXECUTED FALSIFIER (paste, then restore): put the local NodeQuery drain back into god_nodes.rs and drop the endpoint:: call -> the scan RED naming god_nodes.rs. GUARDS: endpoint.rs keeps ONE definition of present-at-pin (the new projection calls no predicate of its own and forwards scope and at unchanged); shortest_path.rs and concept_group.rs untouched; the scan file untouched; clippy -p hylla-search --all-targets -D warnings; fmt; WHY-only comments, no history. REFUTING OBSERVATION: a second storage.nodes( call anywhere in the analytics consumers for the same scope and pin; a label map built from a different query than the membership set; the scan edited to admit the drain."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3v",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited; EV-3v not RISKY). VERDICT SUPPORTED (0 BLOCKING, 2 MAJOR carried to EV-3g, 3 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (git mutations 0, one sizing call only; attachment ABSENT). SURVIVED: ranking byte-identical (god_nodes.rs:249 forwards the same scope and Some(at); endpoint.rs:58-62 builds the identical NodeQuery; sort/dedup at :251-253, labels.get(&id)? first at :265-266, kind filter after at :290-299; the closed-endpoint test green unmodified); the scan is satisfied by SUBSTANCE (SKIP is exactly endpoint.rs and mod.rs at endpoint_consumer_coverage.rs:21, runtime dir walk at :376; traced facts() :317-330 admits only open_node_labels into helper_idents and :351 fires on the real call; reverting drops helper_idents to empty while EdgeQuery { at :238 and edge.from at :245 keep both parts true); no rival query or cached set (rg storage\\. in god_nodes.rs: :238 edges and :406 test only). MAJOR-1 (verified, avoidable, NOT forced by the acceptance): open_node_ids (endpoint.rs:83-92) materializes name and kind Strings per node and holds the full map alive while collecting the id set, so shortest_path.rs:108 (before the trivial from==to return at :110-112) and concept_group.rs:113 pay N*(NodeId+name+kind) plus N*NodeId where before it was N*NodeId with one row alive at a time; the record's parenthetical \"or open_node_ids over the labels drain\" licensed it, and a projection-generic drain (FnMut(&Node)->T) would have satisfied every clause with zero regression. MAJOR-2 (verified): EV-3g's guard \"open_node_ids calls node_ids and no longer calls nodes\" is now inertly true because open_node_ids calls no storage at all, and EV-3g's objective premise names open_node_ids as the drain, which is now drain_open_nodes; the orchestrator applies the owed EV-3g record edits. MINOR-3: endpoint.rs:33-34 states a module-wide universal (\"every present-at-pin answer in this module is a projection of this one stream\") that nothing locks, and the scan exempts this file. MINOR-4: open_node_labels is a pure forwarder of drain_open_nodes. MINOR-5: the NodeLabel field docstrings (:28, :30) narrate. UNKNOWN: the scan file is untracked, so \"untouched\" was checked by substance not by git. Sizing 3/26/0/2, drift on prod_symbols (three new symbols vs one planned), SIZE-SMELL emitted; single oracle named and holds."
+    ],
+    "ts": "2026-09-05T14:51:21Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T14:47:38Z",
+      "by": "cas_rs_qa_falsification",
+      "basis": "re-derived from git diff: endpoint.rs +58-14, god_nodes.rs +13-24; new prod symbols NodeLabel, drain_open_nodes, open_node_labels (plan said 1, undercount); zero test edits confirmed",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 26,
+        "test_loc": 0,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 3
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 26
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 2
+        }
+      }
+    }
+  ]
+}
