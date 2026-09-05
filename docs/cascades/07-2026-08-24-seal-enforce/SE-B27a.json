@@ -7,10 +7,9 @@
   "lens": null,
   "title": "the anchor rule ships as an advisory, scoped to dispatchable records",
   "objective": "Land the anchor_text requirement as an ADVISORY, not a FAIL, so the rule is READABLE the day it ships. check_nodes.py:15-20 records the precedent AND the measurement behind it: a judgement wired to an exit code teaches authors to phrase around the checker, and a rule that reds most directories at once stops being read. This rule would redden 473 refs across 10 of 19 directories -- 339 once scoped to records that can still dispatch -- which is exactly that shape. SCOPE RULING, so the advisory does not fire on history: it applies only to records whose status is neither complete nor failed. The rule exists so a builder sent to a citation arrives at what the citation claims; a finished node dispatches nobody, so its citations are historical record rather than a hazard. WHY THE RULE IS WORTH HAVING AT ALL, measured: of 479 existing+line-numbered context_block refs only SIX carry anchor_text, and in the drift sweep every anchored ref resolved while every unanchored one had drifted -- 5 of 5 against 0 of 21. Nine labels carrying the literal word RE-DERIVE all drifted, 9 for 9, which is why a convention depending on an author remembering is not a mechanism.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
-    "SE",
     "SE-B1",
     "SE-B10",
     "SE-B11",
@@ -60,6 +59,11 @@
       "ts": "2026-09-06T15:20:00Z",
       "author": "orchestrator",
       "body": "CARRIED RESIDUALS from SE-B21's falsification (check_nodes.py, coordinates at 22288426, re-derive): (1) ~:1120-1123 the miss message interpolates the UNSTRIPPED anchor_text while the search used the stripped needle; (2) ~:1060 interpolates the offending anchor_text with no length cap while _anchor_miss truncates at 160 chars; (3) str.strip() leaves U+200B/U+FEFF/U+2060 anchors measuring GREEN - declare or widen, same class as the route-key screen; (4) pre-existing: CB_REF at ~:1025 is re.match with a dot-star that cannot span a newline, so a ref with an interior newline skips existence, bounds, emptiness and comparison entirely. Take (1), (2) and (4) in this droplet since it owns the file; (3) is a declared residual unless a one-line widening is cheap."
+    },
+    {
+      "ts": "2026-09-05T00:09:48Z",
+      "author": "orchestrator",
+      "body": "RECORDS DECAY REPAIRED: blocked_by carried the cascade root SE itself, which can never complete before its own descendants; removed. Every remaining blocker is complete. Dispatching the builder now; check_nodes.py is executed only by seal validation and plan-QA lenses, none in flight, so the who-executes-it collision check passes. BASELINE RE-MEASURED at HEAD: check_nodes_test.py reports 178/178, not the 109 the record names - report differentially against 178."
     }
   ],
   "outcome": null
