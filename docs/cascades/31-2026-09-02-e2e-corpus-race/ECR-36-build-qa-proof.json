@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "ECR-36 build-QA proof",
-  "objective": "Grade ECR-36 (settings.db read paths routed through execute_with_lock_retry) against its record. Falsification: find a read on the settings connection outside the helper; confirm the lock-holder test cannot pass with the retry removed (re-execute the builder's falsifier capture from docs/evidence); confirm no new PRAGMA and no unrelated error family retried. RISKY: declare the Opus fallback in line one if Sol is unavailable.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: CAUSE NAMED BY THE ECR-34 PROBE (docs/evidence/ECR34_*.txt): every settings.db READ path issues a bare conn.query and returns SettingsError::Backend on SQLite 'database is locked', which the devserver renders as HTTP 500; only the write paths go through execute_with_lock_retry (crates/hylla-settings/src/retry.rs, the DL-118 bounded eight-execution budget over the non-negative BUSY/LOCKED primary-code family). HYLLA.md section 9 states the storage boundary retries ONLY those families within that budget then fails loud - that contract is currently honoured on writes and absent on reads. Route the read paths (util::list_drained and every other read that opens a query on the settings connection - RANGE over crates/hylla-settings/src with rg for conn.query|conn.prepare|conn.execute outside execute_with_lock_retry, and enumerate them in the report) through the SAME retry helper, so a reader blocked in a writer's PENDING/EXCLUSIVE window recovers within the existing budget and still fails loud past it. Do NOT add a busy_timeout PRAGMA (a compiled wait a declaration cannot override) and do NOT change journal_mode. Do NOT touch the e2e suite or kanban_demo. NEVER print a credential. Report the shell-I/O attachment as refused or ABSENT.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -18,7 +18,11 @@
     "crates/hylla-settings/src/retry.rs"
   ],
   "crates": [],
-  "acceptance": [],
+  "acceptance": [
+    "ONE NAMED ORACLE: a test opens a second connection to the same on-disk settings.db, holds BEGIN EXCLUSIVE for a duration inside the retry budget, and asserts harness_list on the first connection returns Ok (not Backend) once the holder releases; a companion arm holds past the budget and asserts the typed fail-loud error. REFUTING OBSERVATION: Ok returned while the lock is still held (a fake retry) or Backend returned inside the budget.",
+    "GUARD, may only say NO: the retry budget and the retried error family are the EXISTING constants in retry.rs; no new PRAGMA, no journal_mode change, no unrelated error retried (refuting observation: a constraint or corrupt-row error retried).",
+    "GUARD, may only say NO: every read path in the crate is routed (the enumeration in the report matches rg; refuting observation: a bare conn.query on the settings connection outside the helper)."
+  ],
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 0,

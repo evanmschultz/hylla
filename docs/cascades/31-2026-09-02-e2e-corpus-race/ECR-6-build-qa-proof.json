@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof twin for ECR-6",
-  "objective": "DL-213 droplet QA. Grade ECR-6 at the bytes. It claims a WIRED command now type-checks and lints the e2e tree, where previously both read ZERO bytes of it. The load-bearing word is WIRED: establish by execution WHERE the check runs and WHAT invokes it, and confirm the pre-push gate reaches it. Re-derive the file counts from the tools own output rather than from the record.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: THE ENTIRE e2e SUITE IS READ BY NEITHER THE TYPE-CHECKER NOR THE LINTER, AND THIS HAS ALREADY COST REAL EVIDENCE TWICE. Re-derived at the bytes: app/tsconfig.json sets include to src alone, so pnpm check-types running tsc --noEmit reads ZERO bytes of app/tests; and app/package.json's lint script is biome lint ./src, so biome reads zero bytes of the same tree. Playwright transpiles specs WITHOUT type-checking them, so at runtime a type error simply does not surface. The consequence is that for thousands of lines of test code the only check of any kind is whether the tests happen to pass. THIS IS NOT THEORETICAL. Two droplets have already cited pnpm check-types and pnpm lint as evidence for diffs living entirely under app/tests, and in both cases those commands EXERCISED ZERO CHANGED BYTES and would have stayed green over a syntactically broken spec -- the same shape as the trailing-echo defect, a command reporting success without ever observing the thing under test. A third droplet built a type-level guard whose compile-time arm is real but UNENFORCED, because nothing wired runs the type-checker over the file that carries it, leaving a runtime check as the only actual enforcement. CLOSING THIS CONVERTS AN EXISTING BUT DORMANT GUARANTEE INTO AN ENFORCED ONE.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -16,10 +16,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
-    "Every acceptance clause on ECR-6 is graded EXPLICITLY.",
-    "The WIRED property is proven by running the wired command and observing a deliberate type error redden it, not by reading a package script. A command a developer must remember to run leaves the guarantee exactly as dormant as before.",
-    "The formatter scope is confirmed NOT to have widened silently, and the src-scoped checks are confirmed byte-identical in population. A silent reformat of the e2e tree would bury the diff."
+    "ORACLE. A wired command type-checks app/tests and FAILS on a type error there. REFUTING OBSERVATION, MUST BE RUN AND GO RED: introduce a deliberate type error in a spec under app/tests/e2e -- a wrong-arity call is sufficient and mirrors the real case -- and confirm the wired command exits NON-ZERO naming the file. Before this droplet that error is invisible to every wired command. Restore afterwards and confirm the command is green. THE COMMAND MUST BE WIRED, not merely available: if a developer or CI has to remember to invoke it, the guarantee is exactly as dormant as it is today, so say WHERE it is wired and what invokes it.",
+    "GUARD, may only say NO: the existing src type-check and lint keep working unchanged, and no existing spec is edited to satisfy the new check beyond genuine type errors it legitimately surfaces. REFUTING OBSERVATION: the src checks weakened or narrowed, or a spec's ASSERTIONS altered to appease the type-checker. IF ENABLING THE CHECK SURFACES REAL PRE-EXISTING TYPE ERRORS, REPORT THEM AND FIX ONLY WHAT IS GENUINELY BROKEN -- do not silence them with any-casts or suppressions, and if the volume is large report BLOCKED with the inventory rather than bulk-suppressing."
   ],
   "context_blocks": [],
   "sizing": {

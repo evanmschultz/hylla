@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof twin for ECR-16",
-  "objective": "DL-213 droplet QA. Grade ECR-16 at the bytes. It replaces a modulo-of-milliseconds artifact version at TWO sites that target the SAME artifact, which HYLLA section 2.1 names as a measured hazard -- it repeats every 100 seconds and can collide within a single parallel run. Verify the collision was DEMONSTRATED rather than argued, and that the three guards hold: the artifact stays measurably smaller than the fixture, the literal artifact id is unchanged, and the readiness fix from the preceding droplet is untouched.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: A LIVE SECTION 2.1 VIOLATION found by the ECR-14 probe rule audit and correctly separated from the flake it was hunting. The spec mints its artifact version from a MODULO OF THE CURRENT MILLISECONDS. HYLLA.md section 2.1 names that EXACT form as a measured hazard: it REPEATS EVERY 100 SECONDS, and a re-mapped snapshot fails the mapping check in the fe-api layer. THE SAME MINT EXISTS AT TWO SITES, NOT ONE -- graph-data.spec.ts:125 AND graph.spec.ts:266 -- AND BOTH TARGET THE SAME graph-e2e-growth ARTIFACT, declared identically at graph-data.spec.ts:46 and graph.spec.ts:37. Under fullyParallel the two specs can mint the IDENTICAL value within a SINGLE run, which is a STRICTLY STRONGER hazard than the 100-second recurrence and does not require two runs to collide at all. THIS IS NOT THE RENDERER FLAKE -- a collision surfaces as an ingest failure at the POST site, which never occurred across 42 harness runs -- so do NOT conflate the two. ORDERED AFTER ECR-15 on the shared files. RE-DERIVE every coordinate; these are hints.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
-    "Every acceptance clause on ECR-16 is graded EXPLICITLY.",
-    "The uniqueness claim is checked over BOTH mint sites, not one. Two sites minting for one artifact is the stronger in-run hazard and a single-site check cannot see it.",
-    "Any measured claim is backed by a RETAINED raw artifact under docs/evidence/. Numbers surviving only as prose are not evidence."
+    "ORACLE. The version is unique per run with no 100-second recurrence. REFUTING OBSERVATION, MUST BE OBSERVED FIRST: demonstrate the collision deterministically -- ingest twice with versions minted 100 seconds apart in the modulo space, or call the minting expression directly at two such instants -- and show the mapping conflict. Do not merely argue that a modulo repeats.",
+    "GUARD, may only say NO: the artifact stays measurably SMALLER than the fixture, so it cannot capture the largest-artifact default that the first test's own oracle depends on. REFUTING OBSERVATION: a node count at or above the fixture's.",
+    "GUARD, may only say NO: the LITERAL artifact id is unchanged. It is shared with a sibling spec and the literal is what makes cross-spec reads searchable. REFUTING OBSERVATION: an interpolated or renamed id.",
+    "GUARD, may only say NO: ECR-15's readiness fix is untouched. REFUTING OBSERVATION: any edit to the readiness assertion."
   ],
   "context_blocks": [],
   "sizing": {

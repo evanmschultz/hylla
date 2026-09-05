@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification twin for ECR-9",
-  "objective": "DL-213 droplet QA. Attack ECR-9 at HEAD. It claims the global-setup seeder subprocess now surfaces its OWN error text on failure while staying silent on success. Try to construct a failure whose diagnostic is still lost: a signal rather than an exit code, a child killed at a buffer bound, output on a stream the capture does not read, or a throw path that discards the captured text. Then attack the quiet-success guard and the no-wider-interpolation guard by looking for any environment or process value reachable from the surfaced message.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: app/tests/global-setup.ts runs the SAME cargo seeder as the kanban spec with stdio ignore and no catch, so the subprocess real error is DESTROYED. Found by the ECR-8 proof lens and correctly NOT fixed there, because ECR-8 declared paths named the spec alone. THIS SITE IS WORSE THAN THE ONE ECR-8 FIXED: global-setup seeds the base corpus for EVERY project, so a failure here fails the whole run with no diagnostic, and no Playwright trace can recover it because the bytes are gone before Playwright exists. ECR-8 is the precedent -- pipe stdout and stderr, throw on non-zero with the child own text, keep the success path silent.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -16,10 +16,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
-    "Every acceptance clause on ECR-9 is graded EXPLICITLY.",
-    "A CONSTRUCTION attempt is made for a lost diagnostic, using a REAL subprocess failure rather than a stubbed throw. A stub does not exercise the capture path.",
-    "The no-secret-rendering guard is checked by tracing what can reach the message, not by grepping the happy path. Never print a credential in the verdict."
+    "ORACLE. Force the seeder subprocess to fail for real -- a genuinely bad argument, not a stubbed throw -- and observe the subprocess OWN error text reaching the setup failure. Show the BEFORE arm first: the same forced failure with the current code, showing the text ABSENT. REFUTING OBSERVATION: the child diagnostic still missing after the change.",
+    "GUARD, may only say NO: capturing is not printing. A SUCCEEDING seeder must leave no child output in the run log. REFUTING OBSERVATION: seeder output on the success path.",
+    "GUARD, may only say NO: no environment or process value is rendered into the surfaced error -- only the child two streams and its exit status. REFUTING OBSERVATION: any wider interpolation.",
+    "GUARD, may only say NO: setup timing, cwd, timeout and argv are otherwise unchanged. This is an error-reporting fix, not a rewrite. REFUTING OBSERVATION: a changed argv or timeout."
   ],
   "context_blocks": [],
   "sizing": {

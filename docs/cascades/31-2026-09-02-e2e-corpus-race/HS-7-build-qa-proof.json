@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof twin for HS-7",
-  "objective": "DL-213 droplet QA. Grade HS-7 at the bytes. Its oracle RANGES over the settings.db write population: every second-process-contendable production write in its paths either routes through the ONE existing lock-retry executor or carries a reason recorded IN CODE AT THE SITE. The predecessor failed by inheriting a count; verify HS-7 re-derived the population with its OWN ranging command and reported that command. Migration writes are judged on their own terms and may legitimately stay bare with a stated reason.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: THE FIFTH RECORDED paths UNDER-CUT OF THIS SESSION, AND HS-5 OWN BUILDER REPORTED IT AGAINST ITSELF. HS-5 oracle said RANGE over the settings.db write sites; its paths admitted only three files, so the range was unsatisfiable inside the droplet by construction -- the same defect class as HS-3. The builder named the remaining production sites it was not permitted to touch: lsp.rs:76,104 - workflow.rs:60,104 - prompt.rs:41,100 - session.rs:124,218,251 - settings.rs:66,89,128 - migrate.rs:497,680,849. FIFTEEN cited, in six files. TREAT THAT LIST AS A HINT, NOT AN INVENTORY: re-derive the population yourself and report the true count, because a list inherited from the node that under-cut it may itself be short. migrate.rs and settings.rs deserve particular care -- migration writes may run under a schema lock where retry semantics differ, and settings.rs carries the DL-164 secret-name contract and the setting_create tests that HS-4 and HS-5 both held byte-frozen. A site that must stay bare is a legitimate outcome IF the reason is recorded in code at the site, as HS-5 did at trust.rs:407-410.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -16,10 +16,12 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
-    "Every acceptance clause on HS-7 is graded EXPLICITLY.",
-    "THE RANGE IS RE-DERIVED INDEPENDENTLY BY THIS LENS with its own command, not by re-running the target quoted one. A verifier that reuses the finder query can never see what the finder skipped.",
-    "Every recorded at-site reason is read for scope: it must name what it covers and NOT more. Any comment asserting crate-wide completeness is refuting."
+    "ORACLE, RANGES OVER THE PRODUCTION SET. Every second-process-contendable settings.db write in your paths either routes through the ONE existing execute_with_lock_retry or carries a reason recorded IN CODE AT THE SITE. REFUTING OBSERVATION: any bare production write left unclassified.",
+    "THE POPULATION IS RE-DERIVED, NOT INHERITED. Report your own count and reconcile it against the eleven that two independent lenses converged on, and against migrate.rs which they did NOT count but the HS-5 builder did. A number accepted from a prior report is exactly how HS-5 failed. REFUTING OBSERVATION: a count with no ranging command behind it.",
+    "GUARD, may only say NO: NO false-guarantee comment. If you record a reason at a site, it names what that reason covers and NOT more. HS-5 shipped \"the crate only contended writes not under the shared retry\" and it was byte-false. REFUTING OBSERVATION: any comment asserting crate-wide completeness.",
+    "GUARD, may only say NO: no new retry policy, classifier or backoff. LOCK_RETRY_MAX_ATTEMPTS stays the sole ceiling. REFUTING OBSERVATION: a second bound.",
+    "GUARD, may only say NO: the setting_create contract locks and the DL-164 secret-name tests stay GREEN and BYTE-UNMODIFIED. settings.rs is in your paths for setting_set and setting_delete ONLY -- setting_create and its tests are frozen. REFUTING OBSERVATION: any diff to setting_create or to tests/secret_on_disk.rs.",
+    "GUARD, may only say NO: migration writes are judged on their own terms. If a migrate.rs write runs under a schema lock where retry semantics differ, leave it bare and SAY WHY. REFUTING OBSERVATION: a migration write wrapped without arguing the semantics."
   ],
   "context_blocks": [],
   "sizing": {

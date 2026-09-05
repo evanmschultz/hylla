@@ -1,0 +1,35 @@
+{
+  "id": "ECR-65-build-qa-proof",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "ECR-65 build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: ADJACENT FINDING from the ECR-63 falsification twin (out of ECR-63 scope, pre-existing). crates/hylla-settings/src/lsp.rs test near ~:415-435 (re-derive): lsp_list(Some(usize::MAX)) asserts !listing.truncated, a tautology (truncated is count > n with n == usize::MAX), and its comment narrates the pre-fix abort (Pre-fix Vec::with_capacity(usize::MAX) aborted), section 8 history in source. ONE SEAM, same shape as ECR-64: seed PREALLOC_CAP + 1 rows and assert every row returns in order so a LIMIT-touching clamp in util::list_drained goes RED; delete the tautological assert; replace the history sentence with the why. Test and comments only. Rust only; Playwright-free window; blocked by ECR-64 because both edit hylla-settings and run its suite. Refuse and report the auto-mode shell-I/O block if it arrives (report its absence too). No sed/awk/python3 -c in any spelling; edits via Edit only; no git mutation.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-65"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (named test in lsp.rs): the saturating-limit test seeds PREALLOC_CAP + 1 rows and asserts the returned rows equal the seeded set in order. EXECUTED FALSIFIER (paste, then restore): in util::list_drained bind the LIMIT as probe.min(PREALLOC_CAP) -> the lsp test RED on the row assertion. GUARDS: rg -n -F \"!listing.truncated\" crates/hylla-settings/src/lsp.rs exits 1; rg -n -F \"Pre-fix\" crates/hylla-settings/src/lsp.rs exits 1; cargo nextest run -p hylla-settings green with the same count; clippy; fmt; numstat one file, test and comment lines only. REFUTING OBSERVATION: a seed at or below PREALLOC_CAP, or history narration remaining in the test."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-65",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

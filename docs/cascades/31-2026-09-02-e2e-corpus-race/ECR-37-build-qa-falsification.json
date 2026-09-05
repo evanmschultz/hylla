@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "ECR-37 build-QA falsification",
-  "objective": "Grade ECR-37's one-sentence header rewrite against its record: the universal must range over the admitted set and survive TRAILING_TERM; whole-header sweep for any other universal that class contradicts. Proof runs the spec (one Playwright agent at a time); falsification grades by reading plus check-types and pnpm lint (both allowlisted) and does not start Playwright.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR TO ECR-35 (both lenses supported; this is the falsification's F1). ONE SENTENCE. app/tests/e2e/settled-summary.spec.ts header docblock near :7-8 (RE-DERIVE) reads 'Locks the readiness bound on every regex in this tree that reads the settled summary's readiness term.' Counterexample at HEAD: app/tests/e2e/readiness-bound-lock.ts near :29 TRAILING_TERM = /^renderer:\\s*ready(?![\\w-])/ reads the term and is never bound -- readsReadiness (settled-summary.spec.ts near :435-438) is false for it (caret vs a summary starting 'nodes:'), so it never enters the readiness set and violations never runs on it; LEDGER near :174-177 already calls it 'a readiness literal the bound check cannot reach'. Rewrite the sentence so its universal ranges over what the behavioural selection admits, e.g. 'Locks the readiness bound on every regex in this tree that the behavioural selection admits; a literal it rejects is denied its discount and declared, never bound.' Then sweep the header for any other universal the TRAILING_TERM class contradicts. TSDoc rule: why not how, no history. No code lines change. Report the shell-I/O attachment PRESENT or ABSENT.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -17,7 +17,10 @@
     "app/tests/e2e/settled-summary.spec.ts"
   ],
   "crates": [],
-  "acceptance": [],
+  "acceptance": [
+    "ORACLE: the header sentence names the admitted set (behavioural selection) rather than 'every regex that reads the term', and readiness-bound-lock.ts's TRAILING_TERM is consistent with it. REFUTING OBSERVATION: a header universal for which a LEDGER entry the bound check cannot reach is a counterexample.",
+    "GUARD, may only say NO: comment-only; git diff --numstat shows only this file and no non-comment line in the hunk. REFUTING OBSERVATION: a code line in the diff."
+  ],
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 0,

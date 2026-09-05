@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof twin for ECR-12",
-  "objective": "DL-213 droplet QA. Grade ECR-12 at the bytes. It is a comment-only sweep removing HYLLA section 8 repair-history narrative from the seeder and its sibling spec, while KEEPING the measured justification for the capture constant. Verify both directions: that no banned construction survives anywhere in either file, and that the WHY for the constant is byte-intact. A guard-only unit has no runtime oracle and the record says so; grade the shape-search, not an invented test.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: HYLLA.md section 8 VIOLATION, found by the ECR-11 proof lens. A comment in app/tests/global-setup.ts narrates repair history, saying the missing bound survived two rounds of repair. Section 8 bans decision history, round references and prior-version narrative in EVERY comment and docstring, TS included. THE REASON IS NOT STYLE AND MUST NOT BE TREATED AS ONE: Hylla INGESTS this repository and agents generate summaries from these bytes, so a history-laden comment poisons the summary it feeds and teaches the graph our changelog instead of our system. Provenance belongs in the decisions log and in git history; state belongs in the handoff; never in the source. RE-DERIVE THE LINE NUMBERS. KEEP THE ADJACENT JUSTIFICATION: the line recording that the default was MEASURED on the Node in use and that a 3 MiB child lost its tail with no notice is a WHY for the constant, not history, and the lens explicitly recommended keeping it. Cutting it would remove the only reason a reader has for that number. SWEEP THE WHOLE FILE AND ITS SIBLING kanban.spec.ts rather than only the flagged line -- section 8 requires that when a droplet touches a file, the whole file docstrings are swept against the code, and this project has shipped false-guarantee and history-laden comments repeatedly.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -16,10 +16,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every factual claim cites a path and line RE-DERIVED at HEAD.",
-    "Every acceptance clause on ECR-12 is graded EXPLICITLY.",
-    "The no-history claim is checked as a RANGE over both whole files, by a quoted search covering every banned construction, not by inspecting the flagged line.",
-    "The behaviour-unchanged guard is verified from the diff itself -- every hunk inside a comment -- rather than inferred from a green suite."
+    "ORACLE. No comment in either file names a round, a date, a prior version of the code, or a DL number as narrative. Every surviving comment states WHY the code is as it is, in the present tense. REFUTING OBSERVATION: any comment containing round-count narrative, a survived-N-rounds phrasing, a was-X-now-Y construction, or a dated provenance note.",
+    "GUARD, may only say NO: the MEASURED justification for the capture constant SURVIVES. A reader must still learn from the source why that number and not another. REFUTING OBSERVATION: the constant left with no stated reason, which would trade one section 8 defect for a worse one.",
+    "GUARD, may only say NO: behaviour is byte-identical. Comments only -- no executable line changes. REFUTING OBSERVATION: any change outside a comment."
   ],
   "context_blocks": [],
   "sizing": {

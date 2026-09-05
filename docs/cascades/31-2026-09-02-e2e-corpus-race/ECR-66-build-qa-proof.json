@@ -1,0 +1,35 @@
+{
+  "id": "ECR-66-build-qa-proof",
+  "cascade": "31-2026-09-02-e2e-corpus-race",
+  "parent": "ECR",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "ECR-66 build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR TO ECR-59 (falsification MAJOR-1..3). The ECR-59 run could not observe a Vite HMR socket drop that no test failed on: playwright retain-on-first-failure abandons every passing test trace, and the client-side console.log is neither forwarded to the server nor shippable over the closed socket. EXPERIMENT (cas_probe, Playwright slot, no crate mutation in flight): FIRST copy the surviving evidence of the original drop out of the session scratchpad (tr-all/ traces carrying server connection lost, e2e-rerun.log) into docs/evidence/ecr59-socket-drop-2026-09-05/ via Read and Write of the relevant trace lines (not the zips), because the run-directory retention reaps the oldest of five runs and the original run directory is already gone; THEN run once: env -C app DEBUG=pw:webserver pnpm exec playwright test --trace on with all output to a scratchpad log; every one of the 258 tests then retains a trace. Afterwards rg every 0-trace.trace under the new run directory for server connection lost; if present, derive each wall instant from trace bytes (a python3 -B script written with Write pairing the console entry time with the nearest before entry carrying startTime and wallTime) and report whether the instants coincide across mobile, tablet and desktop (a server-side close terminates every client at once) or sit in a subset (client- or connection-scoped); quote the Vite stdout lines in the 5 s before the first instant. If absent, state exactly that with the retention mode quoted from the run. REPORT the four items of ECR-59 plus the project-coincidence answer. No fix in this node. Refuse and report the auto-mode shell-I/O block if it arrives; no sed/awk/python3 -c in any spelling; no git mutation.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "ECR-66"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (probe): the new run directory holds one trace per executed test (count equals the passed plus failed count in the summary), and the report states, from trace bytes, either the wall instants and project coincidence of every connection-lost line or their absence under --trace on. GUARDS: the original-drop evidence is promoted under docs/evidence before the run; git status shows only that promotion; the run is unfiltered. REFUTING OBSERVATION: a run whose trace count is below the executed count, or a conclusion about the drop not backed by a quoted trace or log line."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "ECR-66",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

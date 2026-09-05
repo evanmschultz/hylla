@@ -6,15 +6,15 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "plan-QA falsification twin on the ECR decomposition",
-  "objective": "Grade a one-droplet cascade whose diagnosis was executed but whose repair has not been. The load-bearing claims to check: that the harness seeds exactly ONE artifact; that the second is a side effect of sibling specs; that the isolated run is red at all three viewports while the full suite is green; and that the proposed self-provisioning fixes the scope-switch arm at :101-103 and not merely the count at :82.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: THIS IS THE ONLY THING BLOCKING A PUSH OF 32 COMMITS. A full HYLLA.md section 2.1 gate passed every Rust step - env-guard, fmt, clippy -D warnings, discovery, six nextest partitions, doctests, coverage, size, tauri-check, tauri-test - and returned GATE_RESULT: FAIL on step e2e alone: app/tests/e2e/artifacts.spec.ts:82 expected at least 2 artifact rows and saw 1. AN EXECUTED DIAGNOSIS REFUTED BOTH OBVIOUS EXPLANATIONS. It is NOT a responsive defect: run in isolation the test fails IDENTICALLY at all three viewports, and the mobile toggle contract at :58-70 passes. It is NOT a missing dogfood-corpus guard: the test does not want hylla@main at all. THE ACTUAL CAUSE IS A CROSS-SPEC SHARED-MUTABLE-CORPUS ORDERING RACE. crates/hylla-fe-api/src/bin/devserver.rs:215 seeds EXACTLY ONE artifact, hylla-fixture/hylla-model@main. The second artifact graph-e2e-growth@main is a SIDE EFFECT of sibling specs POSTing /ingest - graph-data.spec.ts and graph.spec.ts - and under fullyParallel with six workers whether artifacts.spec observes it is pure scheduling luck. Measured both ways on one machine: isolated, 3 failed at 1 row each; full suite, 115 passed 0 failed. INTERMITTENT AND VIEWPORT-INDEPENDENT - it will recur and can hit any arm. This is the tests-resting-on-unowned-state class: the assertion passes for a reason the test never establishes. Every line number is a HINT to RE-DERIVE.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every cited file:line resolves at HEAD, and the seed-of-one claim is verified in devserver.rs rather than taken from the record.",
-    "The repair is shown to fix BOTH arms - the count and the scope switch - or shown not to, in which case the droplet is under-specified."
+    "The artifact-pane spec establishes its own precondition, so it passes or fails on its own subject and never on whether a sibling spec ran first.",
+    "COVERAGE IS NOT TRADED AWAY. A skip is REFUSED as the remedy: it would surrender the whole FE3 artifact-pane surface - the two-artifact listing, the scope switch at :101-103, the mobile toggle contract at :58-70 and the NaN-free coverage sweep - on every default run, trading an intermittent red for permanent zero."
   ],
   "context_blocks": [],
   "sizing": {

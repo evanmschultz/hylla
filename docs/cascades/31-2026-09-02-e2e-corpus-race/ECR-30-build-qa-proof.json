@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof twin for ECR-30",
-  "objective": "Grade ECR-30: removes the Set dedup so readiness accounting is occurrence-keyed, replaces an unfalsifiable rationale with the effect, narrows the unaccounted docstring and adds the masking mechanism to the uncovered TIER, and deletes three HYLLA section 8 history comments.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: THE DEDUP IS A SECOND DISCOUNT PATH, AND IT IS THE ONE NOBODY DECLARED. unaccountedReadiness ends with a Set over the surfaced TEXTS, so the accounting ranges over distinct strings rather than over occurrences. Executed by the falsification lens: a file with ONE occurrence of a readiness string and a file with TWO produce the IDENTICAL result. So a hit lying inside NO literal at all is silently discounted the moment its bytes match something already declared. That contradicts the shipped claim that only a hit some literal WHOLLY contains is discounted, and it contradicts the header prose. Exploitability is low - an attacker must reuse declared benign bytes - and the property is still false, which is what matters for a tripwire whose whole value is that its stated rule is the rule it applies. Make the accounting occurrence-keyed, or declare the dedup in the TIER paragraph as a known discount path; do not leave the code and the sentence disagreeing. TWO PROSE REPAIRS RIDE ALONG AND ARE NOT SEPARATE ORACLES. The stated rationale for stepping starts one byte at a time claims it prevents an accounted inside-literal hit from consuming bytes a straddling hit needs. THAT SCENARIO CANNOT OCCUR: an exhaustive probe over 3,642 differing cases found ZERO instances, because a hit starting inside a discounted hit lazily matches the same-or-earlier terminator, which lies in the same literal, so it is discounted too. The mechanism is real and its justification is unfalsifiable - replace the reason with the effect it actually has, that overlapping hits are each classified rather than only the leftmost. And the unaccounted docstring claims a hit reaching out of a literal into live code lands there, which is false when the lazy match terminates inside the literal; narrow it. AN UNFALSIFIABLE JUSTIFICATION IS NOT A HARMLESS ONE - it is the shape that stops the next reader looking for the real bound.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
@@ -14,7 +14,11 @@
     "app/tests/e2e/settled-summary.spec.ts"
   ],
   "crates": [],
-  "acceptance": [],
+  "acceptance": [
+    "ONE NAMED ORACLE: a second occurrence of already-declared readiness text, positioned outside every literal, is SURFACED. It is discounted today, which is the finding.",
+    "GUARD, may only say NO: the straddle classification is unchanged. REFUTING OBSERVATION: any ledger entry appearing or vanishing other than the one the oracle adds.",
+    "GUARD: no sentence in the diff states a rationale that no input can falsify."
+  ],
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 0,

@@ -1,0 +1,35 @@
+{
+  "id": "EB-B4ai-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "EB-B4ai build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR TO EB-B4ah (falsification MAJOR-1, MAJOR-2, MINOR-1), test-module comments only in crates/hylla-log/src/lib.rs. The docstring near :826-831 says a writer keeping crate-owned targets on stderr is the shape production takes, but the production writer at :177-180 keys on nothing; the FOREIGN_TARGET comment near :849-855 says the foreign record is the only one outside every prefix this crate mints or owns and that a crate-scoped writer keeps the bridged records on stderr, both false: the five bridged records carry writer-visible target log (tracing-log dispatches on its static metadata), which the crate neither mints nor owns, and a writer keyed on hylla_ or hylla_log drops them to stdout where the BRIDGED needles already redden. ONE SEAM: rewrite both comments to state the true set (module target x5, log x5, foreign x1), that the bridged five already discriminate a hylla_-scoped writer, and that the foreign record discriminates a writer whose keep-set also includes log; drop the production-shape clause or anchor it to the hazard, never to the writer at :177-180. Adopt a real production target string for FOREIGN_TARGET (rmcp::service, which hylla-mcp actually emits) so a prefix key that keeps the probe also keeps the real family. WHY only, no history. No production line changes, no test count change. Rust only, hylla-log only, no e2e. Refuse and report the auto-mode block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; Edit only; no git mutation; do not run node.py.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4ai"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (named test): the_capture_bridge_on_the_stderr_sink_writes_no_record_to_stdout with FOREIGN_TARGET a real rmcp target string. EXECUTED FALSIFIER (paste, then restore): a stdout arm keyed on target.starts_with(rmcp_probe) or on the old literal -> the foreign record is no longer kept, RED; a keep-set of hylla_ plus log plus rmcp -> GREEN, which is the production-correct routing and must stay green. GUARDS: rg -n -F \"shape production takes\" exits 1; rg -n -F \"only record here outside\" exits 1; rg -n -F \"keeps on stderr\" exits 1; cargo nextest run -p hylla-log 17 passed; clippy -D warnings; fmt; git diff --numstat one file, every hunk inside mod logging_tests. REFUTING OBSERVATION: any comment sentence a writer shape the test cannot see would satisfy, or a clause about the production writer that :177-180 does not carry."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4ai",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

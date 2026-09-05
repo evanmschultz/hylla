@@ -1,0 +1,41 @@
+{
+  "id": "EB-B4ah-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "EB-B4ah build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR droplet from the EB-B4 residual comment (1), (2) and (4), test-only in crates/hylla-log/src/lib.rs. Two comments in the Capture-on-Stderr test (the docstring paragraph beginning The claim ranges over LEVEL near :812-817 and the FOREIGN_TARGET comment near :836-840) claim every record the module emits carries the compiled module target, which is FALSE: the writer sees three targets, the module target, log (bridged) and the foreign literal. Rewrite both to state the true set, WHY only, no history. The literal hylla_probe_foreign_host sits inside the minted namespace format hylla_probe_{token} at :306, so a writer keyed on a hylla_probe prefix routes it and the test cannot see that writer: rename it to a literal outside every prefix this crate mints (hylla_probe_, hylla_sibling_, hylla_log) so that a writer keyed on either prefix reddens the test. FOLD (2): widen the sibling denial guard in the_installed_filter_is_the_minted_declaration at :378 from INFO only to every level (ERROR through TRACE) by asserting denial at both ends of the range at least. FOLD (4): add one unit assertion on the production writer value type for the Stderr arm (the BoxMakeWriter wraps the bare std handle) if it can be observed from inside the crate without changing production visibility; if it cannot, say so and skip, do not widen visibility. No production line changes. Rust only, hylla-log only, no e2e. Refuse and report the auto-mode shell-I/O block (report absence too). No sed/awk/python3 -c in any spelling including -B -c; edits via Edit only; no git mutation; do not run node.py.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4ah"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE (named test): the_capture_bridge_on_the_stderr_sink_writes_no_record_to_stdout with FOREIGN_TARGET outside every hylla_probe_ / hylla_sibling_ / hylla_log prefix. EXECUTED FALSIFIER (paste, then restore): a stdout writer arm keyed on target.starts_with(hylla_probe) in the Capture-Stderr install path -> RED naming the foreign needle; a second falsifier keyed on hylla_log -> RED. GUARDS: rg -n -F hylla_probe_foreign_host crates/hylla-log/src/lib.rs exits 1; rg -n -F \"every record a test in this module emits carries\" exits 1; cargo nextest run -p hylla-log green with the same count as before plus any added assertion; clippy -D warnings; fmt; git diff --numstat one file, no production line changed. REFUTING OBSERVATION: a foreign literal still sharing a minted prefix, or a comment still claiming a single target."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B4ah",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 1 MINOR non-refuting), landed by the orchestrator from the twin's plain-text report after auditing its stream (44 rows, git mutations 0, out of scope 0, one node.py sizing call only; attachment ABSENT). Executed: cargo nextest run -p hylla-log -> Summary 17 tests run: 17 passed, 0 skipped; -E the_capture_bridge_on_the_stderr_sink_writes_no_record_to_stdout -> 1 passed; clippy -p hylla-log -D warnings exit 0; cargo fmt -p hylla-log --check exit 0; rg -F hylla_probe_foreign_host exit 1; rg -F 'every record a test in this module emits carries' exit 1; numstat 30/15 one hylla-log file, both hunks inside mod logging_tests (:260-:1234), zero production lines. New literal rmcp_probe_foreign_host (:856) shares no prefix with hylla_probe_ (:306), hylla_sibling_ (:307), hylla_log, hylla_log_probe (:340-353). Sibling denial ranges all five levels (:380-391). The log-target claim is TRUE at the writer: tracing-log 0.2.0 lib.rs:282-284 mints per-level static Metadata with target \"log\"; tracing-subscriber 0.3.23 fmt_layer.rs:1049,1059 selects the writer from the un-normalized event metadata. Fold (4) skip justified: init_logging_with :177-184 builds a function-local BoxMakeWriter and returns Result<(), LogInitError>, no accessor. MINOR-1: :851-853 says both crate targets are kept on stderr by a crate-scoped writer, which holds only for a keep-set including log; a writer keyed strictly on hylla_ would push bridged records to stdout and the BRIDGED needles already catch it, so the clause overstates the foreign literal's exclusivity for that one shape. Sizing re-derived 0/0/30/0, zero drift."
+    ],
+    "ts": "2026-09-05T16:10:00-07:00"
+  }
+}

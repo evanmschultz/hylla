@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "proof twin over the global-setup error surfacing",
-  "objective": "ECR-9 made the global-setup seeder surface its subprocess error. NOTE THE ORDERING: ECR-11 subsequently REFACTORED both sites into one shared runSeeder, so grade ECR-9 property AT THE CURRENT BYTES rather than against the intermediate shape it originally shipped. The property to verify is behavioural and survives the refactor: a failing seeder in global-setup surfaces the child own diagnostic, and global-setup runs on EVERY invocation so it is exercised unconditionally.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: app/tests/global-setup.ts runs the SAME cargo seeder as the kanban spec with stdio ignore and no catch, so the subprocess real error is DESTROYED. Found by the ECR-8 proof lens and correctly NOT fixed there, because ECR-8 declared paths named the spec alone. THIS SITE IS WORSE THAN THE ONE ECR-8 FIXED: global-setup seeds the base corpus for EVERY project, so a failure here fails the whole run with no diagnostic, and no Playwright trace can recover it because the bytes are gone before Playwright exists. ECR-8 is the precedent -- pipe stdout and stderr, throw on non-zero with the child own text, keep the success path silent.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -19,8 +19,10 @@
   ],
   "crates": [],
   "acceptance": [
-    "ORACLE. Force the seeder to fail for real -- a genuinely unresolvable target, not a stubbed throw -- and observe the child own error text reaching the setup failure. The ECR-9 builder did this by running the real exported globalSetup from a scratch directory whose computed workspace root has no manifest, so cargo failed at exit 101 with its own could-not-find message. REFUTING OBSERVATION: the child diagnostic absent from the surfaced failure.",
-    "GUARD, may only say NO: the success path stays silent and no environment or process value is interpolated. REFUTING OBSERVATION: seeder output on the green path, or a wider interpolation."
+    "ORACLE. Force the seeder subprocess to fail for real -- a genuinely bad argument, not a stubbed throw -- and observe the subprocess OWN error text reaching the setup failure. Show the BEFORE arm first: the same forced failure with the current code, showing the text ABSENT. REFUTING OBSERVATION: the child diagnostic still missing after the change.",
+    "GUARD, may only say NO: capturing is not printing. A SUCCEEDING seeder must leave no child output in the run log. REFUTING OBSERVATION: seeder output on the success path.",
+    "GUARD, may only say NO: no environment or process value is rendered into the surfaced error -- only the child two streams and its exit status. REFUTING OBSERVATION: any wider interpolation.",
+    "GUARD, may only say NO: setup timing, cwd, timeout and argv are otherwise unchanged. This is an error-reporting fix, not a rewrite. REFUTING OBSERVATION: a changed argv or timeout."
   ],
   "context_blocks": [],
   "sizing": {

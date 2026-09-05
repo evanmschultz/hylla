@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification twin for FE-3",
-  "objective": "DL-213 droplet QA. Grade FE-3 against its OWN record and the REAL BYTES at HEAD -- never against the builder's report or the orchestrator's acceptance note, both of which are CLAIMS TO CHECK. Re-derive every coordinate; line numbers from any source are hints. AND CHECK WHETHER THE NODE'S OWN PREMISE STILL STANDS: a later ruling or an earlier commit can invalidate it, and nothing re-opens a droplet when that happens. Re-deriving the MECHANISM a finding names is NOT re-deriving the STATE -- the fix may already exist one frame up, in the caller.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SPLIT OUT OF FE-2, WHICH WAS FORBIDDEN FROM WIDENING SCOPE. FOUND BY THE BUILDER AND RE-DERIVED AT THE BYTES BY THE ORCHESTRATOR. The harness UPSERT arm of the e2e Tauri mock throws an Error OBJECT on a non-ok response. The IPC boundary cannot carry that: transport.ts keeps a STRING cause VERBATIM and replaces EVERY OTHER SHAPE with a generic message, and the real command is Result<bool, String>, so an Err can only ever cross as a string. The consequence is NOT blindness -- the arm does reject, so a failed upsert is still surfaced -- but the surfaced message is GENERIC rather than the real cause. So a spec failing on the upsert leg reports that invoke failed and NOT why, which is the difference between a diagnosable failure and a hunt. THIS IS THE SAME DEFECT CLASS FE-2 JUST CLOSED ON THE DELETE ARM, one line above it, and it is why that repair had to be corrected mid-flight: mirroring this arm literally is what produced the wrong shape. A mock whose rejection shape production cannot produce is unfaithful even when it rejects. RE-DERIVE the coordinates.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -16,10 +16,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every factual claim in the verdict cites a file:line RE-DERIVED at HEAD.",
-    "Every acceptance clause on the target is graded EXPLICITLY -- supported, refuted, or ungradeable-with-the-reason. A clause skipped in silence is a FAILED QA pass, not a partial one.",
-    "Any target claim that RANGES over a population is checked as a range, never by sampling one member. The dominant defect class here is a check that claims a universal property while sampling it.",
-    "If a command you are told to run is REFUSED by the write gate for your persona, say so and route it upward. Do NOT convert an unrun command into a claim, and do not report a clean pass over it."
+    "ORACLE. A failed upsert surfaces the REAL status and body, not a generic invoke-failed message. REFUTING OBSERVATION, MUST BE OBSERVED FIRST: force the upsert endpoint to a non-ok status and confirm that TODAY the surfaced text is generic and does NOT contain the status or body.",
+    "GUARD, may only say NO: the arm stays FAITHFUL rather than stricter -- it mirrors what the real command can produce, which is a string cause and nothing else. REFUTING OBSERVATION: a rejection shape the real command cannot emit.",
+    "GUARD, may only say NO: production is UNCHANGED and the delete arm FE-2 just repaired is UNCHANGED. REFUTING OBSERVATION: any edit outside the upsert arm.",
+    "GUARD, may only say NO: the green path is unchanged and the suite still passes at all three viewports on a healthy backend."
   ],
   "context_blocks": [],
   "sizing": {
