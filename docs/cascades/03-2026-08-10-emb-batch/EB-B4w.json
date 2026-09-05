@@ -44,5 +44,41 @@
       "body": "LANDED by the orchestrator after re-running every gate (audit digest errors 0, git mutations 0, out of scope 0, no python3/sed; attachment PRESENT bare in the first tool result's context7 envelope and REFUSED). RE-RUN: cargo test --lib 56/56; the same with HYLLA_FE_API_LOG_TEST_CHILD=1 prefixed 56/56; nextest 80/80 (79 -> 80, the Leave test); clippy clean; fmt clean; tauri check clean; xtask env-guard clean; numstat exactly lib.rs 219/28; every hunk header inside mod logging_tests (zero production change); section-8 filter exit 1. AS BUILT: OWN_PROCESS (~:243) carries the derived test name and the child branch requires equality (~:371), the parent sets it explicitly so an inherited value matches nothing; MINTED_TOKEN (~:247) carries a per-run pid_nanos token; Minted (~:263) derives target hylla_probe_<token> and a sibling with a DISTINCT prefix (a directive matches by starts_with); OwnProcess (~:331) hands the minted declaration to the body and finished() (~:340) prints the post-body sentinel from inside the body so an emptied body cannot satisfy it; in_its_own_process (~:358) spawns with piped stdio, polls try_wait at 20 ms against a 60 s deadline (~:251), kills on expiry, then asserts success plus both sentinels. RANGING: event_enabled! needs a compiled literal target, so installed_admits (~:316) builds runtime Metadata over one shared callsite (Metadata::new borrows the target, tracing-core metadata.rs ~:252-261) and asks the installed dispatcher; a static directive matches on target+level alone (filter/directive.rs ~:138-144), by_cs only serves span dynamics (filter/env/mod.rs ~:504-516). The log-taken test declares the minted value and asserts TRACE admitted for the minted target and INFO denied for the minted sibling (self-controlling pair). LEAVE TEST (~:557) claims the dispatcher with a warn-filtered registry, calls init_logging_with(Some(minted), Leave), asserts AlreadyInstalled with the nothing-installed wording and tracing-core's literal, and the minted declaration not live. FALSIFIERS executed RED with output pasted: (a) hardcoded hylla_llm::guard=trace reddens the minted-target assertion at ~:498; (b) an emptied tauri body exits ok with the entered sentinel printed and reddens only the post-body sentinel at ~:426 (MINOR-2 exactly). ISOLATION observed two ways: with the marker =1 and --nocapture the parent stdout carries zero sentinels while 56 pass; positive control with the marker set to a test name and a control token shows that body's sentinels in-process."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T07:36:35Z",
+      "by": "build-qa-proof",
+      "basis": "Re-derived from git diff HEAD -- crates/hylla-fe-api/src/lib.rs: numstat 219/28, net +191. Every hunk old-start >= 240 and mod logging_tests opens at HEAD :225 and closes at worktree :898 = EOF, so prod_symbols/prod_loc/prod_files are 0 by construction. test_loc 219 = added lines; planner stated 70, a 3.1x under-estimate driven by the WHY docstrings on Minted, PROBE_CALLSITE/installed_admits and the bounded-wait block. Telemetry, not a finding (DL-241).",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 219,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 70,
+          "measured": 219
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T07:36:58Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git diff HEAD -- crates/hylla-fe-api/src/lib.rs: numstat 219 added / 28 removed on one file, net +191, every hunk header at old-line 237 or later while mod logging_tests opens at old-line 225, so zero production lines changed. Planner recorded test_loc 70; the measured net is 191. Telemetry only, DL-241: no veto on a count.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 191,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 70,
+          "measured": 191
+        }
+      }
+    }
+  ]
 }

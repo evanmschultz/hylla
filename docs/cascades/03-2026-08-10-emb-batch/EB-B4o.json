@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the CLI host fails loud on a blank or invalid RUST_LOG through the seam, on stderr",
   "objective": "SUCCESSOR TO EB-B4h falsification MAJOR-6 and proof INFO-1. crates/hylla-cli/src/main.rs:13-21 (re-derive) init_tracing keeps EnvFilter::try_from_default_env().unwrap_or_else(info) - the exact pair EB-B4e F2 and F3 named: a blank RUST_LOG parses Ok with zero directives so the info fallback never runs and every event is dropped, and an invalid one is silently coerced to info. This host runs the MCP stdio server, where stdout is the protocol channel, so the CLI logs to STDERR and the fe-api seam today selects tracing-subscriber's default stdout writer - the seam cannot be called as-is. THE SEAM: init_logging gains a sink selection (re-derive the shape: an enum beside LogBridge, or a second parameter) so the devserver keeps stdout and the CLI selects stderr; hylla-cli calls the seam with Capture and stderr and its own init goes. hylla-cli takes hylla-cli -> hylla-fe-api as a workspace path dependency (DL-259: a builder may add a path dep inside a droplet whose paths name the manifest) ONLY if cargo tree shows it introduces no net-new external crate; if it does, STOP and report BLOCKED naming the crate, because the seam then belongs in a smaller crate and that is a planner decision. RISKY: a wrong sink corrupts the MCP protocol stream. WHY-only comments; section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": true,
   "blocked_by": [
     "EB-B4n",
@@ -44,6 +44,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T12:10:00Z",
+      "author": "orchestrator",
+      "body": "FOLDED GUARDS from the EB-B4w falsification (same file crates/hylla-fe-api/src/lib.rs, test lines only): (1) MINOR-1 - the desktop Leave-arm test asserts the Leave arm's DISTINCT wording ('a tracing subscriber is already installed', production ~:187) so replacing the Leave message with the Capture string reddens; (2) MINOR-2 - the desktop test carries its own positive control on installed_admits (WARN admitted under the foreign warn filter) so a constant-false probe reddens there too. Also NOTE for the sink seam: the log-seam tests now run global-slot bodies in child processes via in_its_own_process; any new test this droplet adds that installs a subscriber or claims log must use it, and the stderr-sink test must capture the child's stdout and stderr separately (the harness already pipes both) to assert no log byte on stdout. DECLARED RESIDUALS on EB-B4 (not folded): finished() is a convention (an early call satisfies the parent); a chatty child could fill a pipe before exit and be misreported as a hang (suspected unreachable at a few hundred bytes vs 16 KiB); the child-branch equality, deadline and token freshness have no in-suite oracle beyond the marker-prefixed validation run."
+    }
+  ],
   "outcome": null
 }
