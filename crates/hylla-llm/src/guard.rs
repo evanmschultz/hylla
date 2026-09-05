@@ -329,6 +329,14 @@ enum LengthFault {
 /// captured bodies — never guess.
 const LENGTH_CODES: [&str; 1] = ["context_length_exceeded"];
 
+/// True iff `text` carries a TYPED per-input length code. Matched the same way
+/// as the aggregate code — lowercased substring — so one rule covers a code read
+/// from an envelope field and the same code surviving only as relayed bytes.
+fn marks_input_code(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    LENGTH_CODES.iter().any(|c| t.contains(c))
+}
+
 /// True iff `text` carries the provider's TYPED per-request code, quoted from
 /// the EB-P1 capture of the real OpenRouter-relayed rejection
 /// (`docs/evidence/EB_P1_CAPTURE.txt:237`) — never guessed. Scanned as text
@@ -360,21 +368,20 @@ fn marks_input_length(text: &str) -> bool {
     MARKERS.iter().any(|m| t.contains(m))
 }
 
-/// Classifies a provider rejection by which length bound it blames, or `None`
-/// when length is not the cause. A 400/413 whose structured `error.code` or
-/// `error.type` is a known length code, or whose message carries an
-/// input-length marker, is [`LengthFault::Item`]. Matched against real OpenAI
-/// `invalid_request_error` bodies (see `tests/fixtures`); the env-gated live
-/// test asserts the real provider path end-to-end.
+/// Classifies a 400/413 by which length bound it blames, or `None` when length
+/// is not the cause. Matched against real OpenAI `invalid_request_error` bodies
+/// (see `tests/fixtures`); the env-gated live test asserts the real provider
+/// path end-to-end.
 ///
-/// A per-request refusal is `Aggregate`, decided only by the provider's typed
-/// per-request code.
-///
-/// The typed discriminant is read before any message text, so a typed per-item
-/// code is never outranked by prose that merely mentions the request. The
-/// aggregate scan runs over the WHOLE raw body last, because a gateway may relay
-/// the upstream JSON as a message string where no field lookup reaches it — an
-/// unrecognized envelope must therefore fall through, not answer.
+/// FOUR TIERS, in this order over every evidence source — typed envelope fields
+/// first, then the raw body, which is where a relayed upstream code survives
+/// when no field lookup reaches it: (1) a per-item length code → `Item`;
+/// (2) the per-request code → `Aggregate`; (3) an input-length PROSE marker →
+/// `Item`; (4) `None`. Typed evidence outranks prose because relayed text
+/// carries the WORDING of an upstream refusal while the code identifies it, and
+/// the per-item code outranks the per-request one because the aggregate arm is
+/// batch-fatal. Locked by
+/// `tests::typed_evidence_outranks_prose_in_both_arms`.
 fn classify_length_fault(err: &LlmError) -> Option<LengthFault> {
     let LlmError::Status { status, body } = err else {
         return None;
@@ -382,36 +389,34 @@ fn classify_length_fault(err: &LlmError) -> Option<LengthFault> {
     if *status != 400 && *status != 413 {
         return None;
     }
-    // Structured envelope: trust the typed code; else classify on its message.
-    if let Ok(pe) = serde_json::from_str::<ProviderError>(body) {
-        for typed in [pe.error.code.as_deref(), pe.error.kind.as_deref()]
+    let envelope = serde_json::from_str::<ProviderError>(body).ok();
+    // Decoded fields first, raw body last; the body is scanned unconditionally
+    // because a gateway may relay the upstream JSON as escaped message text.
+    let fields: [Option<&str>; 3] = match envelope.as_ref() {
+        Some(pe) => [
+            pe.error.code.as_deref(),
+            pe.error.kind.as_deref(),
+            pe.error.message.as_deref(),
+        ],
+        None => [None; 3],
+    };
+    // One ladder, one source sequence: an unparseable envelope contributes no
+    // fields and is decided by the same tiers as a parsed one.
+    let sources = || {
+        fields
             .into_iter()
             .flatten()
-        {
-            if LENGTH_CODES.contains(&typed) {
-                return Some(LengthFault::Item);
-            }
-            if marks_aggregate_request(typed) {
-                return Some(LengthFault::Aggregate);
-            }
-        }
-        // Per-item message markers outrank the aggregate scan below, but a
-        // message WITHOUT one may still nest the typed per-request code, so this
-        // arm must fall through rather than answer for the whole body.
-        if let Some(msg) = pe.error.message.as_deref()
-            && marks_input_length(msg)
-        {
-            return Some(LengthFault::Item);
-        }
+            .chain(std::iter::once(body.as_str()))
+    };
+    if sources().any(marks_input_code) {
+        return Some(LengthFault::Item);
     }
-    // Non-JSON / non-enveloped body, an envelope whose code is not a string, or
-    // one whose message nests the upstream JSON as text (some gateways relay it
-    // that way): last-resort scan, where the typed code survives only as raw
-    // bytes.
-    if marks_aggregate_request(body) {
+    if sources().any(marks_aggregate_request) {
         return Some(LengthFault::Aggregate);
     }
-    marks_input_length(body).then_some(LengthFault::Item)
+    sources()
+        .any(marks_input_length)
+        .then_some(LengthFault::Item)
 }
 
 /// True iff `err` is a provider rejection attributable to a single over-length
@@ -876,6 +881,60 @@ mod tests {
             classify_length_fault(&item_code_with_aggregate_prose),
             Some(LengthFault::Item),
             "the per-item typed code must never be lowered to the batch-fatal arm"
+        );
+    }
+
+    /// Provider PROSE is the weakest evidence there is — relayed text carries
+    /// the upstream wording of a DIFFERENT refusal — so a typed code decides
+    /// wherever one exists, in the envelope or in raw relayed bytes, and the
+    /// per-item code decides before the aggregate one because lowering an
+    /// aggregate fault into a per-item slot flags an innocent node.
+    #[test]
+    fn typed_evidence_outranks_prose_in_both_arms() {
+        // (i) A relay whose OUTER message carries per-item prose while nesting
+        // the typed per-request code: the typed code is the real evidence.
+        let prose_relaying_typed_aggregate = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"HTTP 400: {\"error\":{\"message\":\"This model's maximum context length is 8192 tokens\",\"type\":\"max_tokens_per_request\"}}","code":"upstream_error"}}"#
+                .to_string(),
+        };
+
+        // (ii) Control: the same outer prose with no typed code anywhere.
+        let prose_without_typed_code = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"HTTP 400: {\"error\":{\"message\":\"This model's maximum context length is 8192 tokens\"}}","code":"upstream_error"}}"#
+                .to_string(),
+        };
+
+        // (iii) Control: a typed per-item code with aggregate PROSE beside it.
+        let typed_item_with_aggregate_prose = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"maximum request size is 300000 tokens per request","code":"context_length_exceeded"}}"#
+                .to_string(),
+        };
+
+        // (iv) Control: no envelope at all, both codes present as raw bytes —
+        // the raw arm obeys the same ordering the parsed arm does.
+        let raw_body_carrying_both_codes = LlmError::Status {
+            status: 400,
+            body: "context_length_exceeded; max_tokens_per_request".to_string(),
+        };
+
+        let observed = [
+            classify_length_fault(&prose_relaying_typed_aggregate),
+            classify_length_fault(&prose_without_typed_code),
+            classify_length_fault(&typed_item_with_aggregate_prose),
+            classify_length_fault(&raw_body_carrying_both_codes),
+        ];
+        assert_eq!(
+            observed,
+            [
+                Some(LengthFault::Aggregate),
+                Some(LengthFault::Item),
+                Some(LengthFault::Item),
+                Some(LengthFault::Item),
+            ],
+            "one ordering for both arms: typed per-item code, then typed per-request code, then prose"
         );
     }
 
