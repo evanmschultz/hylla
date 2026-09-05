@@ -201,8 +201,14 @@ impl From<ConceptToolError> for rmcp::ErrorData {
 /// WHY typed and not a `source()` walk: every carrier here is
 /// `#[error(transparent)]`, and thiserror forwards `source()` to the inner
 /// error's OWN source, so the `StorageError` is never a chain node and a
-/// downcast walk finds nothing. Both matches are exhaustive: a new
-/// storage-carrying variant fails to COMPILE rather than being silently capped.
+/// downcast walk finds nothing.
+///
+/// The compile guarantee is bounded by what is matched here: a new variant on
+/// `SubmitConceptsError` or `ResolveSenseError` fails to COMPILE rather than
+/// being silently capped. A `StorageError` field added to an enum reached only
+/// through an opaque arm — `MintError`, `ConceptSenseRefError`,
+/// `ConceptSenseIdError`, `ConceptSenseMatchError` — is NOT caught and would be
+/// capped silently.
 fn storage_source(
     error: &hylla_concept::handlers::SubmitConceptsError,
 ) -> Option<&hylla_storage::StorageError> {
@@ -294,7 +300,10 @@ fn submit_error_data(error: hylla_concept::handlers::SubmitConceptsError) -> rmc
         // Everything left carries no storage source: corruption of the corpus's
         // own lineage, nothing the caller can act on, and the detail names
         // persisted identities the request never supplied, so it stays opaque.
-        other => match storage_source(&other) {
+        other @ (SubmitConceptsError::Storage(_)
+        | SubmitConceptsError::SenseRef(_)
+        | SubmitConceptsError::Resolve(_)
+        | SubmitConceptsError::SelectedNodeMismatch { .. }) => match storage_source(&other) {
             Some(storage) => rmcp::ErrorData::internal_error(storage.to_string(), None),
             None => rmcp::ErrorData::internal_error("concept submission failed", None),
         },
