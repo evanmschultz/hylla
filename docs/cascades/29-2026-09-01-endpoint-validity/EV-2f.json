@@ -42,5 +42,24 @@
       "LANDED (test(storage-libsql): admit a node-window close at any SET position), 55/8 tests/sweep_wiring_coverage.rs only; src diff empty; no ev2f_probe residue in src. admitted_close (~:473-497) strips 'update nodes set ', cuts at ' where ', and admits any comma element whose trimmed form starts 'version_end =' with a value not starting null; column boundary kept (version_end_backup refused), NULL reopen refused at any position, a WHERE version_end = ?2 never read as an assignment; '='-spacing residual unchanged and declared (~:90-99). Header (~:16-21) states the admitted form as ANY position; residue carve-out reach stated (~:29-34, DELETE only); new declared block (~:105-114) keeps the first-column anchors of working_inplace_advance and accounts_for_embedding_windows as deliberate limits because both are EXITS from enforcement (a miss adds an obligation) while the close recogniser is an ENTRANCE (a miss is a silent hole). Positive control (~:606-624) extended: trailing admitted, trailing_reopen refused, predicate_only refused \u2014 in-tree lock for the widening. ORACLE executed by the builder with a temporary owner LibsqlStorage::ev2f_probe_unswept_close (literal UPDATE nodes SET kind = ?1, version_end = ?2 WHERE node_id = ?3, commits, never sweeps): BEFORE the change 2 passed (masking proved GREEN over a real unswept close); AFTER the change FAIL naming 'apply.rs:135 ev2f_probe_unswept_close closes committed node windows ... commits without vector::sweep_orphan_embedding_windows'; owner removed with Edit. HEAD has no non-first version_end SET literal (16 update nodes set hits, all first-column or non-version_end), so the widening reddens nothing today. Orchestrator re-ran: nextest -p hylla-storage-libsql 421 passed 0 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls, zero shell-write spellings. Attachment PRESENT and refused per builder. EV-2g (file-qualified set, dead count floor, header counts) unblocked."
     ],
     "ts": "2026-09-05T02:30:27Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T02:36:23Z",
+      "by": "EV-2f-build-qa-falsification",
+      "basis": "re-derived from git show --stat e49269ef: 55 insertions 8 deletions, tests/sweep_wiring_coverage.rs only; planner figure 25 was low",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 55,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 25,
+          "measured": 55
+        }
+      }
+    }
+  ]
 }
