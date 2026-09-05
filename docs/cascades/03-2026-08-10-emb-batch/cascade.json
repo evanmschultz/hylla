@@ -69,6 +69,11 @@
       "ts": "2026-09-05T01:18:11Z",
       "author": "orchestrator",
       "body": "DECLARED RESIDUALS from EB-B5e's proof lens (guard.rs, five rounds 5/5b/5c/5d/5e): the EB-B5d oracle's doc comment (~:898-902) and assert message (~:948) still say a typed per-item code decides in raw relayed bytes before the aggregate code - false at HEAD, its own arm (iv) is the counterexample; arm 3 of the EB-B5e oracle (~:974-980) claims an aggregate-prose resistance its fixture cannot test. Prose-only; ride onto the next droplet touching guard.rs."
+    },
+    {
+      "ts": "2026-09-05T01:38:04Z",
+      "author": "orchestrator",
+      "body": "DECLARED RESIDUALS from EB-B4j's proof lens (hylla-config env-test scan, lib.rs env_lock_scan_tests): the scanner keys on literal spellings, so an INDIRECT reader (a future test calling Cascade::standard, Layer::from_env, resolve_log_directive or resolve_secret_from_env without lock_env) stays green; .overwrite(/.clear( on a pre-built guard after drop(_guard) is invisible; two mutating calls glued on one line count once; guard internals are exempted by fn NAME within lib.rs. All vacuous at HEAD."
     }
   ],
   "outcome": null

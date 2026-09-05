@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for EB-B4j",
   "objective": "DL-213 droplet QA of EB-B4j: every env touch in hylla-config test code holds the crate lock; RestoreVar is the only mutator and restores on unwind; SAFETY comments state only what holds; the source-scan oracle reddens on an unlocked reader and on a second mutator; no production line changed.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B4j"
@@ -31,5 +31,11 @@
   "target_id": "EB-B4j",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT: SUPPORTED. Target 7d124b03, five files, zero production-visible bytes.\nENV-CALL TABLE (18 sites): production readers providers.rs:421 resolve_secret_from_env, layers.rs:90 Layer::from_env, log_directive.rs:32 resolve_log_directive (each called only from lock-holding tests: providers.rs:707/:712 lock :703, :754 lock :750; layers.rs:351 lock :348, :372 lock :365, cascade.rs:217/:233/:314 locks :210/:231/:312; log_directive.rs:58/:65/:72 lock :54, :94 lock :88); test sites providers.rs:705/:709 (lock :703), :755 (:750), layers.rs:350 (:348), :370/:371 (:365), cascade.rs:216 (:210), :241 (:231), log_directive.rs:55 (:54), :92 (:88); guard internals lib.rs:468 capture, :491 overwrite, :497 clear, :507/:508 drop - the only four mutators. crates/hylla-config/tests has no env touch.\n(2) RestoreVar lib.rs:457 cfg(test); capture :465-470 stores Option<OsString>; Drop :502-512 restores or removes; unwind verified (Cargo.toml:109-110 test profile has no panic key; panic=abort is release-only); MutexGuard declared first at all five sites so it drops last; the scanner requires lock_env between the fn header and the call. (3) SAFETY comments only at lib.rs:489-490/:496/:504, scoped to 'this crate'; the three false comments are gone. (4) scan_crate :678-697 floors files >= 16 (:690) and sites >= 8 (:692) so an empty walk panics; src has exactly 16 files, no subdirs; code_env_call :618-626 skips //-leading lines and quoted markers, every real site is preceded by ':' '(' or whitespace; mutator test :713-725 asserts exactly 4. (5) layers.rs:344-345 WHY doc, narrative gone. (6) every hunk inside cfg(test) or test modules; ENV_MUTEX/lock_env doc edits attach to cfg(test) items; prod_loc 0. (7) section 8 filter exit 1. Both builder REDs re-derived analytically (unlocked reader; unlocked RestoreVar::capture).\nEXECUTED: nextest -p hylla-config Summary [0.188s] 181 tests run: 181 passed, 0 skipped; -E test(env_lock_scan) 2 selected 2 passed; cargo test --lib 178 passed 0 failed; env-guard clean; clippy zero; fmt exit 0.\nMINOR: the scan is literal-spelling only, blind to INDIRECT readers (a future test calling Cascade::standard / Layer::from_env / resolve_log_directive / resolve_secret_from_env without the lock stays green); currently vacuous - all six call sites lock. MINOR: .overwrite(/.clear( not in ENV_CALLS, so a mutation through a pre-built guard after drop(_guard) is invisible (both live sites hold the lock). MINOR: code_env_call uses find, two mutating calls on one line count once. INFO: is_guard_internal exempts by fn name in lib.rs; files >= 16 sits at the current count; the lock excludes this crate's access only (TMPDIR via tempfile in a sibling thread is outside it - correctly scoped). INFO: suite +2 vs the clause's +1 (two scan assertions). SIZING recorded 0/0/265/0.\nEB-B4i MAJOR-1, MAJOR-3, MINOR-4, MINOR-5 closed at the bytes; MAJOR-2 (never-the-bytes holds by structure) untouched, structurally true.\nCONDUCT: one DENIED scratchpad redirect (DL-211) read from stdout instead; graphify-first; git read-only; no Edit/Write; only hylla-config run; one sizing call; attachment ABSENT.\nDISPOSITION: the three MINORs are declared residuals on EB (the crate's env-test discipline is now structurally locked for the spellings in use)."
+    ],
+    "ts": "2026-09-05T01:38:04Z"
+  }
 }

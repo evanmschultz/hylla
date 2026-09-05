@@ -46,5 +46,24 @@
       "LANDED (test(config): lock and restore every env touch through one crate guard): lib.rs generic cfg(test) RestoreVar (~:457-510: capture/set/unset/overwrite/clear, Drop restores the OsString) is the ONLY set_var/remove_var caller in the crate; lock_env rationale (~:437-440) now true by construction; ENV_MUTEX doc names readers as well as writers; the three false SAFETY comments deleted or narrowed; every env-reading test (providers.rs ~:705/:709/:755, cascade.rs ~:241) takes crate::lock_env(); RestoreRustLog deleted; layers.rs history narrative deleted. Scan oracle mod env_lock_scan_tests (~:562-720): no_env_call_in_test_code_runs_without_the_crate_env_lock (walks src, resolves the enclosing fn, requires lock_env between header and call; floors >= 16 files, >= 8 sites) and the_restore_guard_is_the_only_env_mutator_in_this_crate (exactly 4 guard-internal sites); builder pasted two REDs (temporary unlocked reader; temporary unlocked RestoreVar::capture) then removed both. Orchestrator re-ran: nextest 181 passed 0 skipped (179 before); cargo test --lib 178 passed; env-guard clean; clippy clean; fmt clean; cargo check --workspace --all-targets --all-features clean; section-8 filter exit 1; numstat 3/11 cascade.rs, 5/26 layers.rs, 247/4 lib.rs, 5/35 log_directive.rs, 5/2 providers.rs. One denied compound (command-position expansion) re-run spelled out. Attachment PRESENT and refused."
     ],
     "ts": "2026-09-05T01:32:59Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T01:36:30Z",
+      "by": "EB-B4j-build-qa-proof",
+      "basis": "re-derived from git show --numstat 7d124b03: 265 added lines across 5 files, every hunk inside a cfg(test) item or test module, so zero production bytes",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 265,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 40,
+          "measured": 265
+        }
+      }
+    }
+  ]
 }
