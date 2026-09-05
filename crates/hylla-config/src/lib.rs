@@ -554,17 +554,33 @@ mod error_render_tests {
 
 /// Locks the two claims the `unsafe` env blocks rest on, over this crate's own
 /// sources: nothing but [`RestoreVar`] mutates the environment, and no test
-/// touches it without [`lock_env`].
+/// SPELLED one of [`ENV_CALLS`] touches it without [`lock_env`] appearing in
+/// code between the enclosing `fn` header and the call.
 ///
 /// A convention cannot be checked by the tests that follow it — a new test
 /// reading `env::var` unlocked is exactly the case a passing suite would not
 /// notice, which is why the oracle reads the bytes instead.
+///
+/// The claim is bounded by what a line scan can see, and the exclusions are
+/// stated so nobody reads more into a green run: an aliased import
+/// (`use std::env::var as v`), a call split across lines, a lock taken then
+/// released (`let _ = lock_env()`, `drop(_guard)`) or taken in an inner scope,
+/// the fn-NAME exemption for the guard's own methods in `lib.rs`, the
+/// non-recursive walk (a future `src/sub/` is unscanned), and `tests/`, which
+/// is outside the walk entirely.
+///
+/// The lock these tests police binds only under `cargo test --lib`: nextest
+/// runs one process per test, so a mutation there cannot race a sibling and
+/// [`ENV_MUTEX`] excludes nothing. The single-process shape is the one that
+/// exercises it.
 #[cfg(test)]
 mod env_lock_scan_tests {
     /// Every process-environment call shape, as spelled in this crate — the
     /// guard's own constructors included, since they read and write it just as
-    /// directly and carry the same lock precondition.
-    const ENV_CALLS: [&str; 9] = [
+    /// directly and carry the same lock precondition, and this crate's own
+    /// production readers, which read the whole environ with no `env::` text
+    /// at the call site and would otherwise be invisible to the scan.
+    const ENV_CALLS: [&str; 13] = [
         "env::var(",
         "env::var_os(",
         "env::vars(",
@@ -574,6 +590,10 @@ mod env_lock_scan_tests {
         "RestoreVar::capture(",
         "RestoreVar::set(",
         "RestoreVar::unset(",
+        "Layer::from_env(",
+        "Cascade::standard(",
+        "resolve_log_directive(",
+        "resolve_secret_from_env(",
     ];
 
     /// [`super::RestoreVar`] methods that touch the environment ON BEHALF of a
@@ -625,6 +645,13 @@ mod env_lock_scan_tests {
         })
     }
 
+    /// A `lock_env()` inside a comment holds nothing, so the lock search drops
+    /// the same lines [`code_env_call`] does — otherwise prose about the lock
+    /// marks an unlocked site locked.
+    fn code_lock_mention(line: &str) -> bool {
+        !line.trim_start().starts_with("//") && line.contains("lock_env()")
+    }
+
     fn fn_name(header: &str) -> String {
         header
             .split_once("fn ")
@@ -669,7 +696,7 @@ mod env_lock_scan_tests {
                 line: i + 1,
                 call,
                 enclosing: fn_name(lines[header]),
-                locked: lines[header..=i].iter().any(|l| l.contains("lock_env()")),
+                locked: lines[header..=i].iter().copied().any(code_lock_mention),
                 in_test_region: test_start.is_some_and(|start| i >= start),
             });
         }
