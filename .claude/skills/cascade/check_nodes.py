@@ -989,14 +989,33 @@ def _token_tail(text: str, j: int) -> bool:
     return j >= len(text) or not (text[j].isalnum() or text[j] == "_")
 
 
+_RANGE_TAIL = re.compile(r"-(\d+)")
+
+
+def _range_end(text: str, m: "re.Match") -> int:
+    """-> the LAST line the citation at <m> names; its start line when it names one line.
+
+    A RANGE IS TWO LINE NUMBERS AND `PROSE_REF` CAPTURES ONLY THE FIRST. Bounds-checking the
+    start alone leaves `x.rs:10-99999` on a 50-line file reported by NO rule: the claim rule
+    skips any citation it cannot bound, deferring the whole range to this one.
+
+    A tail failing the token boundary is not a range — `:10-99999junk` is the same wrong-bind
+    `_token_tail` already discards, and reading it as a range would red a citation nobody wrote.
+    """
+    tail = _RANGE_TAIL.match(text, m.end())
+    if tail is None or not _token_tail(text, tail.end()):
+        return int(m.group(2))
+    return int(tail.group(1))
+
+
 def rule_prose_refs_resolve(nid, n):
     prose = [("objective", n.get("objective") or "")]
     prose += [("acceptance", a) for a in (n.get("acceptance") or []) if isinstance(a, str)]
     for field, text in prose:
-        for ref, line in sorted({(m.group(1), m.group(2))
-                                 for m in PROSE_REF.finditer(text)
-                                 if _token_head(text, m.start())
-                                 and _token_tail(text, m.end())}):
+        for ref, line, last in sorted({(m.group(1), int(m.group(2)), _range_end(text, m))
+                                       for m in PROSE_REF.finditer(text)
+                                       if _token_head(text, m.start())
+                                       and _token_tail(text, m.end())}):
             status, info = _resolve(ref)
             if status == "ambiguous":
                 cands = info if isinstance(info, list) else []
@@ -1009,8 +1028,11 @@ def rule_prose_refs_resolve(nid, n):
                                 f"reads is not a repo anchor. Not a missing file — a wrong root")
             elif status == "missing":
                 problems.append(f"{nid}: {field} cites '{ref}:{line}' — NO SUCH FILE")
-            elif isinstance(info, int) and int(line) > info:
-                problems.append(f"{nid}: {field} cites '{ref}:{line}' but that file has only "
+            elif isinstance(info, int) and max(line, last) > info:
+                # ONE report for one citation, whichever end is past EOF: a range whose start
+                # and end both overrun is one stale anchor, not two.
+                shown = f"{ref}:{line}" if last == line else f"{ref}:{line}-{last}"
+                problems.append(f"{nid}: {field} cites '{shown}' but that file has only "
                                 f"{info} lines — stale prose anchor")
 sweep(rule_prose_refs_resolve)
 
@@ -1238,7 +1260,6 @@ sweep(rule_existing_line_ref_is_anchored, sort=True)
 # RESOLUTION AND BOUNDS REMAIN THE RESOLUTION RULE'S BUSINESS, and a ref failing either is skipped
 # here — one cause must not produce two lines. That is also what keeps a deliberately synthetic
 # fixture literal quiet: a path that does not exist is a missing path, never a drifted anchor.
-_RANGE_TAIL = re.compile(r"-(\d+)")
 # A clause boundary. Without it the search reaches into the sentence next door and binds a name the
 # author never put beside this citation, which is a false accusation rather than a missed one.
 _SENTENCE = re.compile(r"[.;!?](?=\s)|\n")
@@ -1327,6 +1348,13 @@ def _prose_claim(text: str, i: int, j: int) -> str | None:
 
 
 def rule_prose_ref_matches_its_claim(nid, n):
+    """Advise where the cited lines do not carry the code-shaped name written beside them.
+
+    THE `::` TAIL RETRY BELOW ACCEPTS MORE AND CAN NEVER ACCUSE, so it is a hole as well as a
+    guard: a `Foo::new()` claim is satisfied by ANY `new()` in range, `Bar::new()` included.
+    Missing that drift is the price of not accusing every correctly-qualified citation the
+    corpus writes, which is the direction a rule survives.
+    """
     if n.get("status") in ("complete", "failed"):
         return
     prose = [("objective", n.get("objective") or "")]

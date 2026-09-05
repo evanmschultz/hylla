@@ -767,6 +767,19 @@ RESULTS = [
          prose("PC-B1.json", "see SPEC.md:999999."), needle="stale prose anchor"),
     case("[GG] range-style ref with a trailing hyphen is still bounds-checked", "RED",
          prose("PC-B1.json", "see SPEC.md:999999-1000000"), needle="stale prose anchor"),
+    # A range is TWO line numbers and PROSE_REF captures only the first, so an end past EOF was
+    # reported by neither rule: this one judged the start, and the claim rule skips any citation
+    # it cannot bound. `problems=1` is the oracle — naming the message alone cannot tell one
+    # report from two, and one cause must not produce two lines.
+    case("[SE-B34] a range whose END is past EOF is reported by the resolution rule", "RED",
+         drifted("PC-B2.json", "10-99999"),
+         needle=["problems=1", "stale prose anchor",
+                 f"acceptance cites '{CHECKER}:10-99999' but that file has only"],
+         absent="the name written next"),
+    case("[SE-B34] GUARD a range whose START is past EOF is still reported ONCE", "RED",
+         drifted("PC-B2.json", "99999-100000"),
+         needle=["problems=1", "stale prose anchor"],
+         absent="the name written next"),
     # 24 live refs sit behind a parenthesis; a boundary set without it stops checking them.
     case("[GG] parenthesised ref is still bounds-checked", "RED",
          prose("PC-B1.json",
