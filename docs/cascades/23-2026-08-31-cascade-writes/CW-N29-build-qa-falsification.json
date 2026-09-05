@@ -1,0 +1,37 @@
+{
+  "id": "CW-N29-build-qa-falsification",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "CW-N29 build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: FOUND BY A DOC-QA LENS GRADING DL-288 AND VERIFIED AT THE BYTES: .claude/hooks/agent_audit.py git_mutates (near :95-118 - RE-DERIVE) splits the command on whitespace and requires a token equal to git or ending in /git, so the two EXECUTED gate bypasses - 'case x in x)git apply --check /dev/null;; esac' and 'if true;then(git apply --check /dev/null);fi', both in .claude/agent-audits/agent-abab35efddb35010e.toon rows 23-24 - carry NO git_mut flag and the stream's git_mutations table lists only the two spaced controls. The audit is a BOUNDARY (HYLLA.md section 6, DL-288) where the gate is not, so this flag must range over shell word boundaries rather than whitespace. Make the tokenizer break on whitespace AND the shell metacharacters ; ( ) | & < > and newline before matching git, and add the two executed spellings plus the spaced control as fixtures so the digest flags all three. Do NOT touch subagent_gate.py (queued, DL-288). Also state, in the module doc, the 77-character command truncation near :169-170 as a declared limit of the DIGEST, not of the calls rows. ONE SERIALIZER, NAMED: this hook EXECUTES on every agent completion (PostToolUse), so it is edited only on a quiesced tree with no agent in flight - the orchestrator dispatches it alone. Report the shell-I/O attachment as refused or ABSENT.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N29"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ONE NAMED ORACLE: a fixture test in the hook's own test surface feeds the three command strings and asserts git_mut is set for all three; reverting the tokenizer to whitespace-only reddens it on exactly the two glued forms.",
+    "GUARD, may only say NO: no existing fixture changes verdict (a spaced non-git command stays unflagged; the existing controls stay flagged).",
+    "GUARD: subagent_gate.py is byte-unchanged; the module doc names the 77-char digest truncation as a limit."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N29",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
