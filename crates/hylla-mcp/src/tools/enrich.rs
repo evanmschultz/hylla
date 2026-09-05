@@ -1620,9 +1620,17 @@ mod tests {
     /// the child's band snapshot — both scope-unsafe — so the remedy must reach
     /// the agent while that head does not, on this producer too.
     ///
-    /// The TARGET arm of the same producer is unreachable from this surface: an
-    /// enrichment context is refused outright once the target's own open row is
-    /// working-band, so only the child arm exercises it.
+    /// No DETERMINISTIC route from a sequential fixture reaches the TARGET arm
+    /// of the same producer: a target already in the working band is refused
+    /// ahead of the CAS transaction by the submit batch validator
+    /// (`WorkingBandApply`), which the submit catch-all renders as the same
+    /// fixed string a context-builder failure gets — so the observed message
+    /// cannot identify its producer. The arm still FIRES under concurrency: the
+    /// pinned read and the CAS transaction are separate operations, and the
+    /// write gate serializes each write rather than spanning the read that
+    /// anchored it, so an `advance_working` landing between them puts a working
+    /// open row under the CAS. Live race guard — deleting it drops the guard.
+    /// So the CHILD arm carries the lock here: same producer, same rendering.
     #[tokio::test]
     async fn working_clobber_refusal_carries_the_real_adapters_remedy_tail() {
         use hylla_storage::WorkingAdvance;
@@ -1641,8 +1649,11 @@ mod tests {
         });
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
-        // The containment frontier stays COMMITTED so the sibling frontier
-        // producer cannot fire first and answer this test for the wrong reason.
+        // The containment edge stays COMMITTED because a working-band edge at
+        // ANY band refuses through the sibling frontier producer first, and
+        // that producer satisfies this test's remedy tail and every absence
+        // needle below — so the test would pass without reaching the clobber
+        // gate it exists to lock.
         storage
             .apply(ChangeSet {
                 scope,
