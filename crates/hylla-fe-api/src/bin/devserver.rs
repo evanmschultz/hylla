@@ -488,7 +488,12 @@ async fn seed_fixture(api: &dyn FeApi) -> Result<(), BoxError> {
 
 #[tokio::main]
 async fn main() -> Result<(), BoxError> {
-    hylla_fe_api::init_logging(hylla_fe_api::LogBridge::Capture)?;
+    // Not `?`: `Termination` renders a returned `Err` with `Debug`, which prints
+    // the variant name and hides the refusal the operator has to act on.
+    if let Err(e) = hylla_fe_api::init_logging(hylla_fe_api::LogBridge::Capture) {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
 
     // ONE cascade for the whole process: the bind address AND the corpus vector
     // width resolve off the identical layer stack, so two independently-built

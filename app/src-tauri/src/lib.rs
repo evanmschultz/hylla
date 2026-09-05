@@ -133,8 +133,10 @@ pub fn run() {
     // `tauri_plugin_log` below is a `log` backend, not a `tracing` subscriber:
     // without this the graph backend's events reach `NoSubscriber` and vanish.
     // It keeps `log`; contesting it makes plugin setup fail and Tauri panic.
-    hylla_fe_api::init_logging(hylla_fe_api::LogBridge::Leave)
-        .expect("logging must install before anything can report a silent cap");
+    // Not `expect`: it renders `Debug`, which hides the refusal's own text.
+    hylla_fe_api::init_logging(hylla_fe_api::LogBridge::Leave).unwrap_or_else(|e| {
+        panic!("logging must install before anything can report a silent cap: {e}")
+    });
 
     let cli_dir = parse_launch_dir();
     workspace::init_launch_cwd(cli_dir.as_deref());

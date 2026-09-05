@@ -65,10 +65,17 @@ pub enum LogInitError {
     /// `RUST_LOG` is present but unreadable.
     #[error("RUST_LOG could not be read: {0}")]
     Declaration(#[from] hylla_config::ConfigError),
-    /// `RUST_LOG` parsed to nothing usable; the parse error is carried so the
-    /// operator can see WHICH directive they mistyped.
-    #[error("RUST_LOG is not a valid tracing filter: {0}")]
-    Directive(String),
+    /// `RUST_LOG` parsed to nothing usable.
+    ///
+    /// The parser names no offending directive — tracing-subscriber
+    /// `filter/directive.rs:417` renders every syntax rejection as one fixed
+    /// string — so the DECLARATION is carried beside its text. Without it the
+    /// operator learns only that something in the value was wrong.
+    #[error("RUST_LOG={declared:?} is not a valid tracing filter: {parse_error}")]
+    Directive {
+        declared: String,
+        parse_error: String,
+    },
     /// Something already owns the slot this host needs.
     #[error("a global logger is already installed, so the declared filter would be discarded: {0}")]
     AlreadyInstalled(String),
@@ -139,7 +146,10 @@ fn default_log_filter_from(declared: Option<&str>) -> Result<ResolvedFilter, Log
                     filter,
                     declared_blank: false,
                 })
-                .map_err(|e| LogInitError::Directive(e.to_string()))
+                .map_err(|e| LogInitError::Directive {
+                    declared: v.to_string(),
+                    parse_error: e.to_string(),
+                })
         }
     }
 }
@@ -258,11 +268,11 @@ mod logging_tests {
 
         let err = default_log_filter_from(Some("hylla_llm::guard=offf"))
             .expect_err("a mistyped directive must never be indistinguishable from a working one");
-        let LogInitError::Directive(text) = &err else {
+        let LogInitError::Directive { parse_error, .. } = &err else {
             panic!("an invalid directive must be typed as such: {err}");
         };
         assert!(
-            !text.is_empty(),
+            !parse_error.is_empty(),
             "the refusal must carry the parse error so the operator can see what they mistyped"
         );
 
@@ -290,6 +300,26 @@ mod logging_tests {
                     "the default filter admits DEBUG"
                 );
             },
+        );
+    }
+
+    /// The parser's text names no offending directive, so a refusal carrying
+    /// only that text tells the operator nothing about WHICH value was refused.
+    #[test]
+    fn the_refusal_names_rust_log_and_quotes_the_declared_value() {
+        let declared = "hylla_llm::guard=offf";
+
+        let err =
+            default_log_filter_from(Some(declared)).expect_err("a mistyped level is not a filter");
+
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains("RUST_LOG"),
+            "the refusal never names the variable the operator set: {rendered}"
+        );
+        assert!(
+            rendered.contains(declared),
+            "the refusal never quotes the declaration, so the operator cannot see which value was refused: {rendered}"
         );
     }
 
@@ -384,6 +414,16 @@ mod logging_tests {
             "'info, warn' admitted INFO: the segments reached the parser in an order the operator did not declare"
         );
 
+        // Last-wins, so the declared INFO is the live one; reordering the
+        // segments would install WARN instead.
+        let last_wins = default_log_filter_from(Some("warn,info"))
+            .expect("two target-less levels are a declaration");
+        assert_eq!(
+            guard_admits(last_wins.filter),
+            (true, true, false),
+            "'warn,info' did not settle on the declared INFO: the segments reached the parser in another order"
+        );
+
         let silenced =
             default_log_filter_from(Some("off")).expect("an explicit silence is a valid directive");
         assert!(
@@ -473,6 +513,8 @@ mod logging_tests {
     /// declaration to keep, not a typo to repair.
     #[test]
     fn a_capital_is_a_level_the_parser_folds_and_a_target_it_does_not() {
+        use tracing_subscriber::layer::SubscriberExt;
+
         let level = default_log_filter_from(Some("hylla_llm::guard=WARN"))
             .expect("an upper-case level is the same level: the parser folds it");
         assert_eq!(
@@ -487,6 +529,20 @@ mod logging_tests {
             guard_admits(target.filter),
             (false, false, false),
             "an upper-case target matched the guard: the value was lower-cased, so a target the operator never declared is now live"
+        );
+
+        // Positive control: the silence above is that target matching no
+        // callsite, not a filter that was never installed.
+        let installed = default_log_filter_from(Some("HYLLA_LLM::guard=warn"))
+            .expect("an upper-case target is a valid directive");
+        tracing::subscriber::with_default(
+            tracing_subscriber::registry().with(installed.filter),
+            || {
+                assert!(
+                    tracing::event_enabled!(target: "HYLLA_LLM::guard", tracing::Level::WARN),
+                    "the capitalised directive admits nothing at all, so the guard's silence says nothing about case"
+                );
+            },
         );
     }
 }
