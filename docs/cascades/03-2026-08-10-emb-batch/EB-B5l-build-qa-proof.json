@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EB-B5l build proof: the null arm is a real lock",
   "objective": "Grade EB-B5l (guard.rs 6/2 test-only, commit test(llm): lock a null provider code as a degraded field). Verify the loop enumerates null with the others; ANALYTIC: a mutation rejecting a present null fails the arm and passed the unwidened loop; production untouched; 67 -> 67; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -35,5 +35,18 @@
   "target_id": "EB-B5l",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED. Target 9a606340, crates/hylla-llm/src/guard.rs, 6 insertions 2 deletions, ONE hunk, entirely inside mod tests. The test module opens at guard.rs:508-509 and the hunk sits at :1209-1219. Production bytes identical: production ends at is_length_error :504-506 and the commit touches nothing at or below it. rg MUTATION over crates/hylla-llm/src exits 1 with zero hits, so no mutation residue.",
+      "CRITERION 2 LOOP: guard.rs:1214-1219 enumerates the null body FIRST, then true, then empty array, then empty object. The assertion at :1220-1226 parses each body into ProviderError with expect a non-scalar code must not reject the whole envelope, then asserts the pair of code and kind equals None and Some of context_length_exceeded.",
+      "CRITERION 3 ANALYTIC, derived from bytes. A PRESENT null key reaches de_discriminant because the serde attribute at :304 and :306 sets deserialize_with de_discriminant, and serde default covers only a MISSING key, so the reader runs for any present value including null. Inside, the Option of Discriminant deserialize at :341 maps JSON null to None ahead of the untagged arms, so and_then never runs: code resolves None and the sibling kind resolves Some of context_length_exceeded, exactly what the arm expects. A mutation returning Err on that None branch makes from_str return Err, so the expect at :1220-1221 panics and the widened arm is RED.",
+      "CRITERION 3 continued, why the UNWIDENED loop could not see it. true, empty array and empty object are present NON-null values, so Option deserialize yields Some of Discriminant Unreadable via IgnoredAny and the mutated None branch is never taken. Both code null fixture bodies at :904 and :922 carry max_tokens_per_request in their RAW bytes, so classify_length_fault degrading the envelope to None at :467 still falls to tier 2 at :494 over the chained raw body at :492 and still answers Aggregate. The fixtures classify either way and cannot observe the mutation.",
+      "CRITERION 4 WHY comment guard.rs:1209-1213 states the route serde takes, null takes the Option read and not the ignoring arm, and why the fixtures cannot be left to cover it. No date, no DL number, no round, no prior-version narrative: section 8 clean.",
+      "CRITERION 5 and EXECUTED GATES. 67 to 67, no test removed; the two diff deletions are the old comment lines only. nextest -p hylla-llm --all-features --no-fail-fast: Summary 0.201s 67 tests run: 67 passed, 2 skipped. Named arm via -E filter on a_lone_inner_type_decides_and_a_non_scalar_code_degrades_to_none: 1 test run: 1 passed, 68 skipped. clippy -p hylla-llm --all-targets --all-features with -D warnings: No issues found, exit 0. cargo fmt -p hylla-llm --check exit 0.",
+      "FINDINGS: zero BLOCKING, zero MAJOR, zero MINOR. INFO-1: at HEAD the arm alone does not DISCRIMINATE which serde route null takes, since IgnoredAny would also degrade null to None. It locks the observable that matters, that a present null must not reject the envelope; the route claim in the comment is analytic, not test-separated. TELEMETRY: recorded sizing on EB-B5l is prod 0 symbols, 0 prod loc, 4 test loc, 0 prod files; re-derived diff is 6 insertions 2 deletions, net 4 test lines and 0 production lines. Both readings defensible; reported, not written, since EB-B5l is the graded node.",
+      "CONDUCT: graphify-first, graph_stats 18915 nodes 49335 edges then query_graph on de_discriminant and classify_length_fault; graph line numbers were stale and every coordinate was re-derived by Read. Read for all file content, rg only to locate. git read-only: show, status, log. No Edit, no Write. ONE denied call: a shell redirect of clippy output into the scratchpad was refused by the DL-211 write gate and re-run without redirection. Zero node.py calls on any node other than this one. Cargo scoped to -p hylla-llm only. Shell-I/O attachment ABSENT."
+    ],
+    "ts": "2026-09-04T21:20:00Z"
+  }
 }
