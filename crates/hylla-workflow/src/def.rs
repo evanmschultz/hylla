@@ -1,4 +1,4 @@
-//! Declarative typed-DAG workflow definition (SPEC §14.2).
+//! Declarative typed-DAG workflow definition (INV-209).
 //!
 //! The definition is the FE-renderable, serde-JSON skeleton persisted in
 //! `settings.db` and statically validated ([`crate::validate`]) before a run.
@@ -92,7 +92,8 @@ pub struct Arm {
     pub body: Graph,
 }
 
-/// The seven node kinds (SPEC §14.2), internally tagged by `kind`. Leaf kinds
+/// The seven node kinds, internally tagged by `kind` — INV-209 admits FIVE
+/// primitives, so `judge`/`fusion` owe a move to definition assets. Leaf kinds
 /// (`agent`/`judge`/`fusion`) carry `inputs` [`Selector`]s; container kinds carry
 /// a nested [`Graph`] (or [`Arm`]s). `loop.max_iterations` is `Option` at the
 /// serde layer *only* so the validator can reject its absence as a typed error

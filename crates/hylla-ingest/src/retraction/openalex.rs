@@ -1,4 +1,4 @@
-//! OpenAlex retraction leg (SECONDARY source, SPEC.md:2489).
+//! OpenAlex retraction leg (SECONDARY source).
 //!
 //! OpenAlex exposes a single boolean `is_retracted` per work — coarser than
 //! Crossref/RW (no concern/correction distinction), but it catches the ~7.5% of

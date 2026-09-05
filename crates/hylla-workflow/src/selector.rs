@@ -1,5 +1,4 @@
-//! Step selectors (lexical scoping) + `step_key` instance paths (SPEC §14.2,
-//! tillsyn §2.1).
+//! Step selectors (lexical scoping) + `step_key` instance paths (tillsyn §2.1).
 //!
 //! A [`Selector`] names an upstream step (and optionally a field of its output)
 //! that an input resolves from. Resolution is *lexical*: a node sees step ids in

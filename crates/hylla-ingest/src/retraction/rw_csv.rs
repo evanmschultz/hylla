@@ -1,4 +1,4 @@
-//! Retraction Watch daily-CSV parser (PRIMARY source, SPEC.md:2488).
+//! Retraction Watch daily-CSV parser (PRIMARY source).
 //!
 //! The RW dataset ships as one wide CSV (headers verified against Crossref's
 //! `api.labs.crossref.org/data/retractionwatch` distribution). Hylla reads only

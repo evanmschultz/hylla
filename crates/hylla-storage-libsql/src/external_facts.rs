@@ -1,8 +1,8 @@
 //! External-fact + DOI-binding side-store — the `external_facts` and
-//! `doi_nodes` tables (SPEC §14.4, weighted-graph veracity ruling).
+//! `doi_nodes` tables (INV-117).
 //!
 //! Backs `veracity` WITHOUT touching the graph. `veracity` is a poisoning-
-//! defended weight (SPEC.md:2496-2497): it may only ever be set from an
+//! defended weight: it may only ever be set from an
 //! external, source-attributed, DOI-keyed fact. This module persists that
 //! evidence (`external_facts`, append-only) and the DOI↔node join
 //! (`doi_nodes`) the Wt2c2 matching pass walks to decide which node's veracity

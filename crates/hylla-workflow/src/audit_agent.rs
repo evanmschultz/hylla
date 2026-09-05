@@ -1,4 +1,5 @@
-//! W8 — end-of-workflow audit agent (MAST taxonomy; SPEC §14.2/§14.5, DL-10).
+//! W8 — end-of-workflow audit agent (MAST taxonomy, INV-209's declared
+//! failure taxonomy; INV-213, DL-10).
 //!
 //! Consumes a workflow's audited streams (per-agent tool calls + self-reports +
 //! produced-output sizes) and emits a TYPED [`AuditReport`]:
@@ -75,7 +76,7 @@ use crate::event::{Event, EventId, EventIdGen, EventName};
 
 /// The `run_kind` (and `agent_type`) tag the audit agent spawns itself under, so
 /// its OWN tool-call stream lands in `audit.db` alongside the agents it audits
-/// (SPEC §14.5: the auditor is itself audited).
+/// (INV-213: the auditor is itself audited).
 pub const AUDIT_RUN_KIND: &str = "audit";
 
 /// Placeholder tokens a stubbed `StructuredOutput` emits (known subagent failure
@@ -1431,7 +1432,7 @@ pub enum SpawnAuditError {
 /// Spawns the audit agent THROUGH the single §1.1.30 [`AgentSpawner`] seam under
 /// `agent_type = "audit"` ([`AUDIT_RUN_KIND`]) so hylla-harness promotes its own
 /// tool-call stream to `audit.db` with `run_kind = audit` — the auditor is itself
-/// audited (SPEC §14.5). `input` carries the serialized streams the agent classifies.
+/// audited (INV-213). `input` carries the serialized streams the agent classifies.
 ///
 /// Cancellation is the CALLER's (§8): the passed `cancel` is checked before dispatch
 /// (cancelled ⇒ [`SpawnAuditError::CancelledBeforeSpawn`], NO spawn) and cloned into

@@ -1,11 +1,11 @@
 //! Retraction-source clients + parsers backing the graph's `veracity` weight.
 //!
-//! `veracity` (SPEC §14.4) is a DURABLE external fact — a paper is retracted
+//! `veracity` (INV-118) is a DURABLE external fact — a paper is retracted
 //! only because an outside authority says so, keyed by DOI. This module is the
 //! read side that fetches + parses those authorities; it does NOT touch the
 //! graph or `veracity` itself (that write lands in Wt2c2 via `apply()`).
 //!
-//! Sources, in priority order (SPEC.md:2488-2489):
+//! Sources, in priority order:
 //! - [`rw_csv`] — Retraction Watch daily CSV (PRIMARY; broadest coverage).
 //! - [`crossref`] — Crossref REST `update-to`/`updated-by` (PRIMARY REST leg).
 //! - [`openalex`] — OpenAlex `is_retracted` (SECONDARY; ~7.5% RW-miss backfill).
@@ -46,9 +46,10 @@ pub fn build_http_client() -> Result<reqwest::Client, RetractionError> {
         .map_err(RetractionError::Http)
 }
 
-/// The four retraction-lifecycle states Hylla tracks (SPEC §14.4 mapping:
-/// Retraction→veracity 0, Concern→~0.5, Correction≈concern-tier, Reinstatement
-/// →restore). The kind is source-agnostic; each source maps its own vocabulary
+/// The four retraction-lifecycle states Hylla tracks (INV-217's fixed
+/// three-value map: Retraction→veracity 0, Concern→~0.5,
+/// Correction≈concern-tier, Reinstatement→restore). The kind is
+/// source-agnostic; each source maps its own vocabulary
 /// onto it via the `from_*` constructors so downstream veracity mapping (Wt2c2)
 /// sees one closed set.
 ///
@@ -113,7 +114,7 @@ impl RetractionKind {
     }
 
     /// The `depends_on` relation-verb this lifecycle state mints on the
-    /// notice→paper edge (SPEC §14.4: `retracts|corrects|concern|reinstates`).
+    /// notice→paper edge (`retracts|corrects|concern|reinstates`).
     /// Single source for the verb the apply pipeline stamps + the edge identity
     /// it de-dupes on.
     #[must_use]
@@ -127,8 +128,8 @@ impl RetractionKind {
     }
 
     /// The OPAQUE `fact_kind` token stored on the [`crate::retraction::apply`]
-    /// external-fact evidence row — storage never interprets it (SPEC §14.4:
-    /// the vocabulary is the ingest layer's concern).
+    /// external-fact evidence row — storage never interprets it; the
+    /// vocabulary is the ingest layer's concern.
     #[must_use]
     pub fn fact_token(self) -> &'static str {
         match self {

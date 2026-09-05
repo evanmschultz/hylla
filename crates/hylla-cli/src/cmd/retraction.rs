@@ -1,11 +1,11 @@
 //! `hylla ingest retractions` — reconciles retraction-source facts into paper
-//! `veracity` (SPEC §14.4).
+//! `veracity` (INV-118).
 //!
 //! The WRITE-side CLI driver over the Wt2c1 clients/parsers + Wt2c2a apply
 //! pipeline, consumed AS-IS from `hylla-ingest`'s public API (this crate adds no
 //! retraction logic — it only wires source selection, snapshot derivation, and
 //! the typed [`Report`](crate::report::Report) surface). Two source legs:
-//! - `--rw-csv <path>`: the offline Retraction Watch CSV (PRIMARY, SPEC.md:2488)
+//! - `--rw-csv <path>`: the offline Retraction Watch CSV (PRIMARY)
 //!   — always available, never touches the network, so the parser/apply/report
 //!   path is exercisable from a fixture alone.
 //! - `--query-doi <doi>` (repeatable) + `--live`: per-DOI Crossref + OpenAlex
@@ -380,7 +380,7 @@ fn parse_rw_csv(path: &Utf8Path) -> anyhow::Result<Vec<RetractionEvent>> {
 }
 
 /// Fetches retraction events for each DOI from the LIVE Crossref + OpenAlex REST
-/// sources (SPEC §14.4 REST legs). Sequential per DOI (small caller-supplied
+/// sources. Sequential per DOI (small caller-supplied
 /// set); both source clients are timeout-bounded ([`hylla_ingest`] builds them).
 /// Any source/HTTP failure is fail-loud with the offending DOI as context.
 async fn fetch_live(dois: &[String]) -> anyhow::Result<Vec<RetractionEvent>> {
@@ -403,7 +403,7 @@ async fn fetch_live(dois: &[String]) -> anyhow::Result<Vec<RetractionEvent>> {
 }
 
 /// The current wall-clock instant as epoch millis, stamped on every external
-/// fact as the observation time (storage mints no hidden clock — SPEC §14.4).
+/// fact as the observation time (storage mints no hidden clock).
 /// A system clock before the Unix epoch is fail-loud rather than a nonsense
 /// negative timestamp.
 fn now_epoch_millis() -> anyhow::Result<i64> {

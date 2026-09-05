@@ -1,4 +1,4 @@
-//! Crossref REST retraction leg (PRIMARY REST source, SPEC.md:2488-2489).
+//! Crossref REST retraction leg (PRIMARY REST source).
 //!
 //! Crossref surfaces Retraction Watch (and publisher) notices on a work via two
 //! reciprocal arrays: `updated-by` (notices that update THIS work — e.g. a

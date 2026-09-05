@@ -9,8 +9,8 @@
 //!
 //! GATED OFF (`FusionConfig::bage_unit_level=false` default). Enabling it needs
 //! an [`EvalRecord`] proving a blind-eval win (DEFERRED.md EG2); [`ensure_eval_gate`]
-//! enforces that fail-loud. The [`BlindEval`] harness EXISTS here (SPEC §14.2 —
-//! "harness exists before (b) defaults") even though the eval corpus + acceptance
+//! enforces that fail-loud. The [`BlindEval`] harness EXISTS here (DES-181 —
+//! the harness exists before (b) defaults) even though the eval corpus + acceptance
 //! threshold stay deferred.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -356,7 +356,7 @@ async fn gap_requery<S: AgentSpawner>(
         .collect())
 }
 
-/// The EG2 blind-eval harness (SPEC §14.2 — it EXISTS before the bage path may
+/// The EG2 blind-eval harness (DES-181 — it EXISTS before the bage path may
 /// default). `precision_at_budget` = the share of a fusion answer covered by its
 /// strongest `budget` grounded contributions (the top-`budget` pct mass / total
 /// pct). [`Self::compare`] scores naive vs bage into an [`EvalRecord`].

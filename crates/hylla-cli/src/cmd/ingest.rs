@@ -172,7 +172,7 @@ pub struct IngestArgs {
     /// given; no effect on non-git ingests (which already record no row).
     #[arg(long)]
     pub allow_dirty: bool,
-    /// Bind this DOI to the ingested paper's `doc.Doc` root (OQ5, SPEC §14.4)
+    /// Bind this DOI to the ingested paper's `doc.Doc` root (OQ5, INV-117)
     /// so a later `hylla ingest retractions` run can match a retraction-source
     /// fact to the node whose `veracity` it grounds. The DOI is NORMALIZED
     /// ([`normalize_doi`]) before binding so it keys identically to the
@@ -235,7 +235,8 @@ pub async fn run(
         .transpose()?
         .map(Version::value);
 
-    // Locations resolve through the app_data_dir model (SPEC §14.3): corpus db
+    // Locations resolve through the app_data_dir model (INV-010, INV-011):
+    // corpus db
     // + blob root come from the resolved data-dir set, never a cwd-relative
     // `.hylla/…` path. The SAME cascade also resolves the corpus vector width
     // (dimension-FIRST): a missing/invalid `models.embed_content.embedding_dim`
@@ -252,7 +253,7 @@ pub async fn run(
     // so snapshots stay dense + monotonic per (artifact_id, branch).
     let snapshot = next_committed_snapshot(&storage, &artifact).await?;
     // Blob root = the resolved data-dir `blobs/`, NOT a cwd-relative
-    // `.hylla/blobs` (SPEC §14.3): a `data_dir`/`HYLLA_DATA_DIR` override or
+    // `.hylla/blobs` (INV-010): a `data_dir`/`HYLLA_DATA_DIR` override or
     // the platform default owns it, so ingest never writes under `pwd`.
     let blobs = FsBlobStore::new(dirs.blobs.path.clone());
 

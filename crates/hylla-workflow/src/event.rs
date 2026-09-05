@@ -1,5 +1,5 @@
 //! Typed workflow event taxonomy + envelope + persist-then-broadcast emitter
-//! (WAVE2 W4, DL-10 OQ6; SPEC §14.2/§14.5).
+//! (WAVE2 W4, DL-10 OQ6; DES-183's agent-honesty surface).
 //!
 //! The taxonomy is a CLOSED enum ([`EventName`], 20 variants, snake_case wire
 //! strings, NO `serde(alias)`) — an unknown wire string fails to deserialize

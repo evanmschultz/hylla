@@ -7,7 +7,7 @@
   "lens": null,
   "title": "no comment in the workspace cites a SPEC section or line that does not exist",
   "objective": "CLASS-SCOPED SUCCESSOR from D25-A2i's repo-wide sweep (21 prose survivors, byte-listed in D25-A2i's outcome evidence). SPEC.md is ~776 lines with lettered sections A-M; every 'SPEC 14.x', 'SPEC.md:NNNN' and similar numeric-section cite in comments is dangling. PROSE ONLY. Re-run rg -n 'SPEC\\.md:[0-9]|SPEC .?1[0-9]\\.[0-9]|SPEC .?[0-9]{2}\\.[0-9]' crates app/src-tauri/src xtask (re-derive; the set at minting: hylla-workflow validate.rs:1, def.rs:1/:95, selector.rs:1, event.rs:2, audit_agent.rs:1, fusion/bage.rs:12/:359, fusion/mod.rs:109, Cargo.toml:1; hylla-storage traits.rs:84/:1634; storage-libsql external_facts.rs:5; model enrichment.rs:19; settings workflow.rs:2; ingest retraction/{openalex.rs:1,rw_csv.rs:1,crossref.rs:1,apply.rs:72,mod.rs:8}; cli cmd/retraction.rs:8). For each: if SPEC.md's lettered section actually holds the referenced contract, cite that section by LETTER/heading, never a number; else delete the cite; keep the WHY the sentence carries. Skip hylla-config models.rs:953 (a test panic string, not prose). Section 8: no history. NOTE the serializer: this touches many crates; run ONLY cargo fmt --all -- --check and cargo check --workspace (no suites -- comment-only) and confirm the non-comment filter is empty per file. Report attachment PRESENT/ABSENT.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "D25-A2i"
@@ -60,5 +60,11 @@
       "body": "ADDED SITE from MV-R6's carry-over: crates/hylla-cli/src/cmd/ingest.rs ~:256 cites 'SPEC 14.3' with no file:line under an unanchored 'never'; treat as one of this droplet's numeric-section cites (re-derive; add the path to paths when dispatching)."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT (41 sites in 19 files re-pointed to stable INV/DES ids or deleted, comment-only, fmt and workspace check clean, in-path oracle exit 1), on the build-QA twins: proof SUPPORTED with 1 MAJOR record defect and 3 MINOR, falsification REFUTED (OPUS FALLBACK LENS; 1 BLOCKING, 2 MAJOR, 7 MINOR). The lenses CONVERGE on the record defect: the acceptance oracle is workspace-wide while paths hold 19 files, so the droplet could never satisfy its own clause 1 (about 100 survivors in 50 other files); that is the orchestrator's minting error, and the LETTER/heading instruction was itself wrong against SPEC.md:5, which the builder correctly overrode. The falsification lens adds two byte-verified wrong-target cites: enrichment.rs:17-19 attributes an index set to DES-101 that neither SPEC nor the adapter has and contradicts the module doc at :11, and INV-117 (the rerank blend) is cited for DOI binding at traits.rs:121, :1676, external_facts.rs:2 and cli/cmd/ingest.rs:175. Builder conduct: clean stream, attachment PRESENT and REFUSED, one scratch verification script written with Write. Successor D25-SPECCITE2: five wrong-target repairs, touched-line narrative removed, the 50 survivor files swept, oracle workspace-wide; guard reworded so a cite must resolve to a block that holds the cited contract. Declared residual: the single-digit form SPEC section-number cites (567 across 175 files) are a further successor."
+    ],
+    "ts": "2026-09-05T15:00:06Z"
+  }
 }

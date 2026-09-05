@@ -23,12 +23,35 @@
 >   THE `hylla-log` CHAIN (`e909973a`…`8e5c668e`) AND `EV-3s/3t/3u` (`6fc5d1d5`, `fa53133b`,
 >   `a3266745`).** Re-derive HEAD and the push state with `git log --oneline -1` and
 >   `git status -sb`; this bullet records what LANDED, not whether it is pushed.
->   **PUSHED AND HOSTED-CI GREEN at `247703e0`** (local §2.1 gate at `1b6c1649`: `GATE_RESULT: PASS`,
->   e2e 180/0; hosted run `33967294722`, all three jobs green — which covers ONLY the six Rust
->   commands and the frontend static tier, per HYLLA.md §2.1). Landed after that push, unpushed:
->   `bcd6604b` (`ECR-64` failed-with-work-kept, `ECR-67` complete: the saturating-limit event test
->   seeds `PREALLOC_CAP + 2` so a LIMIT clamp reddens on either side of its `saturating_add`) and
->   `5a96f986` (records).
+>   **PUSHED AND HOSTED-CI GREEN TWICE: `247703e0` (gate at `1b6c1649`, run `33967294722`) and
+>   `5729c28a` (gate at `9e391338`: `GATE_RESULT: PASS`, e2e 180/0; run `33969850514`, all three
+>   jobs green — which covers ONLY the six Rust commands and the frontend static tier, HYLLA.md
+>   §2.1).** Landed after the second push, UNPUSHED, owed one more gate: `2c5d39f3`/`e7adb936`
+>   (`TDP-LOCK-b`/`c` failed-kept: the parity-lock docstrings name the marker-carrying set, the
+>   no-description arm, and no record id) · `89f7c564` (`ECR-70` complete, RISKY, Sol pass owed:
+>   `POST /ingest` for an absent root answers 400 naming the root and OS cause, proven over real
+>   HTTP) · `4542c694` (`TG-F1` complete: the gate suite's fixtures live in a tempdir) ·
+>   `5ab3d72b` (`ECR-71` failed-kept: every refused `ingest_start` logged once at the boundary;
+>   the branch field was unasserted).
+>   **UNCOMMITTED, twin-graded, failed-with-work-kept chains still converging (re-derive with
+>   `git status --short`):** `hylla-mcp` parity marker on `hylla_gdd_abandon` (`TDP-RES` →
+>   `RES2` → `RES3` → `RES4` in flight; each refutation was a PROSE truth defect, the last two
+>   planner-dictated: the drift sentence overstated the gate, then the docstrings pointed at a test
+>   that checks nothing unmarked, then the criterion's ingest example claimed shipped code
+>   execution; `TDP-MARK` now owns the policy for two unmarked loss candidates, `hylla_graph_edit`
+>   delete legs and `hylla_settings_model_set`) · `hylla-fe-api` caller-fault 400s (`ECR-72` →
+>   `73` → `74` in flight: NotADirectory/InvalidFilename join the arm, FilesystemLoop stays 500
+>   because `io_error_more` is unstable on the pinned stable toolchain; the boundary-log test counts
+>   WARN-or-ERROR lines and asserts the branch token; `ECR-74` locks InvalidFilename with an
+>   over-long component) · `hylla-search` endpoint scan (`EV-3b` failed-kept: the recogniser keys
+>   on a one-char `:` lookahead, walks one level, exempts `mod.rs` by name, and its test-module
+>   blanking breaks on a second attribute — `EV-3w` repairs all four and records the trial table;
+>   `EV-3v` COMPLETE: `god_nodes` decides endpoint presence through `endpoint::open_node_labels`,
+>   one drain, but `open_node_ids` now allocates labels it discards — `EV-3g` owns the id-only
+>   read) · `D25-SPECCITE` failed-kept (41 numeric SPEC cites → stable `INV`/`DES` ids in 19
+>   files; the record's oracle was workspace-wide while its paths were 19 files — 50 survivor
+>   files and five wrong-target cites are `D25-SPECCITE2`; the single-digit `SPEC §n.n` class,
+>   567 sites, is a declared residual).
 >   **Shipped, all twin-graded — five of the seven settings/e2e units landed `failed`-with-work-kept
 >   under the refuting-twin rule (`ECR-58`, `ECR-60`, `ECR-61`, `ECR-62`, `ECR-63`), each refutation
 >   owned by a successor:** `crates/hylla-log` is the ONE process-wide log seam

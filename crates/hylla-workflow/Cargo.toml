@@ -1,4 +1,4 @@
-# hylla-workflow — declarative typed-DAG workflow engine foundation (SPEC §14.2).
+# hylla-workflow — declarative typed-DAG workflow engine foundation (INV-209).
 # W1 lands the definition types + serde schema + per-delta validator + selectors,
 # step_key instancing, and JCS input-hash. Persistence rides the existing
 # hylla-settings `workflow_defs` repo (no schema duplication).

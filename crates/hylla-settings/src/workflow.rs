@@ -1,5 +1,5 @@
 //! The `workflow_defs` repo: declarative typed-DAG workflow envelopes
-//! (SPEC §14.2). `definition` is stored as JSON gated by
+//! (INV-209). `definition` is stored as JSON gated by
 //! `CHECK(json_valid(definition))`; the typed API round-trips a
 //! [`serde_json::Value`], and the DB `CHECK` rejects any malformed raw insert
 //! loudly (acceptance (f)) — no silently-stored garbage envelope.

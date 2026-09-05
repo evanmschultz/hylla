@@ -106,7 +106,7 @@ impl Default for FusionConfig {
 }
 
 /// A recorded EG2 blind-eval outcome. Its PRESENCE is the gate that lets
-/// `bage_unit_level=true` run (SPEC §14.2: the blind-eval harness EXISTS before
+/// `bage_unit_level=true` run (DES-181: the blind-eval harness EXISTS before
 /// (b) defaults); flag-on with `eval=None` = typed refusal. The scoring lives in
 /// [`BlindEval`]; the eval CORPUS + acceptance threshold stay deferred (EG2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

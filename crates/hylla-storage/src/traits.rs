@@ -77,11 +77,11 @@ pub struct SnapshotVersion {
     pub git_hash: Option<String>,
 }
 
-/// One append-only external-fact provenance row (SPEC §14.4, weighted-graph
-/// ruling): the durable, DOI-keyed evidence a node's `veracity` is derived
-/// FROM — never the veracity number itself.
+/// One append-only external-fact provenance row (INV-117): the durable,
+/// DOI-keyed evidence a node's `veracity` is derived FROM — never the veracity
+/// number itself.
 ///
-/// Veracity poisoning defense (SPEC.md:2496-2497): `veracity` is only ever set
+/// Veracity poisoning defense: `veracity` is only ever set
 /// from an external, source-attributed fact (a Retraction-Watch / Crossref /
 /// OpenAlex record), so the provenance MUST outlive and ground the score. This
 /// row is that ground truth: which `doi`, what the source asserted
@@ -118,7 +118,7 @@ pub struct ExternalFact {
     pub retrieved_at: i64,
 }
 
-/// One DOI↔[`NodeId`] binding row (SPEC §14.4): links a retraction-source DOI
+/// One DOI↔[`NodeId`] binding row (INV-117): links a retraction-source DOI
 /// to the graph node it identifies (a paper root ingested with `--doi`, OQ5),
 /// so Wt2c2 can match an incoming [`ExternalFact`] to the node whose `veracity`
 /// it grounds.
@@ -140,8 +140,8 @@ pub struct DoiBinding {
     pub node_id: NodeId,
 }
 
-/// One row of the NON-VERSIONED activation side-table (SPEC §14.4 layer 3,
-/// §1.1.27 weight separation): a node's cumulative usage signal — the THIRD
+/// One row of the NON-VERSIONED activation side-table (INV-118 weight
+/// separation): a node's cumulative usage signal — the THIRD
 /// distinct weight axis, kept apart from `veracity` (durable external fact,
 /// versioned via `apply()`) and `confidence` (provenance trust, on the edge).
 ///
@@ -1629,9 +1629,9 @@ pub trait Storage: Send + Sync {
         r: &ArtifactRef,
     ) -> Result<Vec<SnapshotVersion>, StorageError>;
 
-    /// Appends external-fact provenance rows (SPEC §14.4) — the DOI-keyed
-    /// evidence `veracity` is derived FROM (poisoning defense
-    /// SPEC.md:2496-2497), NOT the score itself.
+    /// Appends external-fact provenance rows (INV-117) — the DOI-keyed
+    /// evidence `veracity` is derived FROM (the poisoning defense), NOT the
+    /// score itself.
     ///
     /// Append-only: every call adds rows, so a re-fetch of the same DOI records
     /// a fresh observation rather than overwriting — the full evidence history
@@ -1673,7 +1673,7 @@ pub trait Storage: Send + Sync {
         Err(StorageError::ExternalFactsUnsupported)
     }
 
-    /// Records a DOI↔node binding (SPEC §14.4) — written at `--doi` doc ingest
+    /// Records a DOI↔node binding (INV-117) — written at `--doi` doc ingest
     /// (OQ5), consumed by the Wt2c2 veracity match. Idempotent per `(doi,
     /// scope, node)`: re-binding the same pair is a no-op, never a conflict, so
     /// a paper re-ingested at the same DOI never fails on a benign repeat. A
@@ -1710,12 +1710,12 @@ pub trait Storage: Send + Sync {
     }
 
     /// Reinforces each node in `ids` at `snapshot` — the NON-VERSIONED usage
-    /// write (SPEC §14.4 layer 3, §1.1.27). Per id an in-place UPSERT:
+    /// write (INV-118). Per id an in-place UPSERT:
     /// `usage_count += 1`, `last_used_snapshot = max(existing, snapshot)`. NO
     /// version window opens/closes and NO history row is minted — activation
     /// is a live statistic, not time-travelled state — so this NEVER goes
     /// through [`Storage::apply`]/`ChangeSet` and NEVER perturbs a temporal
-    /// read (the §14.4 acceptance). A repeated id within one call counts once
+    /// read. A repeated id within one call counts once
     /// per occurrence; an empty `ids` slice is a no-op success.
     ///
     /// Called by `hylla-search`'s MCP search leg on the ids ACTUALLY SERVED to

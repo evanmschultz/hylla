@@ -13,7 +13,7 @@
 //!   [`Storage::apply_cas`] under [`CasIntent::VeracityWrite`] (VERACITY leg),
 //!   so the flip is lost-update-free (anchored on `version_start` +
 //!   content-fingerprint) AND versioned (window-closed — a pre-retraction
-//!   `as_of` read still sees the old value, SPEC §14.4);
+//!   `as_of` read still sees the old value, INV-118);
 //! - records the raw evidence via [`Storage::record_external_facts`] (the
 //!   append-only, DOI-keyed poisoning-defense trail, NOT a graph write).
 //!
@@ -79,7 +79,7 @@ const MAX_CAS_ATTEMPTS: u32 = 8;
 const WORKING_BAND_REFUSAL_CLAUSE: &str = "would close a LIVE GDD working open row";
 
 /// The `veracity` a retraction lifecycle state asserts on the paper node
-/// (SPEC §14.4 SPEC.md:2489-2491 + orch ruling 2026-07-14).
+/// (INV-217's fixed three-value map over retraction kinds).
 ///
 /// - [`RetractionKind::Retracted`] → `Some(0.0)` — withdrawn from the record.
 /// - [`RetractionKind::Concern`] → `Some(0.5)` — flagged, not withdrawn.
@@ -451,7 +451,7 @@ where
 ///
 /// `retrieved_at` = the caller's observation instant (epoch millis) stamped on
 /// every [`ExternalFact`]; storage mints no hidden clock, so provenance time is
-/// always the fetcher's (SPEC §14.4 evidence axis).
+/// always the fetcher's.
 ///
 /// # Artifact scoping (W2 / DL-46)
 /// `target` restricts which bindings PARTICIPATE: a DOI bound under a DIFFERENT

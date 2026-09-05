@@ -14,10 +14,10 @@
 //! remains the lossless source of truth for the whole struct on read; the
 //! columns are a redundant, always-co-written query surface.
 //!
-//! `summary` carries the grounded prose text itself — the Go MVP's
-//! `enrichment_summary` predicate (SPEC §4.1.1's "every node-level predicate"
-//! reference at SPEC.md:259 lists `summary` alongside the flat
-//! `enrichment_*` provenance fields). Without it, `hylla_submit_summary` had
+//! `summary` carries the grounded prose text itself, beside the flat
+//! `enrichment_*` provenance fields DES-101 keeps as indexed columns —
+//! `summary` is prose Hylla never filters on, so it stays in the blob.
+//! Without it, `hylla_submit_summary` had
 //! nowhere to put the text an agent actually wrote, and
 //! `hylla_enrichment_context` could report only THAT a child was summarized,
 //! never WHAT it said — defeating the whole point of bottom-up grounding
