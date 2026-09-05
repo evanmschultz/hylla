@@ -74,6 +74,11 @@
       "ts": "2026-09-05T01:38:04Z",
       "author": "orchestrator",
       "body": "DECLARED RESIDUALS from EB-B4j's proof lens (hylla-config env-test scan, lib.rs env_lock_scan_tests): the scanner keys on literal spellings, so an INDIRECT reader (a future test calling Cascade::standard, Layer::from_env, resolve_log_directive or resolve_secret_from_env without lock_env) stays green; .overwrite(/.clear( on a pre-built guard after drop(_guard) is invisible; two mutating calls glued on one line count once; guard internals are exempted by fn NAME within lib.rs. All vacuous at HEAD."
+    },
+    {
+      "ts": "2026-09-05T01:49:01Z",
+      "author": "orchestrator",
+      "body": "RULING TENSION recorded from EB-B5f's falsification MINOR-2: an inner-typed per-item code under an outer TYPED aggregate field resolves Item (inner wins) while the standing rule says ambiguity resolves to Aggregate. Kept as ruled: the inner envelope is the upstream truth and the outer is the gateway's summary, so this is precedence, not ambiguity. Also: EB-B5f's acceptance clause 'through tier 1 of the inner envelope' was unsatisfiable (tier 1 only yields Item) - a planner defect the builder correctly routed around with a stronger arm."
     }
   ],
   "outcome": null

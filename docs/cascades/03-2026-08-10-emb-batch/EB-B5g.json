@@ -1,0 +1,40 @@
+{
+  "id": "EB-B5g",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the inner-typed predicate is locked, a non-scalar code degrades to None, and the relay docstrings say what decides",
+  "objective": "SUCCESSOR TO EB-B5f (complete, both twins supported), from its falsification MAJOR-1, MINOR-1, MINOR-3, MINOR-4 in crates/hylla-llm/src/guard.rs (re-derive). (1) LOCK the any-vs-all predicate at ~:460 (typed = inner iff ANY inner field is Some): add an oracle arm whose inner envelope carries ONLY type = context_length_exceeded (no code) under outer bytes that mention the aggregate token -> Item; under an all() mutation it reads Aggregate. (2) de_discriminant (~:317-334) is fallible for a boolean/array/object code, which fails the whole envelope - the failure the docstring says it prevents; make it infallible (a third untagged arm consuming serde IgnoredAny -> None) and add an arm: code: true still parses with code None. (3) Collapse the duplicate control arms (outer mention vs masked, ~:1114-1125) into one, or make them differ. (4) Fix the EB-B5d oracle doc (~:948-954): a typed field decides only when it EQUALS a known code or carries the aggregate token, and the inner envelope's fields take precedence; name the relay. Test-plus-one-helper; WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "ORACLE, one named test with arms: inner {type: context_length_exceeded} only, outer bytes mention max_tokens_per_request -> Item (REFUTING OBSERVATION, executed before the fix by mutating any -> all: Aggregate); code: true -> envelope parses with code None (REFUTING OBSERVATION before the fix: parse failure).",
+    "GUARDS: EB-B5 through EB-B5f oracles green; the duplicate control collapsed; the EB-B5d oracle doc restated; llm suite +1; clippy, fmt clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 8,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features --no-fail-fast (66 -> 67); cargo clippy -p hylla-llm --all-targets --all-features -- -D warnings; cargo fmt --all -- --check. FALSIFIERS as the two refuting observations, restored. SERIALIZER: hylla-llm mutated; no ingest, concept, search, mcp, fe-api, cli suites or Playwright meanwhile."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
