@@ -1,0 +1,39 @@
+{
+  "id": "EB-B5j-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B5j build proof: the aggregate-400 comments name the typed-field path",
+  "objective": "Grade EB-B5j (prose-only, guard.rs 17/13, HEAD commit docs(llm): state how the aggregate-400 capture is classified). Derive the ladder path for EB_P1_AGGREGATE_400_BODY and confirm the four restated spans (~:318-322, ~:859-861, ~:873-878, ~:881-883) name it; null mechanism correct; no precedence sentence touched; diff doc-only; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-llm --all-features 67 passed 2 skipped; clippy, fmt -p clean; doc-only diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 17,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features --no-fail-fast; git show HEAD -- crates/hylla-llm/src/guard.rs"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5j",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

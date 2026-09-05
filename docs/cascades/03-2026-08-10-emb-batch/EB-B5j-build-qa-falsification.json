@@ -1,0 +1,39 @@
+{
+  "id": "EB-B5j-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B5j build falsification: does any comment in guard.rs still misstate a classification path",
+  "objective": "Attack EB-B5j: derive the ladder path for every fixture body named in a comment of guard.rs (EB_P1_* captures, the arm bodies of every test) and compare each comment that states a mechanism; any comment naming a failed parse, a raw scan or a field the ladder does not read for that body is MAJOR. OPUS FALLBACK LENS first line.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "REFUTED only on a comment predicting a different classification path than the ladder takes for the body it describes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 17,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5j",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
