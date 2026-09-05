@@ -81,13 +81,31 @@ struct ResolvedFilter {
     declared_blank: bool,
 }
 
+/// A declaration carrying no directive at all.
+///
+/// Split on `','` exactly as `EnvFilter` does, so this classification cannot
+/// diverge from the parser: a declaration whose every segment is blank yields
+/// ZERO directives, and a zero-directive filter injects no default and drops
+/// every event.
+fn declaration_is_blank(declared: &str) -> bool {
+    !declared
+        .split(',')
+        .any(|segment| !segment.trim().is_empty())
+}
+
 /// Builds the filter from an EXPLICIT declaration, so every arm is reachable
 /// without touching process env.
 ///
-/// A blank declaration parses to ZERO directives, which drops every event —
-/// the silent cap this seam exists to prevent — so it falls back and is
-/// reported. Whitespace-only is blank for the same reason: the reader keeps
-/// the value verbatim precisely so this decision is made where it is visible.
+/// A declaration yielding ZERO directives drops every event — the silent cap
+/// this seam exists to prevent — so it falls back to the compiled default and
+/// is reported. That is `""`, whitespace, and equally `","` or `" , "`, which
+/// the parser accepts and empties.
+///
+/// NOT CAUGHT, and deliberately: a syntactically valid directive naming a
+/// target nothing emits (`RUST_LOG=garbage` parses as that target at TRACE)
+/// installs a filter that drops everything else. It is indistinguishable from
+/// a correct declaration for a target that is merely quiet, so it is the
+/// operator's declaration and is enforced as declared.
 fn default_log_filter_from(declared: Option<&str>) -> Result<ResolvedFilter, LogInitError> {
     let blank = |declared_blank| ResolvedFilter {
         filter: tracing_subscriber::EnvFilter::new(DEFAULT_LOG_DIRECTIVE),
@@ -95,7 +113,7 @@ fn default_log_filter_from(declared: Option<&str>) -> Result<ResolvedFilter, Log
     };
     match declared {
         None => Ok(blank(false)),
-        Some(v) if v.trim().is_empty() => Ok(blank(true)),
+        Some(v) if declaration_is_blank(v) => Ok(blank(true)),
         Some(v) => tracing_subscriber::EnvFilter::try_new(v)
             .map(|filter| ResolvedFilter {
                 filter,
@@ -227,6 +245,13 @@ mod logging_tests {
             "the refusal must carry the parse error so the operator can see what they mistyped"
         );
 
+        let whitespace = default_log_filter_from(Some("   "))
+            .expect("a whitespace-only declaration falls back, it never fails");
+        assert!(
+            whitespace.declared_blank,
+            "a whitespace-only RUST_LOG must be recorded, or the operator is never told their declaration was ignored"
+        );
+
         let unset = default_log_filter_from(None).expect("the compiled default always parses");
         assert!(
             !unset.declared_blank,
@@ -244,6 +269,37 @@ mod logging_tests {
                     "the default filter admits DEBUG"
                 );
             },
+        );
+    }
+
+    #[test]
+    fn a_declaration_of_only_separators_falls_back_like_an_empty_one() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        for declared in [",", ",,", " , "] {
+            let resolved = default_log_filter_from(Some(declared)).unwrap_or_else(|e| {
+                panic!("a declaration carrying no directive falls back, it never fails: {declared:?}: {e}")
+            });
+            assert!(
+                resolved.declared_blank,
+                "{declared:?} parses to zero directives, so it must be recorded as blank"
+            );
+            tracing::subscriber::with_default(
+                tracing_subscriber::registry().with(resolved.filter),
+                || {
+                    assert!(
+                        tracing::event_enabled!(target: "hylla_llm::guard", tracing::Level::WARN),
+                        "{declared:?} yielded a filter that drops WARN: a silent cap"
+                    );
+                },
+            );
+        }
+
+        let declared = default_log_filter_from(Some("info"))
+            .expect("a directive among the separators is a real declaration");
+        assert!(
+            !declared.declared_blank,
+            "a parseable directive must never be classified blank, or the operator's declaration is discarded"
         );
     }
 }
