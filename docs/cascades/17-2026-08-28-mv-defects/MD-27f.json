@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T02:45:39Z",
+      "author": "orchestrator",
+      "body": "RESIDUAL CLEARED (falsification twin, byte-verified citation): the outcome sentence carrying MD-27d MAJOR-2 (retraction VeracityWrite detail swallow) is stale - hylla-ingest/src/retraction/apply.rs:1006-1017 classifies a working-band refusal on WORKING_BAND_REFUSAL_CLAUSE (:79) and reports the detail intact, locked at :2182-2236 against the real adapter. Do not mint against it. Twins: proof SUPPORTED (2 MINOR), falsification SUPPORTED-with-findings (3 MAJOR); MAJOR-1 (cross-crate marker contract unlocked: the mcp fixture hand-builds the detail and the To proceed: literal is duplicated in enrich.rs and apply.rs with no shared constant, so a producer rename silently yields the fixed sentence alone under a green gate) and MAJOR-2 (enrich.rs:192-194 head-interpolation docstring over-broad; proof MINOR-1 converges) go to successor MD-27n. MAJOR-3 (hylla_error stays retryable so a tag-branching consumer retries forever; the guard forbade a tag change) is a RULING, recorded on MD as a developer fork."
+    }
+  ],
   "outcome": {
     "verdict": "supported",
     "evidence": [

@@ -78,6 +78,11 @@
       "ts": "2026-09-05T00:15:01Z",
       "author": "orchestrator",
       "body": "DECLARED RESIDUALS from MD-9d twins (serve.rs cfg(test) residue probe, four rounds spent, no fifth): (1) a future real residue table named <vtab>_<one of VTAB_SHADOW_SUFFIXES> is silently discarded by the shadow filter (~:557-563) and stays invisible to the set-equality guard - docstring discloses only the safe direction; (2) on a virtual table nullability is waived (~:652) so the selection degenerates to the first non-rowid-named column and the caller's notnull||virtual_table arm (~:718-722) is tautological for 1/10 of the range - disclosed at ~:630-633 but the headline sentence ~:603-604 overstates; (3) the named external_facts assert_ne (~:725) is dominated by the ranged !rowid_alias (~:713) under the specified falsifier and a misclassification is caught only by that one sample; (4) ~:693-702 asserts a measured ten-table plan universal with no retained artifact; (5) MD-9d's outcome cites 142 passed, HEAD measures 144 (two tests from other lanes). Also carried from MD-27k: neither concept-submit oracle joins reject_working_clobber's real 'To proceed:' producer to the wire (hand-built CasDrift); MD-27l takes the exhaustiveness regression and the docstring narrowing."
+    },
+    {
+      "ts": "2026-09-05T02:45:39Z",
+      "author": "orchestrator",
+      "body": "DEVELOPER FORK (from MD-27f falsification MAJOR-3): hylla_submit_summary now carries the working-band remedy in prose, but the machine-readable tag stays hylla_error=retryable and the head sentence still says retry with fresh context, so a consumer branching on the tag retries immediately and forever exactly as before MD-27f; only a prose-reading agent is helped. Options: (A) a distinct tag such as retryable-after-promotion for the working-band CasDrift arm; (B) a typed remedy field beside the tag; (C) keep retryable and rely on prose. MD-27f s guard forbade a tag change, so the build is compliant and the acceptance is what leaves the harm open. Parked for the developer; no droplet minted."
     }
   ],
   "outcome": null,
