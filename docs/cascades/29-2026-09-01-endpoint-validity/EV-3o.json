@@ -7,12 +7,11 @@
   "lens": null,
   "title": "the AF13 unknowns caveat says what the checks read now",
   "objective": "SUCCESSOR TO EV-3i (owed, two crates). Since 57d5325d the check pack reads at the caller's pin, so two shipped unknowns strings are false at HEAD: crates/hylla-mcp/src/tools/skill.rs ~:744-760 pushes 'check findings are read from the HEAD-committed graph regardless of version_pin' (locked by tests ~:2166-2172 and ~:2187-2193) and crates/hylla-skill/src/lib.rs ~:324 pushes 'checks evaluated at the COMMITTED HEAD graph state' (locked by skill.rs ~:1591, ~:1664 and hylla-skill lib.rs ~:946); docs/DEFERRED.md ~:161's AF13 row states the same. Re-derive every line. THE SEAM: the unknowns a skill run emits about its checks state only what is true - remove the HEAD-read caveat from both crates (or replace it with the one true residual: at a working pin the checks see that session's overlay) and rewrite the AF13 row to the same truth; update the locking tests to assert the new text and to assert the old HEAD-read sentence is ABSENT. HARDCODES-NOTHING: no new compiled caveat that a declaration could vary. WHY-only; section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3i-build-qa-proof",
-    "EV-3i-build-qa-falsification",
-    "EV-3q"
+    "EV-3i-build-qa-falsification"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/skill.rs",
