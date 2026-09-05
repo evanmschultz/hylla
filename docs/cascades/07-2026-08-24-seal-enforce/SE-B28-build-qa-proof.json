@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof for SE-B28",
   "objective": "Grade SE-B28 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. A PROSE-FIELD CITATION THAT RESOLVES IN BOUNDS BUT POINTS AT UNRELATED CODE IS CAUGHT. REFUTING OBSERVATION: a ref like check_nodes.py:275 claiming a symbol that is 258 lines away validating GREEN -- roughly 170 such refs do today.\n  2. GUARD, may only say NO: a synthetic literal quoted as fixture INPUT is not flagged. REFUTING OBSERVATION: an acceptance clause quoting a deliberately-nonexistent path, as several legitimately do, being reported as drift. A rule that cries wolf on test fixtures gets reverted.\n  3. GUARD, may only say NO: the coverage claim is HONEST. REFUTING OBSERVATION: the record or the problem message implying prose drift is now impossible when the mechanism catches only some shapes. Name what it cannot catch.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "SE-B28"
