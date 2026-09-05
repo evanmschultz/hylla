@@ -373,10 +373,10 @@ mod log_refusal_tests {
     fn a_refused_log_declaration_lands_in_the_data_root_verbatim() {
         let base = tempfile::tempdir().expect("a temp dir");
         let root = base.path().join("io.hylla.app-dev");
-        // Padded, quoted and newline-carrying: a truncating or re-rendering
-        // writer would lose exactly the characters the operator cannot see.
+        // Real padding and a real newline: a writer that trims or re-renders
+        // loses exactly the characters the operator cannot see.
         let rendered =
-            "RUST_LOG=\" hylla_llm::guard=offf ,\\n\" is not a valid tracing filter: probe";
+            "  RUST_LOG=\" hylla_llm::guard=offf ,\" is not a valid tracing filter:\nprobe  ";
 
         assert!(
             !root.exists(),
@@ -387,7 +387,7 @@ mod log_refusal_tests {
 
         assert_eq!(
             written,
-            root.join(LOG_REFUSAL_FILE),
+            root.join("log-refusal.txt"),
             "the returned path is not the file written, so the stderr line names the wrong place"
         );
         assert_eq!(
