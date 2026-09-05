@@ -64,6 +64,11 @@
       "ts": "2026-09-05T00:24:37Z",
       "author": "orchestrator",
       "body": "DECLARED RESIDUAL from EB-B5d (guard.rs classifier, four rounds 5/5b/5c/5d, no fifth): marks_aggregate_request is a lowercased substring test, so a body that merely MENTIONS the parameter name (e.g. 'Unrecognized request argument supplied: max_tokens_per_request') classifies Aggregate through tier 2; equality on a typed field would remove the class but break the relayed-bytes case the seam exists for. Needs its own droplet if a provider is observed emitting such a mention."
+    },
+    {
+      "ts": "2026-09-05T01:18:11Z",
+      "author": "orchestrator",
+      "body": "DECLARED RESIDUALS from EB-B5e's proof lens (guard.rs, five rounds 5/5b/5c/5d/5e): the EB-B5d oracle's doc comment (~:898-902) and assert message (~:948) still say a typed per-item code decides in raw relayed bytes before the aggregate code - false at HEAD, its own arm (iv) is the counterexample; arm 3 of the EB-B5e oracle (~:974-980) claims an aggregate-prose resistance its fixture cannot test. Prose-only; ride onto the next droplet touching guard.rs."
     }
   ],
   "outcome": null

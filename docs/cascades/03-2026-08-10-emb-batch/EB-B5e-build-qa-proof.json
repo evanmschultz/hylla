@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build proof for EB-B5e",
   "objective": "DL-213 droplet QA of EB-B5e: tier 1 opens Item only on a typed envelope field EQUAL to a length code; the aggregate token anywhere resolves Aggregate; a per-item token in prose or raw bytes is tier 3; a superstring code is not tier 1; ambiguity resolves to Aggregate (fail-loud) never Item (silent TooLong); one ladder for both arms; EB-B5/5b/5c oracles unmodified; EB-B5d oracle changed in one line; falsifier reddens.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B5e"
@@ -31,5 +31,11 @@
   "target_id": "EB-B5e",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT: SUPPORTED. Target 626c59c4, guard.rs 121/44.\n(1) tier 1 equality: is_input_code :336-340 trim + eq_ignore_ascii_case over LENGTH_CODES; ladder :409-416 typed = [error.code, error.kind] only, checked :414 before message is bound (:419); no raw body, no substring. (2) tier 2: text() :420-426 = typed fields + message + whole raw body; marks_aggregate_request :362-364; :427-429 Aggregate. (3) tier 3: marks_input_length :374-383 = 4 prose MARKERS or mentions_code_token :345-351 (rejects adjacent [A-Za-z0-9_]; arm 2 -> None executed). (4) MARKERS 5 -> 4, duplicate deleted; LENGTH_CODES matched once per tier. (5) one ladder; unparseable -> typed [None;2] (:412) through the same ifs. (6) oracle :957-1016 five arms, expectations :1007-1013 = [Aggregate, None, Item, Aggregate, Aggregate]; arm 2 message carries no MARKER; arm 4 body not JSON so :409 yields None. (7) five hunks; EB-B5/5b/5c byte-unmodified; EB-B5d oracle changed in exactly one line (arm iv). (8) docstring :390-401 states the tiers and the fail-safe ruling; section 8 clean. (9) embed_bisect :221-288 untouched; is_length_error :437-439 Item-only; Aggregate intercepted :248-261. (10) pre-fix RED arms 1, 2, 4 and falsifier RED arms 1, 2, 4 re-derived analytically.\nEXECUTED: nextest -p hylla-llm --all-features Summary [0.199s] 65 tests run: 65 passed, 2 skipped; -E test(...) 1 selected 1 passed; clippy status 0; fmt status 0.\nMINOR (builder-declared residual confirmed): :898-902 the EB-B5d oracle's doc comment 'in the envelope or in raw relayed bytes, and the per-item code decides before the aggregate one' is false at HEAD - its own arm (iv) is the counterexample; assert message :948 likewise. MINOR: arm 3 comment :974-980 claims aggregate-sounding prose cannot lower it, but the fixture's prose is not aggregate evidence so the arm cannot fail under a tier swap; the order IS locked by typed_per_request_code_reaches_aggregate_in_every_envelope_shape :883-895. INFO text() chains fields already contained in the raw body when parsed. SIZING recorded 2/54/67/1.\nCONDUCT: one DENIED scratchpad redirect (DL-211) re-run unpiped; graphify-first; git read-only; no Edit/Write; attachment ABSENT.\nDISPOSITION: the two prose MINORs are declared residuals on EB (five rounds spent on this classifier); a prose-only fix rides onto the next droplet touching guard.rs."
+    ],
+    "ts": "2026-09-05T01:18:11Z"
+  }
 }

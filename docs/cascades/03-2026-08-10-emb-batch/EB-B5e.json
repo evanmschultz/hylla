@@ -42,5 +42,57 @@
       "LANDED (fix(llm): open the per-item arm only on a typed field equal to a length code), 121/44 crates/hylla-llm/src/guard.rs only. is_input_code (~:336) equality over [code, kind]; mentions_code_token (~:345) whole-identifier match rejects superstrings; marks_aggregate_request (~:362) over fields and raw body; MARKERS 5 -> 4 (dead duplicate removed); classify_length_fault (~:402) one ladder for both arms; embed_bisect untouched. Oracle typed_code_equality_opens_item_and_ambiguity_resolves_to_aggregate (~:957) five arms; builder pasted the PRE-FIX RED (arms 1, 2, 4) and the post-fix falsifier RED (substring restored). EB-B5d oracle changed in exactly one line (arm iv Item -> Aggregate). Orchestrator re-ran: nextest -p hylla-llm --all-features 65 passed 2 skipped (64 before); clippy clean; fmt clean; section-8 filter exit 1; numstat one file. Audit: one denied shell-write (re-run as a plain pipe), no python3 -c spelling. Attachment PRESENT and refused. RESIDUAL for the twins: the EB-B5d oracle's doc comment (~:898-902) still says a typed code decides 'in the envelope or in raw relayed bytes', narrowed by this ruling."
     ],
     "ts": "2026-09-05T01:13:01Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T01:17:04Z",
+      "by": "EB-B5e-build-qa-proof",
+      "basis": "re-derived from git show 626c59c4 --numstat 121/44 guard.rs: 4 prod hunks +54/-43, 1 test hunk +67/-1; new fns is_input_code and mentions_code_token (marks_input_code removed)",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 54,
+        "test_loc": 67,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 15,
+          "measured": 54
+        },
+        "test_loc": {
+          "recorded": 40,
+          "measured": 67
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T01:17:18Z",
+      "by": "EB-B5e-build-qa-falsification",
+      "basis": "re-derived from 626c59c4 numstat 121/44 guard.rs: prod hunks +54/-43 (4 hunks), test hunk +67/-1, two new fns is_input_code and mentions_code_token replacing marks_input_code",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 54,
+        "test_loc": 67,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 15,
+          "measured": 54
+        },
+        "test_loc": {
+          "recorded": 40,
+          "measured": 67
+        }
+      }
+    }
+  ]
 }
