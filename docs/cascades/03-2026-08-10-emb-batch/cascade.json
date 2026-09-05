@@ -79,6 +79,11 @@
       "ts": "2026-09-05T01:49:01Z",
       "author": "orchestrator",
       "body": "RULING TENSION recorded from EB-B5f's falsification MINOR-2: an inner-typed per-item code under an outer TYPED aggregate field resolves Item (inner wins) while the standing rule says ambiguity resolves to Aggregate. Kept as ruled: the inner envelope is the upstream truth and the outer is the gateway's summary, so this is precedence, not ambiguity. Also: EB-B5f's acceptance clause 'through tier 1 of the inner envelope' was unsatisfiable (tier 1 only yields Item) - a planner defect the builder correctly routed around with a stronger arm."
+    },
+    {
+      "ts": "2026-09-05T02:11:33Z",
+      "author": "orchestrator",
+      "body": "EB-B5g (131c334a) landed: both twins graded. Proof SUPPORTED; falsification REFUTED on prose only (guard.rs test docstring near :963-965 predicts the relayed fields are read whenever message nests an envelope; the ladder reads them only when the relayed envelope types anything, and the test's own arm (ii) is the counter-case; proof MINOR-1 converges). Code half survives every mutation in the table (any->all, Unreadable dropped, Unreadable first, outer-mention removal as positive control). Work KEPT; successor EB-B5h (prose-only, llm) in progress. Declared residuals unchanged: EB-B5d substring mention, EB-B5e arm-3, EB-B5f MINOR-2 ruling tension (inner-typed per-item under outer-typed aggregate resolves Item by precedence), and the (finding Em2-5#N) RM24 residue in guard.rs. Both falsification lenses this round were OPUS FALLBACK (Sol usage-limited until 2026-09-06 20:35 Pacific); EB-B5d..B5g are routine, no Sol pass owed."
     }
   ],
   "outcome": null
