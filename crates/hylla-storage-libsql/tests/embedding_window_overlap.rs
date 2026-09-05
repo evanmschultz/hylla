@@ -11,24 +11,33 @@
 //! What this file supplies is the check that route would have to survive. The
 //! oracle is stated over the WHOLE table, grouped by identity and compared
 //! PAIRWISE, so it is quantified rather than sampled: no fixture id is named in
-//! it and any identity a route touches is covered. Each `#[tokio::test]` drives
-//! ONE production route and hands its resulting database to that one oracle, so
-//! a regression names the route it belongs to instead of a shared setup.
+//! it and any identity a route touches is covered. Each test LABELS the route it
+//! is about when it hands its database to that one oracle; several tests seed
+//! through a different route first, so the label rather than the setup is what
+//! says which writer a failure belongs to.
 //!
 //! WHY PAIRWISE OVER THE WHOLE TABLE, NOT A HEAD CHECK: the hazard is a closed
 //! window and a later window sharing snapshots, which a "one open row per
-//! identity" check cannot see. A row whose `version_end` is NEGATIVE is
-//! corruption rather than a terminated window and the production reads treat it
-//! as still open, so the oracle does too — otherwise corruption would read as
-//! disjointness.
+//! identity" check cannot see. A stored endpoint below zero, or below its own
+//! row's start, terminates nothing: the production reads that decide which
+//! `node_embeddings` row is LIVE spell open as `version_end IS NULL`, so such a
+//! row is invisible at HEAD rather than retired at a real snapshot. The oracle
+//! therefore refuses to terminate a window on one and flags it directly —
+//! terminating on it would let corruption present as disjointness.
 //!
 //! WHAT THIS FILE DOES NOT COVER, stated so the gap is not mistaken for
 //! coverage: the oracle observes STATES a route leaves behind, never the
 //! interleavings a route could produce under a scheduler it was not driven with.
 //! It carries no concurrency stress and no crash injection, and it cannot
-//! observe a route that does not exist yet. Verification reads enumerate ordered
-//! rows through a real libsql connection; no `count(*)` and no bare `SELECT 1`
-//! existence probe is used as evidence about this table (DL-192 misplan hazard).
+//! observe a route that does not exist yet. Three narrower gaps are RULED rather
+//! than closed: the two-handle test drives ONE ordering, the close committing
+//! before the stale embedding write and never after it; both candidate tests
+//! retire the prior generation through `evict_file_paths`, leaving a candidate
+//! that retires it by a plain same-identity upsert undriven; and promotion is
+//! driven with a single working CLOSE, leaving a promoted EDIT that opens a
+//! successor row undriven. Verification reads enumerate ordered rows through a
+//! real libsql connection; no `count(*)` and no bare `SELECT 1` existence probe
+//! is used as evidence about this table (DL-192 misplan hazard).
 
 use std::num::NonZeroU32;
 
@@ -227,11 +236,24 @@ struct StoredWindow {
 }
 
 impl StoredWindow {
-    /// The endpoint the comparison uses. A negative stored endpoint does not
-    /// terminate a window — it is corruption, and reading it as a terminator
-    /// would let a corrupt row present as disjoint.
+    /// True when the stored endpoint cannot terminate this row's window:
+    /// negative, or below the row's own start. Both are corruption rather than
+    /// a terminated window, and they are one predicate because they are one
+    /// hazard — an endpoint the live-row reads cannot see.
+    fn malformed(&self) -> bool {
+        self.end
+            .is_some_and(|value| value < 0 || value < self.start)
+    }
+
+    /// The endpoint the comparison uses. A malformed endpoint terminates
+    /// nothing, so the row keeps covering every later snapshot and a sibling
+    /// above it reads as the overlap it is.
     fn terminator(&self) -> i64 {
-        self.end.filter(|value| *value >= 0).unwrap_or(i64::MAX)
+        if self.malformed() {
+            i64::MAX
+        } else {
+            self.end.unwrap_or(i64::MAX)
+        }
     }
 }
 
@@ -274,18 +296,28 @@ async fn stored_windows(path: &std::path::Path) -> Vec<StoredWindow> {
 /// `expected_rows` is a positive control on the oracle itself: over an empty
 /// table the pairwise check passes vacuously, so a route that silently wrote
 /// nothing would otherwise read as a clean run.
-async fn assert_windows_disjoint(path: &std::path::Path, route: &str, expected_rows: usize) {
+///
+/// Returns how many same-identity PAIRS it actually compared, so a caller on a
+/// route that could leave one row per identity can assert the comparison was
+/// non-empty instead of inheriting a vacuous pass.
+async fn assert_windows_disjoint(
+    path: &std::path::Path,
+    route: &str,
+    expected_rows: usize,
+) -> usize {
     let windows = stored_windows(path).await;
 
     // The pairwise check runs BEFORE the row-count control: a coarse count
     // asserted first fails on any shape change and would mask which property
     // actually broke.
+    let mut compared = 0usize;
     let mut overlaps = Vec::new();
     for (index, left) in windows.iter().enumerate() {
         for right in windows.iter().skip(index + 1) {
             if left.identity != right.identity {
                 continue;
             }
+            compared += 1;
             if left.start < right.terminator() && right.start < left.terminator() {
                 overlaps.push((left.clone(), right.clone()));
             }
@@ -295,11 +327,20 @@ async fn assert_windows_disjoint(path: &std::path::Path, route: &str, expected_r
         overlaps.is_empty(),
         "{route}: overlapping embedding windows for one identity: {overlaps:?}"
     );
+    // A lone corrupt row has no sibling to overlap, so the pairwise check alone
+    // would pass over it; flagged directly, an inverted or negative endpoint
+    // reddens whether or not the identity has a second window.
+    let malformed: Vec<&StoredWindow> = windows.iter().filter(|w| w.malformed()).collect();
+    assert!(
+        malformed.is_empty(),
+        "{route}: embedding endpoints that terminate nothing: {malformed:?}"
+    );
     assert_eq!(
         windows.len(),
         expected_rows,
         "{route}: expected {expected_rows} embedding rows, enumerated {windows:?}"
     );
+    compared
 }
 
 /// MIGRATION. A pre-WG6 table carries no window columns; the rebuild backfills
@@ -344,6 +385,102 @@ async fn migration_leaves_disjoint_embedding_windows() {
         "the rebuild opens each legacy identity at HEAD: {windows:?}"
     );
     assert_windows_disjoint(&path, "migration", 2).await;
+}
+
+/// MIGRATION THEN RE-INGEST, the one state that reaches the branch which MINTS
+/// an abutting pair in a single step.
+///
+/// The backfill opens every legacy identity at `committed(1)` with no `nodes`
+/// row bounding it, and the orphan sweep is gated on a window this batch
+/// CLOSED — so ingesting that identity at a LATER snapshot leaves the vector
+/// head OLDER than the node's open start. That is the state under which the
+/// embedding writer closes the prior row and inserts its successor inside one
+/// transaction. The other routes here never present it: each either reaches the
+/// writer with the head already retired, or is refused before any arm runs, and
+/// a wrong close bound is unobservable on both.
+///
+/// The same fixture is what makes the migration route's pairwise comparison
+/// non-empty: the legacy PK is identity-only and the backfill refuses duplicate
+/// identities, so a second window for a migrated identity can only come from a
+/// later write.
+#[tokio::test]
+async fn a_stale_open_head_is_closed_and_its_successor_opens_abutting() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("reembed.sqlite3");
+
+    let artifact =
+        ArtifactRef::new("github.com/hylla-io/overlap-reembed", "main").expect("artifact");
+    let backfilled = Snapshot::committed(1).expect("committed(1)");
+    let reingested = Snapshot::committed(3).expect("committed(3)");
+    let node = located_node(&artifact, "target", reingested);
+
+    {
+        let conn = second_conn(&path).await;
+        conn.execute_batch(
+            "CREATE TABLE node_embeddings (
+                 scope_kind TEXT NOT NULL,
+                 artifact_id TEXT NOT NULL,
+                 branch TEXT NOT NULL,
+                 node_id TEXT NOT NULL,
+                 embedding F32_BLOB(8) NOT NULL,
+                 PRIMARY KEY (scope_kind, artifact_id, branch, node_id)
+             )",
+        )
+        .await
+        .expect("seed a clean pre-WG6 table");
+        conn.execute(
+            "INSERT INTO node_embeddings VALUES \
+             ('artifact', 'github.com/hylla-io/overlap-reembed', 'main', ?1, \
+              vector('[1,0,0,0,0,0,0,0]'))",
+            libsql::params![node.core.id.as_str()],
+        )
+        .await
+        .expect("seed the legacy embedding this identity will supersede");
+    }
+
+    let storage = open_store(&path).await;
+    let scope = Scope::Artifact(artifact.clone());
+    assert_eq!(
+        stored_windows(&path)
+            .await
+            .iter()
+            .map(|window| (window.start, window.end))
+            .collect::<Vec<_>>(),
+        vec![(backfilled.value(), None)],
+        "the backfill must leave one OPEN head for the writer to supersede"
+    );
+
+    // Opens the identity's first `nodes` row: this batch closes no window, so
+    // no sweep runs and the backfilled head is still open when the write lands.
+    storage
+        .apply(changeset(scope.clone(), vec![node.clone()]))
+        .await
+        .expect("ingest the identity at a later snapshot");
+    storage
+        .apply_embedding_outcomes(&scope, vec![embedded_write(&node)])
+        .await
+        .expect("supersede the stale head");
+
+    // The oracle runs FIRST: a close bound past the successor's start is an
+    // overlap, and the oracle is what has to say so — an exact-pair equality
+    // asserted ahead of it would report the same defect as a shape change.
+    let compared = assert_windows_disjoint(&path, "migrated head superseded", 2).await;
+    assert_eq!(
+        compared, 1,
+        "the migration route must compare a real same-identity pair, not zero"
+    );
+    assert_eq!(
+        stored_windows(&path)
+            .await
+            .iter()
+            .map(|window| (window.start, window.end))
+            .collect::<Vec<_>>(),
+        vec![
+            (backfilled.value(), Some(reingested.value())),
+            (reingested.value(), None)
+        ],
+        "the close bound is the successor's own start, so the pair abuts"
+    );
 }
 
 /// CANDIDATE APPLICATION. Structural close, embedding open and checkpoint write
@@ -541,6 +678,11 @@ async fn a_refused_reopen_rolls_back_and_the_legal_reopen_only_abuts() {
     // window assertion rather than by a panic that never reaches it.
     assert_windows_disjoint(&path, "error rollback", 1).await;
     let error = refused.expect_err("reopening strictly inside the closed window must be refused");
+    // Deliberate duplicate of the in-crate
+    // `apply::tests::apply_overlapping_a_closed_window_is_refused_and_commits_nothing`:
+    // that sibling grades the refusal on the `nodes` table, this one grades what
+    // the refusal leaves in `node_embeddings`, and the embedding half is the
+    // reason the predicate is restated here rather than inherited.
     assert!(
         matches!(&error, LibsqlError::CasDrift { id, detail }
             if *id == node.core.id
