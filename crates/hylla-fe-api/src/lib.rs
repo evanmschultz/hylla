@@ -101,6 +101,15 @@ fn declaration_is_blank(declared: &str) -> bool {
 /// is reported. That is `""`, whitespace, and equally `","` or `" , "`, which
 /// the parser accepts and empties.
 ///
+/// Each segment is trimmed before the parser sees it, so the parser judges the
+/// same value this classification judged. The parser half-trims: it walks the
+/// TRIMMED segment but slices the UNTRIMMED one (tracing-subscriber 0.3.23
+/// `filter/env/directive.rs:143` against `:215`/`:228`), so `" info"` fails
+/// `LevelFilter::from_str` and falls back to a TARGET named `" info"` at TRACE —
+/// a target no callsite can start with, admitting nothing, with no error. A
+/// leading space would turn a declared LEVEL into silence. `hylla_config` hands
+/// the declaration back verbatim, so this is the sole owner of that semantics.
+///
 /// NOT CAUGHT, and deliberately: a syntactically valid directive naming a
 /// target nothing emits (`RUST_LOG=garbage` parses as that target at TRACE)
 /// installs a filter that drops everything else. It is indistinguishable from
@@ -114,12 +123,20 @@ fn default_log_filter_from(declared: Option<&str>) -> Result<ResolvedFilter, Log
     match declared {
         None => Ok(blank(false)),
         Some(v) if declaration_is_blank(v) => Ok(blank(true)),
-        Some(v) => tracing_subscriber::EnvFilter::try_new(v)
-            .map(|filter| ResolvedFilter {
-                filter,
-                declared_blank: false,
-            })
-            .map_err(|e| LogInitError::Directive(e.to_string())),
+        Some(v) => {
+            let trimmed = v
+                .split(',')
+                .map(str::trim)
+                .filter(|segment| !segment.is_empty())
+                .collect::<Vec<_>>()
+                .join(",");
+            tracing_subscriber::EnvFilter::try_new(&trimmed)
+                .map(|filter| ResolvedFilter {
+                    filter,
+                    declared_blank: false,
+                })
+                .map_err(|e| LogInitError::Directive(e.to_string()))
+        }
     }
 }
 
@@ -300,6 +317,69 @@ mod logging_tests {
         assert!(
             !declared.declared_blank,
             "a parseable directive must never be classified blank, or the operator's declaration is discarded"
+        );
+    }
+
+    /// `(INFO, WARN, DEBUG)` admitted for the embeddings guard's target, under a
+    /// thread-local subscriber so the process-global slot stays free for the
+    /// tests that need it.
+    fn guard_admits(filter: tracing_subscriber::EnvFilter) -> (bool, bool, bool) {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(filter), || {
+            (
+                tracing::event_enabled!(target: "hylla_llm::guard", tracing::Level::INFO),
+                tracing::event_enabled!(target: "hylla_llm::guard", tracing::Level::WARN),
+                tracing::event_enabled!(target: "hylla_llm::guard", tracing::Level::DEBUG),
+            )
+        })
+    }
+
+    #[test]
+    fn surrounding_whitespace_never_becomes_a_target() {
+        for declared in [" info", "info "] {
+            let resolved = default_log_filter_from(Some(declared))
+                .unwrap_or_else(|e| panic!("a padded level is still a level: {declared:?}: {e}"));
+            assert!(
+                !resolved.declared_blank,
+                "{declared:?} carries a directive, so it is not blank"
+            );
+            let (info, _, debug) = guard_admits(resolved.filter);
+            assert!(
+                info,
+                "{declared:?} yielded a filter admitting nothing: the declared level became a target"
+            );
+            assert!(
+                !debug,
+                "{declared:?} admitted DEBUG: the filter is permissive, so the level assertion proves nothing"
+            );
+        }
+
+        let padded_target = default_log_filter_from(Some(" hylla_llm::guard=warn "))
+            .expect("a padded target directive is a directive, not a parse error");
+        let (_, warn, debug) = guard_admits(padded_target.filter);
+        assert!(
+            warn,
+            "a padded target directive dropped the embeddings guard's partition report: a silent cap"
+        );
+        assert!(!debug, "a padded target directive admitted DEBUG");
+
+        let padded_segment = default_log_filter_from(Some("info, warn"))
+            .expect("a space after a comma is separator whitespace, never a directive");
+        let (_, warn, debug) = guard_admits(padded_segment.filter);
+        assert!(warn, "the segment following ', ' admitted nothing");
+        assert!(!debug, "the segment following ', ' admitted DEBUG");
+
+        let silenced =
+            default_log_filter_from(Some("off")).expect("an explicit silence is a valid directive");
+        assert!(
+            !silenced.declared_blank,
+            "an explicit silence is the operator's declaration, not a blank one"
+        );
+        assert_eq!(
+            guard_admits(silenced.filter),
+            (false, false, false),
+            "the operator declared silence and trimming must not widen it"
         );
     }
 }
