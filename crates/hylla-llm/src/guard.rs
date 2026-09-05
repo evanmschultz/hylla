@@ -301,12 +301,36 @@ struct ProviderError {
 /// discriminant in `type`, so reading only one loses the classification.
 #[derive(serde::Deserialize)]
 struct ProviderErrorBody {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_discriminant")]
     code: Option<String>,
-    #[serde(default, rename = "type")]
+    #[serde(default, rename = "type", deserialize_with = "de_discriminant")]
     kind: Option<String>,
     #[serde(default)]
     message: Option<String>,
+}
+
+/// Reads a discriminant that providers spell as either a string or a NUMBER —
+/// a gateway puts its own HTTP status in `code` as the integer 400 — rendering
+/// a number as its decimal text. A strict `Option<String>` rejects the WHOLE
+/// envelope on such a body, taking every other typed field down with it and
+/// leaving the classifier nothing but raw bytes to read.
+fn de_discriminant<'de, D>(de: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Discriminant {
+        Text(String),
+        Number(serde_json::Number),
+    }
+
+    Ok(Option::<Discriminant>::deserialize(de)?.map(|d| match d {
+        Discriminant::Text(s) => s,
+        Discriminant::Number(n) => n.to_string(),
+    }))
 }
 
 /// Which length bound a provider rejection blames. The two are NOT
@@ -330,9 +354,11 @@ enum LengthFault {
 const LENGTH_CODES: [&str; 1] = ["context_length_exceeded"];
 
 /// True iff the typed envelope field `field` IS a per-input length code.
-/// EQUALITY, never substring: this is the only evidence allowed to open the
-/// silent per-item arm, so `batch_context_length_exceeded` — a different code
-/// we have never seen — must not pass as the one we know.
+/// EQUALITY, never substring, so `batch_context_length_exceeded` — a different
+/// code we have never seen — cannot pass as the one we know. This is the
+/// STRONGEST evidence for the silent per-item arm, not the only door to it:
+/// tier 3 opens the same arm from prose or from a per-item code surviving only
+/// as text, ranked below the batch-fatal arm precisely because it is weaker.
 fn is_input_code(field: &str) -> bool {
     LENGTH_CODES
         .iter()
@@ -370,7 +396,7 @@ fn marks_aggregate_request(text: &str) -> bool {
 /// `"too long"` / `"reduce the length"` are EXCLUDED because they also match
 /// output/`max_tokens` rejections (e.g. `"output too long; reduce the length of
 /// max_tokens"`), which would misclassify a config fault as a per-item
-/// `TooLong` and swallow the real error (finding Em2-5#2).
+/// `TooLong` and swallow the real error.
 fn marks_input_length(text: &str) -> bool {
     let t = text.to_ascii_lowercase();
     const MARKERS: [&str; 4] = [
@@ -380,6 +406,18 @@ fn marks_input_length(text: &str) -> bool {
         "reduce the length of your input",
     ];
     MARKERS.iter().any(|m| t.contains(m)) || LENGTH_CODES.iter().any(|c| mentions_code_token(&t, c))
+}
+
+/// The upstream envelope a gateway relayed as JSON TEXT inside `message`, or
+/// `None` when the message carries no envelope. The upstream's own typed
+/// discriminant survives ONLY here — the gateway's outer fields describe the
+/// relay, not the refusal. Scanned from the first `{` so a prepended prefix
+/// (`HTTP 400: `) does not hide it, and unwrapped ONE level: a relay of a relay
+/// is not a shape any captured body shows, and guessing deeper would let
+/// arbitrarily nested prose outrank the fields we can actually attribute.
+fn relayed_envelope(message: &str) -> Option<ProviderError> {
+    let start = message.find('{')?;
+    serde_json::from_str::<ProviderError>(&message[start..]).ok()
 }
 
 /// Classifies a 400/413 by which length bound it blames, or `None` when length
@@ -392,13 +430,17 @@ fn marks_input_length(text: &str) -> bool {
 /// strongest evidence and every ambiguity below it falls to the loud one.
 /// (1) a typed envelope field (`code`, `type`) EQUAL to a per-item length code
 /// → `Item` — equality, and fields only, because a code quoted in prose or
-/// buried in a longer identifier is not the provider's discriminant;
+/// buried in a longer identifier is not the provider's discriminant. The fields
+/// read are the RELAYED envelope's when the message carries one, since the
+/// gateway's own fields describe the relay rather than the refusal; the outer
+/// fields are read only when the relayed envelope typed nothing;
 /// (2) the per-request code anywhere, fields or raw body, substring, so a
 /// relayed upstream code no field lookup reaches still counts → `Aggregate`;
 /// (3) an input-length mention anywhere — prose, or a per-item code token
 /// surviving only as text → `Item`; (4) `None`. One ladder: an unparseable
 /// envelope contributes no fields and is decided by the same tiers. Locked by
-/// `tests::typed_code_equality_opens_item_and_ambiguity_resolves_to_aggregate`.
+/// `tests::typed_code_equality_opens_item_and_ambiguity_resolves_to_aggregate`
+/// and `tests::relayed_envelope_decides_by_its_own_typed_fields_and_a_numeric_code_still_parses`.
 fn classify_length_fault(err: &LlmError) -> Option<LengthFault> {
     let LlmError::Status { status, body } = err else {
         return None;
@@ -407,16 +449,24 @@ fn classify_length_fault(err: &LlmError) -> Option<LengthFault> {
         return None;
     }
     let envelope = serde_json::from_str::<ProviderError>(body).ok();
-    let typed: [Option<&str>; 2] = match envelope.as_ref() {
-        Some(pe) => [pe.error.code.as_deref(), pe.error.kind.as_deref()],
-        None => [None; 2],
+    let message = envelope.as_ref().and_then(|pe| pe.error.message.as_deref());
+    let relayed = message.and_then(relayed_envelope);
+    let inner: [Option<&str>; 2] = relayed.as_ref().map_or([None; 2], |pe| {
+        [pe.error.code.as_deref(), pe.error.kind.as_deref()]
+    });
+    let outer: [Option<&str>; 2] = envelope.as_ref().map_or([None; 2], |pe| {
+        [pe.error.code.as_deref(), pe.error.kind.as_deref()]
+    });
+    let typed = if inner.iter().any(Option::is_some) {
+        inner
+    } else {
+        outer
     };
     if typed.into_iter().flatten().any(is_input_code) {
         return Some(LengthFault::Item);
     }
     // The raw body is scanned unconditionally below because a gateway may relay
     // the upstream JSON as escaped message text.
-    let message = envelope.as_ref().and_then(|pe| pe.error.message.as_deref());
     let text = || {
         typed
             .into_iter()
@@ -896,10 +946,12 @@ mod tests {
     }
 
     /// Provider PROSE is the weakest evidence there is — relayed text carries
-    /// the upstream wording of a DIFFERENT refusal — so a typed code decides
-    /// wherever one exists, in the envelope or in raw relayed bytes, and the
-    /// per-item code decides before the aggregate one because lowering an
-    /// aggregate fault into a per-item slot flags an innocent node.
+    /// the upstream wording of a DIFFERENT refusal — so a typed envelope FIELD
+    /// decides wherever one exists: a field equal to the per-item code first,
+    /// then the per-request code anywhere in the bytes, and prose last. The
+    /// per-item field outranks the aggregate one because lowering an aggregate
+    /// fault into a per-item slot flags an innocent node, while every weaker
+    /// ambiguity falls the other way, to the loud batch-fatal arm.
     #[test]
     fn typed_evidence_outranks_prose_in_both_arms() {
         // (i) A relay whose OUTER message carries per-item prose while nesting
@@ -945,7 +997,7 @@ mod tests {
                 Some(LengthFault::Item),
                 Some(LengthFault::Aggregate),
             ],
-            "one ordering for both arms: typed per-item code, then typed per-request code, then prose"
+            "one ordering for both arms: a typed field equal to the per-item code, then the per-request code anywhere, then prose"
         );
     }
 
@@ -1013,6 +1065,101 @@ mod tests {
             ],
             "only a typed field EQUAL to a per-item code opens the silent arm"
         );
+    }
+
+    /// A gateway relays the upstream rejection as JSON TEXT inside `message` and
+    /// puts its own HTTP status in `code` as a NUMBER, so on the route we ship
+    /// against the upstream's typed discriminant survives only in the nested
+    /// envelope and a strict string `code` rejects the whole outer body. The
+    /// inner envelope's typed fields are therefore the evidence; the raw-body
+    /// scan is what remains when there is none.
+    #[test]
+    fn relayed_envelope_decides_by_its_own_typed_fields_and_a_numeric_code_still_parses() {
+        // (0) Precondition for every arm below: an outer envelope with a
+        // numeric code and nothing nested still parses, so its remaining typed
+        // fields survive to be read.
+        let numeric_code_no_relay =
+            r#"{"error":{"code":400,"type":"invalid_request_error","message":"bad request"}}"#;
+        let parsed = serde_json::from_str::<ProviderError>(numeric_code_no_relay)
+            .expect("a numeric code must not reject the whole envelope");
+        assert_eq!(
+            [parsed.error.code.as_deref(), parsed.error.kind.as_deref()],
+            [Some("400"), Some("invalid_request_error")],
+            "a numeric code reads as its decimal text and leaves the other typed fields intact"
+        );
+
+        // (1) The captured relay: outer `code` is the number 400, the inner
+        // typed fields carry the per-request code.
+        let canonical = LlmError::Status {
+            status: 400,
+            body: EB_P1_AGGREGATE_400_BODY.to_string(),
+        };
+
+        // (2) In these bytes the aggregate token occurs ONLY as the inner
+        // envelope's `type`/`code`, so masking it OUTSIDE the inner envelope is
+        // a no-op: the raw body contains that envelope verbatim, so the
+        // aggregate direction cannot separate inner-typed evidence from the raw
+        // scan. Masking it INSIDE is the control that can — the verdict
+        // collapses, proving those exact bytes were the whole of the evidence.
+        let masked_inside = LlmError::Status {
+            status: 400,
+            body: EB_P1_AGGREGATE_400_BODY.replace("max_tokens_per_request", "upstream_rejected"),
+        };
+
+        // (3) A relay that DOES name the aggregate token outside the inner
+        // envelope, and (3') the same relay with that outer mention masked: the
+        // inner typed field alone still decides.
+        let outer_mention = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"HTTP 400: gateway saw max_tokens_per_request: {\"error\":{\"type\":\"max_tokens_per_request\",\"message\":\"Requested 8359489 tokens\"}}","code":400}}"#
+                .to_string(),
+        };
+        let outer_mention_masked = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"HTTP 400: gateway rejected the batch: {\"error\":{\"type\":\"max_tokens_per_request\",\"message\":\"Requested 8359489 tokens\"}}","code":400}}"#
+                .to_string(),
+        };
+
+        // (4) THE DISCRIMINATOR: the inner typed code is per-item while the
+        // outer bytes name the aggregate code. Only the inner typed field can
+        // produce `Item` here — the raw-body scan reads `Aggregate`.
+        let inner_per_item_under_aggregate_bytes = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"HTTP 400: rejected under max_tokens_per_request accounting: {\"error\":{\"type\":\"context_length_exceeded\",\"code\":\"context_length_exceeded\",\"message\":\"This model's maximum context length is 8192 tokens\"}}","code":400}}"#
+                .to_string(),
+        };
+
+        // (5) The typed field is the aggregate code and the per-item code is the
+        // whole MESSAGE. Message equality must not open the silent arm.
+        let aggregate_code_with_item_code_as_message = LlmError::Status {
+            status: 400,
+            body:
+                r#"{"error":{"code":"max_tokens_per_request","message":"context_length_exceeded"}}"#
+                    .to_string(),
+        };
+
+        let observed = [
+            classify_length_fault(&canonical),
+            classify_length_fault(&masked_inside),
+            classify_length_fault(&outer_mention),
+            classify_length_fault(&outer_mention_masked),
+            classify_length_fault(&inner_per_item_under_aggregate_bytes),
+            classify_length_fault(&aggregate_code_with_item_code_as_message),
+        ];
+        assert_eq!(
+            observed,
+            [
+                Some(LengthFault::Aggregate),
+                None,
+                Some(LengthFault::Aggregate),
+                Some(LengthFault::Aggregate),
+                Some(LengthFault::Item),
+                Some(LengthFault::Aggregate),
+            ],
+            "the relayed envelope's own typed fields decide, and a code equal to a per-item length value only counts as a field"
+        );
+        assert!(is_length_error(&inner_per_item_under_aggregate_bytes));
+        assert!(!is_length_error(&canonical));
     }
 
     #[tokio::test]
