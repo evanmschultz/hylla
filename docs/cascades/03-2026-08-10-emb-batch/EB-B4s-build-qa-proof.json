@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EB-B4s build proof: the three impostors redden",
   "objective": "Grade 11ae6530 (lib.rs 41/6, logging_tests only): the info binding and !info at the 'info, warn' case; the two added not-last inputs including the guard-in-the-middle form and the builder's byte-justified deviation; the case test's two halves against tracing-core from_str (case-insensitive) and cares_about (case-sensitive); the five falsifier REDs re-derived analytically; 76 to 77; the section-8 filter's assertion-message hit judged; section 8.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -35,5 +35,11 @@
   "target_id": "EB-B4s",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 2 MINOR), landed by the orchestrator from the twin's plain-text report after auditing its stream (zero denied calls, git read-only, graphify-first, zero node.py calls, attachment ABSENT). EXECUTED by the twin at 11ae6530: nextest -p hylla-fe-api --all-features 77 passed 0 skipped; test(logging_tests) 9 passed 68 skipped; clippy no issues; fmt clean; HEAD bytes are the commit bytes. VERIFIED: :377 binds info, :382-385 asserts !info, premise at StaticDirective::cmp filter/directive.rs:195-219 and add :95 REPLACE via the static route (env/directive.rs:46-60, :96-108) and enabled :138-144 most-specific-first; the array :446-451 carries the guard-first and guard-MIDDLE three-directive inputs, and the deviation is justified (keep-first-and-last is inert on the guard-first input and reddens on the middle one); the docstring 'never last here, in the final input it is middle' is true for all four inputs; the case test :475-491 - level folds via tracing-core metadata.rs:785-804 eq_ignore_ascii_case, target does not via cares_about :246-253 starts_with; ANALYTIC census over every Some input: reverse reddens exactly the !info assertion; keep-first-and-last exactly the middle-guard iteration; lowercase exactly the case test's second half; take-last the not-last test; take-first THREE tests - all matching the builder's executed pastes; production untouched (both hunks inside mod logging_tests :193-492); the section-8 hit at :489 is an assertion message, not a comment - accepted. MINOR-1: the outcome's RED coordinates :383/:463/:487 are mutually inconsistent with track_caller's macro-start lines :382/:459/:486 (record precision; the claim of WHICH assertion reddens is verified). MINOR-2: the docstring at :471 cites filter/directive.rs:250 without a version pin. The guard-first input is inert against the three named impostors (cost-free redundancy). SIZING measured 0/0/41/1 vs recorded 30 (the twin declined to write it), telemetry."
+    ],
+    "ts": "2026-09-05T01:10:00Z"
+  }
 }

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "EB-B4s build falsification: the last lens on the trim oracle",
   "objective": "Refute 11ae6530: with the full input inventory, is any of the five named impostors (take-last, take-first, reverse, keep-first-and-last, lowercase) still green; does the case test's second half really discriminate lowercasing from HEAD (a filter admitting nothing vs a guard match); does binding info at the 'info, warn' case rest on the last-wins replace being stable across tracing-subscriber's pinned version; section 8. Any further impostor beyond these is a declared residual on EB-B4 - this is the last round.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -35,5 +35,11 @@
   "target_id": "EB-B4s",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS (Sol usage-limited); EB-B4s not RISKY. VERDICT REFUTED (1 MAJOR, 2 MINOR, 1 NIT), landed by the orchestrator from the twin's plain-text report after auditing its stream (zero denied calls; ONE self-reported deviation - an rg -A on a registry source, re-read with Read so the finding rests on Read output; git read-only; graphify-first; zero node.py calls; attachment ABSENT). The three acceptance clauses hold (M1 reverse RED :382-385, M2 keep-first-and-last RED :459-463 on the middle-guard input, M3 lowercase RED :486-489, M4/M5 take-last/take-first still RED). REFUTED is the objective's claim that the !info line 'reddens reverse/sort': ASCENDING SORT SURVIVES all 77 - DirectiveSet::add (filter/directive.rs:83-98, replace at :95) makes input order irrelevant except for Equal pairs, the inventory holds exactly one equal-specificity pair ('info, warn' at :375) and it is already ascending. Production impact: RUST_LOG='warn,info' sorted installs WARN where INFO was declared; 'trace,off' installs TRACE where silence was declared. M7 (stable sort by length) survives likewise. MINOR-1: the all-false oracle at :484-490 has no positive control - any filter admitting nothing passes (M8, drop segments whose target carries an uppercase byte, survives: the dropped segment yields an empty filter); one line kills it: inside with_default assert event_enabled!(target: 'HYLLA_LLM::guard', WARN) is true. MINOR-2: the docstring at :472-473 'a capitalised target therefore matches nothing' overreaches - a tracing target is an arbitrary string and an event with target 'HYLLA_LLM::guard' would match; latent only (rg finds no capitalised in-repo target). NIT-1: single-cause assertion messages at :384 and :489 name one cause for failures several mutations produce. (c) last-wins replace is INCIDENTAL, not documented (add's comment :90-93 documents only specificity ordering); a future bump flips :382 RED and LOUD, so a stated-premise risk, not a finding. (d) :440-443 verified true. (e) section 8 pass; the :489 message judged as the orchestrator did. NON-WRITABLE CORRECTION to EB-B4s.json's objective: 'reddens reverse/sort ... in one line' is byte-false for ascending sort. ROUTING per the EB-B4r ruling: the chain is CLOSED; MAJOR-1 and MINOR-1 are the two one-line kills ('warn,info' asserting (true,true,false); the positive event_enabled control) folded as GUARDS into EB-B4m, which edits the same file next; MINOR-2 folded into EB-B4n's prose; any further impostor is a declared residual on EB-B4."
+    ],
+    "ts": "2026-09-05T01:20:00Z"
+  }
 }

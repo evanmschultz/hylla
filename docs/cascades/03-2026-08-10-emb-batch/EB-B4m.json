@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the log refusal names RUST_LOG and the declared value on every host",
   "objective": "SUCCESSOR TO EB-B4h falsification MAJOR-3 and MAJOR-4 and the EB-B4h probe deviation, RE-EXECUTED by the orchestrator: RUST_LOG=' , ' made the devserver exit 1 with stderr exactly Error: Directive(invalid filter directive) - no RUST_LOG, no declared text - because devserver main returns Result<(), BoxError> and std Termination renders Debug, so the thiserror Display at lib.rs:70 that names RUST_LOG is never rendered; app/src-tauri/src/lib.rs:136-137 expect renders Debug as well. And tracing-subscriber 0.3.23 filter/directive.rs:414-424 renders every syntax rejection as the fixed text invalid filter directive, so the parse text alone never says WHICH declaration was mistyped despite the docstring at lib.rs:68-69 claiming it does. THE SEAM: LogInitError::Directive carries the DECLARED VALUE alongside the parse text (struct variant, re-derive shape) and its Display names RUST_LOG and quotes the declared value; each host renders Display, not Debug, at the process boundary - devserver.rs:491 (re-derive) maps the seam error into a line the operator reads before exiting non-zero, and the Tauri call site panics with the Display text. fe-api lib.rs, devserver.rs and app/src-tauri/src/lib.rs; WHY-only comments; section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EB-B4l",
@@ -44,6 +44,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T01:20:00Z",
+      "author": "orchestrator",
+      "body": "FOLDED GUARDS from the EB-B4s falsification (same file, two test lines, not the seam): (1) in surrounding_whitespace_never_becomes_a_target add Some('warn,info') asserting guard_admits == (true, true, false) - last-wins makes the declared INFO win; an ascending sort before the join would install WARN and redden it (this also dominates the reverse assertion); (2) in a_capital_is_a_level_the_parser_folds_and_a_target_it_does_not add, inside with_default over the 'HYLLA_LLM::guard=warn' filter, an assertion that event_enabled!(target: 'HYLLA_LLM::guard', Level::WARN) is TRUE - the positive control proving the capitalised directive was installed rather than the filter admitting nothing for another reason. Builder executes the two impostors (ascending sort; drop-uppercase-target segments) and pastes the REDs alongside the EB-B4m oracle. With these the trim-oracle chain (EB-B4p/q/r/s) is CLOSED."
+    }
+  ],
   "outcome": null
 }
