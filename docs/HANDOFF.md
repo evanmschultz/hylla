@@ -96,7 +96,16 @@
 >   double raises the same `CasDrift`, one contract case runs on both backends; residuals routed to
 >   `MD-27p`) · `ea4bd5c2` (`EB-B4k3` COMPLETE, the env-lock scan's fourth and final round: a
 >   per-line lexer in the shape of `xtask/src/env_guard.rs` with eleven shape tests, so a helper
->   revert reds a named test; the open-body residual is named first in the module doc).
+>   revert reds a named test; the open-body residual is named first in the module doc) ·
+>   `68f6d512` (`CW-N29b`..`CW-N29e`, hook lane, all failed-kept and landed together once safe:
+>   the audit suite is an exempt script a QA persona can run; four rounds of falsification
+>   composed filesystem resolution with a persona-controlled component (leaf link, lexical `..`
+>   collapse, missing component EXECUTED, repointed directory link), so the exemption now pins by
+>   EXACT STRING with no resolution of the operand and survived an executed escalation hunt;
+>   `CW-N29f` owes the sibling-mutation guard's word-break and a two-key child sentinel. THREE
+>   DEVELOPER-FACING SECURITY NOTES are on those records: the realpath-exemption-plus-symlink
+>   class, lexical-before-physical normalisation, and the within-string race a PreToolUse gate
+>   cannot win by resolving paths).
 >   **Shipped, all twin-graded — five of the seven settings/e2e units landed `failed`-with-work-kept
 >   under the refuting-twin rule (`ECR-58`, `ECR-60`, `ECR-61`, `ECR-62`, `ECR-63`), each refutation
 >   owned by a successor:** `crates/hylla-log` is the ONE process-wide log seam
