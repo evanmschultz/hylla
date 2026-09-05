@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a payload the gate cannot decode must still deny",
   "objective": "sys.stdin.read() at .claude/hooks/subagent_gate.py:549 raises UnicodeDecodeError BEFORE subagent is set True at :564, so the handler at :586 sees subagent False, logs, and returns 0 -- ALLOW. A raw NUL inside a JSON string reaches the same place through JSONDecodeError. Measured: a payload byte-identical to a legitimate confined-persona call with one trailing 0xff ALLOWED, exit 0, EMPTY STDERR -- it logged to subagent_gate_errors.log and said nothing to the caller. The module docstring at :18-23 says that once the payload names a subagent, ANY unexpected exception DENIES. This payload names a subagent and does not deny. The docstring's own carve-out is technically consistent -- a payload that never decodes identifies no actor -- but the fail-closed INTENT is defeated, and silence is the worst part: a denial the caller never sees is indistinguishable from success. REACHABILITY IS THE HONEST CAVEAT AND MUST NOT BE OVERSTATED: the harness JSON-encodes the command, so whether an agent can emit raw invalid UTF-8 through the tool-call channel is UNKNOWN. The lens could not construct it from the agent side. Fix it because a fail-closed gate that fails open on garbage is wrong regardless of who can reach it.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "TG-SEAL",
@@ -42,7 +42,18 @@
       "ts": "2026-09-04T15:32:49Z",
       "author": "orchestrator",
       "body": "PATHS WERE EMPTY, filled. Re-derived at HEAD: sys.stdin.read() at subagent_gate.py:1983 inside the outer try, subagent = True at :1999, handler :2032, deny only if subagent at :2045, else return 0 at :2060 -- a decode or parse raise still ALLOWS. Suite baseline 674/674. MD-32 (mv-defects) describes the SAME seam on the same lines; it is blocked on this node and closes with it. Serializer: every subagent EXECUTES this hook, so this builds alone on a quiesced tree."
+    },
+    {
+      "ts": "2026-09-05T18:03:50Z",
+      "author": "orchestrator",
+      "body": "Dispatched alone on a quiesced tree (HEAD a132c375, clean): every subagent EXECUTES subagent_gate.py as a PreToolUse hook, so no other agent may be in flight while it is edited (the named serializer). Re-derived at HEAD: main() :1969, raw = sys.stdin.read() :1983, json.loads :1986, subagent = True :1999; suite baseline 674/674; the two malformed ALLOW cases at subagent_gate_test.py:1780-1781. MD-32 (mv-defects) is the same seam and closes by reference with this node; its guard (the two malformed cases INVERTED to DENY, never deleted) is folded into this dispatch."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT (three deny arms before identity resolution: undecodable stdin, invalid JSON, non-object JSON, each individually falsifying; the two former ALLOW cases inverted in place; a bytes-path 0xff fixture; suite 674 to 675, orchestrator re-run 675/675 after the builder's self-report was voided by one gate-refused rg), on the build-QA twins: proof SUPPORTED (2 MINOR, 1 NIT) and falsification REFUTED (OPUS FALLBACK LENS; 2 MAJOR: the outer handler's pre-identity arm at :2085 still returns 0 for any exception outside the two caught classes, and the new module docstring states a universal the bytes do not hold; 1 MINOR: empty stdin allows untested; 2 NIT). The lenses converge on the same residual pair (both name :2002-2003 and :2080-2085) and diverge only on severity. Planner defect owned here: the acceptance said the reason goes to stderr, but the harness reads the decision from the stdout JSON deny() emits and the suite treats stderr as a crash; the builder's deviation was correct and the successor's acceptance names the decision channel. Builder conduct: one in-allowlist rg refused by the gate, attachment PRESENT and REFUSED. MD-32 closes by reference with this node and its successor. Successor TG-F7b, hook lane, builds alone."
+    ],
+    "ts": "2026-09-05T18:19:54Z"
+  }
 }

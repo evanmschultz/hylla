@@ -7,7 +7,7 @@
   "lens": null,
   "title": "an unparseable payload is an unknown actor, not the main session",
   "objective": "The gate fails CLOSED once it can name the actor and fails OPEN when it cannot parse the payload well enough to try. Both outcomes currently share one branch: subagent is set True only after identity resolution, so a crash before that point reaches the allow-return. The justification recorded there is sound but narrower than the code \u2014 it justifies allowing THE MAIN SESSION, not allowing THE UNPARSEABLE, and those are the same branch today. A payload that does not parse, or parses to a non-object, is not the main session presenting valid credentials; it is an UNIDENTIFIED ACTOR. NOT A KNOWN BYPASS: the crashes in the error log were measured to be the gate's own test fixtures at subagent_gate_test.py:442 and :444, which drive this path deliberately and assert ALLOW. Whether a subagent can induce a malformed payload is a capability-ABSENCE question about harness serialization, which section 12 forbids asserting without a probe. This droplet makes the question moot rather than answering it.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"
@@ -45,5 +45,11 @@
       "body": "SAME SEAM AS TG-F7 in cascade 09-toolgate (subagent_gate.py:1983 to :2060, suite cases subagent_gate_test.py:1732-1734). A cross-cascade blocked_by is refused by node.py, so this stays pending and is closed by reference when TG-F7 lands; it is not built twice."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED by reference, work KEPT: this is the same seam as TG-F7 in cascade 09-toolgate and was not built twice. TG-F7's builder inverted both malformed-ALLOW cases to DENY in place (never deleted) and the 675-case suite stays green, satisfying this record's two guards; its falsification twin then refuted the whole-seam claim because the outer handler's pre-identity arm (subagent_gate.py:2085) still allows any exception outside the two newly caught classes, and empty stdin still allows. TG-F7b (09-toolgate) closes those arms; this record closes with it."
+    ],
+    "ts": "2026-09-05T18:19:54Z"
+  }
 }

@@ -1,0 +1,35 @@
+{
+  "id": "TG-F7b-build-qa-falsification",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "TG-F7b build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR OF TG-F7 (FAILED, work KEPT). TG-F7 added three deny arms (undecodable stdin, invalid JSON, non-object JSON) before identity resolution, but the outer except handler still returns 0 when no subagent was identified (near subagent_gate.py:2080-2085, RE-DERIVE), so any pre-identity exception outside UnicodeDecodeError and ValueError (the lens names RecursionError from json.loads on deep nesting, a RuntimeError) still ALLOWS silently, with the logged traceback suppressing even the stderr write; empty or whitespace stdin (near :2002-2003) also allows and is untested; and the new module docstring (near :22-28) states a universal those two arms falsify while the repealed rationale (near :2080-2082) still argues the opposite policy sixty lines below. Close all four in one change: the outer handler denies for an unidentified actor, empty stdin denies, docstring true, repealed rationale gone, executed deep-nesting fixture, per-arm unique assertions. MD-32 (mv-defects) closes by reference. Hook lane: every subagent EXECUTES this hook, so it builds alone on a quiesced tree.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-F7b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE: a payload that reaches no identity resolution DENIES through the decision channel (the stdout hookSpecificOutput JSON deny() emits; re-derive def deny) with a reason naming the failure, for EVERY pre-identity failure: the outer except handler's non-subagent arm (near subagent_gate.py:2080-2085, re-derive) returns deny(_unidentified(...)) instead of 0; empty or whitespace stdin (near :2002-2003) denies; and an executed fixture whose body is deep JSON nesting (enough opening brackets to exhaust the parser's recursion, derived in the test file, never a guessed constant) DENIES with a reason naming the failure. GUARDS, may only say NO: a well-formed main-session payload (no agent_id, no agent_type) still ALLOWS, exit 0, empty stdout; the module docstring's universal near :22-28 is true of the bytes after the change and the repealed rationale near :2080-2082 is gone; each deny case asserts a substring UNIQUE to its own arm's detail so that routing one arm's detail through another reddens it; the suite stays green apart from the added cases; the internal-failure arm for an identified subagent near :2070-2079 is unchanged. HAZARD to handle: at recursion exhaustion deny() itself may raise; the fixture must show the deny reaches stdout. REFUTING OBSERVATION: any pre-identity failure shape still exiting 0 with no decision JSON, or a main-session control case denied."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F7b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

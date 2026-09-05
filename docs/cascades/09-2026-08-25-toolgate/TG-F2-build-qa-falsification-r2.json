@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": null,
   "title": "TG-F2 build-QA rerun",
-  "objective": "Can the claim be false? TARGET TG-F2, RERUN. The prior record for this lens is terminal, so this node carries the live contract. READ docs/cascades/09-2026-08-25-toolgate/TG-F2-build-qa-falsification.json (outcome.evidence) AND the opposite lens twin in full first -- the two lenses find largely DISJOINT defects, so work BOTH lists. GRADE THE LIVE RECORD from docs/cascades/09-2026-08-25-toolgate/TG-F2.json AS IT READS NOW, never a snapshot or a brief; if anything contradicts it, THE LIVE RECORD WINS and the contradiction is a finding. THIS IS A CAPABILITY BOUNDARY: subagent_gate.py fails closed and enforces HYLLA.md section 6, which makes every subagent read-only on git UNCONDITIONALLY. Exercise the REAL hook on the REAL path and PARSE ITS STDOUT JSON -- NEVER the exit code, since every row exits 0 including denies. Cover BOTH persona arms; the write arm masks defects on one arm only, which is how three bypasses stayed invisible. Require the declared FALSIFIER to have been RUN and observed RED, distinguishing a RED SUITE from a CRASH on traceback count AND case count. DL-241/DL-242: one seam one oracle; ORACLE iff an INERT change FAILS it; counts are telemetry, never a veto. RE-DERIVE every cited path, symbol and line.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: MEASURED CAPABILITY BYPASS, executed by a write-confined QA persona. INTERPRETERS at .claude/hooks/subagent_gate.py:179-183 is a literal NAME SET matched on os.path.basename at :361. python3.13 is not the string python3. The machine carries /opt/homebrew/bin/python3.{10,11,12,13,14} on PATH, and a lens executed /opt/homebrew/bin/python3.13 -c with a pathlib write and WROTE A REAL FILE while confined. Substituting a repo path writes anywhere in the tree. perl5.34 and ruby2.7 allow identically. THE CODE CONTRADICTS ITS OWN DOCSTRING, which is the clearest statement of the defect: :142 says 'NOT a verb denylist. HYLLA.md \u00a71 records why deny-by-name is not a capability boundary', and INTERPRETERS is exactly a verb denylist. :176-178 says an agent that can run an interpreter can write anywhere -- which is precisely why enumerating spellings cannot be the mechanism. The same shape applies to SHELL_CMDS at :72 and WRAPPERS at :440; busybox is absent from this machine so that arm is INFERRED rather than executed.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -14,7 +14,11 @@
   ],
   "paths": [],
   "crates": [],
-  "acceptance": [],
+  "acceptance": [
+    "A VERSIONED OR ALTERNATIVE INTERPRETER SPELLING IS REFUSED FOR A CONFINED PERSONA. REFUTING OBSERVATION: python3.13, python3.12, perl5.34 or ruby2.7 reaching execution from a planner or QA persona -- every one of those is ALLOW today.",
+    "GUARD, may only say NO: the sanctioned node-writer invocation still runs. REFUTING OBSERVATION: the exempt python3 -B node.py form ceasing to work, which would stop every planner writing records and is a worse outage than the hole.",
+    "GUARD, may only say NO: the docstring and the code AGREE when you are done. If the mechanism stays a name list, the docstring must stop claiming it is not one. REFUTING OBSERVATION: :142's claim surviving beside an unchanged enumeration."
+  ],
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 0,

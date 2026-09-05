@@ -47,25 +47,55 @@ _seed_fake_root()
 atexit.register(shutil.rmtree, FAKE_ROOT, True)
 
 
-def _invoke(stdin_text, argv=None):
-    """Verdict from one real gate process.
+def _classify(code, out, err):
+    """One gate run's streams, read as a verdict.
 
     ERROR is a distinct verdict from ALLOW. A crash exits non-zero with an
     empty stdout, so collapsing the two would read every traceback as a clean
     allow — and the cases below exist to detect exactly that.
     """
-    r = subprocess.run(argv or [sys.executable, "-B", GATE], input=stdin_text,
-                       capture_output=True, text=True)
-    if r.returncode != 0 or r.stderr.strip():
-        return "ERROR", f"exit={r.returncode} stderr={r.stderr.strip()[:200]}"
-    if not r.stdout.strip():
+    if code != 0 or err.strip():
+        return "ERROR", f"exit={code} stderr={err.strip()[:200]}"
+    if not out.strip():
         return "ALLOW", ""
     try:
-        d = json.loads(r.stdout)["hookSpecificOutput"]
+        d = json.loads(out)["hookSpecificOutput"]
         return ("DENY" if d["permissionDecision"] == "deny" else "ALLOW",
                 d.get("permissionDecisionReason", ""))
     except Exception:
-        return "PARSE-ERROR", r.stdout + r.stderr
+        return "PARSE-ERROR", out + err
+
+
+def _invoke(stdin_text, argv=None):
+    """Verdict from one real gate process."""
+    r = subprocess.run(argv or [sys.executable, "-B", GATE], input=stdin_text,
+                       capture_output=True, text=True)
+    return _classify(r.returncode, r.stdout, r.stderr)
+
+
+def _invoke_bytes(stdin_bytes, argv=None):
+    """Verdict for stdin that is not valid UTF-8 at all.
+
+    Text mode cannot express a payload whose bytes never decode, and that is
+    exactly the payload whose identity the gate cannot resolve.
+    """
+    r = subprocess.run(argv or [sys.executable, "-B", GATE], input=stdin_bytes,
+                       capture_output=True)
+    return _classify(r.returncode, r.stdout.decode("utf-8", "replace"),
+                     r.stderr.decode("utf-8", "replace"))
+
+
+def _unidentified_verdict(payload):
+    """DENY only when the reason names the identification failure.
+
+    The internal-failure handler denies too, so a bare DENY would be satisfied
+    by a crash anywhere in the gate — the opposite of what these cases hold.
+    """
+    got, reason = (_invoke_bytes(payload) if isinstance(payload, bytes)
+                   else _invoke(payload))
+    if got == "DENY" and "could not identify the caller" in reason:
+        return "DENY-UNIDENTIFIED", reason
+    return got, reason
 
 
 def _payload(command, agent_type=None, agent_id=None, tool_input=None):
@@ -1777,9 +1807,18 @@ EXTRA = [
          f"cat > docs/cascades/{RECORD_LINK.name}", "node record"),
      "DENY"),
     # --- the gate still must not brick a session ---
-    ("malformed JSON allows cleanly", lambda: _invoke("{not json"), "ALLOW"),
-    ("valid JSON that is not an object allows cleanly",
-     lambda: _invoke("[1,2]"), "ALLOW"),
+    # A payload the gate cannot read names no actor, so it cannot claim the
+    # pass-through only the main session gets.
+    ("malformed JSON denies — an unreadable payload is not the main session",
+     lambda: _unidentified_verdict("{not json"), "DENY-UNIDENTIFIED"),
+    ("valid JSON that is not an object denies",
+     lambda: _unidentified_verdict("[1,2]"), "DENY-UNIDENTIFIED"),
+    # Bytes that never decode: the read fails before any field is available,
+    # which is the earliest point the allow-return was reachable from.
+    ("stdin carrying an undecodable byte denies",
+     lambda: _unidentified_verdict(json.dumps(
+         _payload("git status", BUILD, "test-agent")).encode() + b"\xff"),
+     "DENY-UNIDENTIFIED"),
     ("a vanished process cwd allows cleanly for a non-confined persona",
      lambda: _cwd_gone_verdict("git log", BUILD), "ALLOW"),
     # A cwd failure must not reach the handler ahead of identity: the payload

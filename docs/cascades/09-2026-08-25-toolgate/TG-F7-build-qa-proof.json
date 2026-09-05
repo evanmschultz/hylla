@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof for TG-F7",
   "objective": "Grade TG-F7 against ITS CURRENT ACCEPTANCE, reproduced below. Verify each clause against real bytes and name the file:line that satisfies it, or state plainly that nothing does. Re-derive every line number the target cites -- they are hints, not facts.\n\nTARGET ACCEPTANCE AS IT STANDS NOW:\n  1. AN UNDECODABLE OR UNPARSEABLE PAYLOAD DENIES, LOUDLY, naming decode failure as the reason. REFUTING OBSERVATION: a payload with a trailing invalid byte allowing, or denying with empty stderr -- today it allows silently.\n  2. GUARD, may only say NO: a well-formed payload for a NON-subagent caller is unaffected. REFUTING OBSERVATION: ordinary orchestrator traffic newly denied, which would hard-stop the only actor permitted to commit.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TG-F7"
@@ -52,5 +52,11 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 2 MINOR, 1 NIT), landed by the orchestrator from the twin's plain-text report. Stream audit: git mutations 0, two ERR rows are the gate refusing a redirect into the scratchpad and a direct gate invocation (both in-allowlist tools refused by our own hook; the brief forbade the redirect), so the twin's executed tokens are void and the acceptance evidence is the orchestrator's own run: 675/675. Attachment ABSENT. Twin bytes: deny arms at subagent_gate.py:1998-2011 before subagent = True at :2024; _unidentified at :1970-1981; deny() at :1373-1379 prints the decision JSON to stdout and returns 0, so the orchestrator's correction (reason through the decision channel, not stderr) is TRUE of the bytes and the record's stderr wording is an unsatisfiable oracle; the two former ALLOW cases inverted in place at subagent_gate_test.py:1809-1815; the 0xff fixture is bytes through _invoke_bytes (:76-85, no text=True); the diff has exactly two hunks and identity resolution is byte-identical. MINOR-1: empty or whitespace stdin still returns 0 at :2002-2003, untested. MINOR-2 (suspected, not executed): the late except's non-subagent arm at :2080-2085 still allows for any pre-identity exception outside UnicodeDecodeError and ValueError, e.g. RecursionError from json.loads on deep nesting. NIT: test:84 comment in past tense about the prior shape. Sizing telemetry: prod 1 file, 1 symbol, +32/-7; test +51/-12, three helpers; the record row is all zeros. Owed record repair: acceptance[0] and validation_plan[0] say stderr; the successor's acceptance names the decision channel."
+    ],
+    "ts": "2026-09-05T18:19:54Z"
+  }
 }

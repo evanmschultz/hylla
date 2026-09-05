@@ -22,9 +22,10 @@ Main-session calls (no agent_id) pass through untouched.
 Fail-CLOSED: once the payload names a subagent, ANY unexpected exception DENIES
 with the real error in the reason — a crash inside the gate is not evidence the
 command was safe, and a subagent can report BLOCKED. A payload that never gets
-that far (undecodable stdin, unparseable JSON, non-object) identifies no actor,
-so it exits 0 with the traceback surfaced rather than swallowed: the gate makes
-no decision for the main session, and cannot deny an actor it never gates.
+that far (undecodable stdin, unparseable JSON, non-object) DENIES for the same
+reason: it carries no identity, so it cannot be shown to be the main session,
+and a denial nobody sees is indistinguishable from success. Only a well-formed
+payload naming no subagent passes through untouched.
 Exceptions log to .claude/hooks/subagent_gate_errors.log; a log write that fails
 falls through to stderr. Malformed GIT segments (unparseable) are DENIED.
 
@@ -1966,10 +1967,24 @@ def _changes_dir(tokens) -> bool:
                for i in command_word_indices(tokens))
 
 
+def _unidentified(detail: str) -> str:
+    """Deny reason for stdin that resolves to no actor at all.
+
+    A payload the gate cannot read is not the main session presenting valid
+    credentials, so it cannot claim the pass-through the main session gets. The
+    detail names the read failure, or the caller goes hunting a command rule it
+    never broke.
+    """
+    return ("the subagent gate could not identify the caller: " + detail
+            + " — denied. A payload the gate cannot read carries no identity, "
+            "so it cannot be shown to be the main session. Report BLOCKED to "
+            "the orchestrator.")
+
+
 def main() -> int:
     # The handler below decides on these, so they must be bound whatever
-    # raises: an unbound local would escape main() as a traceback on exactly
-    # the malformed-payload path that must stay open.
+    # raises: an unbound local would escape main() as a traceback instead of a
+    # verdict.
     subagent = False
     write_confined = False
     cwd = ""
@@ -1980,10 +1995,20 @@ def main() -> int:
             # A vanished process cwd must not preempt identity resolution — the
             # handler can only fail closed for a persona it can name.
             cwd = ""
-        raw = sys.stdin.read()
+        try:
+            raw = sys.stdin.read()
+        except UnicodeDecodeError as exc:
+            return deny(_unidentified(f"stdin did not decode as UTF-8: {exc}"))
         if not raw.strip():
             return 0
-        hook_input = json.loads(raw)
+        try:
+            hook_input = json.loads(raw)
+        except ValueError as exc:
+            return deny(_unidentified(f"stdin is not valid JSON: {exc}"))
+        if not isinstance(hook_input, dict):
+            return deny(_unidentified(
+                "stdin is valid JSON but not an object: "
+                f"{type(hook_input).__name__}"))
         # Where the shell will resolve a relative path. Not an authority: the
         # exempt scripts are pinned against REPO_ROOT.
         cwd = hook_input.get("cwd") or cwd

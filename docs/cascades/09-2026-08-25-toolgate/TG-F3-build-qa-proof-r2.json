@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": null,
   "title": "TG-F3 build-QA rerun",
-  "objective": "Is the claim supported? TARGET TG-F3, RERUN.\n\nThe prior record for this lens is terminal, so this node carries the live contract. READ docs/cascades/09-2026-08-25-toolgate/TG-F3-build-qa-proof.json (outcome.evidence) AND the opposite lens twin in full before anything else -- the two lenses find largely DISJOINT defects, so work BOTH lists.\n\nGRADE THE LIVE RECORD. Read the target acceptance and validation_plan from docs/cascades/09-2026-08-25-toolgate/TG-F3.json AS THEY READ NOW, never from a snapshot or a brief. If anything you were told contradicts the live record, THE LIVE RECORD WINS and the contradiction is itself a finding.\n\nTHIS IS A CAPABILITY BOUNDARY. subagent_gate.py fails closed by design and enforces HYLLA.md section 6, which makes every subagent read-only on git UNCONDITIONALLY. Grade accordingly: a gap here is a security defect, not a convenience issue. Exercise the REAL hook on the REAL path and PARSE ITS STDOUT JSON -- NEVER read the exit code as the verdict, since every row exits 0 including every deny. Cover BOTH persona arms; the write arm masks defects on one arm only, which is how three bypasses stayed invisible.\n\nRequire the declared FALSIFIER to have been RUN and observed RED, and distinguish a RED SUITE from a CRASH on TWO observables -- traceback count AND case count -- since a crash aborts collection and reports FEWER cases, which misreads as a smaller failure. A green suite is also what an INERT change produces, so a green run alone grades nothing.\n\nDL-241/DL-242: one seam one oracle; a clause is an ORACLE iff an INERT change FAILS it, one an inert change SATISFIES is a GUARD; counts are telemetry, never a veto. RE-DERIVE every cited path, symbol and line.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: _confined at .claude/hooks/subagent_gate.py:335 returns True -- treat as unconfined, allow -- for any path matching p.startswith('-') and p != '-'. IN REDIRECTION POSITION BASH HAS NO FLAGS; the target is always a word. Measured: printf x > -x and printf x > -crates.rs both ALLOW and both create a real file, while the bare printf x > - denies. Executed in scratch, a file named -x was created. From the repo root that is a write outside the confined subtree. TG-R1a closed the lone-dash case and is correctly graded SUPPORTED for it -- the clause named a symptom rather than the class, which is why this survived.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -14,7 +14,10 @@
   ],
   "paths": [],
   "crates": [],
-  "acceptance": [],
+  "acceptance": [
+    "A REDIRECT TARGET BEGINNING WITH A DASH IS TREATED AS A PATH AND CONFINED. REFUTING OBSERVATION: printf x > -x allowing from a confined persona -- it allows today.",
+    "GUARD, may only say NO: a dash-leading token in ARGUMENT position is still treated as a flag. REFUTING OBSERVATION: an ordinary command like cp -r or rg -n being denied, which would make the gate unusable and get it routed around."
+  ],
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 0,
