@@ -1,0 +1,39 @@
+{
+  "id": "EB-B5n-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "EB-B5n build falsification: can the type reader regress unseen",
+  "objective": "Attack EB-B5n: derive whether the arm catches every regression of the kind attribute (deserialize_with removed; serde(default) removed; rename dropped; a reader that stringifies numbers differently, e.g. 400.0 or 4e2; a numeric type under a numeric code together); whether the WHY comment is exact; new false universals; section 8. OPUS FALLBACK LENS first line.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "REFUTED only on a kind-reader regression the arm cannot see that the record claims it locks, or a comment misstating the route."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 14,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5n",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

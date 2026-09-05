@@ -1,0 +1,39 @@
+{
+  "id": "EB-B5n-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "EB-B5n build proof: the numeric-type arm is a real lock on the second reader attribute",
+  "objective": "Grade EB-B5n (guard.rs 14/0 test-only, HEAD commit test(llm): lock a non-string provider type as a typed discriminant). Verify the arm (~:1122-1135) and its WHY; ANALYTIC: removing deserialize_with from kind fails exactly this arm and nothing else, and the pre-existing suite could not see it; production untouched; 67 -> 67; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-llm --all-features 67 passed 2 skipped; clippy, fmt -p clean; test-only diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 14,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm --all-features --no-fail-fast; git show HEAD -- crates/hylla-llm/src/guard.rs"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5n",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
