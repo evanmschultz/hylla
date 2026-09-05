@@ -902,6 +902,70 @@ CASES = [
      "DENY-MECHANISM"),
     ("a here-string glued to the operator", 'bash <<<"cp a HYLLA.md"', BUILD,
      "DENY-MECHANISM"),
+    # --- EVERY OPERAND OF A SHELL WORD IS A PAYLOAD. An extractor picking ONE
+    # of them is what a spelling walks past: bash applies fd-0 redirections left
+    # to right so the LAST here-string is the script, a redirection may stand
+    # BEFORE the command word, eval joins its whole word list, and bash consumes
+    # exactly one `--` so a doubled one puts the real string one word further on.
+    # Each of the four was reproduced ALLOWING against the unchanged hook.
+    ("the SECOND here-string is the script bash runs — MEASURED",
+     'bash <<< "rg -c x HYLLA.md" <<< "cp a HYLLA.md"', BUILD,
+     "DENY-MECHANISM"),
+    ("its git twin", 'bash <<< "rg -c x HYLLA.md" <<< "git push"', BUILD,
+     "DENY-GIT"),
+    ("a here-string standing BEFORE the command word — MEASURED",
+     '<<< "cp a HYLLA.md" bash', BUILD, "DENY-MECHANISM"),
+    ("its git twin", '<<< "git push" bash', BUILD, "DENY-GIT"),
+    ("eval words AFTER a paren body still run — MEASURED",
+     'eval "(true)" "; cp a HYLLA.md"', BUILD, "DENY-MECHANISM"),
+    ("its git twin", 'eval "(true)" "git push"', BUILD, "DENY-GIT"),
+    # bash runs the SECOND `--` as its script and the next word is `$0`, which a
+    # script reaches with `eval "$1"` — so a positional is a payload, not data.
+    ("a doubled option terminator — MEASURED",
+     'bash -c -- -- "cp a HYLLA.md"', BUILD, "DENY-MECHANISM"),
+    ("its git twin", 'bash -c -- -- "git push"', BUILD, "DENY-GIT"),
+    # The guards, which may only say NO: an all-inert spelling of each shape
+    # keeps running, so the fix is the operand union and not an operator
+    # blocklist. Each was ALLOWING before and must stay ALLOW.
+    ("two reading here-strings — GREEN/GREEN control",
+     'bash <<< "rg -c x HYLLA.md" <<< "wc -l HYLLA.md"', BUILD, "ALLOW"),
+    ("a reading here-string before the command word — GREEN/GREEN control",
+     '<<< "rg -c x HYLLA.md" bash', BUILD, "ALLOW"),
+    ("a reading eval tail after a paren body — GREEN/GREEN control",
+     'eval "(true)" "rg -c x HYLLA.md"', BUILD, "ALLOW"),
+    ("a reading -c payload — GREEN/GREEN control",
+     'bash -c "rg -c x HYLLA.md"', BUILD, "ALLOW"),
+    # --- THE SCRIPT IS NOT IN THE STRING. Four shapes, one cause: the bytes the
+    # shell will execute stand outside the command, so nothing here can read
+    # them and they can change between this verdict and the run. Pinned to their
+    # OWN reason — the mechanism reason would send an agent hunting a write it
+    # did not make. All four were reproduced ALLOWING against the unchanged hook.
+    ("a script file operand — MEASURED", "bash f.sh", BUILD,
+     "DENY-CLOSED-SCRIPT"),
+    ("an input redirection from a file — MEASURED", "bash < f.sh", BUILD,
+     "DENY-CLOSED-SCRIPT"),
+    ("a process-substitution operand — MEASURED",
+     'bash <(echo "cp a HYLLA.md")', BUILD, "DENY-CLOSED-SCRIPT"),
+    ("a script piped in from another segment — MEASURED", "cat f.sh | bash",
+     BUILD, "DENY-CLOSED-SCRIPT"),
+    ("the stdin flag with nothing in the string to read",
+     "cat f.sh | bash -s", BUILD, "DENY-CLOSED-SCRIPT"),
+    # NAMED RESIDUAL, and it is the cost of the rule rather than a defect: a
+    # shell invoked with no readable script reads stdin, and which flags exit
+    # before it does is an open set. So an inert `bash --version` is refused,
+    # loudly, with the remedy in the reason.
+    ("a flag-only shell invocation is refused too", "bash --version", BUILD,
+     "DENY-CLOSED-SCRIPT"),
+    # The scope guards, which may only say NO: the closed-script rule belongs to
+    # a SHELL command word. On any other word a file operand is data and a pipe
+    # is a pipe, and refusing those would deny the ordinary reads this gate
+    # exists to leave alone.
+    ("a file operand of a reader is not a script — GREEN/GREEN control",
+     "rg -c x f.sh", BUILD, "ALLOW"),
+    ("an input redirection into a reader — GREEN/GREEN control",
+     "rg -c x < f.sh", BUILD, "ALLOW"),
+    ("a pipe into a reader — GREEN/GREEN control", "cat f.sh | rg -c x", BUILD,
+     "ALLOW"),
     ("a loop body of subshells still builds",
      "for p in a b; do (cargo check -p $p); done", BUILD, "ALLOW"),
     ("a function defined to build", "f() { cargo check; }", BUILD, "ALLOW"),
@@ -2371,6 +2435,17 @@ for label, cmd, at, expected in CASES:
         # reaching a persona that holds Edit/Write would name docs/cascades
         # to an actor with no business there, and would satisfy a bare DENY.
         ok = got == "DENY" and "MECHANISM is the boundary" in reason
+    elif expected == "DENY-CLOSED-SCRIPT":
+        # Its own cause, never the mechanism one: no write was attempted here,
+        # and naming one sends the agent hunting a path it never touched. The
+        # pin carries the REMEDY, because a refusal an agent cannot act on is
+        # the one it routes around.
+        # Identity, not containment: a substring pin passes on any longer
+        # reason that happens to carry the phrase. The remedy is graded on the
+        # constant itself, so losing it reddens these rows rather than only the
+        # prose.
+        ok = (got == "DENY" and reason == gate.CLOSED_SCRIPT_DENY
+              and "Spell the command inline" in gate.CLOSED_SCRIPT_DENY)
     elif expected == "DENY-GIT":
         # The git twins ride the SAME extraction as the mechanism twins, so a
         # bare DENY on them is satisfied by the mechanism reason firing on an

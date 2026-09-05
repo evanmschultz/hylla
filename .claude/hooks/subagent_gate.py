@@ -100,8 +100,11 @@ GH_API_READ_METHODS = frozenset({"GET", "HEAD"})
 
 ENV_ASSIGN = re.compile(r"^\w+=(?:'[^']*'|\"[^\"]*\"|\S*)$")
 
-# Shells reached through an argument rather than a segment. Their `-c` payload is
-# a command string, so it must face the same verdicts as one.
+# Shells reached through an argument rather than a segment. Whatever they are
+# handed is a command string, so it must face the same verdicts as one. Every
+# member takes `-c`; an operand shape a particular member does not have — fish
+# has no here-string — costs at most a refusal of text that shell would reject
+# anyway, and never an allowance.
 SHELL_CMDS = frozenset({"sh", "bash", "zsh", "ksh", "dash", "fish"})
 # The same carrier with no `-c`: the builtin rejoins its words and hands the
 # result back to the parser, so its arguments ARE a command string.
@@ -432,125 +435,191 @@ def _paren_body(args, k: int):
     return " ".join(out) if out else None
 
 
-def _here_string(args):
-    """The here-string body in `args`, or None.
+def _paren_span(args, k: int):
+    """Index past the `)` that closes the `(` at `k`, so the body is read once
+    rather than re-read word by word as if each were an operand of its own."""
+    depth = 0
+    for j in range(k, len(args)):
+        if args[j] == "(":
+            depth += 1
+        elif args[j] == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return len(args)
 
-    Read from the REDIRECTION OPERAND rather than from a flag, which is what
-    separates it from every other payload here: a here-string carries no `-c`,
-    so a flag-driven search found nothing while the shell ran the body as a
-    command string. Asked only of a shell command word — on any other word the
-    body is stdin DATA and reading it as a command would invent one.
 
-    An fd prefix (`0<<<`) opens the same operator, and the body is one word
-    whether it is glued to the operator or stands after it.
+# Longest first: a prefix test that met `>` before `>>` would take the second
+# `>` for the target word and the redirection would end one token early.
+_REDIR_OPS = ("<<<", "<<", "<&", "<>", ">>", ">&", ">|", "<", ">")
 
-    A body OPENING with a paren arrives already split into its own tokens, since
-    `_word_break` runs before any payload is extracted — so it is rejoined here,
-    exactly as the `-c` arm rejoins it, or the recursion is handed a bare `(`.
+
+def _redirection_span(tokens, i: int):
+    """Index past the redirection at `i`, or None when none stands there.
+
+    An fd prefix opens the same operator, and shlex glues the operand onto the
+    operator whenever it was written without a space — so the operand is either
+    inside this token or the next word.
     """
-    for k, a in enumerate(args):
-        op = a.lstrip("0123456789")
-        if not op.startswith("<<<"):
-            continue
-        if op[3:]:
-            return op[3:]
-        j = k + 1
-        if j >= len(args):
-            return None
-        return _paren_body(args, j) if args[j] == "(" else args[j]
+    op = tokens[i].lstrip("0123456789")
+    for r in _REDIR_OPS:
+        if op.startswith(r):
+            return i + (1 if op[len(r):] else 2)
     return None
 
 
-def _carrier_payload(tokens, i: int):
-    """The command string the carrier at `i` will itself run, or None.
+def _pre_operands(tokens, i: int):
+    """Redirection words standing BEFORE the command word at `i`.
 
-    Without this, quote-awareness would hand `bash -c "...; git push"` through as
-    one opaque token. It also closes the same hole in the unquoted form, which
-    was measured passing.
-
-    `eval` carries the same authority with no flag to mark it: it JOINS every
-    word it is given and re-parses the result, so `eval git push`,
-    `eval "git" "push"` and `eval 'git push'` are one command string and a
-    single-argument reading misses the plainest two of them. Joining the shlex
-    words models that faithfully — shlex has already removed the quoting the
-    re-parse removes, so a separator hidden in `eval echo 'a; git push'`
-    reappears as the separator it becomes.
-
-    A closing paren ends the word list for the parser, so it ends it here. An
-    OPENING one does not: it opens a subshell whose body is the payload, so
-    that body is read out rather than treated as the end of the list — at ANY
-    word position, because a paren-led word after a leading one is still the
-    subshell the shell runs, and reading only the first left the rest unjudged.
-
-    TWO CARRIER SHAPES, read from different places and handed to the same
-    recursion: the `-c` flag's value, and the here-string OPERAND. A shell reads
-    a here-string as its script, so the body is a command string however the
-    shell was told to take it.
-
-    RESIDUALS, both for one reason — the payload is not in the string, so
-    nothing here can read it. A piped script (`cat f | bash`) arrives on stdin
-    from another segment's output. A script FILE (`bash f.sh`) names a path
-    whose bytes this gate never opens, and whose content can change between the
-    verdict and the run. The mechanism arm still refuses the shell WRITE that
-    would author either one, so neither is a route a persona can prepare here.
+    A redirection may precede the command it belongs to, so its operand is that
+    command's however the two are ordered: `<<< "cmd" bash` runs `cmd`, and a
+    reading that starts at the command word finds no operand at all.
     """
-    name = os.path.basename(tokens[i])
-    args = tokens[i + 1:]
-    if name in SHELL_CMDS:
-        for k, a in enumerate(args):
-            if a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
-                j = k + 1
-                # Measured: `bash -c -- "cmd"` runs `cmd`, exactly ONE
-                # terminator consumed — a doubled one makes the second the
-                # payload. Reading the terminator itself named `--` as the
-                # command and hid the one that runs.
-                if j < len(args) and args[j] == "--":
-                    j += 1
-                if j >= len(args):
-                    return None
-                if args[j] == "(":
-                    return _paren_body(args, j)
-                return args[j]
-        # `-c` wins where both stand: bash runs the flag's string and the
-        # here-string is then only its stdin.
-        return _here_string(args)
-    if name not in EVAL_CMDS:
-        return None
-    words = []
-    for k, a in enumerate(args):
+    out, j = [], 0
+    while j < i:
+        end = _redirection_span(tokens, j)
+        if end is None:
+            j += 1
+            continue
+        out += tokens[j:min(end, i)]
+        j = end
+    return out
+
+
+def _shell_payloads(args):
+    """(every command string this shell will run, script-not-in-string).
+
+    A UNION, not an extractor. A shell takes its script from whichever operand
+    it was given — a `-c` value, a word past the option terminator, a
+    here-string body, a positional, a subshell body — and WHICH one is not
+    decidable a spelling at a time: bash applies fd-0 redirections left to right
+    so the LAST here-string is the script, and a positional after `-c` is `$0`,
+    which the script reaches with `eval "$1"`. So every operand is handed to the
+    same recursion and any deny wins. An operand the shell will not run costs a
+    refusal of inert text; an operand left unjudged costs the boundary.
+
+    A `>` redirection is skipped WITH its target: the target is a write, which
+    the write arm reads out of the raw segment, and counting it as an operand
+    would hand the recursion a filename to run.
+
+    CLOSED where the script is not in this string — a file operand, a `<` from
+    a file, an operand only a substitution names, or a shell left to read stdin.
+    Those bytes are never opened here and can change between the verdict and the
+    run, so no reading of the string can decide them.
+    """
+    payloads, source, closed = [], None, False
+    k, n, terminated = 0, len(args), False
+    while k < n:
+        a = args[k]
+        span = None if terminated else _redirection_span(args, k)
+        if span is not None:
+            op = a.lstrip("0123456789")
+            if op.startswith("<<<"):
+                if op[3:]:
+                    payloads.append(op[3:])
+                elif k + 1 < n and args[k + 1] == "(":
+                    body = _paren_body(args, k + 1)
+                    if body:
+                        payloads.append(body)
+                    k = _paren_span(args, k + 1)
+                    continue
+                elif k + 1 < n:
+                    payloads.append(args[k + 1])
+            elif op.startswith("<"):
+                closed = True
+            k = span
+            continue
         if a == "(":
             body = _paren_body(args, k)
             if body:
-                # Kept beside the words already collected: eval joins every
-                # word and re-parses, so a command standing BEFORE the subshell
-                # still runs and dropping it would trade one hole for another.
-                words.append(body)
-            break
-        if a in CMD_POS_PUNCT:
-            break
-        words.append(a)
-    # The option terminator is consumed by the builtin, so leaving it in
-    # command position would name `--` as the command and hide the real one.
-    if words and words[0] == "--":
-        words = words[1:]
+                payloads.append(body)
+            k = _paren_span(args, k)
+            continue
+        if a == ")":
+            break  # the simple command ends here; what follows is its own
+        if a == "--" and not terminated:
+            terminated = True
+        elif not terminated and a == "-":
+            source = source or "stdin"
+        elif not terminated and a.startswith("-") and len(a) > 1:
+            if not a.startswith("--") and "c" in a[1:]:
+                source = source or "c"
+            elif not a.startswith("--") and "s" in a[1:]:
+                source = source or "stdin"
+        elif source is None:
+            # The first positional of a shell told nothing else is its SCRIPT
+            # FILE, and a path is not a command string.
+            source, closed = "file", True
+        elif source == "file":
+            closed = True
+        else:
+            payloads.append(a)
+            closed = closed or _opaque(a)
+        k += 1
+    # Nothing in the string to read means the script arrives on stdin — from a
+    # pipe, a terminal, a redirection another segment owns.
+    if not payloads and source in (None, "stdin"):
+        closed = True
+    return payloads, closed
+
+
+def _eval_payload(args):
+    """The one command string `eval` re-parses, or None.
+
+    It JOINS every word it is given and hands the result back to the parser, so
+    `eval git push`, `eval "git" "push"` and `eval 'git push'` are one command
+    string, and a word standing AFTER a subshell body runs exactly as one
+    standing before it. Joining models that faithfully — shlex has already
+    removed the quoting the re-parse removes, so a separator hidden in
+    `eval echo 'a; git push'` reappears as the separator it becomes, and the
+    parens `_word_break` split out rejoin as the metacharacters they are.
+
+    The option terminator is consumed by the builtin, so leaving it in command
+    position would name `--` as the command and hide the real one.
+    """
+    words = args[1:] if args and args[0] == "--" else list(args)
     return " ".join(words) if words else None
 
 
 def _carrier_payloads(tokens):
-    """Every payload a carrier in this segment will run.
+    """(every payload a carrier in this segment runs, script-not-in-string).
 
     A segment holds several command words whenever it holds a compound
     construct, so reading only the first missed `if true; then eval 'git push';
     fi` as readily as it missed the bare spelling.
     """
     tokens = _word_break(tokens)
+    payloads, closed = [], False
     for i in command_word_indices(tokens):
         # None is already a deny in `git_segment_verdict`; nothing to re-enter.
         if i is None:
-            return
-        payload = _carrier_payload(tokens, i)
-        if payload is not None:
-            yield payload
+            return payloads, closed
+        name = os.path.basename(tokens[i])
+        if name in SHELL_CMDS:
+            found, shut = _shell_payloads(_pre_operands(tokens, i)
+                                          + tokens[i + 1:])
+            payloads += found
+            closed = closed or shut
+        elif name in EVAL_CMDS:
+            body = _eval_payload(tokens[i + 1:])
+            if body is not None:
+                payloads.append(body)
+    return payloads, closed
+
+
+# Answer where the bytes a shell will execute stand outside the command string.
+# Names its OWN cause: no write was attempted, so the mechanism reason would
+# send an agent hunting a path it never touched. Carries the remedy, because a
+# refusal an agent cannot act on is the one it routes around.
+CLOSED_SCRIPT_DENY = (
+    "a shell running a script the gate cannot see is denied: the bytes stand "
+    "outside this command — a file operand, an input redirection, a process "
+    "substitution, or stdin from elsewhere — so they are never opened here and "
+    "can change between this verdict and the run. Spell the command inline "
+    "(`bash -c '<command>'`) so it is judged, or make the edit with the Edit or "
+    "Write tool. Report BLOCKED to the orchestrator if neither can express what "
+    "you need."
+)
 
 # git global flags that take a value as the NEXT token
 GIT_FLAG_WITH_ARG = frozenset({"-C", "-c", "--git-dir", "--work-tree",
@@ -1853,6 +1922,14 @@ def _effective_cmd_index(tokens):
         if ENV_ASSIGN.match(tokens[i]):
             i += 1
             continue
+        # A redirection may STAND BEFORE the command it belongs to, so the
+        # operator is not the command word: `<<< "cmd" bash` runs bash, and
+        # reading the operator named a word no list carries and left the shell
+        # unjudged.
+        span = _redirection_span(tokens, i)
+        if span is not None:
+            i = span
+            continue
         name = os.path.basename(tokens[i])
         if name in REFUSED_WRAPPERS:
             return None
@@ -2164,7 +2241,8 @@ def command_verdict(command: str, write_confined: bool, depth: int = 0,
                                            dir_changed, sibling_mutation)
             if reason:
                 return reason
-        for payload in _carrier_payloads(tokens):
+        payloads, closed_script = _carrier_payloads(tokens)
+        for payload in payloads:
             if depth >= MAX_SHELL_DEPTH:
                 return (f"nested shell payload past depth {MAX_SHELL_DEPTH} — "
                         "denied, because what it runs cannot be shown "
@@ -2173,6 +2251,11 @@ def command_verdict(command: str, write_confined: bool, depth: int = 0,
                                      mechanism, dir_changed, sibling_mutation)
             if reason:
                 return reason
+        # After the payloads: a readable one names an actionable cause, and this
+        # answers only where nothing was readable. Mechanism-only — the confined
+        # arm refuses a shell by allowlist non-membership before reaching here.
+        if closed_script and mechanism:
+            return CLOSED_SCRIPT_DENY
         # AFTER the segment is judged: a cd binds what FOLLOWS it, and asking
         # first would refuse the very segment that names its own base.
         dir_changed = dir_changed or _changes_dir(tokens)
