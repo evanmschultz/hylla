@@ -803,6 +803,7 @@ mod tests {
             model: model.into(),
             reasoning_effort: None,
             max_input_tokens: None,
+            max_batch_tokens: None,
             embedding_dim: None,
             tokenizer: None,
             fallback_policy: None,

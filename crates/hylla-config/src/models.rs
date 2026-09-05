@@ -334,6 +334,12 @@ pub struct AlgoModelSetting {
     /// [`ConfigError::InvalidModelCap`] (caps always on, no `0 = unlimited`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_input_tokens: Option<i64>,
+    /// Aggregate per-request token budget; `i64` so `<= 0` is a loud keyed
+    /// [`ConfigError::InvalidCap`]. Distinct axis from [`Self::max_input_tokens`]:
+    /// that bounds ONE item, this bounds a whole request. Absent stays absent —
+    /// no compiled default lives on this path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_batch_tokens: Option<i64>,
     /// Vector-index dimensionality; `i64` so `<= 0` is a loud
     /// [`ConfigError::InvalidEmbeddingDim`] (fixed width, no `0 = unset`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -392,6 +398,16 @@ impl AlgoModelSetting {
                 value: cap,
             });
         }
+        // Keyed, not algo-keyed: two token axes exist and the operator must be
+        // told which one broke — the same error the read side raises.
+        if let Some(budget) = self.max_batch_tokens
+            && budget <= 0
+        {
+            return Err(ConfigError::InvalidCap {
+                key: format!("models.{algo_id}.max_batch_tokens"),
+                value: budget,
+            });
+        }
         // Bound to `1..=u32::MAX`: the width is wired downstream as a
         // `NonZeroU32` (`configure_embedding_dim`), so a value ≤ 0 OR > u32::MAX
         // is unrepresentable — reject at the write boundary rather than persist a
@@ -427,8 +443,9 @@ impl AlgoModelSetting {
     /// [`Layer::from_typed_pairs`].
     ///
     /// Emits EXACTLY the leaf keys [`resolve_algo_model`] reads —
-    /// `models.<algo_id>.{model,reasoning_effort,max_input_tokens,embedding_dim,`
-    /// `tokenizer,fallback_policy,margin}` — encoded in the
+    /// `models.<algo_id>.{model,reasoning_effort,max_input_tokens,`
+    /// `max_batch_tokens,embedding_dim,tokenizer,fallback_policy,margin}` —
+    /// encoded in the
     /// `HYLLA_MODELS__<ALGO>__<FIELD>` form (`__` = the dotted-key delimiter the
     /// reader lowercases + splits on). Unset optionals emit NOTHING (genuine
     /// absence, never a guessed leaf) and the BARE `models.<algo_id>` key is
@@ -439,7 +456,7 @@ impl AlgoModelSetting {
     /// (`model`, `tokenizer`, and the domain-validated `reasoning_effort` /
     /// `fallback_policy` tokens) are [`PinnedLeaf::Str`] so a scalar-lookalike
     /// value (`model = "123"`, `tokenizer = "true"`) survives inference intact;
-    /// the INTEGER leaves (`max_input_tokens`, `margin`) are
+    /// the INTEGER leaves (`max_input_tokens`, `max_batch_tokens`, `margin`) are
     /// [`PinnedLeaf::Inferred`] so they re-infer to `i64`. Without the pin those
     /// string leaves would coerce to the wrong TOML type and fail
     /// `resolve::<String>` — a value `validate()` accepted yet the read side
@@ -471,6 +488,12 @@ impl AlgoModelSetting {
             pairs.push((
                 key("MAX_INPUT_TOKENS"),
                 PinnedLeaf::Inferred(cap.to_string()),
+            ));
+        }
+        if let Some(budget) = self.max_batch_tokens {
+            pairs.push((
+                key("MAX_BATCH_TOKENS"),
+                PinnedLeaf::Inferred(budget.to_string()),
             ));
         }
         if let Some(dim) = self.embedding_dim {
@@ -1252,6 +1275,7 @@ mod tests {
         let s: AlgoModelSetting = serde_json::from_str(r#"{"model":"openai/gpt-5-mini"}"#).unwrap();
         assert!(s.reasoning_effort.is_none());
         assert!(s.max_input_tokens.is_none());
+        assert!(s.max_batch_tokens.is_none());
         assert!(s.embedding_dim.is_none());
         assert!(s.tokenizer.is_none());
         assert!(s.fallback_policy.is_none());
@@ -1280,6 +1304,7 @@ mod tests {
             model: "   ".to_owned(),
             reasoning_effort: None,
             max_input_tokens: None,
+            max_batch_tokens: None,
             embedding_dim: None,
             tokenizer: None,
             fallback_policy: None,
@@ -1324,6 +1349,31 @@ mod tests {
     }
 
     #[test]
+    fn setting_non_positive_batch_budget_is_a_loud_keyed_invalid_cap() {
+        for bad in [0, -1] {
+            let s: AlgoModelSetting =
+                serde_json::from_str(&format!(r#"{{"model":"a/b","max_batch_tokens":{bad}}}"#))
+                    .unwrap();
+            assert!(
+                matches!(
+                    s.validate("embed_content").unwrap_err(),
+                    ConfigError::InvalidCap { ref key, value }
+                        if key == "models.embed_content.max_batch_tokens" && value == bad
+                ),
+                "validate must refuse a non-positive budget `{bad}`"
+            );
+        }
+    }
+
+    #[test]
+    fn setting_misspelled_batch_budget_key_is_a_loud_deserialize_error() {
+        let err =
+            serde_json::from_str::<AlgoModelSetting>(r#"{"model":"a/b","max_batch_token":300000}"#)
+                .unwrap_err();
+        assert!(err.to_string().contains("unknown field"));
+    }
+
+    #[test]
     fn setting_negative_margin_is_a_loud_invalid_margin_never_coerced() {
         let s: AlgoModelSetting = serde_json::from_str(r#"{"model":"a/b","margin":-1}"#).unwrap();
         assert!(matches!(
@@ -1341,6 +1391,7 @@ mod tests {
             model: "openai/text-embedding-3-small".to_owned(),
             reasoning_effort: Some("high".to_owned()),
             max_input_tokens: Some(8192),
+            max_batch_tokens: Some(300_000),
             embedding_dim: Some(1536),
             tokenizer: Some("cl100k_base".to_owned()),
             fallback_policy: Some("split".to_owned()),
@@ -1348,11 +1399,27 @@ mod tests {
         };
         s.validate("embed_content").unwrap();
 
+        let pairs = s.to_layer_pairs("embed_content").unwrap();
         let mut c = Cascade::new();
-        c.push(Layer::from_typed_pairs(
-            s.to_layer_pairs("embed_content").unwrap().into_iter(),
-        ));
+        c.push(Layer::from_typed_pairs(pairs.clone().into_iter()));
         let entry = resolve_algo_model(&c, "embed_content").unwrap();
+
+        let batch = entry
+            .max_batch_tokens
+            .as_ref()
+            .expect("declared budget must read back off the projected layer");
+        assert_eq!(batch.value, 300_000);
+        assert_eq!(
+            batch.provenance,
+            Provenance::Env("HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_TOKENS".to_owned())
+        );
+        assert!(
+            pairs.contains(&(
+                "HYLLA_MODELS__EMBED_CONTENT__MAX_BATCH_TOKENS".to_owned(),
+                PinnedLeaf::Inferred("300000".to_owned())
+            )),
+            "batch budget must project as an inferred leaf: {pairs:?}"
+        );
 
         assert_eq!(entry.model.value, s.model);
         assert_eq!(
@@ -1377,11 +1444,13 @@ mod tests {
             model: "openai/gpt-5-mini".to_owned(),
             reasoning_effort: None,
             max_input_tokens: None,
+            max_batch_tokens: None,
             embedding_dim: None,
             tokenizer: None,
             fallback_policy: None,
             margin: None,
         };
+        s.validate("summarization").unwrap();
         let pairs = s.to_layer_pairs("summarization").unwrap();
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0].0, "HYLLA_MODELS__SUMMARIZATION__MODEL");
@@ -1393,6 +1462,8 @@ mod tests {
         assert_eq!(entry.model.value, "openai/gpt-5-mini");
         assert!(entry.reasoning_effort.is_none());
         assert!(entry.margin.is_none());
+        // An undeclared budget stays undeclared: no compiled default here.
+        assert!(entry.max_batch_tokens.is_none());
     }
 
     #[test]
@@ -1404,6 +1475,7 @@ mod tests {
             model: "a/b".to_owned(),
             reasoning_effort: None,
             max_input_tokens: None,
+            max_batch_tokens: None,
             embedding_dim: None,
             tokenizer: None,
             fallback_policy: None,
@@ -1436,6 +1508,7 @@ mod tests {
                 model: lookalike.to_owned(),
                 reasoning_effort: None,
                 max_input_tokens: None,
+                max_batch_tokens: None,
                 embedding_dim: None,
                 tokenizer: Some(lookalike.to_owned()),
                 fallback_policy: None,
@@ -1466,6 +1539,7 @@ mod tests {
             model: "openai/text-embedding-3-small".to_owned(),
             reasoning_effort: None,
             max_input_tokens: Some(8192),
+            max_batch_tokens: None,
             embedding_dim: Some(1536),
             tokenizer: None,
             fallback_policy: None,
@@ -1502,6 +1576,7 @@ mod tests {
             model: "openai/gpt-5-mini".to_owned(),
             reasoning_effort: None,
             max_input_tokens: None,
+            max_batch_tokens: None,
             embedding_dim: None,
             tokenizer: None,
             fallback_policy: None,

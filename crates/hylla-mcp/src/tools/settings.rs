@@ -106,6 +106,9 @@ pub struct ModelSettingDto {
     /// Embedding input-token cap; `<= 0` is a loud validate error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_input_tokens: Option<i64>,
+    /// Aggregate per-request token budget; `<= 0` is a loud validate error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_batch_tokens: Option<i64>,
     /// Vector-index dimensionality (embedding algos); `<= 0` is a loud validate
     /// error (fixed width, no `0 = unset`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,6 +130,7 @@ impl From<ModelSettingDto> for AlgoModelSetting {
             model,
             reasoning_effort,
             max_input_tokens,
+            max_batch_tokens,
             embedding_dim,
             tokenizer,
             fallback_policy,
@@ -136,6 +140,7 @@ impl From<ModelSettingDto> for AlgoModelSetting {
             model,
             reasoning_effort,
             max_input_tokens,
+            max_batch_tokens,
             embedding_dim,
             tokenizer,
             fallback_policy,
@@ -150,6 +155,7 @@ impl From<AlgoModelSetting> for ModelSettingDto {
             model,
             reasoning_effort,
             max_input_tokens,
+            max_batch_tokens,
             embedding_dim,
             tokenizer,
             fallback_policy,
@@ -159,6 +165,7 @@ impl From<AlgoModelSetting> for ModelSettingDto {
             model,
             reasoning_effort,
             max_input_tokens,
+            max_batch_tokens,
             embedding_dim,
             tokenizer,
             fallback_policy,
@@ -393,6 +400,7 @@ mod tests {
             model: "openai/gpt-5-mini".into(),
             reasoning_effort: Some("high".into()),
             max_input_tokens: Some(8000),
+            max_batch_tokens: Some(300_000),
             embedding_dim: Some(1536),
             tokenizer: Some("o200k_base".into()),
             fallback_policy: Some("reject".into()),
