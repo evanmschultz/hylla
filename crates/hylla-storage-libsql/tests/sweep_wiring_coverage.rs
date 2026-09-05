@@ -26,13 +26,21 @@
 //! decided at the OWNER, never at the text.
 //!
 //! HOW THE WORKING-BAND OWNER IS TOLD APART, STRUCTURALLY. Not by name and not
-//! by file: an owner is working-band when a literal reachable from it moves
-//! `version_start` on an existing row (`UPDATE nodes SET version_start = ...`).
-//! Committed history is append-and-close, one row per version, so no committed
-//! writer can rewrite a row's start in place; a working row carries no per-edit
-//! history and is legitimately updated in place. On the tree as it stands that
-//! property belongs to `advance_working_set` alone, via `execute_plan`, and
-//! deleting the discrimination turns this test red naming it.
+//! by file: an owner is working-band when a literal reachable from it rewrites
+//! a row's CONTENT and its `version_start` in ONE statement — `UPDATE nodes SET
+//! version_start = ..., <further columns> ...`. That is what "edited in place"
+//! means: a working row holds no per-edit history, so an edit overwrites the
+//! payload of the row it advances. `version_start` MOVING ALONE is NOT the
+//! property and must not be read as one — promotion re-stamps open working rows
+//! forward to committed(N+1) with exactly that single-column form, so a
+//! start-only test exempts a committed owner and voids its sweep obligation.
+//!
+//! WHAT THE PROPERTY DOES NOT COVER: it is a property of the SQL SHAPE, not of
+//! the band, and the band still rides in a bound parameter. A committed writer
+//! that ever rewrites payload and start in one statement would be exempted
+//! wrongly; a working writer that split its edit into two statements would be
+//! enforced wrongly. Neither shape exists here, and the guard is deliberately
+//! not extended to decide the band itself — that is the chokepoint below.
 //!
 //! A closer that writes `node_embeddings` window state in its OWN literal set
 //! has already accounted for the rows the sweep would touch, and a second
@@ -42,15 +50,36 @@
 //!
 //! REACHABILITY is by direct call NAME within this crate, bounded at
 //! [`REACH_DEPTH`] hops from the owner. The bound is exact: a closer moved one
-//! hop past it evades, one hop inside it is caught.
+//! hop past it evades, one hop inside it is caught. NAME resolution is a
+//! DECLARED WIDENING: two functions sharing a name are one reach edge, so a
+//! homonym of a real callee pulls its literals and its sweep into the owner's
+//! reach. It can only make the guard more permissive, never redden a clean
+//! tree.
 //!
-//! DECLARED EXCLUSIONS — each was BUILT against this guard and observed to pass
-//! it, not guessed. The same unswept committed closer evades when its SQL comes
-//! from `format!`, from `String::push_str`, from `+` concatenation, from a
-//! `const` in another module, from a macro expansion (`concat!`), from a `&str`
-//! assembled at run time, from `execute_batch` over a runtime string, or from a
-//! function further than [`REACH_DEPTH`] hops from the commit. Writers outside
-//! this crate's `src` are outside the walk entirely.
+//! SWEPT IS REACH-BASED, ANOTHER DECLARED LIMIT. Order is checked only when the
+//! sweep sits in the owner's OWN body (before the commit); reached through a
+//! callee, a sweep on any branch, in any scope, satisfies the arm without
+//! proving it runs on the path that reaches the close. Tightening it to the
+//! shared call chain wants a real CFG, which this recogniser is not.
+//!
+//! DECLARED EXCLUSIONS — the first eight were BUILT against this guard and
+//! observed to pass it, not guessed. The same unswept committed closer evades
+//! when its SQL comes from `format!`, from `String::push_str`, from `+`
+//! concatenation, from a `const` in another module, from a macro expansion
+//! (`concat!`), from a `&str` assembled at run time, from `execute_batch` over
+//! a runtime string, or from a function further than [`REACH_DEPTH`] hops from
+//! the commit.
+//!
+//! THREE MORE ARE OWNER SPELLINGS THE PREDICATE CANNOT SEE. An owner is found
+//! by the literal `transaction_with_behavior` plus `.commit()` in one body, so
+//! all three are invisible: a writer opening its transaction with libsql's
+//! other constructor, `Connection::transaction()`; a writer issuing `BEGIN` and
+//! `COMMIT` as raw SQL; and a SPLIT owner, one function taking the transaction
+//! by value and committing it while another opened it. Each has zero instances
+//! in this `src` today. Named, not chased — widening the recogniser to reach
+//! them buys the next spelling, not closure.
+//!
+//! Writers outside this crate's `src` are outside the walk entirely.
 //!
 //! ESCALATED, NOT BUILT: the total form of this property is a committed-write
 //! chokepoint — one crate-private funnel that sweeps then commits — which would
@@ -423,17 +452,34 @@ fn working_residue_purge(lit: &str) -> bool {
 /// authority over the same rows. Scoped to the closer itself, never to the
 /// owner's reach: an accounting done by some other function in the transaction
 /// says nothing about THIS closer.
+///
+/// `version_end = NULL` is a REOPEN and accounts for nothing, mirroring the
+/// [`admitted_close`] carve-out: a reopened embedding window is exactly what
+/// the sweep still has to retire.
 fn accounts_for_embedding_windows(lit: &str) -> bool {
+    if let Some(rest) = lit.strip_prefix("update node_embeddings set version_end") {
+        return !rest.trim_start_matches([' ', '=']).starts_with("null");
+    }
     lit.starts_with("delete from node_embeddings")
-        || lit.starts_with("update node_embeddings set version_end")
 }
 
-/// The working band's in-place row rewrite: `version_start` MOVED on an
-/// existing row. Committed history is append-and-close (one row per version),
-/// so no committed-band writer can carry this; a working row holds no per-edit
-/// history and is legitimately updated in place.
+/// The working band's in-place row rewrite: one statement moving `version_start`
+/// AND overwriting further columns of the same row. A working row holds no
+/// per-edit history, so its edit rewrites the payload it advances; committed
+/// history is append-and-close and never rewrites a payload in place.
+///
+/// The multi-column requirement is load-bearing, not incidental: promotion
+/// re-stamps open working rows forward with a SINGLE-column `SET version_start`,
+/// so a start-only test classifies that committed owner as working-band and
+/// silently drops its sweep obligation.
 fn working_inplace_advance(lit: &str) -> bool {
-    lit.starts_with("update nodes set version_start =")
+    let Some(rest) = lit.strip_prefix("update nodes set version_start =") else {
+        return false;
+    };
+    // The SET list ends at WHERE; a further comma-separated assignment inside it
+    // is the payload overwrite that only a working edit performs.
+    let set_list = rest.split(" where ").next().unwrap_or(rest);
+    set_list.split(',').skip(1).any(|a| a.contains('='))
 }
 
 fn reachable(funs: &[Fun], by_name: &BTreeMap<String, Vec<usize>>, root: usize) -> BTreeSet<usize> {
@@ -454,6 +500,38 @@ fn reachable(funs: &[Fun], by_name: &BTreeMap<String, Vec<usize>>, root: usize) 
     seen
 }
 
+/// Positive control on the two carve-out predicates. Each says NO on one real
+/// production shape and YES on another, so a predicate stubbed to a constant —
+/// which the walk above would report as a clean tree — fails here instead.
+#[test]
+fn carve_out_predicates_separate_the_shapes_they_exist_to_separate() {
+    let promote_restamp = normalise(
+        "UPDATE nodes SET version_start = ?1
+         WHERE scope_kind = ?2 AND artifact_id = ?3 AND branch = ?4
+           AND version_start > ?5 AND version_start < ?6
+           AND version_end IS NULL",
+    );
+    let working_edit = normalise(
+        "UPDATE nodes
+            SET version_start = ?1, kind = ?2, name = ?3, file_path = ?4,
+                locator_json = ?5, content = ?6
+         WHERE scope_kind = ?7 AND version_end IS NULL",
+    );
+    assert!(
+        !working_inplace_advance(&promote_restamp),
+        "a single-column start re-stamp is a committed promotion, not a working edit"
+    );
+    assert!(working_inplace_advance(&working_edit));
+
+    let reopen = normalise("UPDATE node_embeddings SET version_end = NULL WHERE node_id = ?1");
+    let close = normalise("UPDATE node_embeddings SET version_end = ?1 WHERE node_id = ?2");
+    assert!(
+        !accounts_for_embedding_windows(&reopen),
+        "a reopen accounts for nothing the sweep would retire"
+    );
+    assert!(accounts_for_embedding_windows(&close));
+}
+
 #[test]
 fn every_committed_node_window_closer_is_swept_before_its_commit() {
     let mut paths = Vec::new();
@@ -469,6 +547,7 @@ fn every_committed_node_window_closer_is_swept_before_its_commit() {
 
     let mut offenders = Vec::new();
     let mut owners_checked: Vec<String> = Vec::new();
+    let mut owners_enforced: Vec<String> = Vec::new();
     for (idx, owner) in funs.iter().enumerate() {
         let Some(commit_at) = owner.commit_at else {
             continue;
@@ -497,6 +576,7 @@ fn every_committed_node_window_closer_is_swept_before_its_commit() {
         {
             continue;
         }
+        owners_enforced.push(format!("{}:{} {}", owner.file, owner.line, owner.name));
         let swept = reach.iter().any(|r| match funs[*r].sweep_at {
             Some(at) => *r != idx || at < commit_at,
             None => false,
@@ -520,6 +600,15 @@ fn every_committed_node_window_closer_is_swept_before_its_commit() {
         owners_checked.len() >= 5,
         "recogniser matched only {} transaction owners — it has gone blind: {owners_checked:?}",
         owners_checked.len()
+    );
+    // Second floor, over owners that actually reached the sweep check. The floor
+    // above ranges over recogniser REACH and a widening exemption leaves it
+    // untouched, so enforcement can drain to nothing under a green test.
+    assert!(
+        owners_enforced.len() >= 4,
+        "only {} owners reached the sweep check — the working-band exemption has widened: \
+         {owners_enforced:?} (of {owners_checked:?})",
+        owners_enforced.len()
     );
     assert!(
         offenders.is_empty(),
