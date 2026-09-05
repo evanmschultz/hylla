@@ -73,18 +73,39 @@ pub(crate) enum SkillToolError {
 /// ([`hylla_skill::SkillError`] is generic over `StorageError` here); a check
 /// leg boxes it behind `dyn Error` at [`hylla_skill::CheckRunError::Failed`],
 /// so that leg recovers it by TYPE — a downcast, still not a string.
+///
+/// The check leg is ENUMERATED, never universal: recovery reaches only a box
+/// whose concrete type is named here, and [`Tier2CheckRegistry::run_check`]
+/// mints that box at three sites. Named below: a bare [`StorageError`], the
+/// `GraphCheck` pack's `hylla_checks::CheckError::Storage`, and the
+/// cross-surface JOIN's `hylla_deps::JoinError::Storage`. The third site boxes
+/// a `String` (a scope mismatch it formats itself), which carries no storage
+/// error to find. A FOURTH concrete type boxed there reaches the wire untagged.
 fn read_only_view_method(err: &SkillToolError) -> Option<&'static str> {
     let storage = match err {
         SkillToolError::Skill(hylla_skill::SkillError::Source(storage)) => storage,
         SkillToolError::Skill(hylla_skill::SkillError::Check(
             hylla_skill::CheckRunError::Failed { source, .. },
         )) => {
-            // Two shapes reach here: a check that returns a bare `StorageError`,
-            // and the `GraphCheck` pack, which wraps it in `CheckError::Storage`.
+            // Three shapes reach here: a check returning a bare `StorageError`,
+            // the `GraphCheck` pack wrapping it in `CheckError::Storage`, and
+            // the cross-surface JOIN wrapping it in `JoinError::Storage`. Each
+            // arm matches variants exhaustively, so a new variant carrying a
+            // storage error fails to COMPILE rather than falling to untagged.
             let via_check = source
                 .downcast_ref::<hylla_checks::CheckError>()
                 .map(|hylla_checks::CheckError::Storage(storage)| storage);
-            source.downcast_ref::<StorageError>().or(via_check)?
+            let via_join =
+                source
+                    .downcast_ref::<hylla_deps::JoinError>()
+                    .and_then(|join| match join {
+                        hylla_deps::JoinError::Storage(storage) => Some(storage),
+                        hylla_deps::JoinError::InvalidFinding(_) => None,
+                    });
+            source
+                .downcast_ref::<StorageError>()
+                .or(via_check)
+                .or(via_join)?
         }
         _ => return None,
     };
@@ -586,6 +607,11 @@ impl hylla_skill::CheckRegistry for Tier2CheckRegistry<'_> {
         // (corpus) scope has no artifact to load — fail loud rather than run an
         // empty check. Skill scope_keys resolve to `Scope::Artifact` via the
         // authority funnel, so this is a defensive typed guard, not a hot path.
+        //
+        // The box carries a `String` this branch formats itself, so it cannot
+        // carry a storage refusal for `read_only_view_method` to recover — the
+        // one site of the three where nothing is owed. Box an error type here
+        // and that enumeration owes a fourth name.
         let artifact = match scope {
             Scope::Artifact(artifact) => artifact,
             other => {
@@ -2132,10 +2158,16 @@ mod tests {
             }
         }
 
-        /// Mirrors `Tier2CheckRegistry::run_check`'s wrapping exactly — the
-        /// pinned view, then `Box::new(err)` into `CheckRunError::Failed` — so
-        /// the error this oracle maps is the shape the production registry
-        /// mints, not a hand-built one.
+        /// Registers a WRITING check, which the production registry cannot: its
+        /// pack is fixed and every shipped check only reads. That is what this
+        /// oracle locks and the production-registry sibling cannot — the
+        /// refusal is minted by [`CommittedOnlyReads`] itself, so the whole
+        /// leg from a real write attempt to the wire runs.
+        ///
+        /// It does NOT bind the production wrapping: nothing couples these two
+        /// lines to `Tier2CheckRegistry::run_check`, so the sibling
+        /// `the_production_check_registry_*` test is the one that reddens when
+        /// that wrapping drifts.
         struct LocalRegistry<'a> {
             store: &'a dyn Storage,
             pin: hylla_model::SnapshotPredicate,
@@ -2232,6 +2264,248 @@ mod tests {
             "{control:?}"
         );
         assert!(control.data.is_none(), "{control:?}");
+    }
+
+    /// A store whose node stream REFUSES with a [`StorageError::ReadOnlyView`]
+    /// naming `method`.
+    ///
+    /// The refusal has to originate INSIDE the store the production registry
+    /// hands its checks, because that is the only way the registry's own
+    /// wrapping runs. A hand-built `CheckRunError` proves the wire mapping and
+    /// nothing about the boxing that feeds it.
+    struct RefusingReads(&'static str);
+
+    #[async_trait]
+    impl Storage for RefusingReads {
+        fn nodes(&self, _q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
+            let method = self.0;
+            Box::pin(futures::stream::iter(vec![Err(
+                StorageError::ReadOnlyView { method },
+            )]))
+        }
+
+        fn edges(&self, _q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
+            Box::pin(futures::stream::empty())
+        }
+
+        async fn ensure_schema(&self) -> Result<(), StorageError> {
+            unimplemented!("the refusal is raised on the node read")
+        }
+
+        async fn upsert_artifact(
+            &self,
+            _r: &ArtifactRef,
+            _m: &ArtifactMeta,
+        ) -> Result<(), StorageError> {
+            unimplemented!("the refusal is raised on the node read")
+        }
+
+        async fn get_artifact(&self, _r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
+            unimplemented!("the refusal is raised on the node read")
+        }
+
+        async fn delete_artifact(&self, _r: &ArtifactRef) -> Result<(), StorageError> {
+            unimplemented!("the refusal is raised on the node read")
+        }
+
+        async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
+            unimplemented!("the refusal is raised on the node read")
+        }
+
+        async fn apply(&self, _cs: ChangeSet) -> Result<ApplyReport, StorageError> {
+            unimplemented!("the refusal is raised on the node read")
+        }
+
+        async fn apply_cas(
+            &self,
+            _cs: ChangeSet,
+            _expect: CasExpectation,
+        ) -> Result<ApplyReport, StorageError> {
+            unimplemented!("the refusal is raised on the node read")
+        }
+
+        async fn record_snapshot_version(
+            &self,
+            _r: &ArtifactRef,
+            _mapping: &SnapshotVersion,
+        ) -> Result<(), StorageError> {
+            unimplemented!("the refusal is raised on the node read")
+        }
+
+        async fn snapshot_versions(
+            &self,
+            _r: &ArtifactRef,
+        ) -> Result<Vec<SnapshotVersion>, StorageError> {
+            unimplemented!("the refusal is raised on the node read")
+        }
+
+        async fn get_node(&self, _scope: &Scope, _id: &NodeId) -> Result<Node, StorageError> {
+            unimplemented!("the view answers this off its own stream")
+        }
+
+        async fn nodes_page(
+            &self,
+            _q: NodeQuery,
+            _limit: std::num::NonZeroU32,
+            _after: Option<Cursor>,
+        ) -> Result<Page<Node>, StorageError> {
+            unimplemented!("the refusal is raised on the node read")
+        }
+
+        async fn edges_page(
+            &self,
+            _q: EdgeQuery,
+            _limit: std::num::NonZeroU32,
+            _after: Option<Cursor>,
+        ) -> Result<Page<Edge>, StorageError> {
+            unimplemented!("the refusal is raised on the node read")
+        }
+
+        async fn dep_drift(&self, _r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
+            unimplemented!("the refusal is raised on the node read")
+        }
+
+        async fn graph_head(&self, _scope: Option<Scope>) -> Result<GraphHead, StorageError> {
+            unimplemented!("the view answers this off its own streams")
+        }
+
+        async fn search(&self, _q: SearchQuery) -> Result<Page<SearchHit>, StorageError> {
+            unimplemented!("the refusal is raised on the node read")
+        }
+
+        fn vector(&self) -> Option<&dyn VectorIndex> {
+            None
+        }
+    }
+
+    /// ORACLE: a refusal raised under the PRODUCTION
+    /// [`Tier2CheckRegistry::run_check`] reaches the wire tagged, at BOTH of
+    /// its error-boxing sites and for whatever door the refusal names.
+    ///
+    /// The pairs range the assertion over the two boxes AND over two method
+    /// names, so a recovery covering one box, or a `refused_method` hardcoded
+    /// to a single door, reddens. Its sibling above registers a writing check
+    /// the production pack cannot hold; this one runs the production wrapping.
+    #[tokio::test]
+    async fn the_production_check_registry_maps_a_refusal_to_a_tagged_invalid_params() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let (storage, a, ..) = band_fixture(&artifact).await;
+        let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
+
+        for (check, method) in [
+            ("tier2.resource-acquire-without-release", "apply"),
+            (CI_WORKFLOW_EXPOSURE_CHECK, "delete_artifact"),
+        ] {
+            let skill_def = hylla_skill::SkillDef::from_toml(&format!(
+                r#"
+                name = "test-production-registry"
+                scope_key = "target"
+                edge_kinds = ["imports"]
+                bound = 50
+                checks = ["{check}"]
+                "#
+            ))
+            .expect("the test def parses");
+            let mut scopes = hylla_skill::ScopeRegistry::new();
+            scopes.register(skill_def.scope_key.clone(), scope.clone());
+
+            let refusing = RefusingReads(method);
+            let registry = Tier2CheckRegistry(&refusing, pin);
+            let source = StorageSource(&storage);
+            let err: SkillToolError = hylla_skill::run_skill_with_checks(
+                &source,
+                &scopes,
+                &skill_def,
+                std::slice::from_ref(&a.core.id),
+                Some(pin),
+                &registry,
+            )
+            .await
+            .expect_err("the check's read is refused by the store under the view")
+            .into();
+
+            let wire: rmcp::ErrorData = err.into();
+            assert_eq!(
+                wire.code,
+                rmcp::model::ErrorCode::INVALID_PARAMS,
+                "{check}: {wire:?}"
+            );
+            let payload = wire
+                .data
+                .expect("a read-only refusal carries branch data an MCP client can key on");
+            assert_eq!(
+                payload["hylla_error"], "read-only-view",
+                "{check}: {payload}"
+            );
+            assert_eq!(payload["refused_method"], method, "{check}: {payload}");
+        }
+    }
+
+    /// GUARD: a [`StorageError::ReadOnlyView`] carried by the cross-surface
+    /// JOIN's own error type is recovered, with a control that a box carrying
+    /// no storage error still falls through untagged.
+    #[test]
+    fn a_read_only_view_inside_a_join_error_is_recovered() {
+        let err = SkillToolError::Skill(hylla_skill::SkillError::Check(
+            hylla_skill::CheckRunError::Failed {
+                name: CI_WORKFLOW_EXPOSURE_CHECK.to_string(),
+                source: Box::new(hylla_deps::JoinError::Storage(StorageError::ReadOnlyView {
+                    method: "apply_cas",
+                })),
+            },
+        ));
+        assert_eq!(read_only_view_method(&err), Some("apply_cas"));
+
+        let control = SkillToolError::Skill(hylla_skill::SkillError::Check(
+            hylla_skill::CheckRunError::Failed {
+                name: CI_WORKFLOW_EXPOSURE_CHECK.to_string(),
+                source: "not an error type at all".to_string().into(),
+            },
+        ));
+        assert_eq!(read_only_view_method(&control), None);
+    }
+
+    /// GUARD: the scope-mismatch site carries its own formatted sentence, so
+    /// none of the three types the recovery downcasts is present and the
+    /// enumeration owes this site nothing. Reddens the day it boxes one of
+    /// them, or any error whose rendering is not that sentence.
+    #[tokio::test]
+    async fn the_scope_guard_site_carries_no_recoverable_error_type() {
+        use hylla_skill::CheckRegistry;
+
+        let refusing = RefusingReads("apply");
+        let pin = hylla_model::SnapshotPredicate::at(Snapshot::committed(1).unwrap());
+        let registry = Tier2CheckRegistry(&refusing, pin);
+
+        let err = registry
+            .run_check("tier2.resource-acquire-without-release", &Scope::Corpus)
+            .await
+            .expect_err("a corpus scope has no artifact subtree to check");
+        let hylla_skill::CheckRunError::Failed { source, .. } = &err else {
+            panic!("the scope guard fails with Failed, not {err:?}");
+        };
+        assert_eq!(
+            source.to_string(),
+            format!(
+                "tier-2 checks require an artifact scope; got {:?}",
+                Scope::Corpus
+            ),
+            "the scope guard renders its own sentence, not an error type's"
+        );
+        assert!(source.downcast_ref::<StorageError>().is_none(), "{source}");
+        assert!(
+            source.downcast_ref::<hylla_checks::CheckError>().is_none(),
+            "{source}"
+        );
+        assert!(
+            source.downcast_ref::<hylla_deps::JoinError>().is_none(),
+            "{source}"
+        );
+        assert_eq!(
+            read_only_view_method(&SkillToolError::Skill(hylla_skill::SkillError::Check(err))),
+            None
+        );
     }
 
     /// GUARD: `get_node` DRAINS its pinned stream, so two rows carrying one id at
