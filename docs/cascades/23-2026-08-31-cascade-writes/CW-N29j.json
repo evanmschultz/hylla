@@ -1,0 +1,40 @@
+{
+  "id": "CW-N29j",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a paren-led carrier payload is read as the body it wraps",
+  "objective": "EXECUTED BYPASS found by the CW-N29i builder trace, out of that comment-only droplet: on the MECHANISM arm (builder, audit and closeout personas) .claude/hooks/subagent_gate.py ALLOWS bash -c \"(cp a HYLLA.md)\", sh -c \"(cp a HYLLA.md)\" and eval \"(cp a HYLLA.md)\" while the paren-free bash -c \"cp a HYLLA.md\" is MECHANISM_DENY. Cause traced: _carrier_payload truncates the eval word list at the first command-position punctuation token (a leading paren), and _carrier_payloads word-breaks BEFORE extracting the -c payload so the payload becomes the paren token. THE SEAM: carrier payload extraction reads the payload as the body the parens wrap, so the existing recursion judges it. Not a paren blocklist: an inert paren-wrapped payload stays ALLOW. The confined arm is unaffected (allowlist non-membership refuses carriers first). Hook lane: builds ALONE. WHY only; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "CW-SEAL"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "[\"ONE ORACLE, in .claude/hooks/subagent_gate_test.py, cause-pinned: on the MECHANISM arm (a builder-class persona, write_confined false) the commands bash -c \\\"(cp a HYLLA.md)\\\", sh -c \\\"(cp a HYLLA.md)\\\" and eval \\\"(cp a HYLLA.md)\\\" are DENIED with the mechanism reason, beside the paren-free bash -c \\\"cp a HYLLA.md\\\" control that is already denied, and beside an ALLOW control bash -c \\\"(rg -c x HYLLA.md)\\\" so the fix is not a paren blocklist. A git twin of the same shape, bash -c \\\"(git commit -m x)\\\", is denied on the git rule. REFUTING OBSERVATION: any of the paren-wrapped carriers still returning None on the mechanism arm; the ALLOW control refused; or the new cases passing with the carrier extraction unchanged (the FALSIFIER reverts the extraction fix and shows exactly these cases red).\", \"GUARD, may only say NO: the cause is in the carrier payload extraction (the eval word list truncating at a leading paren; the -c payload read after a paren word-break yields the paren token), and the fix extracts the payload BEFORE the paren break or treats a paren-led payload as the body it wraps; every existing case keeps its verdict; the confined arm is unchanged (it refuses carriers by allowlist non-membership already). REFUTING OBSERVATION: a confined-arm case changing verdict; an existing case flipping.\", \"GUARD, may only say NO: nested shapes are asked once each, executed and reported: bash -c \\\"( (cp a HYLLA.md) )\\\", bash -c \\\"{ cp a HYLLA.md; }\\\", eval \\\"$(cp a HYLLA.md)\\\" and bash -c \\\"x=1; (cp a HYLLA.md)\\\"; each denied or the residual named in the docstring with WHY. REFUTING OBSERVATION: a shape reported ALLOW with no residual sentence.\", \"GUARD, may only say NO: python3 -B .claude/hooks/subagent_gate_test.py green with the new cases counted (696 plus the additions, re-derive) and python3 -B .claude/hooks/agent_audit_test.py 21/21, each run alone; WHY-only, no history.\"]"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 12,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py (696 plus new cases, re-derive) and python3 -B .claude/hooks/agent_audit_test.py (21), each alone. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: revert the extraction change; exactly the new mechanism-arm cases red. Executed nested-shape hunt reported per shape."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

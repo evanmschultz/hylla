@@ -814,6 +814,43 @@ CASES = [
      "(cd crates && tee /private/tmp/out.txt)", BUILD, "ALLOW"),
     ("an arithmetic command is not a subshell write",
      "(( i = 1 )); echo done", BUILD, "ALLOW"),
+    # --- a carrier payload that OPENS with a paren. The payload arrives as one
+    # quoted word, so the segment holds no unquoted paren and the outer arms see
+    # only `bash`; the recursion is the whole guard, and the paren re-split ran
+    # BEFORE the payload was extracted, so `-c` handed the recursion the bare
+    # `(` and the eval word list ended at it. Both spellings measured ALLOWING
+    # against the real hook. RED-BEFORE / GREEN-AFTER.
+    ("a paren-led bash payload — THE MEASURED BYPASS",
+     'bash -c "(cp a HYLLA.md)"', BUILD, "DENY-MECHANISM"),
+    ("a paren-led sh payload", 'sh -c "(cp a HYLLA.md)"', BUILD,
+     "DENY-MECHANISM"),
+    ("a paren-led eval payload", 'eval "(cp a HYLLA.md)"', BUILD,
+     "DENY-MECHANISM"),
+    # The paren-free control. Already denied, so it separates the fix from a
+    # regression in the carrier recursion itself.
+    ("the paren-free payload — GREEN/GREEN control",
+     'bash -c "cp a HYLLA.md"', BUILD, "DENY-MECHANISM"),
+    # The guard, which may only say NO: an inert payload keeps running, so the
+    # fix reads the wrapped body and is not a paren blocklist.
+    ("a paren-led payload that only reads — GREEN/GREEN control",
+     'bash -c "(rg -c x HYLLA.md)"', BUILD, "ALLOW"),
+    # The git arm rides the same recursion, so the same shape hid a commit.
+    ("a paren-led payload hiding git commit",
+     'bash -c "(git commit -m x)"', BUILD, "DENY"),
+    # Nested spellings of the same shape. Each reaches the recursion through a
+    # different opener, and the recursion re-asks the whole string.
+    ("a doubled paren-led payload", 'bash -c "( (cp a HYLLA.md) )"', BUILD,
+     "DENY-MECHANISM"),
+    ("a brace-led payload", 'bash -c "{ cp a HYLLA.md; }"', BUILD,
+     "DENY-MECHANISM"),
+    ("a substituted payload is judged as its own body",
+     'eval "$(cp a HYLLA.md)"', BUILD, "DENY-MECHANISM"),
+    ("a paren-led payload behind an assignment",
+     'bash -c "x=1; (cp a HYLLA.md)"', BUILD, "DENY-MECHANISM"),
+    # The carrier itself inside a subshell: the outer re-split reaches the
+    # carrier, and the payload it carries is still the wrapped body.
+    ("a paren-led payload inside a subshell",
+     '(bash -c "(cp a HYLLA.md)")', BUILD, "DENY-MECHANISM"),
     ("a loop body of subshells still builds",
      "for p in a b; do (cargo check -p $p); done", BUILD, "ALLOW"),
     ("a function defined to build", "f() { cargo check; }", BUILD, "ALLOW"),

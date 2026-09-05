@@ -406,6 +406,32 @@ def _mask_substitutions(command: str):
     return "".join(out), bodies
 
 
+def _paren_body(args, k: int):
+    """The command string the parens opening at `args[k]` wrap, or None.
+
+    `_word_break` runs BEFORE a carrier's payload is extracted, so a payload
+    that opens with a paren arrives already split into its own tokens: `-c`
+    then named the bare `(` as the whole payload and the eval word list ended
+    at it, leaving the body the parens wrap unjudged. Rejoining hands the
+    recursion the command the shell will actually run.
+
+    Depth is counted so the OUTER pair closes the body, not the first inner
+    close paren.
+    """
+    depth, out = 0, []
+    for a in args[k:]:
+        if a == "(":
+            depth += 1
+            if depth == 1:
+                continue
+        elif a == ")":
+            depth -= 1
+            if depth <= 0:
+                break
+        out.append(a)
+    return " ".join(out) if out else None
+
+
 def _carrier_payload(tokens, i: int):
     """The command string the carrier at `i` will itself run, or None.
 
@@ -421,17 +447,25 @@ def _carrier_payload(tokens, i: int):
     re-parse removes, so a separator hidden in `eval echo 'a; git push'`
     reappears as the separator it becomes.
 
-    A closing paren ends the word list for the parser, so it ends it here.
+    A closing paren ends the word list for the parser, so it ends it here. An
+    OPENING one does not: it opens a subshell whose body is the payload, so
+    that body is read out rather than treated as the end of the list.
     """
     name = os.path.basename(tokens[i])
     args = tokens[i + 1:]
     if name in SHELL_CMDS:
         for k, a in enumerate(args):
             if a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
-                return args[k + 1] if k + 1 < len(args) else None
+                if k + 1 >= len(args):
+                    return None
+                if args[k + 1] == "(":
+                    return _paren_body(args, k + 1)
+                return args[k + 1]
         return None
     if name not in EVAL_CMDS:
         return None
+    if args and args[0] == "(":
+        return _paren_body(args, 0)
     words = []
     for a in args:
         if a in CMD_POS_PUNCT:

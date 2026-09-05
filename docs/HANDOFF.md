@@ -125,7 +125,13 @@
 >   module-doc sentence transposing the node-window negative-end convention onto this table, and the
 >   falsifier found the miss list silent on the one arm that MINTS an abutting pair, which no test
 >   reaches; `EV-OVERLAP-VEC-c` owns that arm, the doc truth conditions and the inverted-end
->   hardening). A routed UNKNOWN from the hook lane: bash 5.3 function substitution is unmasked by the
+>   hardening) · `5e14f2b8` (`CW-N29i`: both paren-guard docstrings rewritten under one pasted
+>   trace per sentence, four false universals DELETED, the builder's sweep reported empty) —
+>   **and that trace EXECUTED a fourth hook-gate bypass, developer-facing:** on the MECHANISM arm
+>   (builder, audit, closeout personas) the gate ALLOWS `bash -c "(cp a HYLLA.md)"`, `sh -c` and
+>   `eval` of the same shape while the paren-free spelling is denied, because the carrier payload
+>   extractor truncates at a leading paren; `CW-N29j` owns the executable fix and runs alone on the
+>   hook lane ahead of every other dispatch. A routed UNKNOWN from the hook lane: bash 5.3 function substitution is unmasked by the
 >   sibling guard (suspected, unreachable under this host's bash 3.2 and zsh); owed its own CW droplet.
 >   **Shipped, all twin-graded — five of the seven settings/e2e units landed `failed`-with-work-kept
 >   under the refuting-twin rule (`ECR-58`, `ECR-60`, `ECR-61`, `ECR-62`, `ECR-63`), each refutation
