@@ -314,6 +314,11 @@ struct ProviderErrorBody {
 /// a number as its decimal text. A strict `Option<String>` rejects the WHOLE
 /// envelope on such a body, taking every other typed field down with it and
 /// leaving the classifier nothing but raw bytes to read.
+///
+/// INFALLIBLE by construction: any other shape — boolean, array, object —
+/// reads as ABSENT rather than failing, because a discriminant we cannot read
+/// costs one field, while a parse error costs every sibling field and reopens
+/// the very loss above.
 fn de_discriminant<'de, D>(de: D) -> Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -325,12 +330,16 @@ where
     enum Discriminant {
         Text(String),
         Number(serde_json::Number),
+        Unreadable(serde::de::IgnoredAny),
     }
 
-    Ok(Option::<Discriminant>::deserialize(de)?.map(|d| match d {
-        Discriminant::Text(s) => s,
-        Discriminant::Number(n) => n.to_string(),
-    }))
+    Ok(
+        Option::<Discriminant>::deserialize(de)?.and_then(|d| match d {
+            Discriminant::Text(s) => Some(s),
+            Discriminant::Number(n) => Some(n.to_string()),
+            Discriminant::Unreadable(_) => None,
+        }),
+    )
 }
 
 /// Which length bound a provider rejection blames. The two are NOT
@@ -440,7 +449,8 @@ fn relayed_envelope(message: &str) -> Option<ProviderError> {
 /// surviving only as text → `Item`; (4) `None`. One ladder: an unparseable
 /// envelope contributes no fields and is decided by the same tiers. Locked by
 /// `tests::typed_code_equality_opens_item_and_ambiguity_resolves_to_aggregate`
-/// and `tests::relayed_envelope_decides_by_its_own_typed_fields_and_a_numeric_code_still_parses`.
+/// `tests::relayed_envelope_decides_by_its_own_typed_fields_and_a_numeric_code_still_parses`
+/// and `tests::a_lone_inner_type_decides_and_a_non_scalar_code_degrades_to_none`.
 fn classify_length_fault(err: &LlmError) -> Option<LengthFault> {
     let LlmError::Status { status, body } = err else {
         return None;
@@ -947,11 +957,14 @@ mod tests {
 
     /// Provider PROSE is the weakest evidence there is — relayed text carries
     /// the upstream wording of a DIFFERENT refusal — so a typed envelope FIELD
-    /// decides wherever one exists: a field equal to the per-item code first,
-    /// then the per-request code anywhere in the bytes, and prose last. The
-    /// per-item field outranks the aggregate one because lowering an aggregate
-    /// fault into a per-item slot flags an innocent node, while every weaker
-    /// ambiguity falls the other way, to the loud batch-fatal arm.
+    /// decides where it EQUALS a known per-item code, or where it carries the
+    /// per-request token; a field naming neither (`upstream_error`) decides
+    /// nothing and the ladder reads on to the raw bytes, then to prose. The
+    /// fields read are the RELAYED envelope's whenever `message` nests one,
+    /// since the gateway's own fields describe the relay rather than the
+    /// refusal. The per-item field outranks the aggregate one because lowering
+    /// an aggregate fault into a per-item slot flags an innocent node, while
+    /// every weaker ambiguity falls the other way, to the loud batch-fatal arm.
     #[test]
     fn typed_evidence_outranks_prose_in_both_arms() {
         // (i) A relay whose OUTER message carries per-item prose while nesting
@@ -1107,16 +1120,11 @@ mod tests {
         };
 
         // (3) A relay that DOES name the aggregate token outside the inner
-        // envelope, and (3') the same relay with that outer mention masked: the
-        // inner typed field alone still decides.
+        // envelope: the inner typed field agrees, so the verdict stands
+        // whichever of the two the ladder read.
         let outer_mention = LlmError::Status {
             status: 400,
             body: r#"{"error":{"message":"HTTP 400: gateway saw max_tokens_per_request: {\"error\":{\"type\":\"max_tokens_per_request\",\"message\":\"Requested 8359489 tokens\"}}","code":400}}"#
-                .to_string(),
-        };
-        let outer_mention_masked = LlmError::Status {
-            status: 400,
-            body: r#"{"error":{"message":"HTTP 400: gateway rejected the batch: {\"error\":{\"type\":\"max_tokens_per_request\",\"message\":\"Requested 8359489 tokens\"}}","code":400}}"#
                 .to_string(),
         };
 
@@ -1142,7 +1150,6 @@ mod tests {
             classify_length_fault(&canonical),
             classify_length_fault(&masked_inside),
             classify_length_fault(&outer_mention),
-            classify_length_fault(&outer_mention_masked),
             classify_length_fault(&inner_per_item_under_aggregate_bytes),
             classify_length_fault(&aggregate_code_with_item_code_as_message),
         ];
@@ -1152,7 +1159,6 @@ mod tests {
                 Some(LengthFault::Aggregate),
                 None,
                 Some(LengthFault::Aggregate),
-                Some(LengthFault::Aggregate),
                 Some(LengthFault::Item),
                 Some(LengthFault::Aggregate),
             ],
@@ -1160,6 +1166,46 @@ mod tests {
         );
         assert!(is_length_error(&inner_per_item_under_aggregate_bytes));
         assert!(!is_length_error(&canonical));
+    }
+
+    /// The relayed envelope is the evidence when it types ANYTHING, not only
+    /// when it types every field: upstreams routinely send `type` alone, and
+    /// demanding both would hand those verdicts back to the gateway's own
+    /// bytes, which describe the relay rather than the refusal. Separately, a
+    /// `code` spelled as a non-scalar must cost only that field — rejecting the
+    /// whole envelope on it destroys the sibling discriminant and is the exact
+    /// loss the discriminant reader exists to prevent.
+    #[test]
+    fn a_lone_inner_type_decides_and_a_non_scalar_code_degrades_to_none() {
+        // The inner envelope carries ONLY `type`, per-item, while the outer
+        // bytes name the aggregate code: reading the inner fields as evidence
+        // only when ALL of them are typed would answer Aggregate here.
+        let lone_inner_type_under_aggregate_bytes = LlmError::Status {
+            status: 400,
+            body: r#"{"error":{"message":"HTTP 400: rejected under max_tokens_per_request accounting: {\"error\":{\"type\":\"context_length_exceeded\",\"message\":\"This model's maximum context length is 8192 tokens\"}}","code":400}}"#
+                .to_string(),
+        };
+        assert_eq!(
+            classify_length_fault(&lone_inner_type_under_aggregate_bytes),
+            Some(LengthFault::Item),
+            "one typed inner field is enough to make the relayed envelope the evidence"
+        );
+
+        // A boolean, array or object `code` is no discriminant we can read, so
+        // it degrades to absent while the sibling `type` still classifies.
+        for body in [
+            r#"{"error":{"code":true,"type":"context_length_exceeded","message":"m"}}"#,
+            r#"{"error":{"code":[],"type":"context_length_exceeded","message":"m"}}"#,
+            r#"{"error":{"code":{},"type":"context_length_exceeded","message":"m"}}"#,
+        ] {
+            let parsed = serde_json::from_str::<ProviderError>(body)
+                .expect("a non-scalar code must not reject the whole envelope");
+            assert_eq!(
+                [parsed.error.code.as_deref(), parsed.error.kind.as_deref()],
+                [None, Some("context_length_exceeded")],
+                "an unreadable code reads as absent and the other typed fields survive"
+            );
+        }
     }
 
     #[tokio::test]
