@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the real-producer submit test refuses the head it actually received",
   "objective": "SUCCESSOR TO MD-27o (complete; both twins SUPPORTED with converging MAJORs), crates/hylla-mcp/src/tools/enrich.rs only. (1) The real-producer test working_band_refusal_carries_the_real_adapters_remedy_tail (~:1526-1595) asserts presence of the remedy and the tag but no ABSENCE of the producer-emitted head, so the only head guard is the hand-written fixture loop (~:1494-1502) sampling substrings it authored. THE SEAM: after the presence assertion, assert the wire error does NOT contain the head the frontier producer interpolated for THIS run - derive the head text from apply.rs reject_working_frontier (~:754-766: the phrase before the marker and the i64 edge start value the test seeded, working(1,1)) and assert each is absent; the fixed sentence must still be the prefix. (2) The fixture test docstring (~:1457-1458) still says the head interpolates the drifted anchor s id and fingerprint - byte-false for the shape it models (only the i64 edge_start, apply.rs ~:762-766); restate to match the :192-196 docstring. Test-only plus prose; WHY only; section 8. MD-27p (shared const) follows and must NOT replace the test s literal needle with the constant.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,5 +36,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "LANDED (test(mcp): refuse the producer head on the real working-band submit), enrich.rs only, 14/2, two hunks inside mod tests (docstring ~:1457-1459; assertion block ~:1594-1604); production diff empty (mapper at :419 restored). Derived head: reject_working_frontier (apply.rs ~:754-770) interpolates only the working row s i64 band snapshot (the test s working(1,1) = 1000001 with SCALE 1_000_000); the id lives in the separate CasDrift field. Added after the presence assertion: seeded = Snapshot::working(1,1).value().to_string() (derived from the same seed, so a SCALE change moves both); assert the error does NOT contain 'the grounding frontier is mid-edit' nor the seeded snapshot, and STARTS WITH SUBMISSION_RETRYABLE_REFUSAL. Docstring (~:1455-1459) restated: the head interpolates the working row s i64 band snapshot and the id lives in the CasDrift id field, never in the prose. FALSIFIER executed with the mapper temporarily echoing the whole detail: before the new assertion the real-producer test PASSED while the head reached the wire (the fixture loop went red at :1498, a head it authored); after the assertion the real-producer test FAILED at :1595 with the leaked head in the panic; mapper restored -> 498/498. Orchestrator re-ran: nextest -p hylla-mcp 498 passed 0 skipped (498 -> 498); clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls. Attachment PRESENT and refused per builder. MD-27p (shared const; must keep the test s literal needle) next, sole cargo user."
+    ],
+    "ts": "2026-09-05T04:01:08Z"
+  }
 }

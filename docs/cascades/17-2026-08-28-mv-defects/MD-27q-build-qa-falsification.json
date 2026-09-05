@@ -1,0 +1,39 @@
+{
+  "id": "MD-27q-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "MD-27q build falsification: can a head still cross unseen",
+  "objective": "Attack MD-27q: a mapper change that carries the head phrase but not the number (or the number but not the phrase); a head from the OTHER marker-bearing producer (reject_working_clobber, kind label + open_start) which this test never provokes - is it still guarded only by the fixture; the starts_with assertion vs a mapper that prepends whitespace or a different fixed sentence; whether seeded could coincidentally appear in the remedy tail or the fixed sentence (the digits 1000001); the restated docstring vs apply.rs; section 8. OPUS FALLBACK LENS first line.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "REFUTED only on a constructible head leak on THIS provoked path that the assertions cannot see, or a byte-false docstring."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 14,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E test(working_band_refusal_carries_the_real_adapters_remedy_tail); read-only"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27q",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,39 @@
+{
+  "id": "MD-27q-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "MD-27q build proof: the head-absence assertions lock the real-producer head",
+  "objective": "Grade MD-27q (enrich.rs 14/2 test-only, HEAD commit test(mcp): refuse the producer head on the real working-band submit). Verify the derived head (apply.rs reject_working_frontier phrase and the seeded working(1,1) snapshot value), the three added assertions and that seeded is derived from the seed; ANALYTIC: a whole-detail echo in the mapper makes the real-producer test red on the phrase assertion; the restated fixture docstring matches apply.rs; production untouched; 498 -> 498; section 8.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "EXECUTED: nextest -p hylla-mcp --no-fail-fast 498 passed; clippy, fmt -p clean; test-only diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 14,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast; git show HEAD -- crates/hylla-mcp/src/tools/enrich.rs"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27q",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -42,5 +42,24 @@
       "LANDED (docs(storage-libsql): state what the reopen arms and the WHERE needle actually do), sweep_wiring_coverage.rs only, 31/15, comment lines only (non-comment filter empty). reopens_window docstring (~:559-566): the comma arm alone is unreachable (admitted_close splits first); the space and paren arms fire on post-split FRAGMENTS - a balanced nested paren hands it null) and a RETURNING clause with no WHERE hands it null returning id; no control distinguishes the three; src holds neither shape (rg '= *null *[;)]' exit 1). Header (~:21-26) now says the list ends at the top-level SPACE-DELIMITED WHERE and names the unspaced WHERE( as excluded; exclusions (~:133-143) state index-0 unreachable crediting normalise and the prefix strip, the both-spaces needle so WHERE( never cuts and the predicate reads as SET list (elements only added, so a close before it is still found and the miss can only redden; rg 'where\\(' exit 1), and row-value SET; ~:29-31 declares NULL; scored as a close (obligation added); ~:163-169 declares working_inplace_advance s first-where cut and accounts_for_embedding_windows s unbounded null test as safe-direction imprecisions. Orchestrator re-ran: nextest -p hylla-storage-libsql 421 passed 0 skipped; clippy clean; fmt -p clean; section-8 filter exit 1; audit zero denied calls. Attachment PRESENT and refused per builder. EV-2 sweep-guard chain CLOSED: no further prose successors; the EV-2j twins are the last lenses and any finding they raise is a declared residual on EV unless it names a silent miss with a live instance."
     ],
     "ts": "2026-09-05T03:54:58Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-04T21:20:00Z",
+      "by": "EV-2j-build-qa-proof",
+      "basis": "re-derived from git show 9f7d3eb8: 31 insertions 15 deletions, sweep_wiring_coverage.rs only, all comment lines (non-comment filter exit 1); planner test_loc 10 -> actual 31",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 31,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 10,
+          "measured": 31
+        }
+      }
+    }
+  ]
 }
