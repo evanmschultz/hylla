@@ -1119,6 +1119,20 @@ mod tests {
             "a numeric code reads as its decimal text and leaves the other typed fields intact"
         );
 
+        // (0') Same precondition on the SIBLING discriminant. `code` and `type`
+        // share one reader, so only a non-string `type` observes the second
+        // field's attribute: a gateway that puts its status in `type` would
+        // otherwise reject the whole envelope and take `code` down with it.
+        let numeric_type =
+            r#"{"error":{"code":"context_length_exceeded","type":400,"message":"m"}}"#;
+        let parsed = serde_json::from_str::<ProviderError>(numeric_type)
+            .expect("a numeric type must not reject the whole envelope");
+        assert_eq!(
+            [parsed.error.code.as_deref(), parsed.error.kind.as_deref()],
+            [Some("context_length_exceeded"), Some("400")],
+            "a numeric type reads as its decimal text and leaves the sibling code intact"
+        );
+
         // (1) The captured relay: outer `code` is the number 400, the inner
         // typed fields carry the per-request code.
         let canonical = LlmError::Status {
