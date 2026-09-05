@@ -1,0 +1,43 @@
+{
+  "id": "EB-B4ag",
+  "cascade": "EB",
+  "parent": "EB-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the stderr sink lock ranges over every level and a foreign target",
+  "objective": "SUCCESSOR TO the EB-B4af falsification MAJOR-1, MAJOR-2, MINOR-1, MINOR-3, MINOR-4 (test-only, crates/hylla-log/src/lib.rs test module; tighten in place, suite stays at 17). (1) the_capture_bridge_on_the_stderr_sink_writes_no_record_to_stdout (~:814, re-derive) emits at ALL FIVE tracing levels (error, warn, info, debug, trace) from tracing and at all five from the log crate, each record carrying the minted target plus a per-level per-source token, AND emits at least one record under a compiled FOREIGN target that this crate does not own (tracing::warn!(target: hylla_probe_foreign, ...) with a static literal declared at trace beside the minted half so it is admitted), so a writer keyed on a level boundary at either end or on a hylla_log target prefix reddens; the parent loops every needle presence-on-stderr then absence-from-stdout. (2) the admits pair (installed_admits target TRACE, !installed_admits sibling INFO) moves into ONE helper fn used by the three tests that restate it. (3) the two Leave sink siblings' presence messages state the observed absence from the intended stream (the Capture oracle's wording). REFUTING OBSERVATIONS, each executed once and restored with Edit: (a) writer keyed on target prefix (hylla_log to stderr, else stdout) reddens the oracle on the foreign-target record; (b) stdout.with_max_level(ERROR).or_else(stderr) reddens on the error record; paste both with the two Leave sink tests green. Zero production change; WHY-only comments.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4af-build-qa-proof",
+    "EB-B4af-build-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-log/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-log"
+  ],
+  "acceptance": [
+    "ORACLE: the Capture-on-stderr test emits ten leveled records plus a foreign-target record and asserts each present on stderr and absent from stdout; REFUTING OBSERVATIONS: a target-prefix-keyed writer and an ERROR-split writer each redden it (executed, pasted, restored) while the two Leave sink tests stay green.",
+    "GUARDS, may only say NO: one shared admits helper used by three tests (rg shows the pair literal once); the two Leave sink messages state the observed absence; hylla-log stays at 17 tests, none removed; zero production lines changed; clippy and fmt clean."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 40,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-log --no-fail-fast; CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-log --all-targets -- -D warnings; cargo fmt -p hylla-log -- --check. FALSIFIERS, RUN AND OBSERVE RED, restore with Edit: the target-prefix writer; the ERROR-split writer. SERIALIZER: hylla-log alone."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

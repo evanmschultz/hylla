@@ -156,6 +156,11 @@
       "ts": "2026-09-05T20:41:00Z",
       "author": "orchestrator",
       "body": "DECLARED RESIDUAL from the EB-B4ae twins (proof SUPPORTED, falsification REFUTED; MAJOR-1, MAJOR-2, MINOR-1, MINOR-2 owned by EB-B4af): the Capture sink oracle's bridged-record presence assertion is coupled to DEFAULT_LOG_DIRECTIVE through try_init's captured log max level, so lowering the compiled default reddens it for the constant rather than the sink - a correct sink change and an unrelated constant change are indistinguishable at that assertion. Pattern note for the retro: this seam has now produced the oracles-must-range class three times (one bridge, one declaration state, one level); the successor ranges over level AND declaration state in one test rather than adding a sibling per axis."
+    },
+    {
+      "ts": "2026-09-05T22:41:00Z",
+      "author": "orchestrator",
+      "body": "DECLARED RESIDUALS from the EB-B4af twins (proof SUPPORTED, falsification REFUTED; five findings owned by EB-B4ag): (1) the production writer's independence from record METADATA is a construction property - BoxMakeWriter over a bare std::io::stderr handle - and a black-box sink test can only sample the axes a MakeWriter may key on (level, target, module_path, file, line, span, thread); EB-B4ag ranges over all five levels and a foreign compiled target, and the remaining axes stay unsampled by decision; the retro should weigh a construction-level lock (a unit test on the writer value's type, or an xtask rg asserting the Stderr arm is the bare handle) against further sampling; (2) the declared-directive Leave guard denies the sibling at INFO only, so a Leave arm widened to a warn floor passes; (3) the bridged INFO presence in the Capture oracle depends on try_init's captured log max level. This seam has now produced the oracles-must-range class five times across two droplets; the retro owns the pattern."
     }
   ],
   "outcome": {
