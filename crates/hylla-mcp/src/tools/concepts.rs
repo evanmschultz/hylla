@@ -205,10 +205,17 @@ impl From<ConceptToolError> for rmcp::ErrorData {
 ///
 /// The compile guarantee is bounded by what is matched here: a new variant on
 /// `SubmitConceptsError` or `ResolveSenseError` fails to COMPILE rather than
-/// being silently capped. A `StorageError` field added to an enum reached only
-/// through an opaque arm — `MintError`, `ConceptSenseRefError`,
-/// `ConceptSenseIdError`, `ConceptSenseMatchError` — is NOT caught and would be
-/// capped silently.
+/// being silently capped. For `ResolveSenseError` this is the ONLY such site,
+/// so a new caller-fault variant of it is compiler-ANNOUNCED here and, until
+/// the wire classifier names it too, still ships through the opaque arm with
+/// data `None` — announced, not prevented.
+///
+/// A `StorageError` field added to an enum that reaches the wire ONLY through
+/// that opaque arm — `ConceptSenseRefError`, `ConceptSenseMatchError` — is not
+/// caught and is capped silently. `MintError`, and `ConceptSenseIdError` on its
+/// `Submit::SenseId` path, are not caught either and fail differently: a typed
+/// caller-fault arm renders their transparent inner `Display`, so a storage
+/// refusal there ships MIS-TAGGED as `invalid_params` rather than capped.
 fn storage_source(
     error: &hylla_concept::handlers::SubmitConceptsError,
 ) -> Option<&hylla_storage::StorageError> {
