@@ -142,13 +142,30 @@
 >   exactly one); a `DENY-GIT` cause token pins the git twins; 715/715 — and its executed hunt found
 >   the here-string carrier `bash <<< "cp a HYLLA.md"` / `bash <<< "git commit -m x"` OPEN on the
 >   mechanism arm, because the extractor keys on a flag and a here-string carries none; `CW-N29m`
->   closes it, hook lane alone). `8d6a77f8` (`EV-OVERLAP-VEC-c`: the Embedded arm IS reachable in
+>   closes it, hook lane alone — landed at `411ddab7`, 723/723, then FAILED-KEPT: the falsifier
+>   byte-traced a SECOND here-string that bash applies last while the reader returns at the first,
+>   a here-string BEFORE the command word that becomes the command word, `bash < f.sh` and
+>   `bash <(...)` unnamed, and the `CW-N29l` proof lens found eval words AFTER a paren body dropped
+>   by a break). **TWELVE SPELLINGS ON ONE GRAMMAR SINCE `CW-N29j`, EVERY FIX AN EXTRACTOR PICKING
+>   ONE PAYLOAD — DL-288's warning, measured.** `CW-N29n` removes the primitive: every operand of a
+>   shell or eval command word is judged and any deny wins, the command word resolves past leading
+>   redirections, and a script the gate cannot see (file operand, `<` from a file, process
+>   substitution, piped stdin) FAILS CLOSED on the mechanism arm with a remedy-naming reason. It runs
+>   alone on the hook lane before the next push. `8d6a77f8` (`EV-OVERLAP-VEC-c`: the Embedded arm IS reachable in
 >   production — a backfilled pre-WG6 head with no bounding node row, then a first node row at a later
 >   snapshot, then the re-embed — and only the new test reddens under the close-bound mutation, which
 >   is the executed proof of the previous falsifier's MAJOR-2; the negative-end sentence is now true of
 >   this table; the oracle flags inverted ends; twins pending) · `0fc96ac7` (`EB-B1c`: the batch budget
 >   rides the model setting from declaration to read-back with the declaring layer's provenance,
->   every exhaustive use on both blind surfaces updated, falsifier red on the read-back; twins pending). `CW-N29i` itself then failed-kept on its NINTH prose round (an example printed unquoted
+>   every exhaustive use on both blind surfaces updated, falsifier red on the read-back; then
+>   FAILED-KEPT: the falsifier found a FIFTH exhaustive use no compiler sees — the FE's hand-written
+>   TypeScript mirror lacks the field and the settings panel rebuilds the row from its draft on save,
+>   so a budget declared through MCP is SILENTLY ERASED by an FE edit-and-save; `EB-B1c2` (FE lane,
+>   Playwright) closes it; carried residuals: the projection helpers have zero production callers,
+>   DL-89 helper-only, and the DTO-entry parity docstring is false while `max_batch_items` is
+>   read-only). `EV-OVERLAP-VEC-c` likewise failed-kept on a guard met in intent and missed in
+>   letter (the migration test still compares zero pairs while two sentences say otherwise);
+>   `EV-OVERLAP-VEC-d` owns it, test-only. `CW-N29i` itself then failed-kept on its NINTH prose round (an example printed unquoted
 >   where only the quoted spelling is unseen): the medium is wrong, so `CW-N29k` binds every docstring
 >   example to a locked suite row through a reconciliation case rather than writing another sentence.
 >   `EV-3n` COMPLETE at `015900b1` (the CLI GraphSource forwards storage's band rule; direct

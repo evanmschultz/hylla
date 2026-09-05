@@ -1,0 +1,36 @@
+{
+  "id": "EV-OVERLAP-VEC-d-build-qa-falsification",
+  "cascade": "EV",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "EV-OVERLAP-VEC-d build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR OF EV-OVERLAP-VEC-c (FAILED, work KEPT at 8d6a77f8). In crates/hylla-storage-libsql/tests/embedding_window_overlap.rs: (1) the migration test seeds two distinct identities so its pairwise comparison is empty, while two sentences (the fixture comment near the migrated-head test and its compared-count assert message) claim the migration route compares a real pair. Either give the migration test itself a same-identity pair (migrate, then on that database ingest the identity at a later snapshot and re-embed, then hand it to the oracle and assert compared at least one) or delete both claims and label the migrated-head route truthfully; the record dictates no wording. (2) Order the malformed assert before the overlap assert so a malformed row reports its own property. (3) The sentence naming the migrated head as THE ONE state that reaches the minting arm quantifies over production; a leaked embedding under all-closed node windows followed by a re-ingest reopening the identity later also reaches it; widen or delete. (4) Scope the sentence that any identity a route touches is covered (an identity with no row is covered only by the row count). Test-only; vector.rs untouched. WHY only; section 8. RE-DERIVE coordinates.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-OVERLAP-VEC-d"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE, executed: the migration test (or the migration-then-reingest test it becomes) asserts the compared same-identity pair count is at least one on a database the migration produced; the FALSIFIER changes the second seed to a distinct identity and shows exactly that assertion red, restored. REFUTING OBSERVATION: the migration route still comparing zero pairs while any sentence claims otherwise.",
+    "GUARD, may only say NO: the malformed assert precedes the overlap assert; no sentence in the module quantifies over production routes beyond what a test in the file drives or a trace in the doc names; every existing assertion kept; hylla-storage-libsql suite green (431, re-derive); clippy and fmt on the crate; no count(*) or SELECT 1; universal sweep reported even when empty; WHY-only."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-OVERLAP-VEC-d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

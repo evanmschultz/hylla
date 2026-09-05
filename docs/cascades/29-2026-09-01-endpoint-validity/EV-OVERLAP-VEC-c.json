@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the overlap oracle reaches the arm that mints a pair and its doc is true of this table",
   "objective": "SUCCESSOR OF EV-OVERLAP-VEC-b (FAILED, work KEPT and committed at 40001504: six route-driven tests and a pairwise oracle in crates/hylla-storage-libsql/tests/embedding_window_overlap.rs). Both lenses converge on a transposed module-doc sentence (negative version_end read as open belongs to the bounding NODE window, not to node_embeddings, whose production reads define open as IS NULL), and the falsifier found the clause-1 miss: the Embedded arm in crates/hylla-storage-libsql/src/vector.rs (near the EmbeddingOutcome::Embedded match, prior below expected start) is the only place an abutting pair is MINTED in one step and no test reaches it, so an off-by-one on its close bound stays green. THE SEAM: reach that arm with an open head and hand the result to the existing oracle, or prove by trace it is unreachable in production and say so in the miss list. GUARDS as truth conditions: doc sentences true of this table; the one-route sentence true or deleted; the miss list carries the three ruled blind spots; the oracle also flags an inverted end; the migration fixture gives the pairwise loop at least one same-identity pair; the refusal-predicate test names its in-crate sibling. This record dictates NO wording. Deleting a sentence is licensed. RE-DERIVE every coordinate.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EV-OVERLAP-VEC"
@@ -36,5 +36,47 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT and COMMITTED at 8d6a77f8 (the Embedded arm proved production-reachable and locked by a test whose close-bound mutation reds it alone; the transposed negative-end sentence repaired and verified against eleven liveness reads; inverted ends flagged; the sibling named; 431/431, clippy and fmt clean on the orchestrator's re-run), on the build-QA twins: proof SUPPORTED (2 MINOR) and falsification REFUTED (OPUS FALLBACK LENS; 1 MAJOR, 3 MINOR). The MAJOR is a guard met in intent and missed in letter: the migration test still compares zero pairs while two new sentences claim the migration route's comparison is non-empty; the pair is compared on the migrated-head route under a different label. Successor EV-OVERLAP-VEC-d: either give the migration test itself a same-identity pair (migrate, then re-ingest and re-embed on that database) or delete the two claims and label truthfully; widen or drop \"the one state\"; order the malformed assert before the overlap assert; scope \"any identity a route touches\". Builder conduct: one denied awk pipe, disclosed; stray log files under /private/tmp removed by the orchestrator; attachment PRESENT and REFUSED."
+    ],
+    "ts": "2026-09-05T23:28:23Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T23:55:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show --numstat 8d6a77f8: one file, crates/hylla-storage-libsql/tests/embedding_window_overlap.rs, 157 insertions 15 deletions, net 142; git diff over crates/hylla-storage-libsql/src empty so vector.rs unchanged. planner stated test_loc 80",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 157,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 80,
+          "measured": 157
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T23:25:39Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show 8d6a77f8 --numstat: 157 added / 15 removed on the one file crates/hylla-storage-libsql/tests/embedding_window_overlap.rs; 98 of the added lines are non-comment (rg count), 59 are doc or comment. Zero production files touched. Record carried test_loc 80; DL-241 telemetry only, no veto.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 98,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 80,
+          "measured": 98
+        }
+      }
+    }
+  ]
 }

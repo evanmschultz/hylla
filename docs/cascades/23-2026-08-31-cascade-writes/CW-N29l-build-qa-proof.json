@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "CW-N29l build proof",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF CW-N29j (FAILED, work KEPT at 92a119f1, which closed the executed leading-paren bypass). Two SUSPECTED escapes on the mechanism arm, byte-derived by the falsifier and not yet executed (its persona cannot run carriers): (1) the eval branch of _carrier_payload in .claude/hooks/subagent_gate.py reads a paren-wrapped body only when the paren is the FIRST word; a later paren still ends the word list, so eval \"true;\" \"(cp a HYLLA.md)\" is predicted ALLOW while bash runs the subshell. (2) The shell branch returns the word after -c verbatim, so bash -c -- \"cp a HYLLA.md\" judges the double dash itself while bash consumes it as the option terminator and runs the next argument; the eval branch already skips the terminator, the shell branch does not; composes with the paren shape. EXECUTE BOTH FIRST against the unchanged hook (scratchpad probe, python3 -B file) and paste the verdicts; then close them so the existing recursion judges the body. Also: the carrier docstring states the opening-paren rule without the first-word qualifier that makes it true (qualify or delete); the git twin rows carry no cause label (add a DENY-GIT token pinned to the git reason text); an env-prefix row X=1 bash -c \"(cp a HYLLA.md)\"; the here-string payload shape named as a residual with WHY or locked. Hook lane: builds ALONE. WHY only; section 8.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CW-N29l"
@@ -31,5 +31,11 @@
   "target_id": "CW-N29l",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR on the claim, 1 MAJOR residual out of claim, 2 MINOR), landed by the orchestrator from the twin's plain-text report; attachment ABSENT; one denied probe (a double-dash bash control, refused by the gate's own allowlist, no retry), so the bash-consumes-one-terminator half rests on the builder's measurement and the twin's conduct self-report is void; the orchestrator's own 723/723 and 21/21 corroborate the suite claims. Executed alone: 723/723 and 21/21. Verified from bytes: the eval loop reads a paren body at any word position and APPENDS to the collected words (so a mutating prefix word is still judged); the double-dash skip is a single conditional, not a loop; the DENY-GIT pin text is emitted at exactly one site in the hook, inside the subcommand decision, and neither the unparseable-git arm nor the substitution deny shares it; the docstring carries the any-position qualifier; the env-prefix lock row exists; the here-string residual named here was closed by the next commit, whose diff is additive and leaves this droplet's three changes byte-identical. Row accounting matches (eight new, one re-pinned) and the five-row red set is arithmetically consistent, INFERRED not re-executed. MAJOR RESIDUAL, pre-existing, same family: the eval loop breaks after appending the paren body, so words AFTER the subshell are discarded; eval \"(true)\" \"git push\" extracts only true while bash runs the join; unexecuted; successor material. MINOR: an empty paren body is dropped (inert). Sizing re-derived 1/12/34/1 against 2/12/30/1, telemetry."
+    ],
+    "ts": "2026-09-05T23:27:36Z"
+  }
 }

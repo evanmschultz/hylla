@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "EV-OVERLAP-VEC-c build proof",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF EV-OVERLAP-VEC-b (FAILED, work KEPT and committed at 40001504: six route-driven tests and a pairwise oracle in crates/hylla-storage-libsql/tests/embedding_window_overlap.rs). Both lenses converge on a transposed module-doc sentence (negative version_end read as open belongs to the bounding NODE window, not to node_embeddings, whose production reads define open as IS NULL), and the falsifier found the clause-1 miss: the Embedded arm in crates/hylla-storage-libsql/src/vector.rs (near the EmbeddingOutcome::Embedded match, prior below expected start) is the only place an abutting pair is MINTED in one step and no test reaches it, so an off-by-one on its close bound stays green. THE SEAM: reach that arm with an open head and hand the result to the existing oracle, or prove by trace it is unreachable in production and say so in the miss list. GUARDS as truth conditions: doc sentences true of this table; the one-route sentence true or deleted; the miss list carries the three ruled blind spots; the oracle also flags an inverted end; the migration fixture gives the pairwise loop at least one same-identity pair; the refusal-predicate test names its in-crate sibling. This record dictates NO wording. Deleting a sentence is licensed. RE-DERIVE every coordinate.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EV-OVERLAP-VEC-c"
@@ -31,5 +31,11 @@
   "target_id": "EV-OVERLAP-VEC-c",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 2 MINOR, 2 INFO), landed by the orchestrator from the twin's plain-text report; attachment ABSENT; no denied calls. Executed: 431/431 (430 plus one) and the overlap binary 7/7. Diff read: one test file, vector.rs unchanged, falsifier restored. Clause 1 traced byte by byte: the Embedded arm closes the prior at the expected start and inserts at the same start in one step; the head stays open because the batch that opens the first node row closes nothing so the sweep gate never fires, and had the sweep run it would have REFUSED (the bounding-node join fails) rather than retired, so the gating is load-bearing; the head read yields the backfilled start below the expected start and passes the two guards into the arm; the oracle runs first, then the compared-pair count, then the exact abutting pair. The falsifier's red is INFERRED consistent from the close bound, scoped to the one arm that no other overlap test takes. Clause 2: the rewritten negative-end sentence is true against every liveness read of node_embeddings (IS NULL at eleven sites including top_k) and the negative convention appears only on the node side; the one-route sentence and the miss list are true of the tests they describe; the Embedded arm correctly left the miss list. Clause 3: malformed covers below-zero and below-start, the terminator maps both to the open sentinel, a direct lone-row flag exists; the compared count is asserted at one; the sibling comment names the apply.rs test with WHY. Clause 4: additive diff, no count(*) or SELECT 1, universal sweep reviewed. MINOR-1: the \"each either reaches the writer with the head already retired, or is refused\" sentence is an imprecise disjunction (three tests have the head ABSENT, one never reaches the writer) though its consequence holds. MINOR-2 (the unlocked-hardening class): the inverted-end half of malformed has no constructing test. INFO: sizing re-derived test_loc 157 against the planner's 80, telemetry; the disjointness helper's new count return is ignored at five sites."
+    ],
+    "ts": "2026-09-05T23:28:23Z"
+  }
 }

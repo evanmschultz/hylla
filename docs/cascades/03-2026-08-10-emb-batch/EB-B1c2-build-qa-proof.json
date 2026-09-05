@@ -1,0 +1,36 @@
+{
+  "id": "EB-B1c2-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB-B1",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "EB-B1c2 build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF EB-B1c (FAILED, work KEPT at 0fc96ac7). The Rust write DTO gained max_batch_tokens, but app/src/lib/hylla/types.ts (the hand-written mirror of the setting, near AlgoModelSetting) lacks it and app/src/settings/sections/AlgoModelsPanel.tsx rebuilds a fresh setting from its draft on save (toDraft, toWire, the upsert call), so a budget an operator declared through MCP is SILENTLY ERASED by an FE edit-and-save and the resolver falls to the shipped definition: a section 1 fail-loud violation no compiler sees. THE SEAM: the mirror carries the field, the draft and wire conversions carry it through, the panel shows an input for it, and a guard goes RED when the FE drops any declared field of the setting on save (a round-trip test over the conversions, plus a Playwright check against the real devserver that a declared budget survives an edit-and-save). The mirror docstring (never widen without the backend) is made true again. FE lane: Playwright against the live backend at three breakpoints; one Playwright agent at a time. WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE, executed: a declared max_batch_tokens set through the backend survives an FE edit-and-save unchanged (Playwright against the real devserver, the value read back from the settings API after save), and a unit round-trip over toDraft and toWire preserves every field of a fully populated setting; the FALSIFIER removes the field from toWire and shows both red, restored. REFUTING OBSERVATION: a declared field absent after save; the round-trip green with a dropped field.",
+    "GUARD, may only say NO: the panel input refuses a non-positive budget with a visible role=alert error and sends no request; an absent budget stays absent (no default injected by the FE); the mirror docstring is true; tsc --noEmit -p tsconfig.e2e.json and biome lint clean; three breakpoints recorded."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1c2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

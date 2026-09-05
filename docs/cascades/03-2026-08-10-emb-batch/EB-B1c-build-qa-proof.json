@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: EB-B1c",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: ABSORBS EB-B1d, WHICH COULD NOT BUILD ALONE. THE SEAM: an operator-declared batch budget travels the whole write path -- AlgoModelSetting carries max_batch_tokens, validate refuses a non-positive one, to_layer_pairs projects it as a PinnedLeaf::Inferred env pair, and resolve_algo_model reads it back with the declaring layer's provenance. WHY ONE NODE AND NOT TWO: the field and its projection are not separable. A node adding only the field is satisfied by an INERT change -- a DTO field with no projection and no reader -- which DL-242 makes a builder STOP. A node adding only the projection presupposes a field nobody owns, which is exactly why EB-B1d reported BLOCKED. RE-DERIVED BYTES, all in crates/hylla-config/src/models.rs: AlgoModelSetting is at :309-336 with SEVEN fields and no batch leaf; #[serde(deny_unknown_fields)] at :308; to_layer_pairs at :442-473 with the MAX_INPUT_TOKENS arm to mirror at :454-459. The READ side already landed -- ModelEntry.max_batch_tokens at :211 and the resolver arm at :539-558. ADDING THE FIELD BREAKS FOUR EXHAUSTIVE USES THIS NODE MUST OWN, and two of them are on surfaces the workspace gate cannot see: crates/hylla-mcp/src/tools/settings.rs:135 is a construction (E0063) and :149 is a DESTRUCTURE (E0027, a different error class); crates/hylla-fe-api/src/bin/devserver.rs:1339 is visible only under --all-features; and app/src-tauri/src/settings_cmds.rs:802 is in a crate EXCLUDED from the workspace. Six in-file test literals also move: models.rs:1196, :1232, :1259, :1291, :1321, :1357.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B1c"
@@ -47,5 +47,11 @@
       "body": "VALIDATION PLAN REGENERATED FROM THE TARGET'S CURRENT PLAN. An earlier sweep regenerated twin ACCEPTANCE and stopped there, so twins kept prescribing instruments their targets had since forbidden -- EB-B11's twins instructed the planner-level check its target explicitly rules out. Copying the clauses without the instruments left the twin grading the right property by the wrong means."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 0 MINOR, 2 INFO), landed by the orchestrator from the twin's plain-text report; attachment ABSENT; one denial by the write gate on a cargo-output redirect to the scratchpad (re-run without it), so the conduct self-report is void and the findings are corroborated by the orchestrator's own re-run (config 194, mcp and libsql 946 together, fe-api all-features 73, workspace check 0, tauri check 0, clippy 0, fmt 0). Executed by the twin: config 194/194, mcp 515/515, fe-api all-features 73/73, workspace check exit 0, tauri check exit 0. Verified from bytes: the round-trip asserts read-back value and Env provenance BEFORE the leaf shape, so the deleted projection arm dies on read-back; the resolver arm carries the declaring layer's provenance and never Default; validate refuses non-positive with the keyed InvalidCap the read side uses; deny_unknown_fields rejects the misspelling; absent stays None through validate and resolve with no compiled default (the sibling max_batch_items falls back to a cascade KEY, not a number, and this field has no such arm); exactly four exhaustive construction or destructure sites outside the module's tests, all updated, no fifth. Sizing re-derived 2/33/58/2 against the planner's 2/14/40/1; the record's own history dropped and re-folded models.rs and never counted the mcp DTO half; telemetry. INFO: the TypeScript mirror of the model setting lacks the new field, so the FE cannot yet declare it (structural typing, no break, outside paths); the write DTO carries no max_batch_items while the read entry does."
+    ],
+    "ts": "2026-09-05T23:29:21Z"
+  }
 }

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "a carrier payload is read past a non-leading paren and the option terminator",
   "objective": "SUCCESSOR OF CW-N29j (FAILED, work KEPT at 92a119f1, which closed the executed leading-paren bypass). Two SUSPECTED escapes on the mechanism arm, byte-derived by the falsifier and not yet executed (its persona cannot run carriers): (1) the eval branch of _carrier_payload in .claude/hooks/subagent_gate.py reads a paren-wrapped body only when the paren is the FIRST word; a later paren still ends the word list, so eval \"true;\" \"(cp a HYLLA.md)\" is predicted ALLOW while bash runs the subshell. (2) The shell branch returns the word after -c verbatim, so bash -c -- \"cp a HYLLA.md\" judges the double dash itself while bash consumes it as the option terminator and runs the next argument; the eval branch already skips the terminator, the shell branch does not; composes with the paren shape. EXECUTE BOTH FIRST against the unchanged hook (scratchpad probe, python3 -B file) and paste the verdicts; then close them so the existing recursion judges the body. Also: the carrier docstring states the opening-paren rule without the first-word qualifier that makes it true (qualify or delete); the git twin rows carry no cause label (add a DENY-GIT token pinned to the git reason text); an env-prefix row X=1 bash -c \"(cp a HYLLA.md)\"; the here-string payload shape named as a residual with WHY or locked. Hook lane: builds ALONE. WHY only; section 8.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "CW-SEAL"
@@ -36,5 +36,59 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT and COMMITTED at 775f6951 (both suspected escapes REPRODUCED on the unchanged hook and closed: the eval word list reads a paren body at any position, the shell branch skips exactly one option terminator as bash does; a DENY-GIT cause token; 715/715 then, 723/723 now on the orchestrator's re-run), on the build-QA twins: proof SUPPORTED (1 MAJOR residual out of claim, 2 MINOR) and falsification REFUTED (OPUS FALLBACK LENS; 2 MAJOR, 1 MINOR). The twins CONVERGE on the residual: the eval loop breaks after the paren body, so words after a subshell are never judged (eval \"(true)\" \"; cp a HYLLA.md\"), and the docstring's WHY claims the rest is judged. Same family, thirteenth spelling; owned by CW-N29n's operand union (every word of eval's list judged, any deny wins). Builder conduct: one denied sed pipe, disclosed; attachment PRESENT and REFUSED."
+    ],
+    "ts": "2026-09-05T23:27:36Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T23:23:45Z",
+      "by": "build-qa",
+      "basis": "re-derived from git show 775f6951: subagent_gate.py +30-8, ONE symbol touched (_carrier_payload; _paren_body unchanged) -> 12 code lines after 11 docstring + 7 comment lines; subagent_gate_test.py +34-1 (8 new rows, 1 re-pin, DENY-GIT elif). planner said prod_symbols 2 / test_loc 30",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 12,
+        "test_loc": 34,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 1
+        },
+        "test_loc": {
+          "recorded": 30,
+          "measured": 34
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T23:25:37Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show 775f6951: subagent_gate.py +30/-8 = 13 executable added lines, 10 docstring, 7 comment, 2 removed; ONE production symbol touched (_carrier_payload), not 2 \u2014 the planner figure counted a symbol the diff does not change. subagent_gate_test.py +34/-1 (16 case-tuple lines, 10 CASES comments, 8-line DENY-GIT harness arm). Telemetry only, no veto (DL-241).",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 13,
+        "test_loc": 34,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 13
+        },
+        "test_loc": {
+          "recorded": 30,
+          "measured": 34
+        }
+      }
+    }
+  ]
 }
