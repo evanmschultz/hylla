@@ -1078,6 +1078,12 @@ RESULTS = [
     case("[SE-B36] G12 is a tag", "GREEN",
          cited("PC-B2.json", "G12 at " + CHECKER + ":10 names the milestone.", CHECKER),
          absent="the name written next"),
+    # A LOWER-CASE head run is no capital run, so the demand that SOME capital reach a lower-case
+    # letter is the only thing keeping this one silent — every other silence case here carries no
+    # lower-case letter at all, and would stay silent with that demand relaxed to any lower-case.
+    case("[SE-B37] fpsP95 is a tag: its lower-case head run is no capital run", "GREEN",
+         cited("PC-B2.json", "fpsP95 at " + CHECKER + ":10 names the metric.", CHECKER),
+         absent="the name written next"),
     # A capital opening NOTHING is not a run, which is what keeps ordinary English out. Both of
     # these satisfy the lower-case demand and must still fail the shape.
     case("[SE-B36] a capitalised English word is not a name", "GREEN",

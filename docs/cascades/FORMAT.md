@@ -359,8 +359,8 @@ roughly 85% of prose citations no longer point at what they claim, and most of t
 
 So the checker reads the name you write NEXT TO the citation, and it reads it only if that name
 LOOKS like code: carrying `_` or `::` or `()`, or spelled in interior camel case — every capital past
-the first CHARACTER opening a run of at least one letter or digit, and at least one of those runs
-reaching a lower-case letter. Write `emit_report at x.rs:12`, or `x.rs:12
+the first CHARACTER opening a run of at least one lower-case letter or digit, and at least one capital
+run, the first included, reaching a lower-case letter. Write `emit_report at x.rs:12`, or `x.rs:12
 IngestOutput`, or put such a name in backticks, and on a record that can still dispatch the checker
 asserts lines 12 of `x.rs` contain it — reporting an **ADVISORY**, never a FAIL, when they do not.
 A range is a reading window: `x.rs:12-40` is satisfied by the name appearing anywhere inside it.
@@ -378,10 +378,12 @@ say so in the record rather than re-deriving a line that was already right.
 name in the SENTENCE next door, a name spelled in ordinary words, a run holding whitespace, `/` or a
 lone `:` — those are phrases and paths, never names — or a claim about what the lines MEAN rather
 than which bytes they hold. The four shape tests above are ALTERNATIVES and any one of them binds,
-so `HTTP::GET`, `AF7_MAX` and `AF7()` are names here whatever their capitals do. What the camel
-alternative alone leaves silent is a token carrying none of `_`, `::` or `()` whose every capital run
-is capitals-and-digits: `AF7`, `E4C0`, `MV3`, `FE3B`, `HTTP2`, `G12`. `NonZeroU32` and `AtomicU64`
-are names — one run reaching a lower-case letter is enough.
+so `HTTP::GET`, `AF7_MAX` and `AF7()` are names here whatever their capitals do. Two shapes carrying
+none of `_`, `::` or `()` fall outside the camel test and stay silent: a token whose every capital run
+is capitals-and-digits — `AF7`, `E4C0`, `MV3`, `FE3B`, `HTTP2`, `G12`, and `fpsP95`, whose lower-case
+head run is no capital run at all — and a token carrying two ADJACENT capitals, which `crates/` and
+`app/src` are full of: `ToolUIPart`, `NotAGitRepo`, `encodeURIComponent`, `WebGL2`. `NonZeroU32` and
+`AtomicU64` are names — one capital run reaching a lower-case letter is enough, the first included.
 
 **Not double-reported.** A citation that does not resolve, or that points past EOF, is the existence
 rule's finding and this one stays quiet — one cause, one line. That is also why a synthetic fixture

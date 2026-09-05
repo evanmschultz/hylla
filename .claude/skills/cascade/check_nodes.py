@@ -1350,12 +1350,20 @@ def _prose_claim(text: str, i: int, j: int) -> str | None:
     refs` following a path, the commonest shape in these records — carries no extractable claim
     and is NEVER advised. Neither is a name the author put in an adjacent SENTENCE, a name
     spelled in ordinary words, or a claim about what the lines MEAN rather than which bytes they
-    contain. The shape test is FOUR alternatives — a `_`, a `::`, trailing call parens, interior
-    camel — and ANY ONE of them binds, so `HTTP::GET`, `AF7_MAX` and `AF7()` are all names here
-    whatever their capitals do. What the camel alternative alone leaves silent is a token carrying
-    none of the other three whose every capital run is capitals-and-digits: `AF7`, `E4C0`, `MV3`,
-    `FE3B`, `HTTP2`, `G12`. The rule catches drift where a record writes a
-    CODE-SHAPED name next to a line number; it says nothing else, and silence certifies nothing.
+    contain. A run holding whitespace, a `/` or a lone `:` is a phrase or a path and is thrown out
+    BEFORE any shape is tried, so a backticked `foo_bar/baz.rs` is silent though it carries a `_`.
+    Past that gate the shape test is FOUR alternatives — a `_`, a `::`, trailing call parens,
+    interior camel — and ANY ONE of them binds, so `HTTP::GET`, `AF7_MAX` and `AF7()` are all names
+    here whatever their capitals do. The camel alternative alone binds a token that opens with a
+    letter, carries at least one capital past that head run and gives EVERY such capital a run of at
+    least one lower-case letter or digit, and lets SOME capital reach a lower-case letter past any
+    digits — the leading capital counts, which is why `NonZeroU32` and `AtomicU64` are names. Two
+    shapes fall outside it and stay silent: a token whose every capital run is capitals-and-digits,
+    `AF7`, `E4C0`, `MV3`, `FE3B`, `HTTP2`, `G12`, and `fpsP95` whose lower-case head run is no
+    capital run at all; and a token carrying two ADJACENT capitals, which `crates/` and `app/src`
+    are full of — `ToolUIPart`, `NotAGitRepo`, `encodeURIComponent`, `WebGL2`. The rule catches
+    drift where a record writes a CODE-SHAPED name next to a line number; it says nothing else,
+    and silence certifies nothing.
 
     LEFT ADJACENCY WINS, because `emit_report at x.rs:12` is the shape authors write; the right
     side is the fallback for `x.rs:12 emit_report`. A citation in backticks has no left neighbour: the
@@ -1398,11 +1406,12 @@ def rule_prose_ref_matches_its_claim(nid, n):
             # needed too: the claim sits AFTER the whole citation, `-60` included.
             tail = _range_tail(text, m)
             last = _range_end(text, m)
-            # A CITATION THIS RULE CANNOT BOUND IS SKIPPED WITHOUT A WORD, and one shape is
-            # skipped by NO other rule either: an in-bounds REVERSED range, `x.py:50-10`. Nothing
-            # names a window there, so a name beside it draws no claim advisory. Reading it as
-            # 10-50 would invent a window the author did not write, and the resolution rule sees
-            # only what overruns EOF. An overrun is its finding, and one cause is one line.
+            # A CITATION THIS RULE CANNOT BOUND IS SKIPPED WITHOUT A WORD, and two shapes reach no
+            # rule's FINDING: an in-bounds REVERSED range, `x.py:50-10`, and a zero line, `x.py:0`.
+            # Nothing names a window there, so a name beside one draws no claim advisory. Reading
+            # `50-10` as `10-50` would invent a window the author did not write, and the resolution
+            # rule sees only what overruns EOF. An overrun is its finding, and one cause is one
+            # line. `rule_collect_unanchored_citations` still LISTS both: unjudged, not invisible.
             if start < 1 or last < start or last > info:
                 continue
             claim = _prose_claim(text, m.start(), tail.end() if tail else m.end())
