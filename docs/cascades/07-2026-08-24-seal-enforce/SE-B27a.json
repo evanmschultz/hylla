@@ -72,5 +72,36 @@
       "LANDED (feat(cascade): advise unanchored line refs on dispatchable records): check_nodes.py +71/-6 rule_existing_line_ref_is_anchored (~:1190) appends to advisories only, scoped status not in (complete, failed), skips anchor_state != existing, refs carrying anchor_text, and whole-file refs; residuals (1) miss message quotes the stripped needle, (2) EMPTY message capped at _REF_SHOWN=160, (3) TAKEN via _bare stripping U+200B/U+FEFF/U+2060 at both sites, (4) an unparseable CB_REF is a reported FAIL naming the ref instead of a silent continue. check_nodes_test.py +66/-2: FX_BLOCK repaired with a real anchor_text; 11 new cases. FORMAT.md sentence corrected - NOTE that edit was swept into orchestrator commit 8e23541e by a directory-wide git add while the builder held the file; attribution defect recorded here, not a builder action. Builder self-report VOID after denied tee/sed calls and one self-reported scratchpad redirect, so the orchestrator re-ran: check_nodes_test.py 189/189 (178 before); per-directory exit codes at HEAD measured through a subprocess harness (not the shell, whose status was masked by the rtk wrapper): 1 everywhere except 02-demo-flag and 04-doc-consol = 0, identical to the builder's before/after table. Builder-executed falsifier on fixtures: D1 strip anchor -> ADVISED, D2a whole-file silent, D2b new silent, D3a failed silent, D3b complete silent, D4 positive control advised; no crash in any direction. Attachment PRESENT and refused."
     ],
     "ts": "2026-09-05T00:37:18Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-05T00:43:08Z",
+      "by": "SE-B27a-build-qa-proof",
+      "basis": "re-derived from 53757ee2 numstat check_nodes.py +71/-6, check_nodes_test.py +66/-2, plus FORMAT.md +6/-1 swept into 8e23541e; prod = check_nodes.py 71 + FORMAT.md 6; symbols = _REF_SHOWN, _INVISIBLE, _bare, rule_existing_line_ref_is_anchored; prod_files counts check_nodes.py and FORMAT.md, the suite is test",
+      "derived": {
+        "prod_symbols": 4,
+        "prod_loc": 77,
+        "test_loc": 66,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 4
+        },
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 77
+        },
+        "test_loc": {
+          "recorded": 15,
+          "measured": 66
+        },
+        "prod_files": {
+          "recorded": 3,
+          "measured": 2
+        }
+      }
+    }
+  ]
 }

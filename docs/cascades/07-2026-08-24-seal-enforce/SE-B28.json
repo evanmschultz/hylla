@@ -35,6 +35,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T00:44:48Z",
+      "author": "orchestrator",
+      "body": "CARRIED from SE-B27a's proof lens (re-derive at HEAD): (1) check_nodes.py ~:1027-1030 the newline/CB_REF rationale sits directly above _REF_SHOWN = 160 and reads as that constant's WHY - separate or move it next to ~:1090-1095; (2) check_nodes_test.py ~:870-871 and ~:876-877 carry past-tense prior-implementation narrative banned by HYLLA.md section 8, and :877 is ungrammatical - rewrite as present-tense WHY; (3) docs/cascades/FORMAT.md ~:322 worked example cites check_nodes.py:608 for CB_REF, which is at ~:1025 at HEAD - re-derive and fix, or anchor it. Take these in SE-B28 since it touches the same files."
+    }
+  ],
   "outcome": null
 }
