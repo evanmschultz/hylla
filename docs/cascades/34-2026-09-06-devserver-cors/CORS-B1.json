@@ -20,13 +20,14 @@
     "hylla-fe-api"
   ],
   "acceptance": [
-    "ORACLE (request level, e2e). For EVERY mutating route on the devserver router - POST /ingest, POST /trust_set, POST /harness, DELETE /harness, POST /prompt, DELETE /prompt, POST /model_settings, DELETE /model_settings, DELETE /routes - the same request sent twice differs ONLY in the Origin header: with Origin http://evil.invalid it answers 403, with Origin http://localhost:1420 it answers something that is NOT 403 (whatever status its own handler produces for the body given, 200/400/404 all acceptable). Bodies are chosen so the allowed arm mutates nothing, so no teardown is owed and the discrimination is the gate, not the handler.",
-    "READS STAY WIDE. GET /artifacts and GET /trust_list carrying Origin http://evil.invalid answer 200 and still carry an access-control-allow-origin response header. A cross-origin browser READ is unchanged by this droplet.",
-    "ABSENT ORIGIN IS NEVER REFUSED. A POST to /trust_set carrying NO Origin header is not 403. This is the clause that keeps every non-browser caller and the existing Playwright APIRequestContext posts in trust.spec.ts working, and it is safe because a browser cannot omit Origin on a cross-origin mutation.",
-    "THE RULE RANGES OVER METHOD, NOT OVER PATH. The verdict is computed by a pure function of (method, origin) with no path input, and its unit test asserts the WHOLE non-safe method set - POST, PUT, PATCH, DELETE - refuses a foreign origin, INCLUDING PUT and PATCH which the router does not currently register, plus GET, HEAD and OPTIONS not refusing. A mutating route added later is therefore covered without touching this code.",
-    "GUARD (may only say NO). A test asserts devserver.rs contains exactly ONE Router::new() construction and exactly ONE middleware::from_fn(dev_cors) application, read from the file's own bytes. A second router, or a dropped layer, is the only way a route can escape a method-keyed gate, and it now fails loudly instead of silently.",
-    "PREFLIGHT FROM THE DEV ORIGIN STILL WORKS. OPTIONS carrying Origin http://localhost:1420 answers 204 with access-control-allow-origin equal to that exact origin (not star) and an access-control-allow-methods listing POST and DELETE, so the FE's cross-origin JSON POST from the Vite page still passes preflight. Observable: the full e2e tier stays green, with no spec newly failing or newly skipping.",
-    "NO NEW DEPENDENCY. The change adds no crate to crates/hylla-fe-api/Cargo.toml and no package to app/. The pure-verdict shape exists precisely so a router round-trip dev-dep (tower ServiceExt, which this crate deliberately does not carry - see the devserver test module doc) is not needed."
+    "ORACLE (request level, e2e). For EVERY mutating route on the devserver router - POST /ingest, POST /trust_set, POST /harness, DELETE /harness, POST /prompt, DELETE /prompt, POST /model_settings, DELETE /model_settings, DELETE /routes - the same request sent twice differs ONLY in the Origin header: with Origin http://evil.invalid it answers 403, with Origin http://localhost:1420 it answers a SPECIFIC non-403 status that the clause NAMES. The body for every route is one the handler REJECTS - malformed JSON or a missing required field - and the allowed arm asserts that exact rejection status, not merely not-403. WHY THE NAMED STATUS IS LOAD-BEARING: the e2e corpus is SHARED and MUTABLE under fullyParallel, so a well-formed POST /trust_set persists a trust row and a well-formed POST /ingest mints an artifact that moves useGraphData largest-artifact default, giving an intermittent scheduling-decided failure in another spec; and an allowed arm accepting ANY non-403 passes on a 500 that means the gate broke the handler. A rejected body makes the allowed arm mutate nothing BY CONSTRUCTION rather than by the author choosing carefully.",
+    "READS STAY WIDE, AND THE REGRESSION LOCK IS NARROW. GET /artifacts carrying Origin http://evil.invalid answers 200 and still carries an access-control-allow-origin response header. That single route is the regression lock: it proves a safe method is unaffected by the method arm. DELIBERATELY NOT LOCKED, and stated rather than hidden: GET /trust_list (devserver.rs:912) returns the developer inventory of TRUSTED FILESYSTEM PATHS and GET node_detail (devserver.rs:346) returns absolute locators plus generated summaries of private code, and both are readable cross-origin by any page open in the developer browser TODAY. This droplet does not widen that and does not fix it - it declines to REGRESSION-LOCK it, so a later droplet may narrow reads without first repealing an acceptance clause. The disclosure is an ACCEPTED RESIDUAL of this droplet, not a property it asserts is safe.",
+    "ABSENT ORIGIN IS NEVER REFUSED. A POST to /trust_set carrying NO Origin header is not 403. This keeps every non-browser caller working and keeps the existing Playwright APIRequestContext post at app/tests/e2e/trust-gate.spec.ts:200 green (the sibling APIRequestContext post is at :84; app/tests/e2e/trust.spec.ts makes only GETs, at :214 and :261, and is NOT the donor). It is safe because a browser cannot omit Origin on a cross-origin mutation. NOTE the boundary this clause shares with the Origin-null clause: absent and unparseable are DIFFERENT inputs and must not collapse to one arm.",
+    "THE RULE RANGES OVER METHOD, NOT OVER PATH, AND IT IS A SAFE-LIST NOT A DENY-LIST. The verdict is computed by a pure function of (method, origin) with no path input. Its unit test asserts that GET, HEAD and OPTIONS are the ONLY methods not refused with a foreign origin, and it proves the safe-list shape by asserting a method OUTSIDE any plausible deny-list enumeration is ALSO refused - TRACE, and an extension method minted with http::Method::from_bytes - alongside POST, PUT, PATCH and DELETE. WHY THE OUT-OF-ENUMERATION METHOD IS THE WHOLE CLAUSE: a deny-list matching only POST PUT PATCH DELETE and the mandated safe-list are INDISTINGUISHABLE under an enumeration, and under the deny-list any future route registered with axum any() escapes the gate. A mutating route added later is covered without touching this code only if the safe-list shape is what shipped.",
+    "GUARD (may only say NO). A test asserts, from devserver.rs own bytes, exactly ONE router construction, exactly ONE middleware::from_fn(dev_cors) application, AND that the LAST route-registration occurrence precedes the layer occurrence. The router-construction count matches ANY constructor spelling, not one literal - Router::new, Router::default and a turbofished Router::<S>::new all count - because a count of a single spelling is a guard that names a property it does not enforce. THE ORDER ASSERTION IS THE THIRD ESCAPE AND IT IS REAL: axum 0.8.9 Router::layer applies only to routes registered BEFORE it (axum/src/docs/routing/layer.md - additional routes added after layer is called will not have the middleware added), so a route chained after the layer escapes a method-keyed gate while both counts still read one. A second router, a dropped layer, and a route registered after the layer are the three escapes, and all three now fail loudly instead of silently.",
+    "AN UNPARSEABLE OR OPAQUE ORIGIN IS REFUSED, NOT TREATED AS ABSENT. A POST to /trust_set carrying the literal header Origin: null answers 403, and so does any Origin value that is present but not the declared dev origin whether or not it parses as a URL. THIS IS THE REALISTIC ATTACK SHAPE, not a corner case: per Fetch, for a method that is neither GET nor HEAD the Origin header is ALWAYS appended, but its value is serialized as null when the referrer policy downgrades it - and the DEFAULT policy strict-origin-when-cross-origin does exactly that for an https page posting to http://127.0.0.1:4952, which is what an attacker page is. Sandboxed iframes and data: documents also yield literal null. FALSIFIABLE COUNTEREXAMPLE this clause exists to kill: an implementation that parses the header and treats a parse failure as absent-therefore-allowed satisfies every other clause here and allows the attack.",
+    "PREFLIGHT FROM THE DEV ORIGIN STILL WORKS. OPTIONS carrying Origin http://localhost:1420 answers 204 with access-control-allow-origin equal to that exact origin (not star) and an access-control-allow-methods listing POST and DELETE, so the FE cross-origin JSON POST from the Vite page still passes preflight. OBSERVABLE, and its real reach is stated rather than overclaimed: the full e2e tier stays green with no spec newly failing or newly skipping, BUT seven specs install a page.route CORS shim that fulfills OPTIONS itself and never reaches the server preflight (trust.spec.ts:38-52 allowCors, plus settings-prompts, transport-timeout, search, kanban, artifacts, trust-gate). Genuine cross-origin cover therefore survives only in the UN-SHIMMED specs that drive mutating requests from the :1420 page - settings-harness.spec.ts and settings-algo-models.spec.ts POST/DELETE, and the graph-* specs - and THOSE are what this clause is read against. Note also that page.request APIRequestContext is not intercepted by page.route, which is why the trust-gate.spec.ts posts reach the server with no Origin.",
+    "NO NEW DEPENDENCY. The change adds no crate to crates/hylla-fe-api/Cargo.toml and no package to app/. The pure-verdict shape exists precisely so a router round-trip dev-dep (tower ServiceExt, which this crate deliberately does not carry - see the devserver test module doc at devserver.rs:1301-1305) is not needed."
   ],
   "context_blocks": [
     {
@@ -43,7 +44,7 @@
       "anchor_text": ".layer(axum::middleware::from_fn(dev_cors))",
       "importance": "critical",
       "kind": "code",
-      "label": "the SINGLE outermost application - why a method-keyed gate covers every route"
+      "label": "the SINGLE outermost application - and axum applies a layer ONLY to routes registered before it"
     },
     {
       "ref": "crates/hylla-fe-api/src/bin/devserver.rs:552-581",
@@ -51,7 +52,7 @@
       "anchor_text": "Router::new()",
       "importance": "critical",
       "kind": "code",
-      "label": "the ONE router; NINE mutating routes here and three POST-verb READS (/graph_view /search /trust_check)"
+      "label": "the ONE router; NINE mutating routes here and three POST-verb READS"
     },
     {
       "ref": "crates/hylla-fe-api/src/bin/devserver.rs:560-563",
@@ -67,7 +68,7 @@
       "anchor_text": "required-features",
       "importance": "high",
       "kind": "config",
-      "label": "why every rust command here needs --all-features"
+      "label": "why every rust command here needs all-features"
     },
     {
       "ref": "app/playwright.config.ts:190-200",
@@ -78,19 +79,51 @@
       "label": "the allowlisted dev origin has a known correct value"
     },
     {
-      "ref": "app/tests/e2e/trust.spec.ts:205-265",
+      "ref": "app/tests/e2e/trust-gate.spec.ts:190-210",
       "anchor_state": "existing",
-      "anchor_text": "trust_list",
+      "anchor_text": "page.request.post",
       "importance": "high",
       "kind": "test",
-      "label": "donor pattern for direct backend requests; its posts send NO Origin and MUST stay green"
+      "label": "THE donor - a real APIRequestContext POST to /trust_set with NO Origin - it MUST stay green (sibling at line 84)"
+    },
+    {
+      "ref": "app/tests/e2e/trust.spec.ts:110-129",
+      "anchor_state": "existing",
+      "anchor_text": "catch",
+      "importance": "medium",
+      "kind": "test",
+      "label": "NOT the donor - its only no-Origin POST is a teardown whose failure is deliberately swallowed"
     },
     {
       "ref": "app/tests/e2e/cors.spec.ts",
       "anchor_state": "new",
       "importance": "critical",
       "kind": "test",
-      "label": "this droplet's request-level oracle"
+      "label": "this droplet request-level oracle"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:340-352",
+      "anchor_state": "existing",
+      "anchor_text": "async fn node_detail(",
+      "importance": "medium",
+      "kind": "code",
+      "label": "a wide GET read returning absolute locators plus summaries of private code - the declared residual, deliberately not regression-locked"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:906-918",
+      "anchor_state": "existing",
+      "anchor_text": "async fn trust_list(",
+      "importance": "medium",
+      "kind": "code",
+      "label": "the trusted-path inventory - cross-origin readable today, declared residual not locked"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:1296-1310",
+      "anchor_state": "existing",
+      "anchor_text": "ServiceExt",
+      "importance": "medium",
+      "kind": "code",
+      "label": "why a router round-trip dev-dep is unavailable, forcing the pure-verdict shape"
     }
   ],
   "sizing": {
@@ -100,13 +133,14 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "RUST UNIT (narrowest, this droplet's own): cargo nextest run -p hylla-fe-api --all-features -E 'test(cors)'. --all-features is REQUIRED - the devserver bin is required-features = [devserver] (crates/hylla-fe-api/Cargo.toml:47-49), so a plain -p run compiles none of this file.",
+    "RUST UNIT (narrowest, this droplet own): cargo nextest run -p hylla-fe-api --all-features -E 'test(cors)'. --all-features is REQUIRED - the devserver bin is required-features = [devserver] (crates/hylla-fe-api/Cargo.toml:47-49), so a plain -p run compiles none of this file.",
     "DEVSERVER-BIN BLINDNESS: cargo check --workspace --all-targets --all-features. A per-crate check without --all-features never builds the bin at all.",
     "BLIND SURFACE 1 (app/src-tauri is workspace-EXCLUDED): env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets. Expected a no-op here (no pub fe-api signature changes) - run it anyway per HYLLA.md section 2.1.",
     "BLIND SURFACE 2 (Playwright is not a Cargo target) - THE REGRESSION ORACLE: env -C app pnpm exec tsc --noEmit -p tsconfig.e2e.json, then env -C app pnpm exec playwright test tests/e2e/cors.spec.ts, then env -C app pnpm test:e2e ONCE for the whole tier. SERIALIZER: one Playwright agent at a time - it binds :4952 and :1420 and shares one corpus - and no cargo agent may be building, or the self-built devserver blocks on the package-cache lock and the tier times out as a false red.",
-    "FALSIFIER 1, MUST BE RUN AND OBSERVED RED (builder, who holds Edit; a QA twin cannot mutate). In the production verdict, delete the method arm - make the fn refuse only when the origin is foreign, ignoring the method. cors.spec.ts's reads-stay-wide clause must go RED (foreign-Origin GET /artifacts becomes 403). Revert.",
-    "FALSIFIER 2, MUST BE RUN AND OBSERVED RED. In the production verdict, treat an ABSENT Origin as foreign. The absent-Origin clause AND app/tests/e2e/trust.spec.ts must go RED. Revert. This is the arm that discriminates a real gate from one that merely breaks tooling.",
-    "FALSIFIER 3, MUST BE RUN AND OBSERVED RED. Stamp the 403 as a response HEADER only and let next.run proceed (header policy without a server-side refusal). The e2e oracle's 403 assertions must go RED, proving the oracle observes a refused REQUEST and not a stamped header.",
+    "FALSIFIER 1, MUST BE RUN AND OBSERVED RED (builder, who holds Edit; a QA twin cannot mutate). In the production verdict, delete the method arm - make the fn refuse only when the origin is foreign, ignoring the method. The reads-stay-wide clause must go RED (foreign-Origin GET /artifacts becomes 403). Revert.",
+    "FALSIFIER 2, MUST BE RUN AND OBSERVED RED (builder, who holds Edit; a QA twin cannot mutate). In the production verdict, treat an ABSENT Origin as foreign. The absent-Origin clause in cors.spec.ts AND app/tests/e2e/trust-gate.spec.ts must go RED - that spec makes real APIRequestContext posts to /trust_set at :84 and :200 with no Origin. DO NOT name app/tests/e2e/trust.spec.ts here: its only direct backend calls are GETs at :214 and :261, wide under either arm, and its one no-Origin POST is a teardown at :116-120 whose failure is deliberately swallowed by .catch at :120 - so it stays GREEN under this mutation and a builder observing that green would mis-report BLOCKED or wrongly conclude the mutation was inert. Revert. This is the arm that discriminates a real gate from one that merely breaks tooling.",
+    "FALSIFIER 3, MUST BE RUN AND OBSERVED RED. Stamp the 403 as a response HEADER only and let next.run proceed (header policy without a server-side refusal). The e2e oracle 403 assertions must go RED, proving the oracle observes a refused REQUEST and not a stamped header.",
+    "FALSIFIER 4, MUST BE RUN AND OBSERVED RED. In the production verdict, parse the Origin header and treat a parse failure as absent-therefore-allowed - the single most likely way a correct-looking implementation gets written. The Origin-null clause must go RED while every other clause stays green, proving that clause discriminates the realistic attack shape from the tooling carve-out rather than riding on the foreign-origin arm. Revert.",
     "NOTE the two specs that SKIP by design in a default tier run (search.spec.ts, graph-scale.spec.ts want the hylla@main corpus): a reported skip is not a regression, but NAME it."
   ],
   "unknowns": [],
@@ -119,6 +153,11 @@
       "ts": "2026-09-06T23:35:36Z",
       "author": "orchestrator",
       "body": "DECLARED RESIDUAL, because node.py has no writer for the unknowns field and this is therefore genuinely unreachable rather than merely unwritten. The intended value, verbatim: Allowlist source is an open fork, compiled const versus an --allow-origin flag, see CORS.json comments, acceptance is satisfied by either. ORCHESTRATOR LEAN, recorded so the builder is not left guessing and so plan-QA can attack it: the compiled const, because a startup flag is a devserver STARTUP change and this repo has a measured history of startup changes breaking the Playwright tier invisibly to the workspace gate. That lean is not binding - the acceptance is mechanism-agnostic by design and either satisfies it."
+    },
+    {
+      "ts": "2026-09-06T23:45:31Z",
+      "author": "orchestrator",
+      "body": "ROUND-1 PLAN-QA REPAIR. Both lenses REFUTED and both findings were real. THE PROOF LENS killed the ranging argument - axum 0.8.9 Router::layer applies only to routes registered BEFORE it, so a route chained after the layer escapes a method-keyed gate while exactly-one-router and exactly-one-layer both still read true. That is a third escape the guard could not see, and its own text asserted closure, which is the false-guarantee class that stops the search for the defect it names. The guard now asserts ORDER, and counts any router-constructor spelling rather than one literal. THE FALSIFICATION LENS killed the threat model - every clause used Origin http://evil.invalid, but the realistic attacker page sends Origin: null, because the default referrer policy downgrades an https origin posting to http loopback. An implementation that parses the header and treats a parse failure as absent-therefore-allowed passed all seven clauses and allowed the attack. That is now its own clause plus FALSIFIER 4. Both lenses independently caught the same mis-citation - the no-Origin APIRequestContext POST is trust-gate.spec.ts lines 200 and 84, NOT trust.spec.ts, whose only direct calls are GETs - so FALSIFIER 2 as written named a RED that cannot occur and would have read to a builder as inert. Also repaired: the method clause is now a SAFE-LIST proven by an out-of-enumeration method, because a deny-list and a safe-list were indistinguishable under the old enumeration; the allowed arm now uses a body the handler REJECTS and asserts that exact status, since the e2e corpus is shared and mutable under fullyParallel and any-non-403 passes on a 500; and the preflight clause now names the seven page.route-shimmed specs so tier-green is not read as a stronger observable than it is. SCOPE RULING ON THE READS - MAJOR-6 asked for a disclosure argument, and the answer is to NARROW THE LOCK, not widen the droplet. GET /trust_list returns the trusted-path inventory and node_detail returns absolute locators plus summaries of private code, both cross-origin-readable today. This droplet no longer regression-locks that: it locks GET /artifacts only and DECLARES the disclosure as an accepted residual, so a later droplet can narrow reads without first repealing an acceptance clause. Sizing unchanged at 2/55/150/1 - one clause added, no new production symbol."
     }
   ],
   "outcome": null,

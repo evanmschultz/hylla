@@ -1,0 +1,31 @@
+{
+  "id": "CORS-plan-qa-falsification-r2",
+  "cascade": "34-2026-09-06-devserver-cors",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on CORS",
+  "objective": "Attack CORS to refute. This is a SECURITY fix on the gate standing between an editing agent and real source, so a hole here matters more than elsewhere. PRIZE TARGETS. One: the oracle claims to RANGE because the verdict takes no path input - attack whether a mutating route could escape it, for example a route mounted on a second router, a nested router, a layer applied inside rather than outside, or a handler reachable by a method the non-safe set omits. Two: attack the origin-absent-is-allowed decision - the plan permits a request with no Origin header on the ground that a browser cannot omit Origin on a cross-origin mutation. Verify that claim rather than accepting it, and consider non-browser callers. Three: attack whether the 403 can be bypassed by a simple request shape that skips preflight, which is the exact reason the plan chose server-side refusal. Four: attack whether the e2e regression oracle can pass while the guard is inert. Five: the plan deliberately leaves Allow-Headers star and all GET reads wide - attack whether that is genuinely safe or merely unexamined. Label reading-only conclusions SUSPECTED; executed adversarial mutation belongs to Sol.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CORS",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

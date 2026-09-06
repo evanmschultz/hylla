@@ -10,8 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "CORS-plan-qa-proof",
-    "CORS-plan-qa-falsification"
+    "CORS-plan-qa-proof-r2",
+    "CORS-plan-qa-falsification-r2"
   ],
   "paths": [],
   "crates": [],
