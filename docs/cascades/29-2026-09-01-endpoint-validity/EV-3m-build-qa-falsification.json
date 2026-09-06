@@ -1,0 +1,36 @@
+{
+  "id": "EV-3m-build-qa-falsification",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for EV-3m",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SUCCESSOR TO EV-3d (kept work), from its falsification MAJOR. EV-3d correctly deleted read_node_at's Rust-side band test (storage owns the band rule), but the deleted docstring (2b6977a2^ search.rs ~:175-179) stated a PRODUCT property: a bound R spawn must never surface another session's in-flight keystrokes. That property now has no enforcer: VersionPin parses snapshot:<i64> with no band validation (crates/hylla-mcp/src/authority.rs ~:51-63), resolve_pin passes it through verbatim (authority_gate.rs ~:176), so a pin like snapshot:1000001 becomes BoundedRead.at = At(working(1,1)) (~:157-161) and hylla_read_node (tools/read.rs ~:129) plus the link tools (tools/link.rs ~:190, ~:216) return another session's overlay row. THE SEAM, at the AUTHORITY layer and nowhere else: a session-less R tool call whose explicit snapshot pin lies in the working band (value >= SCALE and value % SCALE != 0) is REFUSED with a typed error naming the pin and stating that working overlays are session-scoped - never silently coerced to a committed pin, never re-filtered in Rust after the storage read. The GDD tools that legitimately read their OWN session's overlay are untouched (they carry a session, state how the seam tells them apart - the entry point, not a name list). Re-derive every coordinate. WHY only in comments; no dates/rounds/DL narrative. DEVELOPER FORK RECORDED: if the developer rules the isolation property repealed, this droplet is closed by ruling instead; until then the refusal is the conservative reading of the deleted sentence.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3m"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE, one named test over embedded libsql: a hylla_read_node call (through the real tool entry, not read_node_at directly) with a working-band snapshot pin (SCALE*1 + 1) against a corpus where another session's overlay is open is REFUSED with the typed error naming the pin; control: the same call with a committed pin returns the committed row; control: the GDD session tool reading its own overlay still succeeds. REFUTING OBSERVATION: the overlay row's name or content reaching the R tool's wire.",
+    "GUARDS: read_node_at stays band-free (rg is_working over search.rs hits prose only); the refusal is raised BEFORE any storage read; link tools inherit it through the same authority path (assert one link tool arm); mcp suite +1; clippy, fmt, workspace check clean; section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3m",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

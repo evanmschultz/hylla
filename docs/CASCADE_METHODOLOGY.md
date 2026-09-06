@@ -354,10 +354,10 @@ labelled "one non-separable unit" and accepted on the label. That batch still sp
 it plainly served many oracles — the protection moved from an arithmetic proxy to the property the
 proxy stood in for.
 
-### 3.1 FOUR ORCHESTRATOR DEFECT SHAPES, each with a rule
+### 3.1 FIVE ORCHESTRATOR DEFECT SHAPES, each with a rule
 
 Measured 2026-08-09: the orchestrator's own defects clustered into three shapes, not many. A fourth
-was measured 2026-08-12 and is listed last.
+was measured 2026-08-12 and a fifth on 2026-09-06; both are listed last.
 
 1. **INFERRED OVER A CORRECT DOCUMENT.** (A harness split assumed; "the shape already matches"; a
    false docstring shipped; a developer ruling requested on a false premise.)
@@ -399,6 +399,25 @@ was measured 2026-08-12 and is listed last.
    **Corollary, and it is the cheap half: state the CLAIM and let the delegate find the anchor.**
    "the MCP ingest surface never attaches an embedding runtime — find it" is both safer and shorter
    than a line number that will be wrong.
+5. **COPIED A LENS'S CLAIM INTO A CLAUSE AND GRADED THE BUILDER BY IT.** The unverified sentence
+   does not have to be a dismissal. A lens's "this WOULD happen" is a claim exactly as much as its
+   "this CANNOT happen", and a WOULD copied into an acceptance clause becomes the contract the
+   builder is graded against.
+   **MEASURED 2026-09-06 on `EV-3o2`.** The record ordered: move the later committed apply above the
+   working-set open, and the overlay will silently mint above the pin. Storage REFUSES that —
+   `advance_working_set` compares the open band against `max(head_committed_band, 1)` and returns a
+   loud `SessionBandMismatch`, with a docstring naming that exact case — so the mutation died at
+   SETUP above the graded assertion and the clause was UNSATISFIABLE as written. The builder called
+   the setup death COLLATERAL rather than detection, which is the correct reading.
+   **IN BOTH MEASURED CASES THE ORIGIN WAS THE SAME: the sentence came from the previous round's
+   lens and was never verified.** The other, within the same session, was a dismissal of a bash
+   function-substitution gap as unreachable, whose zsh half held while its bash half did not: this
+   host's PATH bash is 5.3.15 and runs funsub inside a carrier payload.
+   **RULE: treat `unreachable`, `not supported` and `cannot happen here` in any verdict as findings
+   that still owe evidence, especially when the warrant is a fact about the HOST — a tool version, a
+   shell, an OS default — which is one command to measure and exactly the kind of fact a model
+   answers from training data instead.** The reachability obligation this episode also exercised is
+   NOT restated here: §6.4 and §6.4b own it, and §6.4b makes it a `validation_plan` FIELD.
 
 ## 4. Vocabulary (DL-146)
 

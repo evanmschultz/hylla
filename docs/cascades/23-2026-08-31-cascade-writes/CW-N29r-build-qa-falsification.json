@@ -1,0 +1,38 @@
+{
+  "id": "CW-N29r-build-qa-falsification",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for CW-N29r",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: MEASURED BY THE ORCHESTRATOR 2026-09-05, and it is an information-architecture defect, not a cosmetic one: forty cascade records hold an acceptance list of LENGTH ONE whose single element is the JSON text of the real four-clause array. Cause: replace and create refuse a --value carrying a backtick pair, correctly, because a shell may already have eaten it; the only backtick-safe input is --value-file, and --value-file supplies exactly ONE element for the whole list. So a list whose clauses contain backticks, which is every hook-lane and storage-lane droplet, cannot be written correctly at all, and the orchestrator worked around it by passing the whole array as one value. Consequences: per-clause grading is gone, every guard clause and its refuting observation is fused into one string, and check_nodes cannot count oracles. THE SEAM: let a list-writing verb take a repeatable per-element file, so N clauses arrive as N elements with no shell in the path. The backtick refusal on --value STAYS, unweakened; a carve-out that lets a backtick through --value would be a guard narrowing itself. Then repair the live records, targets and twins both, with regen_twins for the twins. RE-DERIVE every coordinate. WHO EXECUTES node.py WHILE THE EDIT IS IN FLIGHT: every planner, every QA landing and the orchestrator outcome and comment calls, so this droplet runs with the cascade write path QUIESCED and ALONE. WHY only, section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N29r"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE, in .claude/skills/cascade/node_test.py, cause-pinned: a list-field write given N per-element files produces a list of N elements, each byte-identical to its file, on a field whose clauses contain backtick pairs and double quotes. FALSIFIER, RUN AND OBSERVED RED then restored: make the writer join the files into one element, and exactly that row goes red. REFUTING OBSERVATION: the row passes against a writer that concatenates, or against a writer that splits on a delimiter inside a clause.",
+    "GUARD, may only say NO: the backtick refusal on the inline value flag is UNCHANGED and still refuses, locked by a row that asserts the refusal message and a non-zero exit. A carve-out letting a backtick reach the inline path is a REFUTING OBSERVATION on its own.",
+    "GUARD, may only say NO: every existing node_test row keeps its verdict, and the single-file spelling still writes exactly one element, so no caller of the old shape changes meaning. REFUTING OBSERVATION: an existing row flipping; the one-file spelling producing a length other than one.",
+    "GUARD, may only say NO: python3 -B .claude/skills/cascade/node_test.py green with the new rows counted, re-derive the total, and python3 -B .claude/skills/cascade/check_nodes.py over every cascade directory reports no new error. The record REPAIR is NOT in this droplet; it is the orchestrator work this droplet unblocks. WHY only, section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N29r",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

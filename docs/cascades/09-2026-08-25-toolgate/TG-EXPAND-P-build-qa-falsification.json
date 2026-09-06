@@ -1,0 +1,39 @@
+{
+  "id": "TG-EXPAND-P-build-qa-falsification",
+  "cascade": "09-2026-08-25-toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for TG-EXPAND-P",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: SEAM: carrier detection in .claude/hooks/subagent_gate.py. A LIVE BYPASS OF THE GIT GUARD, found by TG-F4 never-run falsification twin and confirmed by me at the bytes. Bash prompt-string expansion RE-EVALUATES a variable value as a prompt, and prompt strings undergo command substitution with the relevant shell option on by default - so a variable holding a literal command substitution EXECUTES when expanded that way. A builder persona can reach it: the shell-dash-c carrier is ALLOWED for that persona, proven by a green test already in the suite. The gate allows the whole construct for two reasons that are each individually CORRECT and MUST STAY correct: single quotes suppress substitution detection, which TG-F4 acceptance clause 2 REQUIRES because the stored text is genuinely inert; and the expansion sits in ARGUMENT position where a parameter leaves the command word alone. No substitution sigil ever reaches the detectors. A ranged search for that operator family across both hook files returns EXIT 1, ZERO MATCHES - there is no handling to have regressed. THE FIX MUST TARGET THE RE-EVALUATING EXPANSION, NEVER THE QUOTES: denying single-quoted substitutions would breach TG-F4 clause 2 and deny text that never executes, which is the failure that trains people to route around the gate. THIS IS A CLOSED SET, WHICH IS WHY IT CAN BE RANGED RATHER THAN SAMPLED: bash parameter-expansion operators are a FINITE DOCUMENTED LIST, unlike the unbounded Rust attribute grammar that defeated four rounds elsewhere in this repo. Enumerate the whole operator set and rule on EACH - which re-evaluate their value such that a substitution inside it executes, and which do not. That enumeration IS the deliverable, because it is what makes the property provable instead of patched. TG-F4 itself is terminal and cannot be reopened; why it sat undetected is recorded there.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-EXPAND-P"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE ORACLE, ONE observable: a command that reaches a git MUTATION or a WRITE through a re-evaluating parameter expansion is DENIED, for every operator in that class. REFUTING OBSERVATION, which must be shown ALLOWING before the fix: the prompt-expansion form carrying a single-quoted command substitution, driven as a builder persona through the real hook. Drive the whole operator set as a TABLE, not as one case - the set is finite and documented, so ranging over it is achievable here and enumerating one form is not.",
+    "THE ENUMERATION IS PART OF THE DELIVERABLE: every bash parameter-expansion operator is listed with a RULING - re-evaluates its value, or does not - and the ones that do NOT are covered by an ALLOW case so the ruling is executable rather than prose. A ruling with no test is an assertion; a ruling with a test is a contract.",
+    "GUARD, may only say NO, and it is the clause most at risk from a careless fix: text that NEVER EXECUTES is still ALLOWED. A single-quoted command substitution that is merely STORED, never expanded through a re-evaluating operator, must stay ALLOWED - TG-F4 acceptance clause 2 requires it. Include the storage-only form as an explicit ALLOW case alongside the executing form, so the pair distinguishes EXPANSION from STORAGE rather than pattern-matching the quotes.",
+    "GUARD: the existing suite cases stay green. This hook is the enforcement boundary every delegated agent runs under, so a regression here silently widens what every agent may do. Report the exact count before and after.",
+    "GUARD: the shipped prose states what the choice does NOT cover. If the fix handles the executing operators but not some other re-evaluation route, name it where the claim is made. This repository is at twelve false-guarantee sentences and the node being repaired here claimed a universal over a grammar it had sampled."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-EXPAND-P",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -30,7 +30,13 @@
   "require_children_complete": false,
   "target_id": "MD-27p",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T01:18:28Z",
+      "author": "orchestrator",
+      "body": "CORRECTION to this outcome, which is write-once and so cannot be edited where it lives. Its DISPOSITION names the successor as MD-27q. That id was already taken by a COMPLETE node titled the real-producer submit test refuses the head it actually received. The real successor is MD-27p2, minted with twins, carrying the bound-label join and the three prose repairs. Nothing else in the verdict changes."
+    }
+  ],
   "outcome": {
     "verdict": "REFUTED",
     "evidence": [

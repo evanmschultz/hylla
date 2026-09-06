@@ -1,0 +1,43 @@
+{
+  "id": "CW-N29q",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "only a here-string on the script descriptor satisfies stdin",
+  "objective": "SUCCESSOR OF CW-N29p (FAILED, work KEPT at b5d942b9, which closed four reproduced ALLOW shapes; this closes the narrower remainder). BLOCKING, byte-traced by the falsifier and NOT yet executed: in .claude/hooks/subagent_gate.py the redirection scanner strips a leading digit run to recognise the here-string operator and then sets the satisfied flag UNCONDITIONALLY, and that flag is the only thing suppressing the closed-script catch-all. So a here-string written on a NON-ZERO descriptor is collected as a payload, marks standard input satisfied, and the deny never fires, while the shell still reads its script from the pipe on descriptor zero and runs it unseen. The three sentences the previous round added are false for the same reason: the helper docstring names descriptor zero, the deny text names standard input, and the code asks no descriptor question at all. THE SEAM: the flag is set only where the operand actually feeds the descriptor the shell reads its script from, with the zero-prefixed and bare spellings kept permissive as the discriminating controls. Also correct the comment claiming the bare-redirection form allows what a command-word form allows, which is false because the confined arm additionally requires the command word to be on its allowlist. EXECUTE every shape first against the unchanged hook and paste the verdicts, using a non-existent source and a docs/cascades destination. THE LANE CLOSES HERE: two findings are DECLARED RESIDUALS for the developer and must NOT be fixed in this droplet, because HYLLA.md section 6 rules that a grammar is not closed one spelling at a time. They are, first, that a redirection target spelled through a parameter expansion or a glob is judged as a literal so the record band can be walked past, the expansion half being the already-queued dogfood exhibit and the glob half a distinct spelling; and second, that the shell vocabulary omits the two dot-sourcing builtins, so a payload that sources a file has its script never asked about. Hook lane: builds ALONE. WHY only; section 8. RE-DERIVE every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-SEAL"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE, in .claude/hooks/subagent_gate_test.py, cause-pinned, EXECUTED first against the unchanged hook with the verdicts PASTED: on the mechanism arm a here-string written on a NON-ZERO file descriptor does not satisfy standard input, so a piped closed script whose command is bash dash s with a here-string on descriptor three carrying a read-only rg payload, and the pipeless descriptor-four twin, are both DENY-CLOSED-SCRIPT, and their git and mutating twins keep their own causes; beside the DISCRIMINATING controls spelled with descriptor zero and with no descriptor at all, which stay ALLOW because descriptor zero IS standard input. FALSIFIER: restore the unconditional flag, and exactly the new deny rows go red while both controls stay green; restored. REFUTING OBSERVATION: a non-zero-descriptor here-string still ALLOW on the mechanism arm; either zero-descriptor control refused.",
+    "GUARD, may only say NO: the satisfied flag is set only where the operand actually feeds the descriptor the shell reads its script from; every other operand path is unchanged; the confined arm is unchanged; every existing row keeps its verdict. REFUTING OBSERVATION: an existing row flipping; a confined-arm verdict changing.",
+    "GUARD, may only say NO, prose truth conditions with no wording dictated: the helper docstring and the user-facing closed-script deny text no longer name a descriptor or a stream the code does not actually test, and the comment claiming the bare-redirection form allows what a command-word form allows is corrected, because the confined arm additionally requires the command word to be on its allowlist. REFUTING OBSERVATION: any sentence in the touched prose false against the bytes.",
+    "GUARD, may only say NO: python3 -B .claude/hooks/subagent_gate_test.py green with the new rows counted (760 plus, re-derive) and python3 -B .claude/hooks/agent_audit_test.py 21/21, each run alone; the hook stays importable after every Edit; WHY only, section 8. THE LANE CLOSES HERE: the two remaining findings, a redirection target spelled through a parameter expansion or a glob, and the shell vocabulary omitting the dot-sourcing builtins, are DECLARED RESIDUALS for the developer and are NOT to be fixed in this droplet."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 6,
+    "test_loc": 30,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py (760 plus rows, re-derive) and python3 -B .claude/hooks/agent_audit_test.py (21), each alone. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: restore the unconditional flag; exactly the new deny rows red while both zero-descriptor controls stay green. Reproduction of every shape pasted before the fix."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "stdin is closed unless a readable operand satisfied it",
   "objective": "SUCCESSOR OF CW-N29n (FAILED, work KEPT at 9e41c2b8, which deleted the single-payload extractor and closed the piped-script family except one spelling). BLOCKING, byte-traced by the falsifier and NOT yet executed: the closed-script predicate in .claude/hooks/subagent_gate.py is gated on the collected payload list being EMPTY, so a positional word after the stdin flag or a bare dash is collected as a payload and the catch-all never fires. Bash documents that flag as reading the script from STDIN with the following word becoming the first positional, so the script is genuinely absent from the string and the gate says yes: cat f.sh followed by a pipe into a shell with the stdin flag and one extra word ALLOWS on the mechanism arm, while the same command WITHOUT that word denies. THE SEAM: the predicate must track whether stdin was SATISFIED BY A READABLE OPERAND rather than whether any payload was collected, so a here-string keeps the shell open and judged while a positional does not. ALSO OWED: the helper docstring and the user-facing deny text both enumerate a shell left to read stdin among the closed cases, which is the false half; a segment that is ONLY a redirection now yields no command word, which flipped a bare redirection from DENY to ALLOW on the confined arm with no row covering it, so pin BOTH arms with rows and make the docstring state the chosen verdict, keeping a cascade record file refused; and the history narrative the previous round introduced into a comment and several row labels comes out. EXECUTE every shape first against the unchanged hook and paste the verdicts, using a non-existent source and a docs/cascades destination. Hook lane: builds ALONE. WHY only; section 8. RE-DERIVE every coordinate.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "CW-SEAL"
@@ -36,5 +36,59 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT and COMMITTED at b5d942b9, on the build-QA twins: proof SUPPORTED (1 MINOR, 2 NIT) and falsification REFUTED (OPUS FALLBACK LENS; 1 BLOCKING, 1 MAJOR suspected, 2 MINOR). THE COMMIT STANDS because it strictly narrows a hole rather than opening one: before it, a positional word after the stdin flag defeated the closed-script rule outright on four shapes, all four reproduced ALLOWING by the builder; after it those four deny and the remaining hole needs a digit-prefixed here-string, which is a narrower spelling. Reverting would reopen strictly more. DELIVERED AND VERIFIED: the predicate now closes on an unsatisfied standard input rather than an empty payload list; the satisfied flag is assigned at exactly three sites, all inside the here-string arm; the permissive controls DISCRIMINATE, because under a second falsifier direction every one of them flips to a closed-script deny; the bare-redirection segment is pinned on both arms with the record band refused for the cause-correct reason; the narrative the previous round introduced is gone, proven by diffing the two commits rather than by eye, with the survivors blamed to older commits; 760 rows with none deleted and no pre-existing expectation changed; 760/760 and 21/21 on the orchestrator's re-run. THE REMAINDER, owned by CW-N29q: the satisfied flag strips the descriptor prefix and then sets itself unconditionally, so a here-string on any descriptor marks standard input satisfied while the shell still reads its script from the pipe, and the three sentences this droplet added about descriptor zero and standard input are false because the code asks no descriptor question. DECLARED RESIDUALS, each pre-existing and each owed its own node rather than another round here: a redirection target spelled through a parameter expansion or a glob is judged as a literal, so the record band can be walked past, the expansion half being the developer's already-queued dogfood exhibit and the glob half a distinct spelling; and the shell vocabulary omits the two dot-sourcing builtins, so a payload that sources a file has its script never asked about. Builder conduct: one denied call, a pattern the gate itself read as a write, disclosed and re-run read-only; the builder also caught and corrected a substring defect in its OWN probe classifier before recording anything, which is the fake-oracle trap this repo has hit repeatedly; attachment PRESENT and REFUSED. Lens conduct: the falsification twin ATTEMPTED a forbidden interpreter spelling in a combined probe, which the gate refused; its self-report is void for conduct and its findings are graded here as claims, with the suites re-run by the orchestrator."
+    ],
+    "ts": "2026-09-06T01:15:26Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T01:11:48Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show b5d942b9 --numstat: hook 32 added 18 removed = net 14 over 1 file; test 64 added 15 removed = net 49, 16 new rows, 744 to 760. 4 symbols touched, 2 with executable change (_shell_payloads satisfied tracking, CLOSED_SCRIPT_DENY text); write_segment_verdict and _effective_cmd_index are comment-only. Planner stated 2 symbols, 14 prod, 40 test, 1 file.",
+      "derived": {
+        "prod_symbols": 4,
+        "prod_loc": 14,
+        "test_loc": 49,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 4
+        },
+        "test_loc": {
+          "recorded": 40,
+          "measured": 49
+        }
+      }
+    },
+    {
+      "ts": "2026-09-05T00:00:00Z",
+      "by": "build-qa-falsification",
+      "basis": "re-derived from git show b5d942b9: subagent_gate.py +32/-18 but only 5 executable lines change (satisfied init :516, three satisfied=True at :526/:531/:536, predicate :570); the other 27 added lines are docstring/comment. 4 symbols touched: _shell_payloads, CLOSED_SCRIPT_DENY, write_segment_verdict, _effective_cmd_index (last two comment-only). subagent_gate_test.py +64 added lines, 16 rows. Suites re-run alone: 760/760 and 21/21.",
+      "derived": {
+        "prod_symbols": 4,
+        "prod_loc": 5,
+        "test_loc": 64,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 4
+        },
+        "prod_loc": {
+          "recorded": 14,
+          "measured": 5
+        },
+        "test_loc": {
+          "recorded": 40,
+          "measured": 64
+        }
+      }
+    }
+  ]
 }
