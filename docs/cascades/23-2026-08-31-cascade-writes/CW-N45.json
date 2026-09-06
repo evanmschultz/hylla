@@ -35,6 +35,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T06:53:14Z",
+      "author": "orchestrator",
+      "body": "CORRECTION TO THIS RECORD'S OWN PREMISE, byte-verified by an adversarial lens after the node was minted. The DEFECT IS REAL and the node stands; two things it said about the defect were wrong, and a later reader would inherit both.\n\nFIRST, THE PREDICATE. This record said the checker \"ignores status entirely\" and that a flagged pair has \"at least one member complete or failed\". Both are false. check_nodes.py DOES skip nodes whose status is failed, at three separate sites, so a flagged pair can NEVER name a failed node. What it does not skip is COMPLETE. So the correct statement is narrower and sharper: the collision check ignores the COMPLETE status, and every pair counted here as both-terminal is necessarily complete-and-complete. The counts are unaffected, because a failed node could not have appeared in them; only the sentence describing them was wrong. State it the corrected way in any prose this droplet writes, and note that a fix keying on the word \"terminal\" without checking which statuses the checker already excludes would duplicate an existing skip.\n\nSECOND, THE FIGURES ARE UNANCHORED AND THEY MOVE. This record quotes 12350 FAIL lines and 30 RED of 32 with no SHA beside them. An independent re-derivation at 03c651b7 measured 12412. The delta is entirely records landed between the two measurements. The scale argument survives at either figure, which is the point of quoting scale at all, but the numbers are not stable facts and must never be re-used as a baseline: ANY count over docs/cascades carries the SHA it was measured at, or it is worthless within a day. The builder for this droplet re-derives its own before-and-after rather than differencing against these.\n\nA MEASUREMENT HAZARD FOUND WHILE RE-DERIVING, and it is the kind that produces a confident wrong number rather than an error. The rtk wrapper SILENTLY CAPS rg output at 200 results per invocation and prints a notice that is easy to miss in a long log. So any FAIL-line total obtained by piping the checker's output through rg is truncated and VOID. Two things are immune and either is acceptable: the checker's own problems= summary line, and rg -c, which returns a single number. This hazard compounds the standing one that the local grep is ugrep and rejects --no-ignore, so an absence claim built on it never searched at all."
+    }
+  ],
   "outcome": null
 }

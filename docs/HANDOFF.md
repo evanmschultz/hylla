@@ -42,12 +42,16 @@
 >   last write; `MD-50` on a documentation-link denial the gate never runs; `MD-36` alone, because
 >   its `paths` name `hylla-cli` and the libsql adapter root, which every other Rust lane builds
 >   through.
->   FE LANE: `EB-B1c7` on an enumerator blind to an accessible name, `EB-B1c8` on a comment
->   justifying two rules by one mechanism, and `EB-B1c9`, the only candidate PRODUCT defect in this
->   set and so the priority: three sibling numeric settings APPEAR to take the same silent-erasure
->   path the chain exists to close, and that droplet's FIRST job is a probe settling whether the
->   number input sanitizes before the value ever reaches the draft — §12 blocks the claim in either
->   direction until it does.
+>   FE LANE, and re-derive each id's live status from its record rather than from this order:
+>   `EB-B1c11` on a resolver that could mint a name the spec's own assertions cannot resolve — a
+>   FALSE GREEN on its predecessor's oracle, found by the reading lens after the executing lens
+>   passed it, because the shape does not exist on today's panel and no run could reach it;
+>   `EB-B1c8` on a comment justifying two rules by one mechanism, whose first job is a PROBE
+>   settling whether a non-finite budget reaches the wire; and `EB-B1c9`, the only candidate PRODUCT
+>   defect in this set and so the priority: three sibling numeric settings APPEAR to take the same
+>   silent-erasure path the chain exists to close, and that droplet's FIRST job is likewise a probe
+>   settling whether the number input sanitizes before the value ever reaches the draft — §12 blocks
+>   the claim in either direction until it does.
 >   **TWO SERIALIZERS GOVERN THAT FE LANE.** One Playwright agent at a time, because the tier shares
 >   one port and one corpus. AND NO CARGO-RUNNING AGENT AT ALL while the tier runs:
 >   `settings-models.spec.ts` BUILDS ITS OWN devserver per worker, and `app/tests/global-setup.ts`

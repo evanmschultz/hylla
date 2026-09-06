@@ -11675,3 +11675,49 @@ schedulability, not write authority; `CW-N45` owns it and this ruling leaves it 
 *Falsifiable: a QA persona definition granting `Edit` or `Write`; a finding raised on the ground that
 a twin mutates production; an acceptance clause demanding an executed mutation from an Opus twin; a
 surviving sentence in cascade tooling asserting that a twin is a writer.*
+
+**ADDENDUM — four factual corrections to the entry above, byte-verified by an adversarial lens after
+it was written. The RULING is unchanged; its FRAMING was wrong in ways a later reader would inherit.**
+
+**(1) IT WAS NOT AN OPEN FORK. `docs/CASCADE_METHODOLOGY.md` ALREADY RULED IT, TWICE.** §6.3's own
+heading at `:795` is *"NO QA PERSONA CAN RUN A MUTATION — so never dispatch one to"*; `:802` says
+`cas_rs_qa_proof` and `cas_rs_qa_falsification` are *"READ-ONLY BY CONSTRUCTION — no `Edit`, no
+`Write`"*; `:953` says *"A MUTATION CLAUSE IS NOT GRADEABLE BY A QA TWIN. Route it to a lane that
+holds `Edit`."* So arm (2) was closed IN-TREE with measured evidence before this entry escalated it,
+and the developer was asked to rule on something the process document already answered. **§6.3 OWNS
+this rule; this entry only ratifies it and records the tooling contradiction.** §6.3 also carries a
+clause this entry omitted and `HYLLA.md` must not lose: a twin's static discrimination is a
+legitimate but WEAKER route whose conclusion is labelled **SUSPECTED, never VERIFIED** (`:818-820`),
+and the twin must state that it did not execute.
+
+**(2) THE QUOTED SENTENCE IS A RECONSTRUCTION, and the quote marks over-claimed.** No such literal
+string exists in `check_nodes.py`; the placeholders were substituted by the author. THREE distinct
+wordings carry the doctrine — the comment at `:769-770`, the first family's message at `:796-800`,
+and the second family's at `:811-827`. **`CW-N46` must strike three, not one.** Neither family is
+covered by any row in `check_nodes_test.py`, so the removal deletes untested code.
+
+**(3) THE STATUS PREDICATE WAS MIS-STATED.** `check_nodes.py` skips `failed` nodes (`:752-753`,
+`:779-780`, `:783-784`) and does NOT skip `complete`. So a flagged pair can never name a `failed`
+node, and "both terminal" necessarily means `complete`/`complete`. The counts stand; the sentence
+describing them did not. `CW-N45` carries the corrected predicate.
+
+**(4) "`SKILL.md` STATES THE OPPOSITE" WAS AN OVERSTATEMENT.** `SKILL.md:111` is a scheduling
+instruction — *"run the node's build-QA twins in parallel"* — and `check_nodes.py:807-808` cites that
+very line, calling the collision *"scheduled BY DESIGN"*. The tool did not contradict the skill
+silently; it disagreed with it openly, in a place no process document reads. **That is the real
+information-architecture failure and it is narrower and more interesting than a contradiction: there
+was no path from a tool's reasoned conclusion back to the documents agents read, so it could be
+neither ratified nor refuted, only enforced.**
+
+**(5) THE SCALE FIGURES ARE UNANCHORED AND HAVE ALREADY MOVED.** 12,350 and 638 were measured mid-
+session with no SHA beside them. Re-derived independently at `03c651b7`: **12,412 and 640**. The
+delta is entirely records landed between the two measurements, so the scale argument survives at
+either figure — but this log is append-only, the numbers are permanent, and **they will keep drifting
+with every landed record.** Any count taken over `docs/cascades/` MUST carry "measured at `<sha>`".
+A related measurement hazard, found while re-deriving: **`rtk` silently caps `rg` output at 200
+results per invocation and prints `[rtk] output capped at 200 results`** — so any FAIL-line total
+obtained by piping the checker through `rg` is truncated and VOID. Use the checker's own `problems=`
+summary line, or `rg -c`, which returns one number and is immune.
+
+*Additionally falsifiable: any restatement of §6.3's rule outside §6.3 that omits the SUSPECTED
+labelling obligation; any count over `docs/cascades/` recorded without the SHA it was measured at.*
