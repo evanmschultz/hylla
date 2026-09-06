@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "RM-D7",
-    "RM-D6"
+    "RM-D6",
+    "RM-D12"
   ],
   "paths": [
     "docs/evidence/RM-D8-corpus-embeddings.md"

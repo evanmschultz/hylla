@@ -48,5 +48,36 @@
       "body": "OWED EDIT APPLIED by the orchestrator across RM-C1 through RM-C12: every paths array named in the preceding comment is written and read back. RM-C11 is deliberately empty - it is a probe and writes no production file. The file-collision rule can now see all twelve, and it immediately found two real cross-segment collisions that were invisible while the arrays were empty."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T20:12:38Z",
+      "by": "RM-C-plan-qa-proof",
+      "basis": "Re-derived by hand from the twelve child records by the plan-QA proof lens, which correctly REFUSED to run this write verb against the node it was grading. Planner claimed 21/443/605/12. Prod symbols and prod LOC are both lower, test LOC higher. Telemetry per DL-241, never a veto.",
+      "derived": {
+        "prod_symbols": 16,
+        "prod_loc": 403,
+        "test_loc": 675,
+        "prod_files": 12
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 16
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 403
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 675
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 12
+        }
+      }
+    }
+  ]
 }

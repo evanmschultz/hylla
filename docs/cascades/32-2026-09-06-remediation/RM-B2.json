@@ -76,6 +76,11 @@
       "ts": "2026-09-06T20:04:28Z",
       "author": "orchestrator",
       "body": "OWED EDIT APPLIED by the orchestrator: the paths array named in the preceding comment is now written to this record and is visible to the file-collision rule. Verified by reading the field back. The planner could not write it because the subagent gate refuses any python3 command carrying more than one token ending in .py, which is a real restriction and not the phantom one that stalled cascade 19."
+    },
+    {
+      "ts": "2026-09-06T20:11:26Z",
+      "author": "orchestrator",
+      "body": "FINDING from RM-D-plan-qa-proof, routed here because this droplet owns the writer status set and transition table. LEGAL_NEXT has no pending to complete edge, so a QA twin whose node is still pending is FORCED into two outcome calls to land a verdict. That collides with the write-once outcome rule: the orchestrator standing instruction is never to precede outcome with a status in_progress call, because doing so has permanently consumed the evidence slot on four twins in an earlier cascade. Here it happened to work and 16 evidence entries landed, so this is friction rather than damage, but the two rules contradict each other and the transition table is the place to resolve it. Whoever builds RM-B2 must decide whether pending to complete becomes legal, or whether the outcome verb learns to make the intermediate transition itself in one call. Do not resolve it by telling twins to make two calls."
     }
   ],
   "outcome": null

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "generate state out of prose",
   "objective": "Extend xtask doc-counts to GENERATE the state HYLLA.md section 10 narrates by hand, and replace the HANDOFF section 0-START work index with a derived report. Measured: section 10 is 39 lines carrying 22809 bytes and 31 percent of its claims are false, while crates[N] - the one claim doc_counts already gates - could not be falsified. SPEC.md with a structural slot rule drifts 4.5 percent; HANDOFF with no rule drifts 66 percent; same repo, same authors. Target read-first cost 219418 to about 19600 tokens. A generated artifact cannot drift, which is the whole point.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
