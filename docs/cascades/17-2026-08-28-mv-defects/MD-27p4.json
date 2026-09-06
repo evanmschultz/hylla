@@ -1,0 +1,47 @@
+{
+  "id": "MD-27p4",
+  "cascade": "17-2026-08-28-mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the scan cannot count itself as evidence that it saw a renderer",
+  "objective": "SUCCESSOR OF MD-27p3 (FAILED, work KEPT at 9322124c, whose source scan replaced three false sentences with a machine-checked artifact and STAYS). THE MAJOR REFUTATION, byte-traced by the falsification lens and RE-DERIVED BY THE ORCHESTRATOR: the scan reads its OWN source, because the tests tree is one of its walked roots, and the filter line own string literal naming the marker satisfies that same filter. Two further unconditional self-matches sit in the positive control format strings. So the non-vacuity guard is STRUCTURALLY INCAPABLE OF FIRING, and its message, which says a zero here means it recognised nothing, is false. The counterexample is exact: bind the marker to a local in each real renderer and every genuine renderer becomes invisible while the matched count stays at three, so the guard stays green and the test degrades into one that reads files and asserts nothing about any renderer. THIS IS THE ORACLE-NEEDS-A-POSITIVE-CONTROL-ON-ITSELF CLASS, appearing inside the very guard added to prevent vacuity. THE SEAM: the guard must count only evidence that is NOT the scanner or its own control, so per-tree coverage rather than a bare total, or an exclusion of literals originating in the scanning file. NAME THE PROPERTY, NOT THE MECHANISM. THE GUARDS, each may only say NO. The control not-on-a-comment arm is VACUOUS, because the comment it plants carries no quote character, so deleting the comment-skipping branch changes nothing; plant a marker-and-label-bearing QUOTED string inside a comment instead, which is also the live hazard, a doc comment quoting an example detail. Three lexer branches, raw strings, character literals and block comments, are UNLOCKED HARDENING no test distinguishes from their absence although the docstring asserts them as properties; give each a fixture. Two evasions fall outside the declared limits and must be named there: a line-continuation split, which both real renderers are already shaped like, and an escape-encoded label; byte strings were checked and do NOT evade, so do not add them. The trait sentence claiming what survives all four rejectors is a FALSE UNIVERSAL, because the fourth carries a further arm refusing a batch that pairs a working mint with a committed row above the session band, so scope it to the node rather than the batch. The declared limits must also name the most REACHABLE escape, found by the proof twin: a hand-agreeing label written as a SEPARATE POSITIONAL ARGUMENT carries no marker and is filtered out, and one existing renderer already uses that shape. DECLARED RESIDUAL, NOT to be fixed here and owed its own node: the marker anchor is a CONVENTION rather than an enforced contract, since nothing forces a new clobber renderer to carry it. RE-DERIVE every coordinate. WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27p3"
+  ],
+  "paths": [
+    "crates/hylla-test-support/tests/self_test.rs",
+    "crates/hylla-storage/src/traits.rs"
+  ],
+  "crates": [
+    "hylla-test-support",
+    "hylla-storage"
+  ],
+  "acceptance": [
+    "ONE ORACLE: the non-vacuity guard COUNTS ONLY EVIDENCE THAT IS NOT ITSELF, so it fires when the real renderers stop being recognised. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: bind the marker to a local in each real renderer so no genuine detail matches, and the guard reddens where the old bare total stayed green. Paste BOTH, the new red and the old shape staying green under the same mutation, because the pair is what shows the guard was incapable of firing. REFUTING OBSERVATION: the guard green while no genuine renderer is recognised; or a guard that fires only because the scanning file itself stopped matching.",
+    "GUARD, may only say NO: the control not-on-a-comment arm plants a marker-and-label-bearing QUOTED string inside a comment, so deleting the comment-skipping branch REDDENS it. REFUTING OBSERVATION: the arm still passing with that branch deleted.",
+    "GUARD, may only say NO: each lexer branch the docstring asserts as a property, raw strings, character literals and block comments, has a fixture that reddens when that branch is deleted. REFUTING OBSERVATION: a branch whose deletion changes no test verdict.",
+    "GUARD, may only say NO, prose truth conditions with no wording dictated: the declared limits name the line-continuation split, the escape-encoded label, and the hand-agreeing label written as a SEPARATE POSITIONAL ARGUMENT, which is the most reachable escape and a shape one existing renderer already uses. Do NOT add byte strings, which were checked and do not evade. The trait sentence about what survives the four rejectors is scoped to the node rather than the batch, because the fourth rejector refuses a batch pairing a working mint with a committed row above the session band. REFUTING OBSERVATION: a limit list still missing a named evasion; a surviving false universal.",
+    "GUARD, may only say NO: every existing test keeps its verdict; the four crate suites re-derive green with counts RE-DERIVED and not copied; formatting and lint clean; every cited symbol RESOLVES, verified by search before writing. DECLARED RESIDUAL, NOT to be fixed here: nothing forces a new clobber renderer to carry the marker, so the anchor is a convention rather than an enforced contract. WHY only, section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 4,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "env CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage -p hylla-test-support -p hylla-storage-libsql -p hylla-mcp --no-fail-fast, count RE-DERIVED not copied; then cargo fmt --all -- --check and cargo clippy on those crates with --all-targets --all-features and warnings denied. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: bind the marker to a local in each real renderer; the new guard reddens while the old bare-total shape stayed green under the same mutation, both pasted. The nextest filter bar is literal: a bar inside test() selects ZERO, so use test(a) + test(b)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
