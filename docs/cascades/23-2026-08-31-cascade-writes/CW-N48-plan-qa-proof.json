@@ -1,0 +1,46 @@
+{
+  "id": "CW-N48-plan-qa-proof",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW-N48",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof on CW-N48",
+  "objective": "Grade the RECORD of CW-N48 before any builder is dispatched: objective, acceptance, validation_plan, sizing, against real bytes. Nothing is built. This node was authored by the orchestrator from findings other lenses returned, and EVERY record put in front of a lens this session has been refuted with the finding being the orchestrator own.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N48",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "BLOCKING 1 \u2014 THE ABSENCE CLAIM IS FALSE AND THE ONE ORACLE IS ALREADY GREEN AT HEAD (DL-242 inert). Objective asserts NOTHING CHECKS EITHER RULE and names rule two as the ONE ORACLE: a live record whose blocked_by names an id now living only in a nested directory must be reported as DANGLING. That is implemented. check_nodes.py:87 globs *.json NON-RECURSIVELY into nodes; check_nodes.py:185-189 def rule_blocked_by_resolves appends nid: DANGLING blocked_by -> b for every b not in nodes. A moved record is by construction not in nodes, so the stated oracle fires today. Regression-locked at check_nodes_test.py:1251-1254, case dangling blocked_by rejected expecting RED with needle PC-B1: DANGLING blocked_by -> PC-NOPE. Write side additionally guarded at node.py:498, which dies with blocker does not exist \u2014 dangling blocked_by is a validation error. VERIFIED by read plus executed runs.",
+      "BLOCKING 2 \u2014 MISREADING OF FORMAT.md RULE 2. Verbatim, FORMAT.md:56-57 (markdown backticks and bold markers stripped for the writer): A move is a NODE OPERATION, not a file operation. Every live record naming the moved id in blocked_by is repointed onto its replacement FIRST, or the cascade reports DANGLING. The trailing clause is a STATEMENT OF THE EXISTING CONSEQUENCE addressed to the mover \u2014 repoint first OR ELSE the checker will red you \u2014 not an unbuilt obligation. The record converts a description of shipped behaviour into a build target. Same class of error the brief flags on the sibling node minted against this block. VERIFIED at the bytes. Rule one paraphrase, by contrast, IS faithful to FORMAT.md:52-55 clause for clause, including the R55-a stays-IN-PLACE carve-out.",
+      "BLOCKING 3 \u2014 NO POSITIVE INSTANCE EXISTS TODAY, so the falsifier has nothing to run against. Executed check_nodes.py over all 11 cascades holding nested records. The ONLY DANGLING lines in the whole corpus are: TG-C2 x10 in 09-toolgate, all naming TG-F33..F37 build-qa twins that were NEVER MINTED (toolgate/superseded holds only TG-B1, TG-B1a, TG-B1b, TG-B3, TG-C1, TG-P1 and the two TG-build-qa twins \u2014 no TG-F3x twin), and CW-N44 -> SE-B31 in 23-cascade-writes, where SE-B31 is a LIVE top-level record in 07-2026-08-24-seal-enforce, i.e. a CROSS-CASCADE blocker, not a moved one. ZERO live records name a nested id. Any oracle here needs a constructed fixture, which changes the droplet cost the record assumes.",
+      "MAJOR 1 \u2014 RECORD IS NOT DISPATCHABLE AS WRITTEN. acceptance is empty, validation_plan is empty, seams is empty, context_blocks is empty and sizing is all zeros (CW-N48.json:20,22-28,30). A kind=build droplet with an empty acceptance array names no observable at all, so DL-241 single-oracle review has no subject and a builder has nothing to satisfy. The ONE ORACLE lives only in the objective prose.",
+      "MAJOR 2 \u2014 POPULATION COUNT VERIFIED, FORMAT.md IS THE STALE ONE. Re-derived: 93 records across 11 nested directories (pdfcaps/superseded 1, demo-flag/superseded 8, doc-consol/superseded 24, gate-fix/superseded 1, seal-enforce/deferred 9, seal-migrate/superseded 3, toolgate/superseded 14, mcp-vector/superseded 10, temporal-proof/superseded 5, community-detection/superseded 1, cascade-writes/deferred 17). The record 93/11 is CORRECT. FORMAT.md:49 still says 11 subdirectories holding 76 records and is stale by 17 \u2014 owed to CW-N47, not here.",
+      "MINOR 1 \u2014 RULE ONE EXCLUSION IS RIGHT, WITH A REFINEMENT. Agreed: a checker reading JSON cannot see a RULING, so a VERDICT on why a record moved is undecidable and correctly out of scope. But a targeted REPORT is available beyond a flat listing: rule one forbids moving a record that is merely RED, and 3 of the sampled nested records carry status failed (measured across toolgate/superseded, cascade-writes/deferred, doc-consol/superseded: 50 pending, 3 failed, 1 complete, 1 in_progress). A failed-status filter names candidates without deciding them. CW-N47 residual scope, stated for the successor.",
+      "MINOR 2 \u2014 ORDERING IS JUSTIFIED BUT NOT FOR THE STATED REASON. Chain verified: CW-N45 none; N46 on N45; N47 on N46; N49 on N47; N50 on N49; N48 on N50. The premise dependency on CW-N47 making nested records visible is FALSE \u2014 a blocked_by resolution check needs no nested visibility and is orthogonal to CW-N47. The serialization is nonetheless CORRECT on the file-collision ground: all six droplets declare .claude/skills/cascade/check_nodes.py, which CLAUDE.md names as a legitimate serializer. Not needlessly serialized; wrongly justified.",
+      "PROPOSED validation_plan, if the node is re-scoped rather than withdrawn. 1) python3 -B .claude/skills/cascade/check_nodes_test.py \u2014 the suite that owns every checker rule, run from the worktree root, exit 0 required. 2) python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/09-2026-08-25-toolgate \u2014 real-population smoke, must still emit the 10 TG-C2 DANGLING lines unchanged. NOT git diff --exit-code on either declared path: the droplet ADDS lines to both, so that instrument exits 1 by construction and is a fake oracle.",
+      "RECOMMENDATION: WITHDRAW or RE-SCOPE. The only non-inert property left is a DISTINGUISHING diagnostic \u2014 the DANGLING line names that the id resolves to a record in a cascade superseded or deferred subdirectory and instructs repointing, versus an id that resolves nowhere \u2014 and that needs a constructed fixture since no live instance exists. State it as the acceptance clause, or the node is a no-op.",
+      "READ-ONLY CONDUCT: no mutation of check_nodes.py or node.py; no record moved; git untouched. Graphify-first performed (graph_stats, query_graph, get_neighbors on check_nodes.py). NO shell-I/O-preference block was delivered to this agent in any of its three shapes \u2014 none seen, nothing to refuse. NOT CHECKED: whether any live record OUTSIDE docs/cascades names a nested id, and whether git history holds a past positive instance."
+    ],
+    "ts": "2026-09-06T00:05:00Z"
+  }
+}

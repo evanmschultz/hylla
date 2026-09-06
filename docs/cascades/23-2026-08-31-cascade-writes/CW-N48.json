@@ -1,0 +1,62 @@
+{
+  "id": "CW-N48",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": "rs",
+  "title": "the two mover rules for a retired record are checked, not merely written down",
+  "objective": "docs/cascades/FORMAT.md MANDATES moving a retired record into a nested directory and says of that mechanism, in its own words, THIS IS A BYPASS OF EVERY STRUCTURAL RULE AND IT IS BOUNDED BY DISCIPLINE ALONE. It then binds the mover to TWO rules. Rule one: move only a record a RULING retired, superseded by a scanned replacement or ruled out of scope, NEVER one that is merely RED, with a record withdrawn by ruling and not replaced staying IN PLACE. Rule two: a move is a NODE operation, so every live record naming the moved id in blocked_by is repointed onto its replacement FIRST, or the cascade reports DANGLING. NOTHING CHECKS EITHER RULE. The exclusion is deliberate and ratified and is NOT what this droplet touches \u2014 CW-N47 makes the excluded population VISIBLE and this one makes the two rules ENFORCED, so that the discipline the mechanism rests on stops being unaudited. Rule two is the tractable half and is the ONE ORACLE: a live record whose blocked_by names an id that now lives only in a nested directory is a DANGLING edge and must be reported as one, which is exactly the failure FORMAT.md predicts and currently cannot detect. Rule one is NOT mechanically decidable \u2014 a checker cannot see a ruling \u2014 so do NOT attempt to enforce it; if anything is owed there it is a REPORT of what was moved, not a verdict on why, and that is a declared residual rather than this droplet work. Ninety-three records currently sit in eleven nested directories, so whatever this lands runs against a real population on its first execution and the count it reports must be re-derived rather than copied. WHY only, HYLLA.md section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N50"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T00:00:00Z",
+      "by": "CW-N48-plan-qa-proof",
+      "basis": "RE-DERIVED AS ZERO, and the zeros agree with the planner for a reason the planner did not state: the droplet ONE ORACLE is already implemented at HEAD. check_nodes.py:185-189 rule_blocked_by_resolves appends DANGLING blocked_by -> id for every blocked_by entry absent from the non-recursive glob population built at check_nodes.py:87, which is exactly the population a nested superseded or deferred directory is excluded from. check_nodes_test.py:1251-1254 already locks that RED. node.py:498 additionally refuses block --on against a nonexistent id at write time. So no production symbol, no production line and no test line is owed for the oracle as stated. A re-scope to a DISTINGUISHING diagnostic, one that separates a blocker moved into a nested directory from one that never existed, would be roughly 1 symbol, 15 to 25 production lines and 25 to 40 test lines across the two declared files, but that is NOT the oracle this record states and the number is an estimate rather than a measurement.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 0
+      },
+      "drift": {}
+    },
+    {
+      "ts": "2026-09-06T00:00:00Z",
+      "by": "plan-qa-falsification",
+      "basis": "Re-derived READ-ONLY, no mutation. Zero is not a placeholder: the ONE ORACLE this record names is ALREADY IMPLEMENTED and ALREADY TEST-LOCKED, so a faithful build writes nothing. check_nodes.py rule_blocked_by_resolves at lines 185-189 appends DANGLING blocked_by -> b for every blocker id absent from nodes, nodes is built only from the NON-RECURSIVE glob at line 87, so a record moved into superseded/ or deferred/ leaves nodes and any live record naming it is reported DANGLING today. check_nodes_test.py lines 1251-1254 lock it (case dangling blocked_by rejected, needle PC-B1: DANGLING blocked_by -> PC-NOPE). EXECUTED confirmation: a run over 09-2026-08-25-toolgate emits ten DANGLING lines and over 23-2026-08-31-cascade-writes emits CW-N44: DANGLING blocked_by -> SE-B31. A RE-CUT onto what is actually unchecked, the shadowed-id hole where a moved id still resolves because a live namesake carries it (CW-N8 and GF-B3 both exist top-level AND nested with DIFFERENT titles) plus an ADVISORY proxy for mover rule one over the ten nested records whose status is failed, would cost roughly 35 production lines, 2 symbols, 60 test lines, 1 production file, and it depends on CW-N47 making the nested population enumerable.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 0
+      },
+      "drift": {}
+    }
+  ]
+}
