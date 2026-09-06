@@ -1,0 +1,31 @@
+{
+  "id": "RM-B-plan-qa-falsification-r2",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on RM-B",
+  "objective": "Attack RM-B to REFUTE. Highest-value target: RM-B4's repoint oracle claims the holder set is DISCOVERED rather than supplied - try to construct a case where a holder is missed, which would leave an edge dangling while the test passes. Attack RM-B1's parity oracle: can a rule exist that treats withdrawn and failed differently and still pass? Attack whether RM-B7, whose acceptance is checked by a READER rather than a suite, can be graded at all - the planner declared that residual, so test whether it is acceptable or fatal. Note RM-B7 and RM-C9 both name subagent_gate.py; decide whether that is a real collision needing an ordering edge.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "RM-B",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

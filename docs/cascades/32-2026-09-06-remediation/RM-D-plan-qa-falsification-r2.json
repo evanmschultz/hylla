@@ -1,0 +1,31 @@
+{
+  "id": "RM-D-plan-qa-falsification-r2",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on RM-D",
+  "objective": "Attack RM-D to REFUTE. Prize target: RM-D4 is RISKY and turns off a safety default - attack whether allow_dirty can leak across runs, and whether its accept-versus-control genuinely runs against a REAL dirty tree rather than a simulated one. Attack whether RM-D12's Playwright coverage runs against a live backend rather than binding-less Vite, which false-PASSes. Attack the sole-commit-surface question: HYLLA section 10 says hylla_gdd_commit is the SOLE commit surface, and D10/D11 add a second CALLER - decide whether that violates the rule or merely reads like it. Attack whether any droplet silently assumes an embedding declaration that is measurably absent.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "RM-D",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

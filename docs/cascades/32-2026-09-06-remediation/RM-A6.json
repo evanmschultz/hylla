@@ -1,7 +1,7 @@
 {
   "id": "RM-A6",
   "cascade": "32-2026-09-06-remediation",
-  "parent": "RM-A",
+  "parent": "RM-AR",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,

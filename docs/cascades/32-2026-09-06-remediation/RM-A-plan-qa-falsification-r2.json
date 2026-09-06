@@ -1,0 +1,31 @@
+{
+  "id": "RM-A-plan-qa-falsification-r2",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on RM-A",
+  "objective": "Attack RM-A to REFUTE. The prize target: an acceptance clause that a CORRECT fix would fail, or that an INERT change would satisfy. Specifically attack whether A5 and A7 can actually distinguish a status sentence in a sanctioned slot from one outside it, and whether A2's committed-versus-derived oracle can pass while the generated artifact is wrong. Hunt for the measured blind spots the research declared: this mechanism catches NEITHER absence claims, which have no citation to anchor, NOR state with no shape, where a regex sees 16 percent of what full reading finds. If a child claims to close either, that claim is false. Check the two owed unknowns edits on A5 and A7 are genuinely unreachable rather than merely unwritten.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "RM-A",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
