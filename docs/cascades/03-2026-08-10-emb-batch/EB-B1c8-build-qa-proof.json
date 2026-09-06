@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for EB-B1c8",
   "objective": "Is the claim supported. Grade the built work of EB-B1c8 against its own acceptance array, re-run its validation_plan ON A QUIET TREE, read the real diff. Do NOT run node.py sizing, a WRITE verb.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B1c8"
@@ -28,6 +28,47 @@
   "require_children_complete": false,
   "target_id": "EB-B1c8",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-06T07:46:00Z",
+      "author": "qa-proof",
+      "body": "ITEM 1 JUDGEMENT, the sentence the brief asked about. AlgoModelsPanel.tsx:161 ends the guard comment with a clause claiming a value neither half admits is refused downstream and never lost. It SURVIVES, narrowly, and here is exactly why. I enumerated the reachable input space by execution in chromium: the only strings that can BE the draft value are those the number control retains, and the control blanks 1e999, a 400-digit integer, abc and 1e to the empty string while retaining 1.5, 0, -0, 1e308 and 9007199254740993. Of the retained set, every value the guard refuses is finite, so it serializes as a finite JSON number and meets a downstream refusal: non-positive hits ConfigError::InvalidCap at crates/hylla-config/src/models.rs:403-409 keyed by keypath, fractional dies deserializing into the Option<i64> at :342. There is NO value that reaches the guard, is refused by it, and would be silently lost absent it. So under the guard-local referent the clause is TRUE and executed. THE RESIDUAL, and it is a MINOR not a BLOCKER. The clause says a VALUE, and an operator reads that as the value they TYPED. A typed non-finite value is neither admitted nor refused by either half, because it never reaches them, and it IS lost: the control blanks, toWire:98-99 omits the key on an empty trimmed string, and the serde default at models.rs:341 rebuilds the row without the budget. Under that referent the clause reads false. It is not the false-WHY class the predecessor failed on \u2014 the mechanism attributions above it are byte-accurate and each half is credited to what actually backs it, which is what clause 2 demands \u2014 but it is the false-GUARANTEE class: a reader of the guard is told nothing is lost while the loss path runs through the same field two functions away, and the panel is where a reader of that field stands. The spec file DOES record the blanking at settings-algo-models.spec.ts:191-195, so the knowledge is not lost from the repo, only from the place it bites. SUGGESTED REPAIR, wording not dictated: scope the referent to a value that reaches the guard, or delete the terminal clause and let the two mechanism sentences stand alone. ITEM 2, executed: 0 is refused by the positivity half alone and 1.5 by the integrality half alone, so the pair discriminates and neither is a value both halves refuse. I did NOT run the falsifier mutation myself, being read-only, so the test-level RED under each half's removal is SUSPECTED from that predicate table rather than observed. ITEM 3, read line by line against git show a879f193: all seven assertions of the old single test survive verbatim; nothing was dropped by the loop. ITEM 4: the suite title at :198 and the oracle docstring at :16-19 now both say the MIRROR declares, the DECLARED docstring at :29-33 defines declared as Required of AlgoModelSetting, and I found no surviving unscoped universal in the file. ITEM 5: the collector docstring at :173-179 claims the FUNCTION attaches and filters and explicitly says each test drives its own page, which is what the control proves and no more. ITEM 6: the guard condition is a diff CONTEXT line and byte-unchanged, the .tsx change is comment-only, tree clean. SIZING re-derived from git show --numstat a879f193: prod file AlgoModelsPanel.tsx 6 added 4 removed, ALL comment lines, so prod_symbols 0 and prod_loc 0 as recorded; spec 35 added 25 removed, net +10 against a recorded test_loc of 6 \u2014 the delta is loop re-indentation, reported as telemetry per DL-241 and not a finding. WHAT I COULD NOT CHECK: the 400-response for a 1.5 wire payload and the 204-plus-erasure arm are the builder's executed observations relayed through the brief, not mine \u2014 no live backend survived my suite run and I hold no way to re-issue them, so those two remain SUSPECTED from my side even though the serde mechanism behind them is byte-verified. I received NO block preferring shell reads or heredoc writes, in any of the three shapes, at any point in this session."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "EXECUTED: env -C app pnpm exec playwright test tests/e2e/settings-algo-models.spec.ts --reporter=list -> 12 passed (13.2s), 0 failed, live devserver webServer trio (target/debug/devserver --seed-fixture), all 3 viewport projects mobile-375x667/tablet-768x1024/desktop-1280x800; both new params 'a budget of 0' and 'a budget of 1.5' green at each",
+      "EXECUTED (browser_evaluate, chromium): guard halves discriminate \u2014 '0' refusedByPositivityAlone=true refusedByIntegralityAlone=false; '1.5' refusedByIntegralityAlone=true refusedByPositivityAlone=false. Each REFUSED_BUDGETS value is refused by exactly ONE half (AlgoModelsPanel.tsx:163)",
+      "EXECUTED (browser_evaluate): input[type=number] value sanitization \u2014 '1e999' -> empty, '9'x400 -> empty, 'abc' -> empty, '1e' -> empty; '1.5','0','-0','1e308','9007199254740993' retained. Confirms spec docstring settings-algo-models.spec.ts:191-195 and the blanking premise",
+      "VERIFIED by reading: assertion parity in the loop refactor \u2014 all 7 assertions of the old single test survive verbatim (alert visible, role=alert, data-tone=error, contains 'Max batch tokens', writes length 0, backendSetting toEqual DECLARED, errors length 0); only fill('0')->fill(budget) and the title template changed (git show a879f193)",
+      "VERIFIED by reading: panel comment mechanism claims byte-accurate \u2014 AlgoModelSetting models.rs:325, max_batch_tokens Option<i64> :342, validate :377, non-positive arm :403-409 returns ConfigError::InvalidCap keyed models.ALGO.max_batch_tokens (lib.rs:144)",
+      "MINOR item 1: AlgoModelsPanel.tsx:161 clause 'A value neither half admits is refused downstream, never lost.' \u2014 TRUE for every value that can reach the guard (executed enumeration), FALSE under the typed-value referent an operator would read, because a blanked value is lost via toWire:98-99 key omission plus serde default models.rs:341. Ambiguous referent, not a false-WHY; scope it or drop the clause",
+      "VERIFIED: guard KEPT and byte-unchanged (AlgoModelsPanel.tsx:162-167 are diff context lines); the .tsx change is comment-only; git status clean at aa2e6f55"
+    ],
+    "ts": "2026-09-06T07:45:00Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T07:47:00Z",
+      "by": "build-qa",
+      "basis": "re-derived from git show --numstat a879f193: tsx 6+/4- all comment lines so prod_loc 0; spec 35+/25- net +10 vs planner test_loc 6, delta is loop re-indentation",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 10,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 0,
+          "measured": 10
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }
