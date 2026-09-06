@@ -37,6 +37,22 @@ const POLICIES = ["resummarize", "split", "reject"] as const;
 /** Radix `SelectItem` forbids an empty value → sentinel maps to the unset (`""`) state. */
 const UNSET = "__unset__";
 
+/**
+ * Numeric draft fields, each with the label its refusal names.
+ *
+ * They render as TEXT because `input[type="number"]` discards an entry it cannot
+ * parse before any handler runs, leaving an empty control byte-identical to a
+ * deliberate clear — the declared value would then leave the save with nothing
+ * left to refuse on. Raw text keeps the operator's declaration intact until the
+ * panel can store it or say no to it.
+ */
+const NUMERIC_FIELDS: readonly (readonly [keyof Draft, string])[] = [
+  ["max_input_tokens", "Max input tokens"],
+  ["max_batch_tokens", "Max batch tokens"],
+  ["embedding_dim", "Embedding dim"],
+  ["margin", "Margin"],
+];
+
 /** Editable draft — all raw strings so "unset" (`""`) stays distinct from `0` and forwards verbatim. */
 interface Draft {
   algo_id: string;
@@ -153,6 +169,14 @@ export function AlgoModelsPanel() {
     // Minimal client guard — backend owns the full domain (§1.1.22).
     if (!draft.algo_id.trim()) return setFormError("Algo id is required.");
     if (!draft.model.trim()) return setFormError("Model is required.");
+    // `""` is the operator clearing a field and still omits the key. Anything
+    // else that is not a finite number is REFUSED by name, never dropped.
+    for (const [key, label] of NUMERIC_FIELDS) {
+      const typed = draft[key].trim();
+      if (typed && !Number.isFinite(Number(typed))) {
+        return setFormError(`${label} must be a number — got “${typed}”.`);
+      }
+    }
     // Both halves substitute a field-labelled refusal for a backend error keyed
     // where the operator is not looking. NON-POSITIVE reaches
     // `AlgoModelSetting::validate` as `ConfigError::InvalidCap`, keyed by
@@ -346,7 +370,7 @@ export function AlgoModelsPanel() {
             <Field label="Max input tokens" id="algo-field-max_input_tokens">
               <Input
                 id="algo-field-max_input_tokens"
-                type="number"
+                inputMode="numeric"
                 value={draft.max_input_tokens}
                 onChange={(e) => set("max_input_tokens", e.target.value)}
               />
@@ -354,7 +378,7 @@ export function AlgoModelsPanel() {
             <Field label="Max batch tokens" id="algo-field-max_batch_tokens">
               <Input
                 id="algo-field-max_batch_tokens"
-                type="number"
+                inputMode="numeric"
                 value={draft.max_batch_tokens}
                 onChange={(e) => set("max_batch_tokens", e.target.value)}
               />
@@ -362,7 +386,7 @@ export function AlgoModelsPanel() {
             <Field label="Margin" id="algo-field-margin">
               <Input
                 id="algo-field-margin"
-                type="number"
+                inputMode="numeric"
                 value={draft.margin}
                 onChange={(e) => set("margin", e.target.value)}
               />
@@ -377,7 +401,7 @@ export function AlgoModelsPanel() {
             <Field label="Embedding dim" id="algo-field-embedding_dim">
               <Input
                 id="algo-field-embedding_dim"
-                type="number"
+                inputMode="numeric"
                 value={draft.embedding_dim}
                 onChange={(e) => set("embedding_dim", e.target.value)}
               />
@@ -435,7 +459,8 @@ function Field({
 /**
  * Closed-domain select with an explicit "Unset" row — a restricted control CANNOT
  * emit an out-of-domain token, so these two fields fail loud client-side by
- * construction; numeric fields (which CAN carry a bad value) stay backend-gated.
+ * construction; {@link NUMERIC_FIELDS} carry free text, so their domain stays
+ * backend-gated behind a client refusal that can only say no.
  */
 function TokenSelect({
   id,

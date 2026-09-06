@@ -195,6 +195,37 @@ function collectWrites(page: Page): string[] {
  */
 const REFUSED_BUDGETS = ["0", "1.5"] as const;
 
+/**
+ * Every numeric field the wire builder carries, with the accessible name that
+ * reaches it. Ranged rather than sampled: each is exercised on its own, so a
+ * field that behaves unlike its neighbours reddens alone.
+ */
+const NUMERIC_FIELDS = [
+  { label: "Max input tokens", key: "max_input_tokens" },
+  { label: "Max batch tokens", key: "max_batch_tokens" },
+  { label: "Embedding dim", key: "embedding_dim" },
+  { label: "Margin", key: "margin" },
+] as const satisfies readonly {
+  label: string;
+  key: keyof AlgoModelSetting;
+}[];
+
+/**
+ * Entries a numeric control discards before any handler runs: letters are
+ * swallowed keystroke by keystroke, an overflowing exponent parses to a
+ * non-finite double. Either leaves the control EMPTY, byte-identical to a
+ * deliberate clear, so the declared value would leave the save with nothing
+ * anywhere reporting that anything was refused.
+ */
+const UNHOLDABLE = ["abc", "1e999"] as const;
+
+/** The operator's replace gesture — select what is there, type over it. */
+async function retype(page: Page, label: string, raw: string): Promise<void> {
+  const field = page.getByLabel(label, { exact: true });
+  await field.press("ControlOrMeta+a");
+  await field.pressSequentially(raw);
+}
+
 test.describe("algo model settings carry every field the mirror declares (live devserver)", () => {
   test.beforeEach(async ({ page }) => {
     await installTauriBridge(page);
@@ -290,4 +321,50 @@ test.describe("algo model settings carry every field the mirror declares (live d
     expect(stored && "max_batch_tokens" in stored).toBe(false);
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
+
+  for (const { label, key } of NUMERIC_FIELDS) {
+    for (const raw of UNHOLDABLE) {
+      test(`${label} typed as ${raw} is refused, never erased`, async ({
+        page,
+      }, testInfo) => {
+        const errors = collectBrowserErrors(page);
+        const writes = collectWrites(page);
+        const algoId = freshAlgoId(testInfo);
+        await seed(page, algoId, DECLARED);
+
+        await openModels(page);
+        await page.getByTestId(`algo-edit-${algoId}`).click();
+        await retype(page, label, raw);
+        await page.getByTestId("algo-save").click();
+
+        const alert = page.getByTestId("algo-error");
+        await expect(alert).toBeVisible();
+        await expect(alert).toHaveAttribute("role", "alert");
+        await expect(alert).toHaveAttribute("data-tone", "error");
+        await expect(alert).toContainText(label);
+        expect(writes, writes.join("\n")).toHaveLength(0);
+        expect(await backendSetting(page, algoId)).toEqual(DECLARED);
+        expect(errors, errors.join("\n")).toHaveLength(0);
+      });
+    }
+
+    test(`${label} cleared on purpose still reaches the backend absent`, async ({
+      page,
+    }, testInfo) => {
+      const errors = collectBrowserErrors(page);
+      const algoId = freshAlgoId(testInfo);
+      await seed(page, algoId, DECLARED);
+
+      await openModels(page);
+      await page.getByTestId(`algo-edit-${algoId}`).click();
+      await page.getByLabel(label, { exact: true }).fill("");
+      await page.getByTestId("algo-save").click();
+      await expect(page.getByTestId("algo-form")).toHaveCount(0);
+
+      const stored = await backendSetting(page, algoId);
+      const { [key]: _cleared, ...kept } = DECLARED;
+      expect(stored).toEqual(kept);
+      expect(errors, errors.join("\n")).toHaveLength(0);
+    });
+  }
 });
