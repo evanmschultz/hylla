@@ -1,0 +1,40 @@
+{
+  "id": "CW-N45",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the collision check reads status, so a terminal pair stops being a finding",
+  "objective": "MEASURED BY THE ORCHESTRATOR ACROSS ALL 32 CASCADE DIRECTORIES; every number here is reproducible and every one is a hint to RE-DERIVE rather than a fact to copy. check_nodes.py reports RESULT RED on 30 of 32 cascades and emits 12350 FAIL lines in total. 10167 of those, which is 82 percent, are the PAIRWISE collision class spelled both write or both build with NO blocker between them. Resolving each pair's two ids against the record statuses: 6482 pairs have BOTH sides already terminal, 2624 have ONE side terminal, and only 1061 have both sides live. So 89 percent of the pairwise findings name a pair that CANNOT dispatch concurrently, because at least one member is complete or failed and will never be dispatched again. THE DEFECT: the collision check ignores status entirely. It asks whether two nodes share a path with no blocker between them, which is the right question at PLAN time when everything is pending, and the wrong question afterwards, when most of the tree is terminal. THE CONSEQUENCE IS NOT COSMETIC AND IT IS WHY THIS IS WORTH A DROPLET. A checker that is RED on 30 of 30 populated cascades carries no signal: nobody can tell a newly introduced collision from the 12348 standing ones, so the 1061 pairs that ARE real are buried, and the tool stops being consulted at all. That is the failure mode where a real ordering defect ships behind a red nobody reads. THE PROPERTY: a pairwise collision finding is raised only where the collision is still POSSIBLE, meaning both members can still be dispatched. NAME THE PROPERTY, NOT THE MECHANISM, and choose the mechanism yourself. Two things must be true of whatever you choose. It must not SUPPRESS a real finding: a pair with both members live stays raised, and demoting rather than dropping a terminal pair is acceptable if the tool says clearly which bucket it is in. And it must not make the check unable to serve its PLAN-time purpose, where every node is pending and every pair is legitimately raised. DO NOT TOUCH THE OTHER CLASSES. The 638 findings pairing two build-QA twins of the SAME target are a DIFFERENT question with a real answer either way, since twins of one target dispatch concurrently BY DESIGN while a twin that re-runs a required RED is genuinely a writer; that is a methodology question owed its own node and it is NOT this droplet's to settle. WHO EXECUTES THIS FILE MATTERS: every planner, every QA landing and the orchestrator's own calls run check_nodes.py, so this droplet must not be dispatched while another agent is mid-run against it. WHY only, HYLLA.md section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE: a pairwise path-collision finding is raised only where BOTH members can still be dispatched. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: build a fixture tree holding two nodes that share a path with no blocker between them, flip ONE of them to a terminal status, and the finding must disappear; flip it back to pending and the finding must RETURN. Both halves are required, because a change that simply drops the class satisfies the first alone and would suppress every real collision. Paste both observations. REFUTING OBSERVATION: a live pair whose finding is gone; a terminal pair whose finding survives; or a check whose behaviour is unchanged, which an INERT edit also produces.",
+    "GUARD, may only say NO: the PLAN-TIME case is untouched. A tree in which every node is pending raises exactly the findings it raised before. REFUTING OBSERVATION: any pairwise finding lost on an all-pending tree.",
+    "GUARD, may only say NO: the OTHER finding classes are untouched, and in particular the 638 findings pairing two build-QA twins of the SAME target are NOT suppressed by this change. That is a separate methodology question owed its own node, and a status filter that silently swallows it would settle it by accident. REFUTING OBSERVATION: a same-target twin pair that stops being raised, unless it stops for the status reason alone and the tool says so.",
+    "GUARD, may only say NO: the check_nodes_test.py suite passes in full with the count RE-DERIVED and not copied, and the new behaviour is locked by rows in that suite rather than by a manual run. Every existing row keeps its verdict. WHY only, HYLLA.md section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py with its own exit status pasted and the row count RE-DERIVED, not copied. Then re-run python3 -B .claude/skills/cascade/check_nodes.py against at least three real cascade directories and paste the FAIL-line count before and after, so the size of the reduction is on the record rather than asserted. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: in a throwaway fixture tree under the session scratchpad, two nodes sharing a path with no blocker between them; the finding vanishes when one goes terminal and RETURNS when it goes back to pending. Do NOT mutate any real cascade record to run this. NOTE WHO EXECUTES THIS FILE: every planner and every QA landing runs check_nodes.py, so confirm with the orchestrator that the lane is quiet before editing it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

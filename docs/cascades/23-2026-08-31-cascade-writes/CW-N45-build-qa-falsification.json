@@ -1,0 +1,33 @@
+{
+  "id": "CW-N45-build-qa-falsification",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for CW-N45",
+  "objective": "Can the claim be false. Attack the built work of CW-N45 to REFUTE it. The named hazards, and the first is the one that would do real damage: a filter that SUPPRESSES a live collision, so try the pair shapes the change is least likely to have considered \u2014 a node with a status the checker does not recognise, a missing status field, a status string differing in case, an id the pair names that resolves to no record at all, and a node terminal at the moment of the run but whose successor re-opens the same path. A dropped finding is worse than the noise this droplet exists to remove, because it converts a loud unusable signal into a quiet wrong one. Then: whether the reduction is real or whether the class was simply deleted; whether the plan-time all-pending case genuinely still raises everything; whether the same-target twin-pair class was swallowed by accident; and whether the new behaviour is locked by suite rows or only by a manual run, since an unlocked narrowing is indistinguishable from its own absence. Re-derive every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N45"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N45",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

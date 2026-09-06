@@ -25,14 +25,39 @@
 >   `git status -sb`; this bullet records what LANDED, not whether it is pushed.
 >   **PENDING WORK THIS BULLET LEAVES OWED — read this index, not the prose.**
 >   Statuses are from the records; re-derive with `check_nodes.py`, never from this list.
->   HOOK LANE, one at a time with NO other agent alive, in this order: `CW-N29q`, `CW-N29o`,
+>   HOOK LANE, one at a time with NO other agent alive, in this order: `CW-N29s`, `CW-N29o`,
 >   `CW-N29k`. Their WHY is below under the hook lane's open remainder; it is not repeated here.
->   RUST LANES: `MD-27p3`, which owns a one-source claim the contract case cannot actually make;
->   `EV-OVERLAP-VEC-e`, which gives the malformed-endpoint guard the positive control it never had;
->   `EV-3o3` and `EV-3o4` on the two band fixtures; `MD-36` alone. FE LANE, one Playwright agent at a
->   time: `EB-B1c2` and `EB-B1c3` — the first closes a budget declared through MCP being SILENTLY
->   ERASED by a frontend edit-and-save, which is the only silent data-loss defect in this wave and
->   should be read as the priority it is; the second repairs the tab-order lock that gained a field.
+>   `CW-N29r` sits behind every other `node.py` droplet — `CW-N13`, `CW-N15`, `CW-N16`, `CW-N1E`
+>   and `CW-N6`, all pending and none of them created by this wave — and needs the cascade write
+>   path quiesced, because every planner and every QA landing EXECUTES that file.
+>   RUST LANES: `MD-27p5` on a lexer branch nothing distinguishes from its own absence, which is the
+>   mechanism one of that scan's declared limits rests on; `EB-B1c10`, which binds a hand-written
+>   TypeScript mirror to the Rust type its own docstring claims it mirrors. **ONE DIRECTION ONLY,
+>   because the other is already closed:** a key the frontend sends that Rust does not declare fails
+>   loud on `deny_unknown_fields`, and a field added to the interface with no value in the
+>   `Required<AlgoModelSetting>` fixtures reddens `tsc`. What NOTHING catches is a field added to the
+>   RUST struct as an optional with a default — the frontend never sends it and no check compares
+>   the two sets. `EV-OVERLAP-VEC-f` on a
+>   fabricated symbol and an over-credited recogniser; `EV-3o5` on a control read taken before the
+>   last write; `MD-50` on a documentation-link denial the gate never runs; `MD-36` alone, because
+>   its `paths` name `hylla-cli` and the libsql adapter root, which every other Rust lane builds
+>   through.
+>   FE LANE: `EB-B1c7` on an enumerator blind to an accessible name, `EB-B1c8` on a comment
+>   justifying two rules by one mechanism, and `EB-B1c9`, the only candidate PRODUCT defect in this
+>   set and so the priority: three sibling numeric settings APPEAR to take the same silent-erasure
+>   path the chain exists to close, and that droplet's FIRST job is a probe settling whether the
+>   number input sanitizes before the value ever reaches the draft — §12 blocks the claim in either
+>   direction until it does.
+>   **TWO SERIALIZERS GOVERN THAT FE LANE.** One Playwright agent at a time, because the tier shares
+>   one port and one corpus. AND NO CARGO-RUNNING AGENT AT ALL while the tier runs:
+>   `settings-models.spec.ts` BUILDS ITS OWN devserver per worker, and `app/tests/global-setup.ts`
+>   runs cargo too, so a concurrent build holds the package-cache lock. The budget that expires is
+>   NOT the spec's — its `beforeAll` allows 600 s for build plus readiness, and its 30 s is a
+>   post-spawn readiness poll reached only after the build succeeded. It is `playwright.config.ts`'s
+>   VITE `webServer` at 30 s, alongside a devserver `webServer` at 900 s: the config's own comment
+>   says a devserver build stall then reads as a Vite timeout. So the red arrives at a viewport at
+>   zero milliseconds and looks exactly like a frontend defect. Re-run on a quiet tree before
+>   believing any red of that shape.
 >   RISKY, ALREADY BUILT, graded by an OPUS FALLBACK falsification lens and so owed a cross-family
 >   Sol re-pass: `ECR-58`, `ECR-70`, `EB-B4h`, `EB-B4o`, `EB-B4t`.
 >   RISKY and UNBUILT, `risky: true` and `pending`, so Sol is REQUIRED at build time and nothing is
@@ -84,9 +109,11 @@
 >   DTO-parity docstring is false because the write DTO cannot project `max_batch_items` though
 >   `ModelEntry` reads it.
 >   **THE HOOK LANE'S OPEN REMAINDER, each owed exactly one droplet, then the lane CLOSES.**
->   `CW-N29q` — a here-string on a NON-ZERO file descriptor still marks standard input satisfied,
->   because the scanner strips the digit run and sets the flag unconditionally, so the shell reads
->   its script from the pipe unseen. `CW-N29o` — a function substitution body inside a `bash`/`sh`
+>   `CW-N29s` — the descriptor test ENUMERATES two literal spellings rather than ranging, so a
+>   doubled or tripled zero names the same descriptor the shell reads its script from and is not
+>   recognised. The reachable non-zero-descriptor hole its predecessor was cut for is CLOSED at
+>   `0d2fdd22`, proven by an executed reproduction; what survives is the enumeration and the
+>   docstring's false universal over it. `CW-N29o` — a function substitution body inside a `bash`/`sh`
 >   carrier payload is unmasked. `CW-N29k` — bind every docstring example of a shell spelling to a
 >   locked suite row.
 >   **⚠ `HYLLA.md` §6 IS NOW HALF-FALSE AND NEEDS A DEVELOPER RULING.** It records BOTH known

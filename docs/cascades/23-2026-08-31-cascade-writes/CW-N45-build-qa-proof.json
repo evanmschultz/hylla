@@ -1,0 +1,33 @@
+{
+  "id": "CW-N45-build-qa-proof",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for CW-N45",
+  "objective": "Is the claim supported. Re-run the check_nodes_test.py suite yourself and re-derive the FAIL-line reduction against real cascade directories rather than accepting the reported figures. Verify BOTH halves of the falsifier by execution: the finding disappears when one member goes terminal AND returns when it goes back to pending. Confirm the all-pending plan-time case raises exactly what it raised before, and that the same-target twin-pair class is untouched. Re-derive every coordinate and every count.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N45"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N45",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
