@@ -99,7 +99,8 @@
     "cargo nextest run -p hylla-model -E 'test(contribution)'",
     "cargo nextest run -p hylla-audit",
     "cargo nextest run -p hylla-workflow",
-    "cargo nextest run -p hylla-mcp -E 'test(audit)'"
+    "cargo nextest run -p hylla-mcp -E 'test(audit)'",
+    "FALSIFIER, RUN AND OBSERVED RED: make from_percent store its argument VERBATIM instead of dividing by 100, so the type carries a percent while claiming a fraction. The 10/30/60 end-to-end assertion must go RED reading 10.0, 30.0 and 60.0 at the audit boundary. Second mutation: derive Deserialize transparently instead of through the checked constructor - the JSON-50.0-into-a-fraction test must go RED by ACCEPTING the value."
   ],
   "unknowns": [],
   "seams": [],

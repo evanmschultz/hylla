@@ -72,7 +72,8 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-storage-libsql -E 'test(scale_literal)'"
+    "cargo nextest run -p hylla-storage-libsql -E 'test(scale_literal)'",
+    "FALSIFIER, RUN AND OBSERVED RED, TWO MUTATIONS: (a) change Snapshot::SCALE at crates/hylla-model/src/snapshot.rs:50 to 10000000 - the DDL byte-identity assertion must go RED, which is what proves the emitted text now TRACKS SCALE rather than merely matching it today; (b) re-type the bare literal at crates/hylla-storage-libsql/src/schema.rs:193 - the ranging scan must go RED naming that file and line. Mutation (a) is the load-bearing one: without it, a builder who hardcodes the same digits in a format string passes every other clause."
   ],
   "unknowns": [],
   "seams": [],

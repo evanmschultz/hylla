@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan-QA proof on RM-A",
   "objective": "Verify the RM-A decomposition is supported. Re-derive every cited coordinate at real bytes; treat every line number in the records as a hint. Confirm each of the 11 children names ONE seam with ONE oracle, that lane 1 is genuinely serial because every node runs the same xtask command rather than by choice, and that the ORCH-ONLY marking on A3, A4, A6, A9 and A11 is correct because those edit HYLLA.md or HANDOFF.md, which are orchestrator-written. Confirm the 907 prod LOC sizing by independent re-derivation, and grade the five SIZE-SMELL nodes against their stated single-oracle argument rather than against the number.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -26,6 +26,12 @@
   "require_children_complete": false,
   "target_id": "RM-A",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T22:41:20Z",
+      "author": "orchestrator",
+      "body": "ORPHANED AND RETIRED, NOT DEFECTIVE. This round-2 lens was minted by node.py rerun to supersede its round-1 sibling, which is correct behaviour. It then became pointless: its TARGET, RM-A, was set to failed by the orchestrator, and failed is terminal, so RM-A can never be repaired and can never be graded. The segment was re-founded as RM-AR, which owns RM-A's eleven children and carries its own plan-QA pair, RM-AR-plan-qa-proof and RM-AR-plan-qa-falsification. Grading RM-A now would grade a dead node while the live plan went unreviewed. The seal is repointed onto the RM-AR pair. ROOT CAUSE, recorded so it is not repeated: rounds belong to LENSES, never to targets. A refuted plan node should stay in_progress while its children are repaired; setting it failed cost a whole segment re-founding and two wasted lens records."
+    }
+  ],
   "outcome": null
 }

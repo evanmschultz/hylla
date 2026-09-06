@@ -70,7 +70,8 @@
   },
   "validation_plan": [
     "cargo nextest run -p hylla-gdd -E 'test(git)'",
-    "cargo nextest run -p hylla-mcp -E 'test(gdd)'"
+    "cargo nextest run -p hylla-mcp -E 'test(gdd)'",
+    "FALSIFIER, RUN AND OBSERVED RED, TWO MUTATIONS: (a) replace one arm of the hylla-gdd-error to GddToolError conversion with a catch-all - the exhaustive-match lock must fail to COMPILE, which is the only way to show a future variant cannot silently change an MCP error code; (b) drop the explicit signature from the moved git_commit_session so it falls back to gitconfig - the commit-hash equality assertion against the disposable fixture must go RED. Mutation (b) is the load-bearing one: it is the difference between the leg working and the leg reading user state it must never read."
   ],
   "unknowns": [],
   "seams": [],

@@ -64,7 +64,8 @@
     "prod_files": 4
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-storage-libsql -E 'test(band_sql)'"
+    "cargo nextest run -p hylla-storage-libsql -E 'test(band_sql)'",
+    "FALSIFIER, RUN AND OBSERVED RED, TWO MUTATIONS: (a) change the owner committed-or-legacy emitter to drop the legacy disjunct - the row-set equivalence assertion must go RED on the legacy row for the artifact_mutation.rs and promote.rs arms; (b) add a new source file under crates/hylla-storage-libsql/src that hand-types the predicate and is reachable from lib.rs - the whole-crate walk must go RED naming it, which is the property a per-file allowlist could never have."
   ],
   "unknowns": [],
   "seams": [],

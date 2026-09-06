@@ -66,7 +66,8 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-mcp -E 'test(gdd)'"
+    "cargo nextest run -p hylla-mcp -E 'test(gdd)'",
+    "FALSIFIER, RUN AND OBSERVED RED, TWO MUTATIONS: (a) move the guard binding in run_gdd_resume at crates/hylla-mcp/src/tools/gdd.rs:2168 below its enforce_write_session call at :2210 - the ranging test must go RED naming run_gdd_resume; (b) take one already-correct leg, say run_add_node at :2993, and wrap its guard binding at :3011 in an inner block that closes before the session call at :3014 - the test must go RED for that body too. Mutation (b) is the load-bearing one: a textual-precedence oracle stays GREEN on it while the body holds nothing at the session call."
   ],
   "unknowns": [],
   "seams": [],

@@ -83,7 +83,8 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-mcp -E 'test(ingest)'"
+    "cargo nextest run -p hylla-mcp -E 'test(ingest)'",
+    "FALSIFIER, RUN AND OBSERVED RED before the droplet is reported green: at the construction site crates/hylla-mcp/src/tools/ingest.rs:639, wrap the storage Arc in a newtype that forwards everything EXCEPT reconcile_working_band, so the fabricating default at crates/hylla-storage/src/traits.rs:2202 is inherited again. The is_clean-is-false assertion must go RED. Reverting the wrapper must return it to green. A green suite alone is what an inert change also produces."
   ],
   "unknowns": [],
   "seams": [],
