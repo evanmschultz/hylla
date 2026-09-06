@@ -2796,8 +2796,9 @@ async fn double_enrichment_submit_clobber_names_the_colliding_window_end() {
 /// Contents of each Rust string literal in `src`, with comments skipped.
 ///
 /// Hand-rolled because the property needs only the bytes between quotes, and a
-/// `///` line naming a port item must not read as rendered text. Raw strings and
-/// char literals are consumed so neither swallows the quote that follows them.
+/// `///` line naming a port item must not read as rendered text. Raw strings,
+/// char literals and block comments are consumed whole so an unpaired quote
+/// inside one does not swallow the literal that follows it.
 fn string_literals(src: &str) -> Vec<String> {
     let c: Vec<char> = src.chars().collect();
     let mut out = Vec::new();
@@ -2886,10 +2887,21 @@ fn string_literals(src: &str) -> Vec<String> {
 /// recognised by the PORT's remedy marker — interpolated by name, or written as
 /// the marker's own bytes. Recognising renderers by a port-owned anchor is what
 /// makes this a range rather than a list of the sites that exist today.
+///
+/// Two shapes are dropped so the scan does not count references to the marker as
+/// renderings of a detail: the interpolation name is taken with `stringify!`
+/// rather than typed, so this filter line does not match when the scan walks its
+/// own file; and a literal that is the anchor by itself is what an assertion
+/// checking for the tail spells, so it carries no detail to inspect.
 fn clobber_detail_literals(src: &str) -> Vec<String> {
+    let name = stringify!(REMEDY_MARKER);
     string_literals(src)
         .into_iter()
-        .filter(|lit| lit.contains("REMEDY_MARKER") || lit.contains(REMEDY_MARKER))
+        .filter(|lit| {
+            let anchored = lit.contains(name) || lit.contains(REMEDY_MARKER);
+            let bare = lit.trim() == name || lit.trim() == REMEDY_MARKER;
+            anchored && !bare
+        })
         .collect()
 }
 
@@ -2926,66 +2938,178 @@ fn rust_sources(root: &std::path::Path, into: &mut Vec<std::path::PathBuf>) {
 /// walking those directories — so a clobber renderer added to a NEW file under
 /// them is covered.
 ///
-/// WHAT IT DOES NOT SEE: any other crate; refusals of a DIFFERENT family, which
-/// carry no remedy marker — the surviving hand-written bound labels on the
-/// working-band apply refusal and the concurrent-write refusals are outside this
-/// range and are owed their own work; a label assembled from pieces or reached
-/// through a second constant; and text built outside a string literal. It is
-/// also OVER-red by design: a format argument NAMED for a bound column reddens
-/// it, which costs a false failure rather than a false pass.
+/// WHAT IT DOES NOT SEE, so the floor below is PER BACKEND rather than a bare
+/// total: a total is satisfied by whichever side still matches, leaving the
+/// other side unexamined while the number stays healthy. Beyond that: other
+/// crates; refusals of a DIFFERENT family, which carry no remedy marker — the
+/// surviving hand-written bound labels on the working-band apply refusal and the
+/// concurrent-write refusals sit outside this range and are owed their own work;
+/// and four label shapes that evade recognition — a label assembled from pieces
+/// or reached through a second constant, a label split across a line
+/// continuation (which reconstructs here with the indentation the compiler
+/// strips, and both adapter renderers are already shaped like that), an
+/// escape-encoded label, and a label handed to `format!` as a SEPARATE
+/// POSITIONAL ARGUMENT, which carries no marker and is filtered out before the
+/// bound check — the most reachable of the four, since
+/// `reject_working_frontier` already writes its bound that way. It is also
+/// OVER-red by design: a format argument NAMED for a bound column reddens it,
+/// which costs a false failure rather than a false pass. And the reference-shape
+/// filter is narrow: an assertion spelling the marker WITH extra prose around it
+/// still counts toward the floor below, so the floor is a weaker claim than the
+/// per-literal check above it.
+///
+/// RESIDUAL: the marker is a convention a renderer adopts, so a future clobber
+/// renderer that omits it stays outside this range.
 #[test]
 fn clobber_details_take_their_bound_label_from_the_port() {
     let crate_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let crates_dir = crate_root.parent().expect("the crates directory");
-    let mut sources = Vec::new();
-    for root in [
-        crates_dir.join("hylla-storage-libsql").join("src"),
-        crate_root.join("src"),
-        crate_root.join("tests"),
-    ] {
-        rust_sources(&root, &mut sources);
-    }
+    // Grouped by the BACKEND that owns the source, because the claim under test
+    // is that the two backends share one spelling: a group contributing nothing
+    // leaves that backend's renderers unread.
+    let backends = [
+        (
+            "adapter",
+            vec![crates_dir.join("hylla-storage-libsql").join("src")],
+        ),
+        (
+            "double",
+            vec![crate_root.join("src"), crate_root.join("tests")],
+        ),
+    ];
 
-    let mut details = 0usize;
-    for path in &sources {
-        let src = std::fs::read_to_string(path).expect("readable source");
-        for lit in clobber_detail_literals(&src) {
-            details += 1;
-            assert!(
-                hand_written_bound(&lit).is_none(),
-                "{} renders a clobber detail spelling a bound column by hand; \
-                 render it through the port's WindowBound instead: {lit}",
-                path.display()
-            );
+    for (backend, roots) in &backends {
+        let mut sources = Vec::new();
+        for root in roots {
+            rust_sources(root, &mut sources);
         }
+        let mut details = 0usize;
+        for path in &sources {
+            let src = std::fs::read_to_string(path).expect("readable source");
+            for lit in clobber_detail_literals(&src) {
+                details += 1;
+                assert!(
+                    hand_written_bound(&lit).is_none(),
+                    "{} renders a clobber detail spelling a bound column by hand; \
+                     render it through the port's WindowBound instead: {lit}",
+                    path.display()
+                );
+            }
+        }
+        assert!(
+            details > 0,
+            "the {backend} scan read {} files and matched {details} clobber details — \
+             a zero here means its renderers went unrecognised, so the assertion \
+             above said nothing about that backend",
+            sources.len()
+        );
     }
-    assert!(
-        !sources.is_empty() && details > 0,
-        "the scan read {} files and matched {details} clobber details — a zero here \
-         means it recognised nothing, so the assertion above proved nothing",
-        sources.len()
-    );
+}
+
+/// One fixture line rendering a clobber detail: the marker reaches the fixture
+/// at RUNTIME, so the scan above does not read this control as evidence that it
+/// recognised a renderer.
+fn fixture_detail_line(name: &str, body: &str) -> String {
+    format!("let s = \"x {{{name}}} {body}\";\n")
 }
 
 /// The positive control on the scan above: the real tree is clean, so that test
 /// passes identically if the recogniser stops recognising. This one makes it
-/// FIRE, and separates a rendered label from one merely mentioned in a comment.
+/// FIRE, and separates a rendered label from one QUOTED inside a comment, which
+/// is the live hazard — a doc comment showing an example detail.
 #[test]
 fn the_clobber_detail_scan_fires_on_a_rendered_label_and_not_on_a_comment() {
     let label = WindowBound::Start.to_string();
+    let name = stringify!(REMEDY_MARKER);
 
-    let mentioned = format!("// {{REMEDY_MARKER}} {label}\nlet s = \"x {{REMEDY_MARKER}} y\";\n");
-    let seen = clobber_detail_literals(&mentioned);
+    let quoted_in_comment = format!(
+        "// {}{}",
+        fixture_detail_line(name, &format!("({label} 7)")),
+        fixture_detail_line(name, "y")
+    );
+    let seen = clobber_detail_literals(&quoted_in_comment);
     assert_eq!(
         seen.len(),
         1,
-        "the comment must not read as a rendered detail"
+        "a detail quoted inside a comment must not read as a rendered one"
     );
     assert_eq!(hand_written_bound(&seen[0]), None);
 
-    let rendered = format!("let s = \"x {{REMEDY_MARKER}} ({label} 7)\";\n");
+    let rendered = fixture_detail_line(name, &format!("({label} 7)"));
     let seen = clobber_detail_literals(&rendered);
     assert_eq!(seen.len(), 1);
+    assert_eq!(hand_written_bound(&seen[0]), Some(WindowBound::Start));
+
+    // The marker's own bytes are the filter's second arm; the name arm above is
+    // the shape the real renderers use.
+    let marker = REMEDY_MARKER;
+    let by_bytes = format!("let s = \"x {marker} ({label} 7)\";\n");
+    assert_eq!(
+        hand_written_bound(&clobber_detail_literals(&by_bytes)[0]),
+        Some(WindowBound::Start)
+    );
+}
+
+/// A block comment holding a quoted detail is skipped. Deleting the lexer's
+/// block-comment arm hands that detail to the scan as rendered text.
+#[test]
+fn the_clobber_detail_scan_skips_a_detail_quoted_in_a_block_comment() {
+    let label = WindowBound::Start.to_string();
+    let name = stringify!(REMEDY_MARKER);
+
+    let src = format!(
+        "/* {} */\n{}",
+        fixture_detail_line(name, &format!("({label} 7)")),
+        fixture_detail_line(name, "y")
+    );
+    let seen = clobber_detail_literals(&src);
+    assert_eq!(
+        seen.len(),
+        1,
+        "a detail quoted inside a block comment must not read as a rendered one"
+    );
+    assert_eq!(hand_written_bound(&seen[0]), None);
+}
+
+/// A raw string carrying an unpaired quote is consumed whole. Deleting the
+/// lexer's raw-string arm desynchronises it on that quote, and the detail on the
+/// following line goes unread.
+#[test]
+fn the_clobber_detail_scan_consumes_a_raw_string_before_the_next_detail() {
+    let label = WindowBound::Start.to_string();
+    let name = stringify!(REMEDY_MARKER);
+
+    let src = format!(
+        "let r = r#\"quote \" inside\"#;\n{}",
+        fixture_detail_line(name, &format!("({label} 7)"))
+    );
+    let seen = clobber_detail_literals(&src);
+    assert_eq!(
+        seen.len(),
+        1,
+        "the raw string must be consumed whole so the detail after it is read"
+    );
+    assert_eq!(hand_written_bound(&seen[0]), Some(WindowBound::Start));
+}
+
+/// A char literal holding a quote is consumed whole. Deleting the lexer's char
+/// arm desynchronises it on that quote, and the detail on the following line
+/// goes unread.
+#[test]
+fn the_clobber_detail_scan_consumes_a_quote_char_literal_before_the_next_detail() {
+    let label = WindowBound::Start.to_string();
+    let name = stringify!(REMEDY_MARKER);
+
+    let src = format!(
+        "let c = '\"';\n{}",
+        fixture_detail_line(name, &format!("({label} 7)"))
+    );
+    let seen = clobber_detail_literals(&src);
+    assert_eq!(
+        seen.len(),
+        1,
+        "the char literal must be consumed whole so the detail after it is read"
+    );
     assert_eq!(hand_written_bound(&seen[0]), Some(WindowBound::Start));
 }
 

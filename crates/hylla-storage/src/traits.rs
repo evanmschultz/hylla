@@ -1913,9 +1913,13 @@ pub trait Storage: Send + Sync {
     ///   band (`version_end` working — minted only by the adapter's own close
     ///   legs or [`Storage::advance_working_set`]), a working-band node at
     ///   corpus scope (a band is artifact-keyed), and a band that is not the
-    ///   artifact's session band. What survives all four is the legitimate
-    ///   in-session first-edit OPEN mint: a working-band node START, `version_end`
-    ///   `None`, artifact-scoped, at the session band.
+    ///   artifact's session band. The NODE shape those four leave standing is the
+    ///   legitimate in-session first-edit OPEN mint: a working-band node START,
+    ///   `version_end` `None`, artifact-scoped, at the session band. Its BATCH is
+    ///   a separate question — the session-band rejector carries a further
+    ///   self-advance arm that refuses a batch pairing such a mint with a
+    ///   committed node or edge above the session band, since one atomic write
+    ///   head-advancing past the mint would strand it un-promotable.
     ///   The variant carries the offending snapshot in its `version_start`
     ///   field even when the END was the offender — the field names where the
     ///   value is reported, not which bound collided.
