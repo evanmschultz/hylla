@@ -32,11 +32,19 @@ over-reports by roughly 5x.
 
 | measure | value |
 | --- | --- |
+| `both write` — the TWIN-PAIR family | **9,373** (85.9%) |
+| `both build` — the file-owner family | **1,543** (14.1%) |
 | total collision lines, all 32 cascade dirs | **10,916** |
 | of which the LIVE unordered population | ~79 lines over ~12 situations |
 
-The total is the orchestrator's own execution of `check_nodes.py` over every cascade directory. The
-live figure is a lens's, cross-checked against a second lens's independent run.
+The three totals are the orchestrator's own execution of `check_nodes.py` over every cascade
+directory, one invocation per directory. The live figure is a lens's, cross-checked against a second
+lens's independent run.
+
+**THE SPLIT IS THE WHOLE FINDING.** Nearly six in seven collision lines belong to the twin-pair
+family, which exists only because of a rule holding that a build-QA twin inherits its target's file
+scope and is therefore a writer — a doctrine the developer has confirmed never designing, and which
+`CW-N46` deletes. Everything else in this document is a rounding error beside that one number.
 
 **A RECONSTRUCTION OF THIS NUMBER WENT WRONG FOUR TIMES IN ONE SESSION** — 3,477 then 1,220 then 396
 then 144 before reaching 79, each rung one of the modelling errors above, and every error in the
