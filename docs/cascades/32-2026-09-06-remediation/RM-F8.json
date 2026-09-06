@@ -73,6 +73,31 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-06T18:36:00Z",
+      "author": "cascade-planner-opus",
+      "body": "ROUND-2 REPAIR of the falsification MAJOR, which was right on all three counts. (1) TEXTUAL PRECEDENCE CANNOT SEE LEXICAL SCOPE and would have false-greened the exact bug: a body binding a guard inside an inner block and calling enforce_write_session after that block holds NOTHING at the session call while satisfying precedence. The oracle now requires a TOP-LEVEL binding and clause 2 asserts the nested shape is REPORTED, with a synthetic body as the control. The shape is in-tree at gdd.rs:2267 and :2274 to :2286, so this is a live evasion, not a hypothetical. (2) THE VACUOUS EXEMPTION IS NOW A DECLARED TABLE with set-equality, so an enumeration stops wearing a universal clothes - and re-derived at bytes the exempt set is FIVE, not the four the lens counted: run_edit_region, run_create_file, run_delete_file and run_move_file are dispatcher-guarded through run_graph_edit, and run_gdd_read at :2307 calls enforce_write_session at :2315 with no guard because a READ takes none. Two different reasons, both recorded. (3) A gdd guard was ambiguous over gdd_exclusive_guard and gdd_edit_guard; both are now named. ALL RM-F8 COORDINATES RE-DERIVED THIS SESSION and every one holds: run_gdd_commit :4253 session :4264 guard :4272, run_gdd_abandon :4581 session :4594 guard :4599, run_gdd_resume :2152 guard :2168 session :2210, and the four correct edit legs at :3011/:3014, :3144/:3147, :3282/:3285, :3410/:3413. Red set is exactly commit and abandon."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T18:35:00Z",
+      "by": "cascade-planner-opus",
+      "basis": "prod unchanged - the reorder is two statement moves. test_loc 95 to 130: the oracle became a LEXICAL-SCOPE check with a synthetic nested-block counterexample, and the exemption table gained a set-equality assertion over five named bodies.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 20,
+        "test_loc": 130,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 95,
+          "measured": 130
+        }
+      }
+    }
+  ]
 }
