@@ -1,0 +1,74 @@
+{
+  "id": "EB-B1c18",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB-B1",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": "fe",
+  "title": "a refusal naming an invisible value shows the operator something they can see",
+  "objective": "FOUND BY EB-B1c16 build-QA FALSIFICATION, graded MINOR, and it is a genuine usability edge on code that shipped in that droplet. EB-B1c16 made the numeric guard refuse BY NAME and interpolate the offending value into the message, which is right for abc or 1e \u2014 the operator sees what they typed quoted back. It is USELESS for the class the same droplet exists to catch: a field holding only a no-break space, a zero-width space, an ideographic space or a byte-order mark produces a refusal quoting something that LOOKS EMPTY. The operator is told the field must be a number and shown, apparently, nothing \u2014 which is a smaller version of the same invisibility problem this chain has been closing, one layer up in the message rather than in the write. THE FALSIFICATION LENS ESTABLISHED THE REACHABLE SET BY EXECUTION over 38 candidates, and the split matters for scoping: no-break space, byte-order mark, ideographic space and figure space all trim to empty and are refused by that arm, while zero-width space and soft hyphen are NOT trim-whitespace and are refused as not-a-finite-number. Both arms can therefore produce a message quoting invisible bytes. NAME THE OBSERVABLE, NOT THE MECHANISM: the operator must be able to tell WHAT was wrong. Whether that is achieved by describing the content rather than quoting it, by escaping the invisible characters, by reporting a count, or by a different message for the trims-to-empty arm is the builder judgement \u2014 state the trade. DO NOT WIDEN THE REFUSAL SET: every string refused today stays refused and every string accepted today stays accepted with the same stored value. This droplet changes only what the operator is TOLD. NOT OWED HERE: the accepted and refused sets themselves are settled by EB-B1c16, radix literals are EB-B1c15, and the docstring prose is EB-B1c17. WHY only, HYLLA.md section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c15"
+  ],
+  "paths": [
+    "app/src/settings/sections/AlgoModelsPanel.tsx",
+    "app/tests/e2e/settings-algo-models.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE: when a numeric field is refused, the message lets the operator distinguish WHAT they typed even when every character in it is invisible. Asserted per field over the invisible set the falsification lens established as reachable \u2014 a no-break space, a zero-width space, an ideographic space, a byte-order mark \u2014 the alert is visible, carries role alert and the error tone, names the FIELD, and conveys the offending content in a form that renders as something rather than as apparent emptiness. FALSIFIER, RUN AND OBSERVED RED then restored with Edit \u2014 this clause addresses the BUILDER: at the tree as this droplet finds it, type a single no-break space into a numeric field, save, and observe the refusal quoting what appears to be nothing. PASTE THE RED VERBATIM IN YOUR PROSE REPORT \u2014 do NOT write it into this record or anywhere under docs, which your persona forbids; the orchestrator lands it as durable evidence, and a pointer at a path under test-results is NOT evidence because that directory is gitignored. REFUTING OBSERVATION: a refusal for an all-invisible value that a reader cannot distinguish from a refusal for an empty one; or a message that renders the raw bytes unchanged.",
+    "GUARD, may only say NO: THE REFUSAL SET DOES NOT MOVE. Every string refused at the tree as this droplet finds it stays refused, every string accepted stays accepted, and every accepted string stores the SAME value it stored before \u2014 5 stores 5, a space-padded 5 stores 5, 007 stores 7, 5.0 stores 5, +5 stores 5, 1e5 stores 100000. This droplet changes what the operator is TOLD and nothing about what is written. REFUTING OBSERVATION: any string whose accept-or-refuse outcome changes; any accepted string whose stored value changes.",
+    "GUARD, may only say NO: the CLEAR gesture is untouched. An empty field remains the operator clearing one, still omits the key, and still produces NO refusal. REFUTING OBSERVATION: an empty field producing an alert, or a cleared field whose key stops being omitted.",
+    "GUARD, may only say NO: every existing assertion keeps its verdict, the full end-to-end tier exits ZERO with its own status pasted at all three viewport projects, and the type check and the linter each report their own exit status, count RE-DERIVED and not copied. NO CARGO COMMAND: the spec self-builds a devserver per worker and a concurrent cargo run takes the package-cache lock, surfacing as a 30s backend-readiness timeout that reads exactly like an FE defect. WHY only, HYLLA.md section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm test:e2e \u2014 count RE-DERIVED from the run, never copied. Then env -C app node_modules/.bin/tsc --noEmit -p tsconfig.e2e.json and env -C app node_modules/.bin/biome lint ./src ./tests. NO CARGO COMMAND: the spec self-builds a devserver per worker and a concurrent cargo run takes the package-cache lock, surfacing as a 30s backend-readiness timeout that reads exactly like an FE defect. FIRST ACTION IS THE RED: type a single no-break space into a numeric field, save, observe the refusal quoting apparent emptiness. Paste it VERBATIM IN THE PROSE REPORT; writing under docs is forbidden to your persona, and a pointer at test-results is not evidence because that path is gitignored."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T03:55:00Z",
+      "by": "orchestrator",
+      "basis": "one message-formatting helper plus its call site, and per-field assertions over a four-string invisible set; plan-QA re-derives",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 6,
+        "test_loc": 24,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 6
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 24
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
+}
