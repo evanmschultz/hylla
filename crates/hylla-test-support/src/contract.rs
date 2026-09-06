@@ -20,7 +20,7 @@ use hylla_model::{
     NodeId, NodeIdBuilder, NodeQuery, ReleaseStamp, Scope, SearchQuery, Snapshot,
     SnapshotPredicate, SnapshotWindow, corpus_concept_namespace,
 };
-use hylla_storage::error::WorkingEdgeConflict;
+use hylla_storage::error::{WindowBound, WorkingEdgeConflict};
 use hylla_storage::traits::{
     ConceptMutationAnchor, EnrichmentChildAnchor, WorkingEdgeClose, WorkingEdgeOpen,
     edge_content_fingerprint,
@@ -879,8 +879,10 @@ async fn enrichment_submit_review_pass_must_be_exactly_one_past_prior_through_th
 
 /// PORT invariant: a submit payload carrying a GDD working-band stamp on EITHER
 /// window end is a CLOBBER, and every backend must refuse it through the port's
-/// shared VOCABULARY — the typed variant, the marker, the remedy and the
-/// offending snapshot. The surrounding sentence is the adapter's, and this case
+/// shared VOCABULARY — the typed variant, the marker, the remedy, and the
+/// colliding bound at its exact snapshot. The bound label is [`WindowBound`]'s,
+/// so both backends read it from ONE source and a spelling that agrees only by
+/// hand cannot pass. The surrounding sentence is the adapter's, and this case
 /// asserts nothing about it: holding adapters to one wording would make a
 /// clearer diagnostic a test failure.
 ///
@@ -1008,9 +1010,31 @@ async fn enrichment_submit_working_stamped_payload_is_a_clobber_casdrift_through
         "the refusal carries the EnrichmentSubmit remedy, got {detail}"
     );
     assert!(
-        detail.contains(&working.value().to_string()),
-        "the refusal names the offending working-band snapshot, got {detail}"
+        names_bound(detail, WindowBound::End, working),
+        "the refusal names the END that collided at its exact snapshot, got {detail}"
     );
+    assert!(
+        !detail.contains(&WindowBound::Start.to_string()),
+        "the bound that did not collide must not be named, got {detail}"
+    );
+}
+
+/// True when `detail` names `bound` immediately followed by exactly `snapshot`.
+///
+/// Two things a bare `contains` gets wrong. The NUMBER matches inside a longer
+/// one — `1000001` sits in `21000001` — so a refusal naming a different row
+/// would satisfy it; the byte after the value is therefore required to be a
+/// non-digit. And the LABEL must come from [`WindowBound`], the port's one
+/// source, or this case compares each backend's spelling only against itself.
+/// Nothing here pins the surrounding sentence, which stays the adapter's.
+fn names_bound(detail: &str, bound: WindowBound, snapshot: Snapshot) -> bool {
+    let needle = format!("{bound} {}", snapshot.value());
+    detail.match_indices(&needle).any(|(at, _)| {
+        detail[at + needle.len()..]
+            .chars()
+            .next()
+            .is_none_or(|next| !next.is_ascii_digit())
+    })
 }
 
 fn contract_concept_node(segment: &str, version: Snapshot) -> Node {

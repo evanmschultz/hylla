@@ -1902,9 +1902,14 @@ pub trait Storage: Send + Sync {
     /// - [`StorageError::WorkingBandApply`] — a `VeracityWrite` batch carries a
     ///   node/edge with a GDD working-band snapshot on either window end, or a
     ///   `Structural` batch carries a working-band EDGE. The `Structural` arm
-    ///   EXEMPTS working-band nodes (the legitimate in-session edit path) but
-    ///   not its edges: an edge reaches the working band only through the GDD
-    ///   edge leg, so one arriving in a committed batch is a mis-routed write.
+    ///   EXEMPTS a working-band node START — the legitimate in-session first-edit
+    ///   OPEN mint, `version_end` `None` — but not its edges: an edge reaches the
+    ///   working band only through the GDD edge leg, so one arriving in a
+    ///   committed batch is a mis-routed write. A node closed INTO the band
+    ///   (`version_end` in a working band) is NOT exempt either: a working-band
+    ///   close is minted only by the adapter's own close legs or
+    ///   [`Storage::advance_working_set`], never a caller payload, so it is
+    ///   refused as [`StorageError::CasDrift`] naming the offending node.
     ///   The variant carries the offending snapshot in its `version_start`
     ///   field even when the END was the offender — the field names where the
     ///   value is reported, not which bound collided.

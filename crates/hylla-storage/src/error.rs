@@ -70,6 +70,42 @@ pub fn abandon_ingest_remedy(artifact: &ArtifactRef, candidate: i64) -> String {
 /// agent whose scope gate forbids the head.
 pub const REMEDY_MARKER: &str = "To proceed:";
 
+/// Which window bound a refusal's offending snapshot came from.
+///
+/// ONE definition in the PORT, for the same reason [`ClobberRemedy`] is one:
+/// the label names a SCHEMA COLUMN its reader will go and query, and three
+/// layers handle it — the adapter renders it, the in-process double must render
+/// the same vocabulary to stay a faithful mirror, and the shared contract suite
+/// asserts it against BOTH. Two hand-written spellings agree only until one is
+/// edited, and a refusal naming the bound that did NOT collide sends its reader
+/// to a row that is fine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowBound {
+    /// The `version_start` column — where the window opens.
+    Start,
+    /// The `version_end` column — where the window closes. `None` is an open
+    /// HEAD row, so a stamped end reaching a refusal came from a caller payload
+    /// rather than from a row the adapter read.
+    End,
+}
+
+impl WindowBound {
+    /// Every variant, so a reader RANGES over the vocabulary instead of
+    /// re-listing it. Not proven complete by the type system — stable Rust
+    /// cannot — but a variant left out still cannot ship UNSPELLED: the pinned-
+    /// vocabulary match is total with no wildcard and must supply a column.
+    pub const ALL: [Self; 2] = [Self::Start, Self::End];
+}
+
+impl std::fmt::Display for WindowBound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Start => "version_start",
+            Self::End => "version_end",
+        })
+    }
+}
+
 /// What the refused writer can actually do next — supplied BY the caller,
 /// because only the call site knows whose write was stopped, and each of them
 /// holds different authority over the live GDD session. Typed, so a remedy the
@@ -98,6 +134,46 @@ pub enum ClobberRemedy {
     /// simply moved under it, so waiting out the session is its only move.
     ConceptSubmit,
 }
+
+impl ClobberRemedy {
+    /// Every variant, so a reader RANGES over the vocabulary instead of
+    /// re-listing it — a second hand-written list drifts the moment an arm is
+    /// added.
+    ///
+    /// Completeness is round-trip-locked at COMPILE time against [`Self::slot`],
+    /// which is total with no wildcard: an entry whose slot does not address its
+    /// own position fails the build, and a new variant cannot compile without
+    /// claiming a slot AND supplying a pinned spelling. Stable Rust cannot prove
+    /// a variant was ADDED here, so that much is a review obligation — but an
+    /// omitted one still cannot ship unspelled.
+    pub const ALL: [Self; 4] = [
+        Self::Ingest,
+        Self::GddSession,
+        Self::EnrichmentSubmit,
+        Self::ConceptSubmit,
+    ];
+
+    /// This variant's position in [`Self::ALL`].
+    const fn slot(self) -> usize {
+        match self {
+            Self::Ingest => 0,
+            Self::GddSession => 1,
+            Self::EnrichmentSubmit => 2,
+            Self::ConceptSubmit => 3,
+        }
+    }
+}
+
+const _: () = {
+    let mut i = 0;
+    while i < ClobberRemedy::ALL.len() {
+        assert!(
+            ClobberRemedy::ALL[i].slot() == i,
+            "ClobberRemedy::ALL and ClobberRemedy::slot disagree on a position"
+        );
+        i += 1;
+    }
+};
 
 impl std::fmt::Display for ClobberRemedy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1109,59 +1185,82 @@ mod tests {
         ));
     }
 
-    /// The clobber vocabulary is a wire contract in practice: an adapter
-    /// renders it, the double mirrors it, and the MCP boundary SLICES the tail
-    /// off at the marker to hand an agent something actionable. None of those
-    /// readers can hold the port to a spelling, so the bytes are pinned here —
-    /// a reworded arm must be a deliberate edit to this test, never a silent
-    /// drift that leaves the tail-carry cutting at a marker nobody emits.
+    /// The clobber vocabulary is a wire contract in practice: an adapter renders
+    /// it, the double mirrors it, the shared contract suite asserts it against
+    /// both, and the MCP boundary SLICES the tail off at the marker to hand an
+    /// agent something actionable.
+    ///
+    /// Downstream readers DO hold the port to a spelling, unevenly, which is
+    /// why the bytes are pinned here rather than left to them.
+    /// [`ClobberRemedy::EnrichmentSubmit`] and [`REMEDY_MARKER`] are asserted
+    /// verbatim END TO END through the real adapter by hylla-mcp
+    /// (`working_clobber_refusal_carries_the_real_adapters_remedy_tail`);
+    /// [`ClobberRemedy::Ingest`] and [`ClobberRemedy::ConceptSubmit`] are
+    /// asserted verbatim by hylla-cli and hylla-mcp over details their own
+    /// fixtures build, which pins the spelling but not the producer;
+    /// [`ClobberRemedy::GddSession`] is pinned NOWHERE but here. So a reworded
+    /// arm must be a deliberate edit to this test, never a silent drift that
+    /// leaves the tail-carry cutting at a marker nobody emits.
+    ///
+    /// Ranges over [`ClobberRemedy::ALL`] and [`WindowBound::ALL`] through a
+    /// total match: a new variant must SUPPLY its spelling here to compile, so
+    /// there is no bare arm that ships unpinned text.
     #[test]
     fn the_clobber_vocabulary_is_pinned_to_its_exact_bytes() {
         assert_eq!(REMEDY_MARKER, "To proceed:");
-        assert_eq!(
-            ClobberRemedy::Ingest.to_string(),
-            "commit the GDD session, or abandon it, then re-ingest"
-        );
-        assert_eq!(
-            ClobberRemedy::GddSession.to_string(),
-            "edit this identity through the session's working overlay (advance_working), or \
-             promote the session before writing it in the committed band"
-        );
-        assert_eq!(
-            ClobberRemedy::EnrichmentSubmit.to_string(),
-            "re-request enrichment context once the GDD session has promoted, then resubmit \
-             against the fresh anchors"
-        );
-        assert_eq!(
-            ClobberRemedy::ConceptSubmit.to_string(),
-            "resubmit this concept once the GDD session on the artifact has promoted or been \
-             abandoned"
-        );
-    }
-
-    /// A remedy arm added without a pinned spelling would ship unread text. The
-    /// match is exhaustive with no wildcard, so a new variant fails to COMPILE
-    /// here rather than slipping past the count.
-    #[test]
-    fn every_remedy_arm_is_covered_by_the_pinned_vocabulary() {
-        let all = [
-            ClobberRemedy::Ingest,
-            ClobberRemedy::GddSession,
-            ClobberRemedy::EnrichmentSubmit,
-            ClobberRemedy::ConceptSubmit,
-        ];
-        for remedy in all {
-            match remedy {
-                ClobberRemedy::Ingest
-                | ClobberRemedy::GddSession
-                | ClobberRemedy::EnrichmentSubmit
-                | ClobberRemedy::ConceptSubmit => {}
-            }
-            assert!(
-                !remedy.to_string().is_empty(),
-                "{remedy:?} renders no remedy text"
+        for remedy in ClobberRemedy::ALL {
+            let pinned = match remedy {
+                ClobberRemedy::Ingest => "commit the GDD session, or abandon it, then re-ingest",
+                ClobberRemedy::GddSession => {
+                    "edit this identity through the session's working overlay (advance_working), \
+                     or promote the session before writing it in the committed band"
+                }
+                ClobberRemedy::EnrichmentSubmit => {
+                    "re-request enrichment context once the GDD session has promoted, then \
+                     resubmit against the fresh anchors"
+                }
+                ClobberRemedy::ConceptSubmit => {
+                    "resubmit this concept once the GDD session on the artifact has promoted or \
+                     been abandoned"
+                }
+            };
+            assert_eq!(
+                remedy.to_string(),
+                pinned,
+                "{remedy:?} drifted from its pinned spelling"
             );
         }
+        for bound in WindowBound::ALL {
+            let pinned = match bound {
+                WindowBound::Start => "version_start",
+                WindowBound::End => "version_end",
+            };
+            assert_eq!(
+                bound.to_string(),
+                pinned,
+                "{bound:?} drifted from the column it names"
+            );
+        }
+    }
+
+    /// An arm whose Display AND pinned literal are BOTH copied from a sibling
+    /// satisfies the ranging pin test above — the two sides agree, so equality
+    /// says nothing — while handing a caller a remedy naming a door it has no
+    /// authority over. Distinctness is the property that catches that, over the
+    /// same [`ClobberRemedy::ALL`].
+    #[test]
+    fn every_remedy_arm_is_covered_by_the_pinned_vocabulary() {
+        let mut seen: Vec<String> = Vec::new();
+        for remedy in ClobberRemedy::ALL {
+            let rendered = remedy.to_string();
+            assert!(!rendered.is_empty(), "{remedy:?} renders no remedy text");
+            assert!(
+                !seen.contains(&rendered),
+                "{remedy:?} renders a sibling arm's remedy: {rendered}"
+            );
+            seen.push(rendered);
+        }
+        assert_eq!(seen.len(), ClobberRemedy::ALL.len());
     }
 
     #[test]

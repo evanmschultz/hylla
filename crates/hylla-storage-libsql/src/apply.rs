@@ -664,29 +664,13 @@ pub(crate) fn is_gdd_working_band(s: Snapshot) -> bool {
     v >= Snapshot::SCALE && v % Snapshot::SCALE != 0
 }
 
-/// The clobber-remedy vocabulary is the PORT's: [`LibsqlError::CasDrift`] maps
-/// to `StorageError::CasDrift`, whose detail carries this text on a documented
-/// route, so the double and the MCP boundary read the same items.
-pub(crate) use hylla_storage::{ClobberRemedy, REMEDY_MARKER};
-
-/// Which window bound carried a clobber offender. Typed rather than a label
-/// string, because the render names a SCHEMA COLUMN the reader will go and
-/// query: a free-form label lets one call site name a bound that did not
-/// collide, and nothing downstream can tell the difference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WindowEnd {
-    Start,
-    End,
-}
-
-impl std::fmt::Display for WindowEnd {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Start => "version_start",
-            Self::End => "version_end",
-        })
-    }
-}
+/// The clobber vocabulary is the PORT's: [`LibsqlError::CasDrift`] maps to
+/// `StorageError::CasDrift`, whose detail carries this text on a documented
+/// route, so the double, the shared contract suite and the MCP boundary read
+/// the same items. [`WindowBound`] is here for the same reason its siblings
+/// are — the bound label is asserted against BOTH backends, so an adapter-local
+/// spelling would be a second source for one contract.
+pub(crate) use hylla_storage::{ClobberRemedy, REMEDY_MARKER, error::WindowBound};
 
 /// Rejects LOUD when `offender` names a LIVE GDD working row that a COMMITTED
 /// write would destroy. Two shapes reach it: an existing working OPEN row a
@@ -706,7 +690,7 @@ impl std::fmt::Display for WindowEnd {
 fn reject_working_clobber(
     id_raw: &str,
     offender: i64,
-    end: WindowEnd,
+    end: WindowBound,
     kind: &str,
     remedy: ClobberRemedy,
 ) -> Result<(), LibsqlError> {
@@ -742,8 +726,9 @@ fn reject_working_frontier(
             id: crate::reads::parse_node_id(id_raw)?,
             detail: format!(
                 "the grounding frontier is mid-edit: a live contains edge sits in a GDD working \
-                 band (version_start {edge_start}), so no committed grounding claim can be made \
-                 about this frontier. {REMEDY_MARKER} {remedy}."
+                 band ({} {edge_start}), so no committed grounding claim can be made \
+                 about this frontier. {REMEDY_MARKER} {remedy}.",
+                WindowBound::Start
             ),
         });
     }
@@ -882,9 +867,10 @@ fn reject_structural_pre_closed_working_end(cs: &ChangeSet) -> Result<(), Libsql
             id: n.core.id.clone(),
             detail: format!(
                 "Structural CAS carries a caller NODE closed into a GDD working band \
-                 (version_end {}) — a working-band close is minted only by the coordinator's \
+                 ({} {}) — a working-band close is minted only by the coordinator's \
                  generated close legs or advance_working_set, never a caller payload (the sol_b \
                  eviction-loss / sol_d resurrection door)",
+                WindowBound::End,
                 n.version.version_end.map_or(0, |s| s.value())
             ),
         });
@@ -1216,8 +1202,8 @@ fn validate_enrichment_submit_batch(
     // no remedy, so it reaches the enrichment agent untagged with nothing it can
     // act on; the agent holds no session authority, hence
     // [`ClobberRemedy::EnrichmentSubmit`].
-    for (end, snapshot) in std::iter::once((WindowEnd::Start, target.version.version_start))
-        .chain(target.version.version_end.map(|s| (WindowEnd::End, s)))
+    for (end, snapshot) in std::iter::once((WindowBound::Start, target.version.version_start))
+        .chain(target.version.version_end.map(|s| (WindowBound::End, s)))
     {
         reject_working_clobber(
             gated_id.as_str(),
@@ -1832,7 +1818,7 @@ async fn evict_paths(
             reject_working_clobber(
                 &node_id,
                 open_start,
-                WindowEnd::Start,
+                WindowBound::Start,
                 "evict",
                 ClobberRemedy::Ingest,
             )?;
@@ -2177,7 +2163,7 @@ async fn close_incident_edges(
         reject_working_clobber(
             &from_id,
             open_start,
-            WindowEnd::Start,
+            WindowBound::Start,
             "evict incident edge",
             ClobberRemedy::Ingest,
         )?;
@@ -2427,7 +2413,7 @@ async fn cas_gate(
             reject_working_clobber(
                 expect.node_id.as_str(),
                 version_start,
-                WindowEnd::Start,
+                WindowBound::Start,
                 "concept content submit",
                 ClobberRemedy::ConceptSubmit,
             )?;
@@ -2466,7 +2452,7 @@ async fn cas_gate(
             reject_working_clobber(
                 expect.node_id.as_str(),
                 row.version_start,
-                WindowEnd::Start,
+                WindowBound::Start,
                 "structural CAS",
                 ClobberRemedy::GddSession,
             )?;
@@ -2519,7 +2505,7 @@ async fn cas_gate(
                 reject_working_clobber(
                     id.as_str(),
                     row.version_start,
-                    WindowEnd::Start,
+                    WindowBound::Start,
                     "veracity write on an anchored root",
                     ClobberRemedy::Ingest,
                 )?;
@@ -2580,7 +2566,7 @@ async fn cas_gate(
                 reject_working_clobber(
                     node.core.id.as_str(),
                     open_start,
-                    WindowEnd::Start,
+                    WindowBound::Start,
                     "veracity write on an unnamed batch sibling",
                     ClobberRemedy::Ingest,
                 )?;
@@ -2649,7 +2635,7 @@ async fn cas_gate(
             reject_working_clobber(
                 expect.node_id.as_str(),
                 row.version_start,
-                WindowEnd::Start,
+                WindowBound::Start,
                 "enrichment submit CAS",
                 ClobberRemedy::EnrichmentSubmit,
             )?;
@@ -2743,7 +2729,7 @@ async fn cas_gate(
                 reject_working_clobber(
                     child_id.as_str(),
                     child.version_start,
-                    WindowEnd::Start,
+                    WindowBound::Start,
                     "enrichment submit CAS child",
                     ClobberRemedy::EnrichmentSubmit,
                 )?;
@@ -3559,7 +3545,7 @@ async fn close_open_node_window(
     reject_working_clobber(
         node_id,
         open_start,
-        WindowEnd::Start,
+        WindowBound::Start,
         "committed node apply",
         ClobberRemedy::Ingest,
     )?;
@@ -3647,7 +3633,7 @@ async fn close_open_edge_window(
     reject_working_clobber(
         from_id,
         open_start,
-        WindowEnd::Start,
+        WindowBound::Start,
         "committed edge apply",
         ClobberRemedy::Ingest,
     )?;
@@ -6509,11 +6495,11 @@ mod tests {
             "the refusal carries the EnrichmentSubmit remedy, got {detail}"
         );
         assert!(
-            detail.contains(&format!("version_end {}", working.value())),
+            detail.contains(&format!("{} {}", WindowBound::End, working.value())),
             "the refusal names the END that collided, got {detail}"
         );
         assert!(
-            !detail.contains("version_start"),
+            !detail.contains(&WindowBound::Start.to_string()),
             "the bound that did not collide must not be named, got {detail}"
         );
     }
@@ -8393,7 +8379,7 @@ mod tests {
             "the refusal carries the EnrichmentSubmit remedy, got {detail}"
         );
         assert!(
-            detail.contains(&format!("version_start {working}")),
+            detail.contains(&format!("{} {working}", WindowBound::Start)),
             "the refusal names the START that collided, got {detail}"
         );
 

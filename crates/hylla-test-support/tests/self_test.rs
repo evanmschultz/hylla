@@ -23,7 +23,7 @@ use hylla_model::{
 };
 use hylla_storage::{
     ArtifactMeta, ClobberRemedy, GraphHead, REMEDY_MARKER, SnapshotVersion, Storage, StorageError,
-    VectorIndex,
+    VectorIndex, error::WindowBound,
 };
 
 /// One stored row: a real `Node` plus the monotonic insertion sequence used
@@ -1575,10 +1575,13 @@ impl Storage for InMemoryStorage {
             // collide. A working stamp HERE is a CLOBBER, not a mis-routed
             // mint: a session moved the target under a submit already in
             // flight. The submitter holds no session authority and can act
-            // only on the remedy, so the double renders the port's remedy
-            // vocabulary or it is not a faithful mirror.
-            for (end, snapshot) in std::iter::once(("version_start", target.version.version_start))
-                .chain(target.version.version_end.map(|s| ("version_end", s)))
+            // only on the remedy, so the double renders the PORT's vocabulary —
+            // remedy and bound label both — or it is not a faithful mirror; a
+            // literal here would be a second spelling the contract suite could
+            // only compare against itself.
+            for (end, snapshot) in
+                std::iter::once((WindowBound::Start, target.version.version_start))
+                    .chain(target.version.version_end.map(|s| (WindowBound::End, s)))
             {
                 if is_gdd_working_band(snapshot) {
                     return Err(StorageError::CasDrift {
@@ -2780,11 +2783,11 @@ async fn double_enrichment_submit_clobber_names_the_colliding_window_end() {
         panic!("the clobber producer's typed CasDrift, got {err:?}");
     };
     assert!(
-        detail.contains(&format!("version_end {}", working.value())),
+        detail.contains(&format!("{} {}", WindowBound::End, working.value())),
         "the refusal names the END that collided, got {detail}"
     );
     assert!(
-        !detail.contains("version_start"),
+        !detail.contains(&WindowBound::Start.to_string()),
         "the bound that did not collide must not be named, got {detail}"
     );
 }
