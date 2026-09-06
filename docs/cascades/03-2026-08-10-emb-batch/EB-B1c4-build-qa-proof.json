@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for EB-B1c4",
   "objective": "Is the claim supported. Grade the built work of EB-B1c4 against its own acceptance array, re-run its validation_plan, read the real diff. Re-derive every coordinate. Do NOT run node.py sizing, a WRITE verb: re-derive the counts from the diff and REPORT them beside the planner figures.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B1c4"
@@ -29,5 +29,11 @@
   "target_id": "EB-B1c4",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "COMPLETE at 46c513ca, BOTH build-QA twins SUPPORTED: proof with one telemetry MINOR, falsification with ZERO findings and two INFO, under an OPUS FALLBACK LENS since Sol is usage-limited. THIS DROPLET WAS COLLATERAL of EB-B1c2, found by EXECUTION rather than by reading: a new end-to-end spec file made the whole tier exit non-zero, because a tier-wide guard requires every spec under that directory to carry a disposition in a ledger, and that ledger lived in a file EB-B1c2's paths did not name. That scoping was a PLANNER DEFECT OF MINE. DELIVERED: one inserted line, zero deletions, and the tier back to exit zero at 189 passed. WHAT BOTH LENSES ACTUALLY CHECKED, because a one-line data insertion invites a shallow grade and got a deep one. The falsification lens enumerated EVERY consumer of the ledger and showed that NO set shrinks: the newly disposed file leaves the failing set, the raw-byte tripwire's input set GROWS by one so strictly more is checked, and the fixture, claimant and filesystem enumerations are untouched. So the addition is not a widening dressed as a satisfaction. It further showed the choice was NOT free, because all three dispositions are closed by ASSERTIONS rather than by convention: a second fixture declaration reddens an equality against the permitted set, a claimant with no readiness literals reddens one arm while a claimant with any reddens another, and the remaining arm is itself tripwired. The chosen disposition is therefore the unique machine-admissible one. The tripwire was verified to read RAW bytes rather than a stripped or parsed form, and to cover the new file by construction; and the file was measured to contain NEITHER of the two words the pattern needs, anywhere, which is a stronger property than the tripwire tests, so its known blind spots cannot be hiding a false declaration here. Ledger and directory totality were re-derived independently and agree at twenty-three each, in both directions. The falsifier's isolation claim was verified by reading: removing the entry reddens exactly one test, because the tripwire loses one input that never tripped and every other reader's input is unchanged. Three viewport projects were re-derived from the configuration rather than assumed. TELEMETRY: sizing re-derives as one test line against a planner figure of three, zero production symbols, lines and files. INFO, both pre-existing and out of this droplet's paths, recorded so they are not inherited as fact: the readiness pattern only matches within a single-line window, so a genuine readiness assertion split across lines or assembled from fragments would pass as not-readiness, which the guard file's own header ALREADY declares in exactly those terms and does not pretend otherwise, and for this file the zero-occurrence measurement makes that residual empty. NOT EXECUTED BY EITHER TWIN, on my instruction, because one Playwright agent may run at a time and a sibling held the tier: both graded by reading and said so, and both predicted the tier green and exactly one test red under removal. The executed evidence is the builder's four measured tier runs and the orchestrator's wave-gate run."
+    ],
+    "ts": "2026-09-06T02:18:37Z"
+  }
 }
