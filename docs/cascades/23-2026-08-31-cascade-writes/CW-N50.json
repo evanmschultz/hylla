@@ -1,0 +1,73 @@
+{
+  "id": "CW-N50",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": "rs",
+  "title": "a same-path collision is reported once per group, not once per pair",
+  "objective": "MEASURED BY THE ORCHESTRATOR, evidence in docs/evidence/COLLISION_GROUPS_2026-09-06.md, and it is the HALF OF THE NOISE CW-N45 DOES NOT TOUCH. CW-N45 removes pairwise findings whose members can no longer dispatch. Re-measuring with that filter ALREADY APPLIED \u2014 live nodes only, terminal excluded by construction \u2014 still yields 3434 pairwise findings over 176 paths, a mean of 19.5 lines per situation. So a perfect CW-N45 leaves the checker emitting three and a half thousand lines, and the next reader will conclude the fix failed. THE SECOND CAUSE IS INDEPENDENT AND MULTIPLICATIVE: the finding is reported PAIRWISE over a SET. A path held by n live nodes emits up to n times n minus one over two lines, while the decision a human must take grows LINEARLY. crates/hylla-ingest/src/pipeline.rs holds 27 live nodes and alone accounts for 322 lines of ONE decision. THE PROPERTY: a set of live nodes sharing a path with no ordering between them is reported ONCE, naming the path and the members, so the report grows with the number of SITUATIONS rather than the square of the group. THE INFORMATION MUST NOT SHRINK \u2014 every id in the group is still named, because the reader needs to know WHICH nodes to order; what disappears is the restatement, not the content. A PARTIALLY ordered group is the interesting case and must not be flattened into either extreme: if some members carry edges and others do not, the report says which are still unordered. DO NOT TOUCH the status question, which is CW-N45, or the twin-pair family, which is CW-N46. WHY only, HYLLA.md section 8.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "CW-N49"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "FAILED BEFORE ANY BUILDER WAS DISPATCHED, and the record that kills it is the ORCHESTRATOR'S OWN\nMEASUREMENT, re-derived correctly. Both plan-QA lenses REFUTED it independently and converged. No\nwork is lost: nothing was built, and no successor is minted because there is no seam left worth one.\n\nTHE PREMISE WAS AN ARTEFACT OF A BROKEN INSTRUMENT. This node was minted on the claim that reporting\nsame-path collisions PER PAIR rather than PER GROUP is a co-equal second cause of the checker's\nunreadability, amplifying 176 situations into 3,434 lines at 19.5x, with one path alone accounting\nfor 322. Every one of those figures came from a script that did not model the tool it was measuring,\nand the real tool refutes them. TWO independent scope errors, both byte-verified:\n\nThe script POOLED ALL 32 CASCADE DIRECTORIES into one namespace. check_nodes.py accepts exactly ONE\ndirectory \u2014 its argument guard exits 2 on any other count \u2014 and globs that directory\nnon-recursively, so two nodes in different cascades naming the same file are NEVER compared. The\nflagship example was the tell, and it was sitting in the script's own output: pipeline.rs shows 27\nlive owners corpus-wide, and the REAL TOOL EMITS ZERO LINES FOR IT ANYWHERE, because those owners are\nspread across six separate cascades. A count of 322 for that path was not merely high, it was\nunreachable.\n\nThe script also modelled the wrong RELATION, three times over. It excluded a pair only when one node\nnamed the other DIRECTLY in blocked_by; the rule uses TRANSITIVE reachability. It ignored the KINSHIP\nexclusion the rule applies to related nodes. And it ignored the WRITER-KIND filter, so it counted\nnodes the rule never admits to the ownership map at all.\n\nTHE LADDER, each rung one correction: 3477, then 1220, then 396, then 144, then SEVENTY-NINE live\ncollision lines over TWELVE live situations. The published figure was overstated by more than an\norder of magnitude, and it was overstated in the direction that made this droplet look necessary.\n\nSO THE DROPLET IS NOT WORTH BUILDING. CW-N45 alone removes about 95 percent of the live collision\nvolume. What is left for a group-reporting change is 79 lines becoming roughly 12 \u2014 a saving of some\nsixty-seven lines, on a file that already has a queue of droplets serialized on it, each of which\nmust not be co-scheduled with any agent mid-run against it. That is not a seam; it is a preference.\n\nAND THE DESIGN WAS ALSO WRONG INDEPENDENTLY OF THE SCALE, which is worth recording because it would\nhave survived a mere re-scoping. The clause assumed a collision group is a CLIQUE \u2014 that every member\nis unordered against every other, so one line naming the group is a true statement about it. Measured:\n19 of 29 live situations are NOT cliques. In the majority case the members are PARTLY ordered, so a\nsingle line asserting the group is unordered would state a FALSEHOOD, and the record left the\nreduction rule undecided rather than facing that. A correct version of this idea would have to report\nthe unordered SUBGRAPH, not the group, which is a different and larger piece of work than the one\nthis record described.\n\nWHAT SURVIVES AND IS NOT DISCARDED WITH THIS NODE: the pairwise emission is real, the checker is\ngenuinely RED on cascade 23 today, and neither fact is in dispute. They are simply accounted for by\nCW-N46, which deletes the twin-pair family that dominates the output, and by CW-N45, which removes\nthe completed-pair share. The chain is now CW-N14 through CW-N30 into CW-N45, CW-N46, CW-N47 and\nCW-N49, sealed behind CW-SEAL, and it loses nothing by dropping this node from its tail.\n\nA PROCESS DEFECT OF THE ORCHESTRATOR'S, recorded because both lenses spent effort on it: this node\nwas dispatched to two lenses carrying an EMPTY acceptance array and an EMPTY validation_plan, so a\nsubstantial part of each pass established only that it was not dispatchable. A node is not ready for\na lens until its acceptance array exists."
+    ],
+    "ts": "2026-09-06T02:30:00Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T09:15:42Z",
+      "by": "CW-N50-plan-qa-falsification",
+      "basis": "Re-derived by the falsification lens. One file, check_nodes.py: the pairwise emission loop that follows rule_collect_file_owners is replaced by a per-path aggregation. Two symbols because the render needs a component decomposition over the ordered relation as well as the emitter - the ordered relation is reachability OR kinship and is NOT transitive over group membership, so a group cannot be summarised by naming members that carry no edge. test_loc covers rows for a fully unordered group, a group with one free member, and a group whose ordered part splits into two components. Conditional on the node being re-scoped: measured, the family this droplet targets is 1553 of 10940 collision lines tree-wide, not the 3434 the record claims.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 45,
+        "test_loc": 50,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 45
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 50
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
+}

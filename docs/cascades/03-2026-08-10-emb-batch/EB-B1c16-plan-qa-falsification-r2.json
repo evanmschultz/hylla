@@ -1,0 +1,31 @@
+{
+  "id": "EB-B1c16-plan-qa-falsification-r2",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB-B1",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on EB-B1c16",
+  "objective": "ROUND 2 on a RE-CUT record. DL-237 caps plan-QA at two rounds, so this is the last one. Round 1 REFUTED with 5 BLOCKING; the substantive ones are addressed and the record now differs materially. The prescribed guard shape that would have STORED ZERO for whitespace is deleted, the trap warning that blamed the trim is corrected to name Number own trimming, the struck comparative claim about the pre-droplet control is gone, and the dead blocked_by on the failed EB-B1c9 that made three downstream droplets unstartable has been cleared. Grade the RE-CUT text and hunt what round 1 did not reach.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1c16",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
