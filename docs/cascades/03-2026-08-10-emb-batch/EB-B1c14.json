@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "an integer past the safe range is not silently rounded on its way to storage",
-  "objective": "SPLIT OUT OF EB-B1c9 BY ITS ROUND-TWO PLAN-QA, which proved that oracle unsatisfiable inside those paths. RE-DERIVE every coordinate. THE DEFECT, EXECUTED and already on the record at EB-B1c8: a budget typed as the integer nine thousand seven trillion one hundred ninety-nine billion two hundred fifty-four million seven hundred forty thousand nine hundred and ninety-THREE is stored as the same number ending in ninety-TWO. Two hundred and four, no alert, no refusal. The operator's declaration is silently altered on its way to storage, which is the same family as the erasure EB-B1c9 owns and a fail-loud violation no compiler sees. WHY IT NEEDS ITS OWN NODE AND ITS OWN PATHS: the precision is destroyed by the TYPE. The hand-written TypeScript mirror declares the field as a JavaScript number, so by the time any guard runs the value has already been rounded, and the guard's own integrality test therefore inspects the ROUNDED value, finds it whole and positive, and passes it through. NOTHING INSIDE THE PANEL CAN OBSERVE THE ORIGINAL \u2014 this is why the sibling's oracle was unreachable and why the mirror file is named in this droplet's paths. THE FORK THIS DROPLET MUST SETTLE RATHER THAN ASSUME, and it is a real one: the backend accepts an i64, so values above the JavaScript safe range are LEGITIMATE declarations and refusing them outright would deny a value the operator may correctly want. The candidate answers are to carry the typed text as TEXT to the boundary so nothing rounds it, or to refuse only where the round trip through a number is LOSSY, which is detectable by comparing the typed string against the string form of its parsed number, or to accept the limit and DECLARE it loudly at the point of entry. Choose one, say why, and say what it costs. DO NOT silently pick refusal: the sibling's acceptance forbade exactly that and the prohibition was right. DECLARED RESIDUAL, NOT to be fixed here: the blank-then-omit erasure, which EB-B1c9 owns. WHY only, HYLLA.md section 8.",
+  "objective": "SPLIT OUT OF EB-B1c9, and RE-CUT after its own plan-QA falsification lens refuted the split's stated justification as BYTE-FALSE. RE-DERIVE every coordinate. THE DEFECT, EXECUTED and recorded on EB-B1c8: a budget typed as the integer nine quadrillion seven trillion one hundred ninety-nine billion two hundred fifty-four million seven hundred forty thousand nine hundred and ninety-THREE is stored as the same number ending in ninety-TWO. Two hundred and four, no alert, no refusal. An operator declaration silently altered on its way to storage, which is a fail-loud violation no compiler sees. WHAT I GOT WRONG AND WHY IT MATTERS FOR THE REPAIR: I wrote that nothing inside the panel can observe the original typed value, and named the TypeScript mirror in this droplet's paths on that basis. FALSE. The panel's draft declares this field as a STRING and the guard already binds that string, so THE TYPED TEXT IS AVAILABLE AT THE GUARD, unrounded. The rounding happens later and in exactly one place, where the wire object is built by converting that string with Number. So DETECTION IS REACHABLE INSIDE THE PANEL and needs no change to the mirror; the mirror is REMOVED from paths, which also removes a collision with EB-B1c10, the droplet that separately owns binding that mirror to its Rust counterpart. THE FORK IS NARROWER THAN I CLAIMED, and the lens is right that it collapses. LOSSLESS CARRY IS NOT REACHABLE from here: the wire object's field is a JSON number and the transport serializes with JSON.stringify, so a value above the JavaScript safe range cannot survive the wire whatever the panel does, and both the transport and the Rust type are outside this droplet's scope. What REMAINS reachable is to DETECT the lossy round trip at the guard, where the typed string and the string form of its parsed number can be compared directly, and to refuse with a field-labelled reason that names the limit. THE OBJECTIVE PREVIOUSLY SAID NOT TO PICK REFUSAL SILENTLY; that instruction stands and is now sharper, because refusal is the ONLY arm left in scope. It must therefore be chosen OPENLY: the record and the operator-facing message both say that Hylla is declining a value its own storage would have accepted, and why. If the builder finds a lossless route entirely inside the declared paths, that is a better answer and it should take it and say so. DECLARED RESIDUALS, NOT to be fixed here and each owed its own node: carrying a large integer losslessly to the backend, which is a wire-representation change spanning the transport and the Rust type; and the blank-then-omit erasure, owned by EB-B1c9. WHY only, HYLLA.md section 8.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -14,15 +14,14 @@
   ],
   "paths": [
     "app/src/settings/sections/AlgoModelsPanel.tsx",
-    "app/tests/e2e/settings-algo-models.spec.ts",
-    "app/src/lib/hylla/types.ts"
+    "app/tests/e2e/settings-algo-models.spec.ts"
   ],
   "crates": [],
   "acceptance": [
-    "ONE ORACLE, and it is RED AT HEAD: an integer the operator typed is never stored as a DIFFERENT integer without a refusal. FALSIFIER, RUN AND OBSERVED RED then restored with Edit \u2014 this clause addresses the BUILDER, since QA is read-only by ratified design. Type an integer one past the JavaScript safe range into the budget, save, and read the stored row back through the backend; paste the typed value and the stored value side by side. They differ today. Write the pinning assertion FIRST, observe it RED, then repair and paste green. REFUTING OBSERVATION: a pinning assertion green before the repair; or a stored value that still differs from the typed one with no refusal shown to the operator.",
-    "GUARD, may only say NO, and this is the clause that keeps the repair honest: a value the BACKEND would accept is not refused merely because JavaScript cannot hold it. The backend takes an i64, so integers above the safe range are legitimate declarations. If the chosen answer IS a refusal, the record must say plainly that Hylla now rejects a value its own storage would have taken, and why that trade is right. REFUTING OBSERVATION: a silent narrowing of the accepted domain, or a refusal presented as a fix without naming what it costs.",
-    "GUARD, may only say NO, prose truth conditions with NO wording dictated: whatever limit survives is DECLARED where an operator or a reader meets it, not left implicit in a type. If the answer is to accept the limit, the limit is stated at the point of entry; if the answer is to carry text to the boundary, the docstring says what still rounds and what no longer does. REFUTING OBSERVATION: a surviving silent rounding that no sentence anywhere names.",
-    "GUARD, may only say NO: every existing assertion keeps its verdict; the full end-to-end tier exits ZERO ON A QUIET TREE with its own status pasted at all three viewport projects, because the tier itself runs cargo in two places and a co-scheduled cargo agent has produced a false red; the type check and the linter each report their own exit status. The TypeScript mirror is in scope for this droplet ONLY because the rounding is a property of its declared type \u2014 any edit to it is disclosed and justified against the property, and EB-B1c10 separately owns binding that mirror to its Rust counterpart. DECLARED RESIDUAL, NOT to be fixed here: the blank-then-omit erasure, owned by EB-B1c9. WHY only, HYLLA.md section 8."
+    "ONE ORACLE, and it is RED AT HEAD so an inert change cannot satisfy it: an integer the operator typed is never stored as a DIFFERENT integer without a refusal. FALSIFIER, RUN AND OBSERVED RED then restored with Edit \u2014 this clause addresses the BUILDER, since QA is read-only by ratified design. Type an integer one past the JavaScript safe range into the budget, save, and read the stored row back through the backend; paste the typed value and the stored value side by side. They differ today. Write the pinning assertion FIRST, observe it RED against the current panel, and paste that red before repairing. REFUTING OBSERVATION: a pinning assertion green before the repair; or a stored value still differing from the typed one with nothing shown to the operator.",
+    "GUARD, may only say NO, and it is the clause that keeps the repair honest: REFUSAL IS THE ONLY ARM LEFT IN SCOPE and it must be chosen OPENLY rather than by default. Lossless carry is unreachable from these paths, because the wire field is a JSON number and the transport serializes with JSON.stringify, both outside this droplet. So the operator-facing message NAMES the limit and the report says plainly that Hylla now declines a value its own storage would have accepted. If a lossless route exists entirely inside the declared paths, take it instead and say so. REFUTING OBSERVATION: a silent narrowing of the accepted domain; or a refusal shipped without naming what it costs.",
+    "GUARD, may only say NO: the DETECTION reads the typed TEXT, not a number derived from it. The draft holds this field as a string and the guard already binds it, so the comparison that finds a lossy round trip is available without converting first. A check that inspects only a parsed number cannot see the defect, because the precision is already gone by then. REFUTING OBSERVATION: a guard whose decision is computed from a value that has already passed through Number.",
+    "GUARD, may only say NO: every existing assertion keeps its verdict, including the whole-object edit-and-save round trip and both halves of the existing budget refusal; the full end-to-end tier exits ZERO ON A QUIET TREE with its own status pasted at all three viewport projects, because the tier's webServer and its global-setup both invoke cargo and a co-scheduled cargo agent has produced a false red; the type check and the linter each report their own exit status. Production behaviour changes here by design \u2014 disclose every production line and justify it against the property. The TypeScript mirror is NOT in scope and must not be touched: EB-B1c10 owns it. DECLARED RESIDUALS: lossless carry of a large integer, a wire-representation change spanning the transport and the Rust type, owed its own node; and the blank-then-omit erasure, owned by EB-B1c9. WHY only, HYLLA.md section 8."
   ],
   "context_blocks": [],
   "sizing": {
@@ -40,5 +39,28 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T08:09:06Z",
+      "by": "orchestrator",
+      "basis": "Re-derived after the mirror left scope. The detection is a string comparison at the existing guard rather than a type change, so the production surface is one file and a few lines inside a condition that already exists. Recorded as telemetry under DL-241 and DL-242, never as a veto, and deliberately NOT pre-committing to the refusal arm being the outcome: if a lossless route turns up inside these paths the shape changes and the count with it.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 4,
+        "test_loc": 20,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 6,
+          "measured": 4
+        },
+        "prod_files": {
+          "recorded": 2,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }
