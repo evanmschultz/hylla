@@ -23,44 +23,55 @@ through `blocked_by`, not merely when one names the other directly. Blocker edge
 boundaries even though collisions may not, so the closure is built over the whole corpus while the
 comparison stays inside one directory.
 
-## Result
+**3. TWO FURTHER EXCLUSIONS THE RULE APPLIES AND A NAIVE SCRIPT WILL NOT.** The collision rule admits
+a node to the ownership map only when its `kind` is in the writer set, and it skips a pair that its
+kinship test relates. A script that models scope and transitivity but omits these two still
+over-reports by roughly 5x.
+
+## Result — MEASURED BY RUNNING THE TOOL, not by reconstructing it
 
 | measure | value |
 | --- | --- |
-| (cascade, path) groups with an unordered live pair | 125 |
-| pairwise findings those groups emit | 396 |
-| mean pairs per group | 3.2 |
+| total collision lines, all 32 cascade dirs | **10,916** |
+| of which the LIVE unordered population | ~79 lines over ~12 situations |
+
+The total is the orchestrator's own execution of `check_nodes.py` over every cascade directory. The
+live figure is a lens's, cross-checked against a second lens's independent run.
+
+**A RECONSTRUCTION OF THIS NUMBER WENT WRONG FOUR TIMES IN ONE SESSION** — 3,477 then 1,220 then 396
+then 144 before reaching 79, each rung one of the modelling errors above, and every error in the
+direction of making the problem look larger. **Run the tool. Do not reconstruct it.**
 
 ## What this means for the three droplets aimed at the noise
 
-**The grouping amplifier is REAL but SMALL, and it is not a co-equal cause.** Reporting per pair
-rather than per group turns 125 situations into 396 lines. That is a 3.2x multiplier, not the order
-of magnitude a corpus-wide measurement suggests, because a single cascade rarely holds more than a
-handful of live owners of one file. `CW-N50` is therefore a genuine but MARGINAL improvement — it
-saves roughly 271 lines — and it must not be described as what makes the checker readable.
+**The grouping amplifier does not justify a droplet, and the droplet aimed at it is FAILED.** Against
+the live population the per-pair-versus-per-group difference is 79 lines becoming roughly 12. A
+change worth ~67 lines does not earn a place in a queue of droplets already serialized on this file,
+none of which may be co-scheduled with an agent mid-run against it. `CW-N50` was minted on the
+inflated reconstruction and is `failed` with that reasoning recorded.
 
-**The volume lives somewhere else entirely.** Against the real tool across all 32 directories the
-`both build` family is on the order of 1,500 lines, while the total collision output is roughly
-10,900 — meaning the large majority is the TWIN-PAIR family, which `CW-N46` deletes outright on the
-ground that its warrant was never ratified. Any plan to make this checker readable is mostly a
-`CW-N46` plan, secondarily a `CW-N45` plan, and only marginally a `CW-N50` plan.
+**It was also wrong independently of scale, which a re-scoping alone would not have caught.** The
+clause assumed a collision group is a CLIQUE — every member unordered against every other — so that
+one line naming the group is a true statement about it. Measured, 19 of 29 live situations are NOT
+cliques: the members are PARTLY ordered. A single line asserting the group is unordered would state a
+falsehood in the majority case, and a correct version would have to report the unordered SUBGRAPH,
+which is different and larger work than the record described.
 
-## The largest groups the tool can actually see
+**The volume lives somewhere else entirely, and that is the actionable finding.** The large majority
+of the 10,916 lines is the TWIN-PAIR family, which `CW-N46` deletes outright on the ground that its
+warrant was never ratified — a developer has confirmed never designing it. `CW-N45` then removes
+about 95% of what remains live. **Any plan to make this checker readable is mostly a `CW-N46` plan
+and secondarily a `CW-N45` plan.**
 
-| live | pairs | cascade | path |
-| ---: | ---: | --- | --- |
-| 11 | 22 | `14-temporal-proof` | `crates/hylla-storage/src/traits.rs` |
-| 7 | 15 | `23-cascade-writes` | `.claude/hooks/subagent_gate_test.py` |
-| 7 | 15 | `23-cascade-writes` | `.claude/hooks/subagent_gate.py` |
-| 13 | 12 | `09-toolgate` | `.claude/hooks/subagent_gate_test.py` |
-| 12 | 11 | `09-toolgate` | `.claude/hooks/subagent_gate.py` |
-| 13 | 10 | `19-embed-split` | `crates/hylla-ingest/src/builder/chunk.rs` |
-| 11 | 10 | `28-prompt-templates` | `crates/hylla-settings/src/profile_name.rs` |
-| 7 | 10 | `20-temporal-range` | `crates/hylla-test-support/src/contract.rs` |
+## Group size is not the signal
 
-Note rows four and five: THIRTEEN live owners producing only twelve pairs, because most of that
-group is already internally ordered. Group size alone is not the signal — the unordered pair count
-is, and the two diverge sharply.
+Across live situations, THIRTEEN owners of one file can produce as few as twelve unordered pairs
+while ELEVEN owners of another produce twenty-two, because most of the first group is already
+internally ordered. **The count that matters is unordered PAIRS, not group MEMBERSHIP, and the two
+diverge sharply.** Any ranking built on how many nodes name a file will mis-order the real work.
+
+For a current per-cascade ranking, run the tool on the directory in question and read its own
+output; a reconstruction is what this document exists to warn against.
 
 ## Real ordering defects this surfaced
 
@@ -77,6 +88,12 @@ is, and the two diverge sharply.
 
 ## Reproduction
 
-`python3 -B` the script kept with this session's scratchpad. It reads only `docs/cascades/*/*.json`,
-writes nothing, groups per (cascade, path), and walks the blocker closure. **A reproduction that
-pools cascades, or that checks only direct edges, will disagree — in that order of magnitude.**
+**Run `check_nodes.py` once per cascade directory and count its own output lines.** That is the whole
+method, and it is the only one that cannot drift from the tool: one directory per invocation, because
+the argument guard accepts exactly one, summing across `docs/cascades/*/`.
+
+Do NOT reconstruct the rule in a script. Reproducing it faithfully requires modelling the
+single-directory scope, transitive reachability through `blocked_by`, the kinship exclusion and the
+writer-kind filter — and omitting any one of the four inflates the answer, silently, by between 5x
+and an order of magnitude. Every figure in the earlier revisions of this file came from such a
+reconstruction and every one was wrong.
