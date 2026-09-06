@@ -878,7 +878,11 @@ async fn enrichment_submit_review_pass_must_be_exactly_one_past_prior_through_th
 }
 
 /// PORT invariant: a submit payload carrying a GDD working-band stamp on EITHER
-/// window end is a CLOBBER, and every backend must say so in the SAME words.
+/// window end is a CLOBBER, and every backend must refuse it through the port's
+/// shared VOCABULARY — the typed variant, the marker, the remedy and the
+/// offending snapshot. The surrounding sentence is the adapter's, and this case
+/// asserts nothing about it: holding adapters to one wording would make a
+/// clearer diagnostic a test failure.
 ///
 /// The state is the real race: a GDD session advanced the target into the
 /// working band between the agent's pinned read and its submit, so the pinned

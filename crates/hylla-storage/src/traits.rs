@@ -1899,8 +1899,15 @@ pub trait Storage: Send + Sync {
     ///   [`crate::REMEDY_MARKER`] tail rendering
     ///   [`crate::ClobberRemedy::EnrichmentSubmit`], which
     ///   [`StorageError::WorkingBandApply`] has no room for.
-    /// - [`StorageError::WorkingBandApply`] — a `VeracityWrite` batch minted a
-    ///   node/edge at a GDD working-band snapshot.
+    /// - [`StorageError::WorkingBandApply`] — a `VeracityWrite` batch carries a
+    ///   node/edge with a GDD working-band snapshot on either window end, or a
+    ///   `Structural` batch carries a working-band EDGE. The `Structural` arm
+    ///   EXEMPTS working-band nodes (the legitimate in-session edit path) but
+    ///   not its edges: an edge reaches the working band only through the GDD
+    ///   edge leg, so one arriving in a committed batch is a mis-routed write.
+    ///   The variant carries the offending snapshot in its `version_start`
+    ///   field even when the END was the offender — the field names where the
+    ///   value is reported, not which bound collided.
     /// - Every error [`Storage::apply`] can raise (validation, scope, forward-
     ///   only, backend).
     async fn apply_cas(

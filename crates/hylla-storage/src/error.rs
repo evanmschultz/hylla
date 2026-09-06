@@ -1109,6 +1109,61 @@ mod tests {
         ));
     }
 
+    /// The clobber vocabulary is a wire contract in practice: an adapter
+    /// renders it, the double mirrors it, and the MCP boundary SLICES the tail
+    /// off at the marker to hand an agent something actionable. None of those
+    /// readers can hold the port to a spelling, so the bytes are pinned here —
+    /// a reworded arm must be a deliberate edit to this test, never a silent
+    /// drift that leaves the tail-carry cutting at a marker nobody emits.
+    #[test]
+    fn the_clobber_vocabulary_is_pinned_to_its_exact_bytes() {
+        assert_eq!(REMEDY_MARKER, "To proceed:");
+        assert_eq!(
+            ClobberRemedy::Ingest.to_string(),
+            "commit the GDD session, or abandon it, then re-ingest"
+        );
+        assert_eq!(
+            ClobberRemedy::GddSession.to_string(),
+            "edit this identity through the session's working overlay (advance_working), or \
+             promote the session before writing it in the committed band"
+        );
+        assert_eq!(
+            ClobberRemedy::EnrichmentSubmit.to_string(),
+            "re-request enrichment context once the GDD session has promoted, then resubmit \
+             against the fresh anchors"
+        );
+        assert_eq!(
+            ClobberRemedy::ConceptSubmit.to_string(),
+            "resubmit this concept once the GDD session on the artifact has promoted or been \
+             abandoned"
+        );
+    }
+
+    /// A remedy arm added without a pinned spelling would ship unread text. The
+    /// match is exhaustive with no wildcard, so a new variant fails to COMPILE
+    /// here rather than slipping past the count.
+    #[test]
+    fn every_remedy_arm_is_covered_by_the_pinned_vocabulary() {
+        let all = [
+            ClobberRemedy::Ingest,
+            ClobberRemedy::GddSession,
+            ClobberRemedy::EnrichmentSubmit,
+            ClobberRemedy::ConceptSubmit,
+        ];
+        for remedy in all {
+            match remedy {
+                ClobberRemedy::Ingest
+                | ClobberRemedy::GddSession
+                | ClobberRemedy::EnrichmentSubmit
+                | ClobberRemedy::ConceptSubmit => {}
+            }
+            assert!(
+                !remedy.to_string().is_empty(),
+                "{remedy:?} renders no remedy text"
+            );
+        }
+    }
+
     #[test]
     fn validation_error_converts_via_from() {
         let node_err = hylla_model::NodeError::EmptyName;

@@ -1569,21 +1569,25 @@ impl Storage for InMemoryStorage {
                 ));
             }
             let target = &cs.nodes[0];
-            // BOTH window ends scanned (K1). A working stamp HERE is a CLOBBER,
-            // not a mis-routed mint: a session moved the target under a submit
-            // already in flight. The adapter raises `CasDrift` carrying the
-            // port's remedy vocabulary, and the submitter — which holds no
-            // session authority — can only act on the remedy, so the double
-            // renders the SAME vocabulary or it is not a faithful mirror.
-            for snapshot in
-                std::iter::once(target.version.version_start).chain(target.version.version_end)
+            // BOTH window ends scanned (K1), and the offending bound is NAMED:
+            // the detail sends its reader to a schema column, so labelling an
+            // end offender `version_start` points at a column that did not
+            // collide. A working stamp HERE is a CLOBBER, not a mis-routed
+            // mint: a session moved the target under a submit already in
+            // flight. The submitter holds no session authority and can act
+            // only on the remedy, so the double renders the port's remedy
+            // vocabulary or it is not a faithful mirror.
+            for (end, snapshot) in std::iter::once(("version_start", target.version.version_start))
+                .chain(target.version.version_end.map(|s| ("version_end", s)))
             {
                 if is_gdd_working_band(snapshot) {
                     return Err(StorageError::CasDrift {
                         id: expect.node_id.clone(),
                         detail: format!(
                             "enrichment submit payload would close a LIVE GDD working open row \
-                             (version_start {}) into the committed band. {REMEDY_MARKER} {}.",
+                             ({end} {}) into the committed band — a committed apply must not \
+                             clobber an in-flight edit (advance_working/promote_working own the \
+                             working band). {REMEDY_MARKER} {}.",
                             snapshot.value(),
                             ClobberRemedy::EnrichmentSubmit
                         ),
@@ -2718,6 +2722,70 @@ async fn double_veracity_write_rejects_unnamed_working_sibling() {
     assert_eq!(
         root_head.core.veracity, None,
         "rejected write set no veracity"
+    );
+}
+
+/// The submit payload's OFFENDING bound is `version_end`, so the refusal must
+/// name `version_end`. A detail naming a column sends its reader there to look;
+/// naming the bound that did NOT collide sends them to a row that is fine, and
+/// the enrichment agent — which holds no session authority — has nothing left to
+/// check. FAILS on a double that renders a fixed `version_start` label.
+#[tokio::test]
+async fn double_enrichment_submit_clobber_names_the_colliding_window_end() {
+    use hylla_model::SnapshotWindow;
+    use hylla_storage::{CasExpectation, CasIntent};
+
+    let store = InMemoryStorage::new();
+    let artifact = ArtifactRef::new("github.com/hylla-io/md27p", "main").expect("ref");
+    let scope = Scope::Artifact(artifact.clone());
+    let committed = Snapshot::committed(1).expect("c1");
+    let working = Snapshot::working(1, 1).expect("working(1,1)");
+
+    let seed = hylla_test_support::fixtures::make_node(&artifact, "target", committed.value());
+    let id = seed.core.id.clone();
+    let expected_content_fingerprint = seed.core.content_fingerprint();
+    store
+        .apply(hylla_test_support::fixtures::make_changeset(
+            scope.clone(),
+            vec![seed.clone()],
+        ))
+        .await
+        .expect("seed the committed submit target");
+
+    // The race: a session closed the pinned committed row AT the working
+    // snapshot, so the resubmitted payload carries a committed start and a
+    // WORKING end.
+    let mut pinned = seed;
+    pinned.version = SnapshotWindow::open(committed)
+        .close(working)
+        .expect("the working close is forward of the committed start");
+
+    let err = store
+        .apply_cas(
+            hylla_test_support::fixtures::make_changeset(scope.clone(), vec![pinned]),
+            CasExpectation {
+                node_id: id.clone(),
+                expected_version_start: committed,
+                intent: CasIntent::EnrichmentSubmit {
+                    expected_content_fingerprint,
+                    expected_prior_enrichment: None,
+                    children: BTreeMap::new(),
+                },
+            },
+        )
+        .await
+        .expect_err("a working-stamped submit payload must fail loud");
+
+    let StorageError::CasDrift { ref detail, .. } = err else {
+        panic!("the clobber producer's typed CasDrift, got {err:?}");
+    };
+    assert!(
+        detail.contains(&format!("version_end {}", working.value())),
+        "the refusal names the END that collided, got {detail}"
+    );
+    assert!(
+        !detail.contains("version_start"),
+        "the bound that did not collide must not be named, got {detail}"
     );
 }
 
