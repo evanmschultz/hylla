@@ -1,0 +1,33 @@
+{
+  "id": "MD-27p5-build-qa-proof",
+  "cascade": "17-2026-08-28-mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for MD-27p5",
+  "objective": "Is the claim supported. Re-run the crate suite and the fmt and clippy steps yourself, read the diff, and verify each acceptance clause against real bytes. Specifically: does the new fixture discriminate through the LEXER'S BEHAVIOUR, so that deleting the escape branch desynchronises it, rather than through a count any edit would move; do the two per-backend floors still hold their present values; does the limits paragraph now name the marker-side counterparts and partial invisibility. Re-derive every coordinate and every count.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27p5"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27p5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
