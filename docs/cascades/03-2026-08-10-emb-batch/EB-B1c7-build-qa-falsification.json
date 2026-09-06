@@ -1,0 +1,33 @@
+{
+  "id": "EB-B1c7-build-qa-falsification",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for EB-B1c7",
+  "objective": "Can the claim be false. Attack the built work of EB-B1c7 to REFUTE it: an enumerator that trades one blindness for another, a class hole documented as a special case, a declared limit false in either direction, a production line left behind by a falsifier. Construct the escapes yourself and say which fail safe.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c7"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1c7",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,43 @@
+{
+  "id": "EB-B1c7",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the form enumerator sees an accessible name, not only a for-target",
+  "objective": "CARRIES the two MINORs from EB-B1c5, which is COMPLETE at 4f1bcac5 with both twins SUPPORTED. THE SEAM AND ITS ORACLE, and it matters because this lives in an ACCESSIBILITY test: the enumerator that makes the settings spec range over the form matches only labels bound by a for-target. A control carrying an accessible name by attribute, or by an implicit wrapping label with no for-target, HAS a bound accessible name and is resolved by every sibling assertion in the same test, yet contributes nothing to the set, so the equality stays green and that control is uncovered. The lens called this the most probable shape for a future control in this codebase. Today the two sets coincide only because one wrapper is the panel sole label producer. THE PROPERTY: the enumerator covers a control the same way the test own assertions find one. NAME THE PROPERTY, NOT THE MECHANISM: choose how to enumerate yourself and state what your enumerator does and does not see. GUARD, and it is a CLASS hole documented as a single special case: the null-key entry is filled by a branch that keys on the TYPE rather than on the identity, so a FUTURE row-level control declared the same way type-checks, satisfies the equality, and is then filled with the row identifier or silently skipped. Either give the row-level case its own discriminator or say in the docstring exactly what a null key means and on which leg it applies. DECLARED RESIDUALS, NOT to be fixed here: a control rendered OUTSIDE the form container stays invisible, which the predecessor already declares; and nothing locks the hand-written mirror to the Rust type, which a sibling node owns. RE-DERIVE every coordinate. Test-only. WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c5"
+  ],
+  "paths": [
+    "app/tests/e2e/settings-models.spec.ts",
+    "app/src/settings/sections/AlgoModelsPanel.tsx"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE: a control whose accessible name comes from something other than a for-target is COVERED by the ranging equality. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: add such a control to the panel, observe the equality redden at all three viewport projects, then restore the panel byte-exact and show the restore by diff against the pre-droplet commit. REFUTING OBSERVATION: the equality green while the new control is present; or an enumerator that now matches something with no accessible name at all, which would trade one blindness for a false red.",
+    "GUARD, may only say NO: the null-key case can no longer be entered by accident. Either it carries its own discriminator, or the docstring says exactly what a null key means, what it is filled with, and on which leg. REFUTING OBSERVATION: a second null-key entry that type-checks and is filled with the row identifier.",
+    "GUARD, may only say NO, prose truth conditions with no wording dictated: the enumerator declared blindness names what it actually misses rather than a wider claim, and does not say it is blind to controls it in fact covers. REFUTING OBSERVATION: a declared limit false in either direction.",
+    "GUARD, may only say NO: NO production line ships; the panel is touched only by the falsifier and restored byte-exact; every existing assertion keeps its verdict, the tab-order lock included; the full end-to-end tier exits ZERO with its own status pasted; the type check and the linter each report their own exit status. WHY only, section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 12,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm test:e2e with its own exit status pasted, which runs the type check then the whole tier at three viewport projects; plus env -C app pnpm lint. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: add a control whose accessible name comes from something other than a for-target; the equality reddens at three projects; restore byte-exact and show the diff against the pre-droplet commit."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
