@@ -1,7 +1,7 @@
 {
   "id": "EB-B1c15-plan-qa-falsification",
   "cascade": "03-2026-08-10-emb-batch",
-  "parent": "EB-B1c15",
+  "parent": "EB-B1",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",

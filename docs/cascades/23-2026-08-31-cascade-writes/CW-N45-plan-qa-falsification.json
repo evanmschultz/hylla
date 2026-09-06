@@ -1,7 +1,7 @@
 {
   "id": "CW-N45-plan-qa-falsification",
   "cascade": "23-2026-08-31-cascade-writes",
-  "parent": "CW-N45",
+  "parent": "CW",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",

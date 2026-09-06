@@ -1,0 +1,103 @@
+{
+  "id": "CW-N49",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": "rs",
+  "title": "a duplicate id is reported and does not silently replace the record it collides with",
+  "objective": "FOUND BY A PLAN-QA LENS ON CW-N47, VERIFIED AT THE BYTES BY THE ORCHESTRATOR, and both of this node own lenses re-confirmed it independently. check_nodes.py detects a duplicate id, appends a DUPLICATE id problem \u2014 and then STILL EXECUTES the assignment that stores the node in the lookup. So the LATER file WINS: every rule downstream grades the second record while the first is silently discarded. The problem line is emitted, so the collision is not invisible, but the CONSEQUENCE is: nothing says WHICH of the two was graded, and a reader has no way to learn that a different record was the one actually read. THE ARITHMETIC IS WHERE IT SHOWS: the run reports a node total that is never reconciled against the number of files it globbed, so a record lost to an overwrite leaves no trace in any number the tool prints. THE PROPERTY: a duplicate id NEVER causes one record to be graded in place of another, and the totals REVEAL any record that was read but not retained. Whether the right resolution is keep-first, keep-last, refuse the run, or grade neither is the builder judgement \u2014 name the observable, state the trade. IT IS NOT REACHABLE FROM A SINGLE RUN AT HEAD, and a lens established that by exhaustive check rather than by sampling: a run over all 32 top-level cascade directories produces ZERO duplicate-id and ZERO filename-mismatch findings, and all four known clashes \u2014 CW-N8, GF-B3, TG-build-qa-proof, TG-build-qa-falsification \u2014 pair a top-level record with a NESTED namesake the non-recursive glob never visits, with no fifth anywhere in the 96 nested records. So this is a LOADED GUN rather than a firing one, and CW-N47 is why it matters now: any widening of what the checker reads walks straight into it. A same-directory duplicate remains reachable by ordinary means, because a filename and an id are separate fields. NOTE THE FILENAME-ID MISMATCH RULE IS NOT AN ADVISORY \u2014 an earlier wording of this record called it one and that was byte-false. It appends to the same problems list every other rule uses and therefore GATES; it simply does not STOP the assignment that follows it, which is the defect here. WHY only, HYLLA.md section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N47"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE, and it is a RECONCILIATION rather than a per-duplicate message, because that is the property invariant across every resolution the builder might choose: THE NUMBER OF RECORDS THE CHECKER REPORTS HAVING READ AGREES WITH THE NUMBER OF RECORD FILES IT GLOBBED, and any shortfall is reported naming the ids that collided. Today the run prints a node total that is never reconciled against the files it read, so a record that vanished into an overwrite is arithmetically invisible. This clause deliberately does NOT dictate whether the first record wins, the second wins, the run refuses, or neither is graded \u2014 the builder rules and states the trade \u2014 because ALL FOUR satisfy the reconciliation and the choice between them is a judgement about what is safest, not an observable. FALSIFIER, RUN AND OBSERVED RED then restored with Edit \u2014 this clause addresses the BUILDER, since QA is read-only by ratified design: introduce two records with the SAME id in ONE directory and observe the run report the shortfall and name both. Paste the red. REFUTING OBSERVATION: two files read and one record graded with the totals still agreeing; a shortfall reported without naming which ids collided; or a red that fires only for the constructed fixture because the reconciliation is written against that shape rather than against the counts.",
+    "GUARD, may only say NO: NO RECORD IS EVER GRADED IN PLACE OF ANOTHER. Whatever resolution is chosen, the outcome may not be that one records content is silently attributed to a different records id \u2014 that is the defect, and a fix that merely reports it more loudly while still overwriting has not closed it. REFUTING OBSERVATION: a run in which a rule downstream reads a node whose content came from a file bearing a different id than the one it is graded under.",
+    "GUARD, may only say NO: the mismatch between a filename and the id inside it is NOT a separate advisory and must not be treated as one. It appends to the same problems list every other rule uses and therefore GATES the result, and this droplet does not change that. The earlier wording of this record called it an advisory and was byte-false. REFUTING OBSERVATION: the filename-id rule demoted to advisory, or its gating behaviour altered.",
+    "GUARD, may only say NO: every existing test keeps its verdict, rows are added to check_nodes_test.py which is in paths, and the suite re-derives green with the count RE-DERIVED and not copied. WHO EXECUTES THIS FILE IS A DISPATCH CONSTRAINT: every planner, every QA landing and the orchestrator run check_nodes.py, so this must not be built while another agent is mid-run against it. DECLARED RESIDUAL, and it is an ORDERING note rather than a defect: CW-N47 lands FIRST and gives DO NOT MAKE THE GLOB RECURSIVE two reasons \u2014 that FORMAT.md ratifies the exclusion, and that the overwrite makes recursion unsafe. This droplet removes the SECOND reason and leaves the FIRST standing, which is the whole reason CW-N47 is ordered ahead of it. Nothing here re-opens the recursion question. WHY only, HYLLA.md section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py \u2014 count RE-DERIVED from the run, never copied. Then run the checker over a real cascade and confirm the reconciliation line agrees with the file count: python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: introduce two records sharing one id in a single directory, observe the shortfall reported with both ids named, then restore and close with git status showing a clean tree. NO CARGO and NO PLAYWRIGHT \u2014 this droplet touches no Rust and no FE. Do NOT close with git diff --exit-code: this droplet ADDS lines to both paths, so that command exits 1 by construction and evidences nothing."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T00:00:00Z",
+      "by": "CW-N49-plan-qa-proof",
+      "basis": "Re-derived read-only at HEAD 03c651b7, correcting the planner 0/0/0/0. The whole production change is the intake collection block at check_nodes.py:113-115, where problems.append of DUPLICATE id runs and the assignment nodes[nid] = n then executes unconditionally. Any of the three named resolutions - keep-first, refuse the run, grade neither - is a few lines at that site plus a message naming BOTH filenames and which record was graded, since the current message names only the id and the id is what both records share. Add at most one module binding to carry the seen-file map, so prod_symbols 1; the surrounding loop is module-level and anonymous. About 18 production lines including the WHY comment HYLLA.md section 8 requires, in one file, so prod_files 1. Test lock lands as case rows in check_nodes_test.py: the harness at :124 builds the fixture, mutates, runs the checker as a subprocess and supports needle and absent, and rows there run 4 to 8 lines each, so 3 to 4 rows is about 40 test lines. test_loc is NOT zero and must not be recorded as zero: rg -i for duplicate over check_nodes_test.py returns only the duplicate-BLOCKER cycle rows at 1268 and 1275, so duplicate-ID behaviour is locked by nothing today and the droplet ships the first lock. paths already names check_nodes_test.py, unlike CW-N45 and CW-N46, so this test work is in declared scope.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 18,
+        "test_loc": 40,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 18
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 40
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    },
+    {
+      "ts": "2026-09-06T09:05:19Z",
+      "by": "plan-qa-falsification",
+      "basis": "ESTIMATE, nothing is built; basis is the shape of the only defect the record names and the style of the file it lands in. PRODUCTION: check_nodes.py intake block, re-derived at 113-115 (problems.append DUPLICATE id, then the unconditional nodes[nid] = n on the next line). Every candidate resolution touches exactly that block: keep-first needs one new module-level map from id to the winning filename so the report can NAME the loser, plus a continue; refuse-the-run needs the same map plus a sys.exit; grade-neither needs a del. All three are one file and about four to five code lines, plus a WHY block of the density this file already uses at 92-99 and 125-134, hence 14 prod_loc and 1 prod_symbol for the map. TESTS: check_nodes_test.py is a table of case(...) entries averaging 10 to 12 lines with their WHY, re-derived at 1242-1248 and 1268-1271; this needs a positive case (two files, one id, the FIRST record still graded and the report naming both filenames) and a guard case (a non-colliding pair stays GREEN and the node count is unchanged), so roughly 34. NOTE the branch is UNCOVERED today: rg for the literal DUPLICATE id in check_nodes_test.py exits 1, zero hits, so there is no existing assertion to extend.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 14,
+        "test_loc": 34,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 14
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 34
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
+}

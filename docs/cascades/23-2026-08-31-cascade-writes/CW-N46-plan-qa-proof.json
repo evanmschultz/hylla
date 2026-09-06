@@ -1,7 +1,7 @@
 {
   "id": "CW-N46-plan-qa-proof",
   "cascade": "23-2026-08-31-cascade-writes",
-  "parent": "CW-N46",
+  "parent": "CW",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",

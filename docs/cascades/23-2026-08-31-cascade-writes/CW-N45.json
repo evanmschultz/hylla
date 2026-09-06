@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "CW-N30"
+    "CW-N30",
+    "CW-SEAL"
   ],
   "paths": [
     ".claude/skills/cascade/check_nodes.py",
