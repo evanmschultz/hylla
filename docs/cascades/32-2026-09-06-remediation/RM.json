@@ -1,0 +1,31 @@
+{
+  "id": "RM",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "remediation: state out of prose, unwedge the graph, reach dogfooding",
+  "objective": "Fix the three systemic failures measured 2026-09-06 and reach GDD dogfooding in the Tauri app. (1) STATE OUT OF PROSE: 61% of 31507 doc lines are STATE or HISTORY; HANDOFF citations are 58.6% stale while graphify is 0.00% stale over 9385 nodes. Generate what is derivable, guard what is not. (2) UNWEDGE: 39-50% of live cascade nodes are transitively unreachable behind 10 dead roots; 119 dead blocker edges; 10 twins referenced but never minted; 415 plan-QA records past the ratified cap of 2. (3) PREVENT: cas_audit reconciles one dispatch and cannot express a graph property; cas_retro has effectively never run. Eleven system properties are checked by nothing. (4) DOGFOOD: the GDD read-edit-commit loop is PROVEN working end to end; the cockpit is missing - no window is opened, no GDD surface exists in the app, and every shipped harness profile is unspawnable because mcp_seed is None against an adapter contract that hard-fails on null.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

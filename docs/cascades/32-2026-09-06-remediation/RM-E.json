@@ -1,0 +1,31 @@
+{
+  "id": "RM-E",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "collapse the divergent seams, then wire",
+  "objective": "Collapse before wiring so that wiring does not cement a bad seam. All three shipped default harness profiles carry mcp_seed None against an adapter contract whose Value::Null arm hard-fails MissingMcpSeed, so every shipped default is unspawnable; the claude default also declares OutputMode Json while its argv omits the flags that produce JSON. Then wire in order: with_audit in serve.rs, about 15 lines, fixing three MCP tools that today always fail AuditNotConfigured; then the PDF gate caps, which MUST land together with the PDF_GATE_DEFAULTS_TOML cascade layer or every PDF ingest on every install breaks with MissingKey.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

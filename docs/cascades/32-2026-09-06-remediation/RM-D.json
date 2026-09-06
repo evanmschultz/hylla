@@ -1,0 +1,31 @@
+{
+  "id": "RM-D",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "dogfood cockpit: window, allow_dirty, real corpus",
+  "objective": "Reach a state where the developer manages GDD work in the Tauri app. The GDD read-edit-commit loop is PROVEN working end to end over real stdio MCP. What is missing is the cockpit: the only WebviewWindow Rust creates is settings, so the graph window that renders 65275 nodes with zero console errors is unreachable from the app; the FE ingest path has no allow_dirty so the app can never ingest an actively-worked repo; and the corpus carries dim-8 fixture embeddings so its vector search is noise. allow_dirty must be per-run opt-in and never sticky.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,31 @@
+{
+  "id": "RM-F",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "the three architecture debts worth doing now",
+  "objective": "Close the class-level defects while they are cheap. A blanket Storage impl for Arc of T, about 15 lines, closes the whole forwarding class: a partial wrapper today inherits defaults that FABRICATE success rather than refusing, and three defaulted methods return plausible successes rather than Unsupported. A ContributionShare newtype, about 30 lines, lands before assembly arms the three-site fraction-versus-percent divergence whose own comment calls it a 100x error. A single named constant for the GDD band predicate, hand-retyped across roughly 60 to 80 SQL fragments with 3 hardcoding the literal 1000000, which has already shipped two bugs including one that lost a committed HEAD.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

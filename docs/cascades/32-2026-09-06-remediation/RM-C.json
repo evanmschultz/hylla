@@ -1,0 +1,31 @@
+{
+  "id": "RM-C",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "prevention: precheck gate and health ledger",
+  "objective": "Ship cascade_health.py as a NEW sibling taking the cascades ROOT, never by widening the check_nodes.py glob, which would change the meaning of existing rules and invalidate a 96KB suite. check_nodes.py gains exactly one new rule, the ratified DL-237 plan-QA round cap, the only one decidable inside a single directory. Add a cas_precheck persona running before a cascade group starts that can return WEDGED and stop new work, plus a git-tracked health delta ledger, because the delta is what makes it un-ignorable: 119 dead blockers was true for weeks and got normalised.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

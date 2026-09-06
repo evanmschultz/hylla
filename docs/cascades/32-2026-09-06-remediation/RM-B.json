@@ -1,0 +1,31 @@
+{
+  "id": "RM-B",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "unwedge the cascade graph",
+  "objective": "Repair the record graph: 119 dead blocker edges of which 114 are terminally dead, 10 blocker edges naming records never minted (the TG-F33 through TG-F37 twins, making the toolgate closeout permanently unrunnable), 10 dead roots wedging 505 nodes, and 3 dangling blocker ids. Add a withdrawn status to node.py so terminal withdrawals stop reading as failed and inflating every count. node.py and check_nodes.py are EXECUTED by every planner and QA persona, so any edit to them runs in a quiesced window with nothing else in flight.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
