@@ -11,10 +11,13 @@
 //! What this file supplies is the check that route would have to survive. The
 //! oracle is stated over the WHOLE table, grouped by identity and compared
 //! PAIRWISE, so it is quantified rather than sampled: no fixture id is named in
-//! it and any identity a route touches is covered. Each test LABELS the route it
-//! is about when it hands its database to that one oracle; several tests seed
-//! through a different route first, so the label rather than the setup is what
-//! says which writer a failure belongs to.
+//! it, and every identity carrying two or more windows is compared whether or
+//! not a fixture named it. An identity a route leaves with one window, or with
+//! none, has no pair to compare: it is covered by the enumerated row count and
+//! the malformed-endpoint check, and not by the pairwise comparison at all.
+//! Each test LABELS the route it is about when it hands its database to that
+//! one oracle; several tests seed through a different route first, so the label
+//! rather than the setup is what says which writer a failure belongs to.
 //!
 //! WHY PAIRWISE OVER THE WHOLE TABLE, NOT A HEAD CHECK: the hazard is a closed
 //! window and a later window sharing snapshots, which a "one open row per
@@ -307,9 +310,19 @@ async fn assert_windows_disjoint(
 ) -> usize {
     let windows = stored_windows(path).await;
 
-    // The pairwise check runs BEFORE the row-count control: a coarse count
-    // asserted first fails on any shape change and would mask which property
-    // actually broke.
+    // A malformed endpoint is reported FIRST and the row count LAST. A
+    // malformed row terminates nothing, so it also reads as an overlap: assert
+    // the overlap ahead of it and the message names a derived symptom while the
+    // row's own property goes unnamed. A coarse count asserted first fails on
+    // any shape change and would mask which property broke. Flagged directly,
+    // an inverted or negative endpoint reddens even on an identity with no
+    // second window, which the pairwise check alone would pass over.
+    let malformed: Vec<&StoredWindow> = windows.iter().filter(|w| w.malformed()).collect();
+    assert!(
+        malformed.is_empty(),
+        "{route}: embedding endpoints that terminate nothing: {malformed:?}"
+    );
+
     let mut compared = 0usize;
     let mut overlaps = Vec::new();
     for (index, left) in windows.iter().enumerate() {
@@ -327,14 +340,6 @@ async fn assert_windows_disjoint(
         overlaps.is_empty(),
         "{route}: overlapping embedding windows for one identity: {overlaps:?}"
     );
-    // A lone corrupt row has no sibling to overlap, so the pairwise check alone
-    // would pass over it; flagged directly, an inverted or negative endpoint
-    // reddens whether or not the identity has a second window.
-    let malformed: Vec<&StoredWindow> = windows.iter().filter(|w| w.malformed()).collect();
-    assert!(
-        malformed.is_empty(),
-        "{route}: embedding endpoints that terminate nothing: {malformed:?}"
-    );
     assert_eq!(
         windows.len(),
         expected_rows,
@@ -346,6 +351,13 @@ async fn assert_windows_disjoint(
 /// MIGRATION. A pre-WG6 table carries no window columns; the rebuild backfills
 /// each legacy identity into the committed band. The route's own primary key
 /// cannot express the hazard, so the check has to be made downstream of it.
+///
+/// This route can leave at most ONE window per identity, because the legacy
+/// primary key is identity-only, so the oracle's pairwise loop compares ZERO
+/// pairs here and what covers the backfill is the enumerated row count, the
+/// all-open assertion and the malformed-endpoint check. A same-identity pair on
+/// a migrated database needs a second writer, which
+/// [`a_stale_open_head_is_closed_and_its_successor_opens_abutting`] drives.
 #[tokio::test]
 async fn migration_leaves_disjoint_embedding_windows() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -387,20 +399,24 @@ async fn migration_leaves_disjoint_embedding_windows() {
     assert_windows_disjoint(&path, "migration", 2).await;
 }
 
-/// MIGRATION THEN RE-INGEST, the one state that reaches the branch which MINTS
-/// an abutting pair in a single step.
+/// MIGRATION THEN RE-INGEST: a vector head left OPEN and OLDER than the node's
+/// own open start, which is the state that reaches the branch which MINTS an
+/// abutting pair in a single step.
 ///
 /// The backfill opens every legacy identity at `committed(1)` with no `nodes`
 /// row bounding it, and the orphan sweep is gated on a window this batch
-/// CLOSED — so ingesting that identity at a LATER snapshot leaves the vector
-/// head OLDER than the node's open start. That is the state under which the
-/// embedding writer closes the prior row and inserts its successor inside one
-/// transaction. The other routes here never present it: each either reaches the
-/// writer with the head already retired, or is refused before any arm runs, and
-/// a wrong close bound is unobservable on both.
+/// CLOSED — so ingesting that identity at a LATER snapshot leaves that stale
+/// open head for the embedding writer to close and supersede inside one
+/// transaction. No other route IN THIS FILE presents it: each either reaches
+/// the writer with the head already retired, or is refused before any arm runs,
+/// and a wrong close bound is unobservable on both. That bound is this FILE's,
+/// not production's: an embedding left open under all-closed node windows —
+/// which the same sweep gate permits — then a re-ingest reopening that identity
+/// at a later snapshot, presents the same stale open head by a route no test
+/// here drives. So this fixture is a way IN to the arm, not the only one.
 ///
-/// The same fixture is what makes the migration route's pairwise comparison
-/// non-empty: the legacy PK is identity-only and the backfill refuses duplicate
+/// The pair it compares is the one the migration route itself cannot produce:
+/// the legacy PK is identity-only and the backfill refuses duplicate
 /// identities, so a second window for a migrated identity can only come from a
 /// later write.
 #[tokio::test]
@@ -467,7 +483,8 @@ async fn a_stale_open_head_is_closed_and_its_successor_opens_abutting() {
     let compared = assert_windows_disjoint(&path, "migrated head superseded", 2).await;
     assert_eq!(
         compared, 1,
-        "the migration route must compare a real same-identity pair, not zero"
+        "the migrated head and its successor must reach the oracle as a real \
+         same-identity pair, not as zero pairs compared"
     );
     assert_eq!(
         stored_windows(&path)
