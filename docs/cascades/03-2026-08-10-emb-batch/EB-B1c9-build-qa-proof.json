@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for EB-B1c9",
   "objective": "Is the claim supported. Grade the built work of EB-B1c9 against its own acceptance array, re-run its validation_plan ON A QUIET TREE, read the real diff. Do NOT run node.py sizing, a WRITE verb.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B1c9"
@@ -29,5 +29,51 @@
   "target_id": "EB-B1c9",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "EXECUTED: env -C app pnpm exec playwright test tests/e2e/settings-algo-models.spec.ts --reporter=list -> 48 passed (17.1s), all three viewport projects mobile-375x667/tablet-768x1024/desktop-1280x800, against the LIVE devserver (target/debug/devserver --seed-fixture, settings-db under app/test-results/run-2026-09-06T08-25-58-181Z). Every test asserts collectBrowserErrors length 0 and the [role=alert][data-tone=error] surface.",
+      "EXECUTED: env -C app pnpm lint -> exit 0, 435 files, ONE pre-existing warn (tests/e2e/kanban.spec.ts:210 noNonNullAssertion), untouched by this droplet. EXECUTED: pnpm exec tsc --noEmit -p tsconfig.e2e.json -> exit 0, no output.",
+      "Clause 1 SUPPORTED by EXECUTION: the four new per-field 'typed as abc / 1e999 is refused, never erased' tests assert the alert names the field, zero browser-issued writes, and backendSetting equals DECLARED. Clause 3 SUPPORTED: app/tests/e2e/settings-algo-models.spec.ts NUMERIC_FIELDS ranges all four fields independently and the production NUMERIC_FIELDS (AlgoModelsPanel.tsx:49-54) covers exactly those four; no symmetry claim. Clause 5 SUPPORTED: the four pre-existing tests kept their verdict in the same run.",
+      "MAJOR, undeclared residual of the DECLARED residual's own class: silent COERCION replaces silent ERASURE for the JS-numeric-literal set. EXECUTED in a browser: Number('0x10')=16, Number('0b101')=5, Number('0o17')=15, all finite, so AlgoModelsPanel.tsx:176 admits them and toWire (:113/:115/:116/:119) stores a number the operator never typed, with no refusal and no visible rewrite. The old input[type=number] rewrote the same keystrokes to a VISIBLE 010 in the field. Violates the objective's stated property 'stored AS TYPED, or refused with a field-labelled reason. Never stored as something else'. Guard predicate EXECUTED; the end-to-end store is SUSPECTED (QA holds no Write, so no spec could be added). Owed its own node beside EB-B1c14.",
+      "MINOR: clause 2's by-construction argument holds only AFTER trimming. EXECUTED: a whitespace-only entry ('   ') leaves typed falsy at AlgoModelsPanel.tsx:175, skips the guard, and toWire omits the key -- a typed non-empty value silently dropped with no refusal. Not a regression (the old control swallowed spaces too) but a second cause of the omitted key.",
+      "MINOR, in a TOUCHED file: app/tests/e2e/settings-algo-models.spec.ts REFUSED_BUDGETS docstring (re-derived :190-196) still asserts input[type=number] blanks a non-finite value 'so it never reaches the draft to be guarded' -- contradicted 24 lines below by the new '1e999 is refused' tests, which pass only because it DOES reach the draft. UNHOLDABLE (:213-220) likewise describes the control as numeric in the present tense. HYLLA.md section 8 false-guarantee class.",
+      "MINOR, OUT OF SCOPE, OWED elsewhere: app/tests/e2e/settings-models.spec.ts:454-458 labels the four fields kind: 'number', now false. VERIFIED INERT: fillSetting branches only on kind === 'token' (:653) and rg over that file shows no other consumer of kind; EDITABLE_CONTROLS (:664-677) is a UNION whose 'input:not([type=hidden])' member still selects a text input, so the unused '[role=spinbutton]' member (:672) changes no selection.",
+      "MINOR a11y, PRE-EXISTING not introduced: the refused field carries no aria-invalid and no aria-describedby to [data-testid=algo-error]. JUDGEMENT on the brief's item 1: the spinbutton->textbox move is NOT an accessibility regression. It loses arrow-key stepping and native spinners; it gains immunity to scroll-wheel value mutation and to the browser's silent value discarding, keeps the mobile numeric keypad via inputMode, keeps focus-visible (app/src/components/ui/input.tsx:11), and keeps the accessible name -- proved by EXECUTION, since all 48 tests locate the fields with getByLabel(exact) at three viewports. type=text + inputmode=numeric is the mainstream recommendation for non-stepper numeric entry.",
+      "SIZING re-derived from git show 84336db3: prod AlgoModelsPanel.tsx +30 -5 (35 changed lines), test settings-algo-models.spec.ts +77 -0, prod_files 1, one new module-scope const NUMERIC_FIELDS (not exported). Planner recorded prod_symbols 0 / prod_loc 8 / test_loc 20 / prod_files 1 -- prod_loc and test_loc both under-stated (DL-241: telemetry, not a veto).",
+      "NOT CHECKED / limits: no per-breakpoint PNG artifacts under .playwright-mcp -- capturing them needs a standing devserver and starting one is a cargo command this brief forbids; the three-breakpoint requirement is met instead by the three viewport PROJECTS in the executed run. The 2^53 drift and PDF-gate-wording residuals are untouched by the diff (VERIFIED by reading). Observed but NOT attributable to this droplet: Vite echoed pre-existing SettingsApp.tsx:149 / settings/main.tsx:22 Tauri-metadata client errors during the run; every test's own collector still read zero. NO auto-mode / bypass-permissions / bare shell-I/O block was delivered to me at any point in this session."
+    ],
+    "ts": "2026-09-06T08:30:00Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T08:30:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show 84336db3",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 30,
+        "test_loc": 77,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 30
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 77
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

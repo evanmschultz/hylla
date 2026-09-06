@@ -1,0 +1,36 @@
+{
+  "id": "EB-B1c15",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB-B1",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": "fe",
+  "title": "the numeric guard refuses a literal that means a number the operator did not type",
+  "objective": "FOUND BY EB-B1c9 build-QA PROOF, graded MAJOR, and it is a DIFFERENT ORACLE from the erasure EB-B1c9 closed, so it is a separate droplet rather than a clause on that one. EB-B1c9 changed the four numeric inputs in app/src/settings/sections/AlgoModelsPanel.tsx from a native number control to text with inputMode numeric, and added a save-time guard refusing any numeric field whose trimmed text is not a finite number. THE GAP: JavaScript Number() accepts NON-DECIMAL INTEGER LITERALS, so 0x10 becomes 16, 0b101 becomes 5 and 0o17 becomes 15 \u2014 each is finite, each is a positive integer, so each passes BOTH the new guard and the pre-existing budget guard, and the row stores a number the operator never typed with NO alert and NO visible rewrite. This is the SAME DEFECT CLASS the droplet exists to close, one step along: EB-B1c9 replaced a silent ERASURE with a silent COERCION. It is strictly narrower than the erasure was \u2014 the value is stored rather than dropped \u2014 but it is still a write the operator cannot see, and the control it replaced at least rewrote the text IN THE FIELD where a human would notice. WHAT IS NOT OWED HERE: the drift past 2 to the 53rd is EB-B1c14 and stays there; whitespace and sign handling are already covered by the trim and the finite check; and this droplet does NOT reopen the inputMode decision, which the proof lens graded net neutral-to-positive with its costs disclosed. NAME THE OBSERVABLE SET rather than a mechanism: decide which typed strings must be REFUSED and which must be ACCEPTED, and let the implementation follow. Whatever is chosen, the decision must be visible to the operator \u2014 a refusal through the panel own alert surface, never a silent rewrite. WHY only, HYLLA.md section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c12"
+  ],
+  "paths": [
+    "app/src/settings/sections/AlgoModelsPanel.tsx",
+    "app/tests/e2e/settings-algo-models.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
