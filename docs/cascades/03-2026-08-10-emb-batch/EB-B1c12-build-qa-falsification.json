@@ -1,0 +1,33 @@
+{
+  "id": "EB-B1c12-build-qa-falsification",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for EB-B1c12",
+  "objective": "Can the claim be false. Attack to REFUTE. READ-ONLY by ratified design; do not attempt a mutation, and label any non-executed conclusion SUSPECTED. THIS SEAM HAS NOW FAILED THREE TIMES ON PROSE BESIDE CORRECT CODE, twice on a sentence the ORCHESTRATOR wrote rather than a builder, so read every sentence in the changed region as a claim to execute against rather than as description. THE HAZARDS, in order. A fix that buys the multi-reference shape by dropping those controls from the set, which loses coverage rather than gaining it \u2014 check that a two-reference control is still ENUMERATED and not merely resolvable. A fix that makes the enumerator emit several candidate names per control, which would change what set equality even means and could pass while the set is no longer a set of controls. Any REMAINING arm that can mint a name exact getByLabel cannot resolve: walk the resolver arm by arm against the engine's source in app/node_modules rather than against any brief. A limits paragraph that is false in either direction or reads as exhaustive while a parting survives. And the button sentence, which has now been wrong in two successive spellings: verify by EXECUTION, by enumerating the union with and without a button term, rather than by reasoning about it. Re-derive every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c12"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1c12",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
