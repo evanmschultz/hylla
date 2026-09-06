@@ -1,0 +1,33 @@
+{
+  "id": "EV-OVERLAP-VEC-f-build-qa-falsification",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for EV-OVERLAP-VEC-f",
+  "objective": "Can the claim be false. Attack the built work of EV-OVERLAP-VEC-f to REFUTE it: a fabricated symbol, a category claim over a recogniser that declares its admitted forms, a discriminator satisfied by the wrong panic, prose false against the bytes. Re-derive every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-OVERLAP-VEC-f"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-OVERLAP-VEC-f",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

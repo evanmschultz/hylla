@@ -1,0 +1,44 @@
+{
+  "id": "EV-OVERLAP-VEC-f",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the control cites a symbol that exists and a guard within its own scope",
+  "objective": "SUCCESSOR OF EV-OVERLAP-VEC-e (FAILED, work KEPT at 14a5813a, whose positive control on the malformed guard is sound and stays). TWO MAJOR REFUTATIONS, both prose, both found against real bytes. FIRST, A FABRICATED SYMBOL, found by BOTH lenses independently and re-derived by the orchestrator: the control justification cites a screening predicate by a name that occurs NOWHERE in the workspace except in that citation. It survives every tool because it is written in backticks rather than as an intra-doc link, so the doc builder, the linter and the formatter are all blind. The sentence is ALSO wrong in mechanism: the real predicate screens STARTS and heads, never an endpoint, and the below-start shape has no refusing arm at all, being unconstructible because the close bound IS the already-screened successor start. Name the real predicate, state what it screens, and say the below-start shape is unconstructible rather than refused. SECOND, the sweep-gate sentence swapped one unverified claim for another on its FORECLOSURE half: it credits a bounded syntactic recogniser with foreclosing a CATEGORY, when that guard own header declares it admits named close spellings within a declared reach bound and lists its exclusions by name. The PERMITTING half is byte-clean and must be kept. Qualify the foreclosure to the guard own scope. THE ORACLE THIS DROPLET OWES is not prose: the panic-payload discriminator is CONTENT-ONLY, and the row-count assertion formats the same identities, so it satisfies the discriminator verbatim. That channel is unreachable today at exactly two seeded rows, and it is LIVE for any later edit that adds a row or drifts the expected count, at which point the control would go green on the count assertion while the malformed guard sat dead. Make the discriminator name the guard rather than its data. ALSO CARRIED: the three-arm route enumeration is false in letter because the route the predecessor ADDED reaches no writer at all, so scope it to routes that reach the writer or add the fourth arm; and a rewritten comment carries an orphaned line break the formatter does not reflow. RE-DERIVE every coordinate; every symbol in this objective is a CLAIM to verify, which is the whole lesson of the first refutation. Test-only, one file. WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-OVERLAP-VEC-e"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/embedding_window_overlap.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ONE ORACLE: the positive control discriminates on the GUARD rather than on its data, so an assertion that merely prints the same identities can no longer satisfy it. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: seed a THIRD row so the row-count assertion fires first, and show that the control still fails for the right reason rather than passing on the count panic. Paste both the before and the after, because the before is what demonstrates the masking channel was real. REFUTING OBSERVATION: a discriminator still satisfied by any panic that formats the seeded identities; or a control that goes green under a fired count assertion.",
+    "GUARD, may only say NO, prose truth conditions with no wording dictated: every symbol named in the touched prose RESOLVES in the workspace, and the mechanism each is credited with matches what it actually does. The below-start shape is described as unconstructible rather than refused, if that is what the bytes say. REFUTING OBSERVATION: a cited symbol with no definition; a predicate credited with screening something it never sees.",
+    "GUARD, may only say NO, prose truth conditions: the sweep-gate foreclosure claim is scoped to what its cited guard actually asserts, which is named close spellings within a declared reach bound with exclusions listed by name. The PERMITTING half is byte-clean and is KEPT unchanged. REFUTING OBSERVATION: a category claim standing over a recogniser that declares its admitted forms; or the permitting half weakened.",
+    "GUARD, may only say NO: the route enumeration accounts for the route the predecessor added, which reaches no writer at all; the orphaned line break is tidied without changing meaning; every existing assertion keeps its verdict; the crate suite re-derives green with its count RE-DERIVED and not copied; formatting and lint clean. Test-only, one file, no production line changed. WHY only, section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 14,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast, count RE-DERIVED not copied; then cargo fmt --all -- --check and cargo clippy -p hylla-storage-libsql --all-targets --all-features with warnings denied. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: seed a third row so the row-count assertion fires first; before the fix the control passes on that panic, after it the control still fails for the right reason. Both pasted. Verify every cited symbol resolves with rg before writing it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
