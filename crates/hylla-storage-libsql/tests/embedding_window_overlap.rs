@@ -12,9 +12,10 @@
 //! oracle is stated over the WHOLE table, grouped by identity and compared
 //! PAIRWISE, so it is quantified rather than sampled: no fixture id is named in
 //! it, and every identity carrying two or more windows is compared whether or
-//! not a fixture named it. An identity a route leaves with one window, or with
-//! none, has no pair to compare: it is covered by the enumerated row count and
-//! the malformed-endpoint check, and not by the pairwise comparison at all.
+//! not a fixture named it. An identity a route leaves with ONE window has no
+//! pair to compare, and is covered instead by the enumerated row count and the
+//! malformed-endpoint check. An identity a route leaves with NO row is covered
+//! by the row count alone: a check that reads stored rows sees no absence.
 //! Each test LABELS the route it is about when it hands its database to that
 //! one oracle; several tests seed through a different route first, so the label
 //! rather than the setup is what says which writer a failure belongs to.
@@ -310,13 +311,15 @@ async fn assert_windows_disjoint(
 ) -> usize {
     let windows = stored_windows(path).await;
 
-    // A malformed endpoint is reported FIRST and the row count LAST. A
-    // malformed row terminates nothing, so it also reads as an overlap: assert
-    // the overlap ahead of it and the message names a derived symptom while the
-    // row's own property goes unnamed. A coarse count asserted first fails on
-    // any shape change and would mask which property broke. Flagged directly,
-    // an inverted or negative endpoint reddens even on an identity with no
-    // second window, which the pairwise check alone would pass over.
+    // A malformed endpoint is reported FIRST and the row count LAST. Where a
+    // sibling shares the identity, a malformed row terminates nothing and so
+    // reads as an overlap too; asserting the overlap ahead of it would name
+    // that derived symptom while the row's own property went unnamed. Where the
+    // row is alone under its identity the pairwise loop never inspects it, so
+    // this assert is the only one naming its property — the row count sees the
+    // row's presence and nothing about its endpoint. A coarse count asserted
+    // first
+    // fails on any shape change and would mask which property broke.
     let malformed: Vec<&StoredWindow> = windows.iter().filter(|w| w.malformed()).collect();
     assert!(
         malformed.is_empty(),
@@ -348,14 +351,81 @@ async fn assert_windows_disjoint(
     compared
 }
 
+/// POSITIVE CONTROL ON THE MALFORMED GUARD. Without it a predicate answering a
+/// constant false would redden nothing here, and the guard would be unlocked
+/// from its own oracle: the routes below all leave well-formed endpoints, so
+/// they cannot distinguish a firing check from an absent one.
+///
+/// The shape is seeded through this test's OWN connection, because the writers
+/// this file drives refuse it before it reaches the table: `is_sound_snapshot`
+/// screens a negative or working-band endpoint, and the retirement arms answer
+/// a typed `CasDrift` on one. WHAT THIS THEREFORE GRADES IS THE ORACLE, NOT A
+/// WRITER: it says the guard reads the stored endpoint and names the row it
+/// rejects, and it says nothing about whether a production route can mint one.
+///
+/// Two rows, one per disjunct, so neither half rides on the other: an endpoint
+/// below zero yet above its own negative start, and a non-negative endpoint
+/// below its start.
+#[tokio::test]
+async fn a_malformed_endpoint_fires_the_guard_and_is_named_by_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("malformed.sqlite3");
+    let _storage = open_store(&path).await;
+
+    {
+        let conn = second_conn(&path).await;
+        let below_zero = (-9_i64, -4_i64);
+        let below_start = (Snapshot::committed(2).expect("committed(2)").value(), 0_i64);
+        for (node_id, (start, end)) in [
+            ("endpoint/below-zero", below_zero),
+            ("endpoint/below-start", below_start),
+        ] {
+            conn.execute(
+                "INSERT INTO node_embeddings \
+                 (scope_kind, artifact_id, branch, node_id, embedding, version_start, version_end) \
+                 VALUES ('artifact', 'github.com/hylla-io/overlap-malformed', 'main', ?1, \
+                         vector('[1,0,0,0,0,0,0,0]'), ?2, ?3)",
+                libsql::params![node_id, start, end],
+            )
+            .await
+            .expect("seed an endpoint that terminates nothing");
+        }
+    }
+
+    // The oracle panics, so it is driven on a task and the panic payload read
+    // back: a `#[should_panic]` test would grade the whole body rather than the
+    // one assert, and would pass on a panic raised anywhere else in it.
+    let probe = path.clone();
+    let fired = tokio::spawn(async move {
+        assert_windows_disjoint(&probe, "malformed control", 2).await;
+    })
+    .await
+    .expect_err("an endpoint that terminates nothing must reach the guard");
+    let payload = fired.into_panic();
+    let message = payload
+        .downcast_ref::<String>()
+        .expect("a formatted assert panics with a String")
+        .clone();
+    assert!(
+        message.contains("endpoint/below-zero") && message.contains("endpoint/below-start"),
+        "the guard must name each offending identity: {message}"
+    );
+}
+
 /// MIGRATION. A pre-WG6 table carries no window columns; the rebuild backfills
 /// each legacy identity into the committed band. The route's own primary key
 /// cannot express the hazard, so the check has to be made downstream of it.
 ///
-/// This route can leave at most ONE window per identity, because the legacy
-/// primary key is identity-only, so the oracle's pairwise loop compares ZERO
-/// pairs here and what covers the backfill is the enumerated row count, the
-/// all-open assertion and the malformed-endpoint check. A same-identity pair on
+/// This route can leave at most ONE window per identity, and the guarantee is
+/// PRODUCTION's rather than this fixture's: `migrate_embeddings_version_columns`
+/// counts duplicate identities inside its own write transaction and refuses
+/// with `VectorMigrationBackfillConflict` rather than collapse two rows onto one
+/// backfill snapshot. The identity-only primary key seeded below forbids the
+/// same shape, but that is the fixture's schema and would say nothing about a
+/// drifted table this route may also meet. So the oracle's pairwise loop
+/// compares ZERO pairs here — asserted below, not left to this sentence — and
+/// what covers the backfill is the enumerated row count, the all-open assertion
+/// and the malformed-endpoint check. A same-identity pair on
 /// a migrated database needs a second writer, which
 /// [`a_stale_open_head_is_closed_and_its_successor_opens_abutting`] drives.
 #[tokio::test]
@@ -396,7 +466,12 @@ async fn migration_leaves_disjoint_embedding_windows() {
         windows.iter().all(|window| window.end.is_none()),
         "the rebuild opens each legacy identity at HEAD: {windows:?}"
     );
-    assert_windows_disjoint(&path, "migration", 2).await;
+    let compared = assert_windows_disjoint(&path, "migration", 2).await;
+    assert_eq!(
+        compared, 0,
+        "the backfill leaves one window per identity, so the pairwise loop has \
+         nothing to compare on this route"
+    );
 }
 
 /// MIGRATION THEN RE-INGEST: a vector head left OPEN and OLDER than the node's
@@ -407,18 +482,26 @@ async fn migration_leaves_disjoint_embedding_windows() {
 /// row bounding it, and the orphan sweep is gated on a window this batch
 /// CLOSED — so ingesting that identity at a LATER snapshot leaves that stale
 /// open head for the embedding writer to close and supersede inside one
-/// transaction. No other route IN THIS FILE presents it: each either reaches
-/// the writer with the head already retired, or is refused before any arm runs,
-/// and a wrong close bound is unobservable on both. That bound is this FILE's,
-/// not production's: an embedding left open under all-closed node windows —
-/// which the same sweep gate permits — then a re-ingest reopening that identity
-/// at a later snapshot, presents the same stale open head by a route no test
-/// here drives. So this fixture is a way IN to the arm, not the only one.
+/// transaction. No other route IN THIS FILE presents that head to the writer:
+/// the rest reach it with no prior embedding row at all, or with the head
+/// already retired, or are refused before any arm runs, and a wrong close bound
+/// is unobservable on all three. That bound is this FILE's, not production's.
+///
+/// WHAT PERMITS THE STALE HEAD IN PRODUCTION IS THE WORKING-BAND DEFERRAL, NOT
+/// THE BATCH-CLOSE GATE: `sweep_orphan_embedding_windows` skips a bounding close
+/// in the GDD working band, leaving that row's durable vector state to the
+/// overlay's own promote/reconcile lifecycle, and exempts exactly those deferred
+/// rows from its closing verification read. So an embedding can sit open beneath
+/// an all-closed node history, and a later re-ingest of that identity then
+/// presents the same stale head by a route no test here drives. The committed
+/// batch-close gate FORECLOSES that state instead: a committed node-window close
+/// runs the sweep before it commits, which `sweep_wiring_coverage` asserts over
+/// this crate's production bytes. So this fixture is a way IN to the arm, not
+/// the only one.
 ///
 /// The pair it compares is the one the migration route itself cannot produce:
-/// the legacy PK is identity-only and the backfill refuses duplicate
-/// identities, so a second window for a migrated identity can only come from a
-/// later write.
+/// the backfill refuses duplicate identities, so a second window for a migrated
+/// identity can only come from a later write.
 #[tokio::test]
 async fn a_stale_open_head_is_closed_and_its_successor_opens_abutting() {
     let dir = tempfile::tempdir().expect("tempdir");
