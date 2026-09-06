@@ -1,0 +1,36 @@
+{
+  "id": "CW-N46",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the twin-as-writer premise is false against the persona allowlists",
+  "objective": "BYTE-VERIFIED BY THE ORCHESTRATOR, and this one needs a DEVELOPER RULING before a builder touches it, because the two candidate repairs point in OPPOSITE directions. RE-DERIVE every coordinate. THE FINDING: check_nodes.py raises two whole rule families on the premise that a build-QA twin MUTATES PRODUCTION. Its own message says a twin re-runs its target's required REDs, which mutate production, so a twin is a WRITER and not a reader. THAT PREMISE IS FALSE AGAINST THE PERSONA ALLOWLISTS AS THEY STAND. All four QA personas, both Rust lenses and both frontend lenses, declare tools lists carrying Read, Grep, Glob and Bash and NO Edit and NO Write. A twin therefore cannot apply a source mutation through any sanctioned path, and the one unsanctioned path, a shell heredoc, is refused by HYLLA.md section 12. THE SCALE: those families account for the same-target twin pairs, measured at 638 findings across the tree, plus a share of the 10167 cross-node pairwise findings, out of 12350 FAIL lines total. THE FORK, and it is why this is not a builder's call. READING ONE says the PERSONAS are right and QA is read-only by design, in which case the checker's warrant is void and both families are unwarranted noise that should be dropped or re-warranted on some other ground. READING TWO says the CHECKER is right about what a falsification lens OUGHT to do, since a falsifier that cannot run the red is grading by reading, in which case the personas are under-provisioned and the real defect is that acceptance clauses across this repository demand a mutation the graded agent structurally cannot perform. BOTH READINGS ARE SUPPORTED BY REAL BYTES AND THEY IMPLY DIFFERENT CHANGES, one to a checker and one to four persona definitions plus every acceptance clause phrased around a runnable falsifier. A SECOND DEFECT SITS ALONGSIDE IT, of the shape this cascade exists to surface: the twin-as-writer doctrine, and the ruling that a same-target pair should be serialized with the falsification twin blocked by the proof twin, live ONLY in comments inside check_nodes.py. docs/CASCADE_METHODOLOGY.md contains neither, and the cascade skill says the opposite in as many words, that a node's build-QA twins run in parallel. So a load-bearing scheduling rule is invisible to every agent that reads the process documents, which is the information-architecture failure rather than a coding one. DO NOT DISPATCH A BUILDER UNTIL THE FORK IS RULED. Whichever way it goes, the reconciliation of methodology, skill and checker is owed and is part of this node. WHY only, HYLLA.md section 8.",
+  "status": "blocked",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "BLOCKED ON A DEVELOPER RULING. This node carries no runnable acceptance yet BY DESIGN, because the two candidate repairs are opposites and writing acceptance for either one now would settle the fork by drafting rather than by ruling. What is owed FIRST is the ruling: are the QA personas read-only by design, making the checker's twin-as-writer warrant void, or should a falsification lens be able to run its own red, making the personas under-provisioned and every acceptance clause phrased around a runnable falsifier currently unsatisfiable. Once ruled, this node is re-cut with a single oracle and its acceptance written against the chosen direction.",
+    "OWED REGARDLESS OF WHICH WAY THE FORK IS RULED, and it may be split out if the ruling is slow: the twin-as-writer doctrine and the same-target serialization rule are reconciled across docs/CASCADE_METHODOLOGY.md, the cascade skill and check_nodes.py, so that no load-bearing scheduling rule lives only in one tool's comments while a process document states its opposite. REFUTING OBSERVATION: a scheduling rule a reader of the process documents cannot learn; two of the three sources still disagreeing."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
