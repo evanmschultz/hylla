@@ -11633,3 +11633,45 @@ routes, and every docstring must say so rather than the reverse.
 *Falsifiable: a compiled refusal of the `command` kind on any surface; a shape-based screen over a
 command argv; a declaration surface for a command source with no plaintext warning at the point of
 entry; a `hylla-settings` docstring claiming the secret-source route is value-free.*
+
+## DL-291 · QA PERSONAS ARE READ-ONLY BY DESIGN; the "twin as writer" doctrine was never ratified and is VOID (dev-ruled 2026-09-05)
+
+**THE ESCALATION.** `.claude/skills/cascade/check_nodes.py` raises two rule families warranted by one
+sentence it carries in its own comments and message strings: *"a twin re-runs its target's required
+REDs, which MUTATE PRODUCTION, so a twin is a WRITER and not a reader."* Measured across all 32
+cascade directories, those families account for 638 same-target twin-pair findings plus a share of
+the 10,167 cross-node pairwise findings, out of 12,350 `FAIL` lines. **The premise is false against
+the persona allowlists:** all four QA personas — `cas_rs_qa_proof`, `cas_rs_qa_falsification`,
+`cas_fe_qa_proof`, `cas_fe_qa_falsification` — declare `Read, Grep, Glob, Bash` and **no `Edit`, no
+`Write`**, so a twin cannot apply a source mutation through any sanctioned path, and the one
+unsanctioned path (a shell heredoc) is refused by `HYLLA.md` §12.
+
+**THE FORK, both arms byte-supported.** (1) The PERSONAS are right and QA is read-only by design, so
+the checker's warrant is void. (2) The CHECKER is right about what a falsification lens ought to do —
+a falsifier that cannot run the red grades by reading — so the personas are under-provisioned and
+every acceptance clause phrased around a runnable falsifier is currently unsatisfiable by the agent
+it addresses.
+
+**RULED: (1).** A build-QA twin grades by READING and by RUNNING WHAT ALREADY EXISTS. **The doctrine
+was never designed for cascade** — the developer, asked directly, did not recognise it. It entered as
+a builder's own reasoning inside one tool and acquired authority purely by being enforced;
+`docs/CASCADE_METHODOLOGY.md` does not carry it and `.claude/skills/cascade/SKILL.md` states the
+opposite ("run the node's build-QA twins in parallel").
+
+**CONSEQUENCES, owned by `CW-N46`.** The two families are removed or re-warranted on some ground
+other than twin mutation, without suppressing any finding resting on a real builder-versus-builder
+collision; and the doctrine is struck from that file's prose so no later reader inherits it as
+policy. **A clause reading "FALSIFIER, RUN AND OBSERVED RED" addresses the BUILDER**, which holds
+`Edit`. A twin verifies the red from the builder's pasted evidence; the ORCHESTRATOR closes it by
+reconciling the tool-call stream and confirming any restore with `git diff --exit-code`. Where an
+EXECUTED adversarial mutation is wanted from a lens rather than a builder, it goes to Sol via
+headless `codex exec`, which runs outside the persona gate. A brief asking an Opus twin to mutate is
+a defect in the brief.
+
+**WHAT THIS DOES NOT DECIDE:** `check_nodes.py` separately ignores node STATUS, so 6,482 pairwise
+findings name pairs whose members are BOTH terminal and 2,624 name pairs with one terminal. That is
+schedulability, not write authority; `CW-N45` owns it and this ruling leaves it untouched.
+
+*Falsifiable: a QA persona definition granting `Edit` or `Write`; a finding raised on the ground that
+a twin mutates production; an acceptance clause demanding an executed mutation from an Opus twin; a
+surviving sentence in cascade tooling asserting that a twin is a writer.*
