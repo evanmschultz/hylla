@@ -1,0 +1,33 @@
+{
+  "id": "EV-OVERLAP-VEC-e-build-qa-proof",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for EV-OVERLAP-VEC-e",
+  "objective": "Is the claim supported. Grade the built work of EV-OVERLAP-VEC-e against its own acceptance array, re-run its validation_plan, read the real diff. Re-derive every coordinate. Do NOT run node.py sizing, a WRITE verb: re-derive the counts from the diff and REPORT them beside the planner figures.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-OVERLAP-VEC-e"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-OVERLAP-VEC-e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

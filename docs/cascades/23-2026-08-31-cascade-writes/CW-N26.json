@@ -61,6 +61,11 @@
       "ts": "2026-09-04T02:07:00Z",
       "author": "orchestrator",
       "body": "ORDERED behind CW-GATE, CW-GATE-ARM and CW-GATE-COPROC: all four build subagent_gate.py, and DL-288 queues this exhibit rather than patching it first. Serializer named: same file."
+    },
+    {
+      "ts": "2026-09-06T01:35:07Z",
+      "author": "orchestrator",
+      "body": "PREMISE DRIFT, orchestrator, no status change: this record exists to EXHIBIT the interior-paren grammar reaching git past the gate, and that grammar is PATCHED and test-locked at HEAD by the CW-N29j..CW-N29p chain. HYLLA.md section 6 still records BOTH known bypasses as queued dogfood exhibits and not patched, which is now half false: the interior-paren half is closed, the ${var@P} sibling is genuinely untouched. The record is left `pending` deliberately rather than flipped, because section 6 records a DEVELOPER RULING and only the developer may retire the exhibit or re-scope it to the surviving sibling. THE ASK, stated so it is not lost: rule on whether this node retires as satisfied by the patch, or is re-scoped to the ${var@P} spelling alone. Until then no droplet may cite this record as evidence that either bypass is open."
     }
   ],
   "outcome": null

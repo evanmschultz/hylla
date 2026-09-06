@@ -38,14 +38,37 @@
 >   **PUSHED AND HOSTED-CI GREEN TWICE: `247703e0` (gate at `1b6c1649`, run `33967294722`) and
 >   `5729c28a` (gate at `9e391338`: `GATE_RESULT: PASS`, e2e 180/0; run `33969850514`, all three
 >   jobs green — which covers ONLY the six Rust commands and the frontend static tier, HYLLA.md
->   §2.1).** Landed after the second push, UNPUSHED, owed one more gate: `2c5d39f3`/`e7adb936`
->   (`TDP-LOCK-b`/`c` failed-kept: the parity-lock docstrings name the marker-carrying set, the
->   no-description arm, and no record id) · `89f7c564` (`ECR-70` complete, RISKY, Sol pass owed:
->   `POST /ingest` for an absent root answers 400 naming the root and OS cause, proven over real
->   HTTP) · `4542c694` (`TG-F1` complete: the gate suite's fixtures live in a tempdir) ·
->   `5ab3d72b` (`ECR-71` failed-kept: every refused `ingest_start` logged once at the boundary;
->   the branch field was unasserted).
->   **LANDED AFTER THAT, UNPUSHED, twin-graded (re-derive with `git log --oneline -8`):**
+>   §2.1).** **EVERYTHING FROM `2c5d39f3` TO HEAD IS UNPUSHED and owed ONE more full §2.1 gate.**
+>   Every commit in that range is twin-graded. **The per-commit detail is NOT repeated here — it is
+>   in `git log` and on the node records, losslessly, and duplicating it in this file is the DL-203
+>   violation this block kept committing.** What follows is only what git log does NOT hold: the
+>   obligations that outlive the commits.
+>   **THE HOOK LANE, and its cost.** Thirteen spellings of one shell grammar were closed one at a
+>   time before `CW-N29n` replaced the payload extractor with an operand UNION — DL-288's warning,
+>   measured, and the reason a grammar is never closed spelling by spelling. A NAMED, DELIBERATE COST
+>   on the MECHANISM arm only: bare `bash` and `bash --version` are `DENY-CLOSED-SCRIPT`, because a
+>   shell with no readable script reads standard input and the set of flags that exit first is open;
+>   the deny reason names the remedy so an agent acts rather than routes around. The restricted arm
+>   refuses a shell by allowlist non-membership BEFORE that rule is reachable, and the orchestrator's
+>   own `bash <script>` gate recipe still runs — probe-verified.
+>   **THREE DEVELOPER-FACING SECURITY NOTES** live on the `CW-N29b`..`CW-N29e` records: the
+>   realpath-exemption-plus-symlink class, lexical-before-physical normalisation, and the
+>   within-string race a PreToolUse gate cannot win by resolving paths.
+>   **TWO CROSS-CASCADE OBLIGATIONS THAT ARE NOT DROPLETS.** `EV-CASDRIFT` is FAILED as a
+>   DEVELOPER-FACING FORK: the clobber refusal is reached from plain `apply`, the contract suite and
+>   the MCP retryable arm sit outside its paths, and `advance.rs`/`apply.rs` record DL-70 ruling 5 as
+>   having chosen `CasDrift` deliberately, so widening the port error space needs a NEW dated ruling
+>   naming what it supersedes before that record's four-droplet re-cut is planned. And every `TDP`
+>   seal is a FAILED record, so `TDP-MARK` may not build until a seal rerun passes or the developer
+>   rules; the `TDP` root comments carry it.
+>   **DECLARED RESIDUAL CLASSES, carried deliberately:** the single-digit `SPEC §n.n` cite class, 567
+>   sites, and four `SPEC §14.3` cites in `app/src` TypeScript, both left by the `D25-SPECCITE`
+>   chain; and on `EB-B1c`, `AlgoModelSetting::to_layer_pairs` has NO production caller so its
+>   round-trip is proven only in a test helper (DL-89) — note `Layer::from_typed_pairs` DOES have
+>   one, at `crates/hylla-config/src/layers.rs`, so do not say "the projection helpers" — while the
+>   DTO-parity docstring is false because the write DTO cannot project `max_batch_items` though
+>   `ModelEntry` reads it.
+>   **DELETED CHANGELOG, kept only as an index of where to look:**
 >   `ab37255d` (`ECR-72`/`73` failed-kept, `ECR-74` COMPLETE: NotADirectory and InvalidFilename
 >   join the 400 arm, FilesystemLoop and an interior-NUL InvalidInput stay 500 by name because
 >   `io_error_more` is unstable on the pinned stable toolchain; the boundary-log test counts

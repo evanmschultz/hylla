@@ -1,0 +1,33 @@
+{
+  "id": "MD-27p3-build-qa-falsification",
+  "cascade": "17-2026-08-28-mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for MD-27p3",
+  "objective": "Can the claim be false. Attack the built work of MD-27p3 to REFUTE it: an oracle that cannot fire, a universal asserted over a sample, an enumeration dressed as a range, a guard that widens, prose false against the bytes. Re-derive every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27p3"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27p3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

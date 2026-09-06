@@ -1,0 +1,33 @@
+{
+  "id": "MD-27p3-build-qa-proof",
+  "cascade": "17-2026-08-28-mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for MD-27p3",
+  "objective": "Is the claim supported. Grade the built work of MD-27p3 against its own acceptance array, re-run its validation_plan, read the real diff. Re-derive every coordinate; a line number is a hint, never a fact. Do NOT run node.py sizing, which is a WRITE verb: re-derive the four counts from the diff and REPORT them beside the planner figures.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27p3"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27p3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

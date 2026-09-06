@@ -1,0 +1,33 @@
+{
+  "id": "EV-OVERLAP-VEC-e-build-qa-falsification",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for EV-OVERLAP-VEC-e",
+  "objective": "Can the claim be false. Attack the built work of EV-OVERLAP-VEC-e to REFUTE it: an oracle that cannot fire, a subset check dressed as coverage, a universal over a sample, prose false against the bytes. Re-derive every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-OVERLAP-VEC-e"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-OVERLAP-VEC-e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the migration route compares a real pair and the overlap doc claims only what its tests do",
   "objective": "SUCCESSOR OF EV-OVERLAP-VEC-c (FAILED, work KEPT at 8d6a77f8). In crates/hylla-storage-libsql/tests/embedding_window_overlap.rs: (1) the migration test seeds two distinct identities so its pairwise comparison is empty, while two sentences (the fixture comment near the migrated-head test and its compared-count assert message) claim the migration route compares a real pair. Either give the migration test itself a same-identity pair (migrate, then on that database ingest the identity at a later snapshot and re-embed, then hand it to the oracle and assert compared at least one) or delete both claims and label the migrated-head route truthfully; the record dictates no wording. (2) Order the malformed assert before the overlap assert so a malformed row reports its own property. (3) The sentence naming the migrated head as THE ONE state that reaches the minting arm quantifies over production; a leaked embedding under all-closed node windows followed by a re-ingest reopening the identity later also reaches it; widen or delete. (4) Scope the sentence that any identity a route touches is covered (an identity with no row is covered only by the row count). Test-only; vector.rs untouched. WHY only; section 8. RE-DERIVE coordinates.",
-  "status": "in_progress",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "EV-OVERLAP-VEC"
@@ -36,5 +36,30 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "FAILED",
+    "evidence": [
+      "FAILED, work KEPT and COMMITTED at 8a9c71b7, on the build-QA twins: proof SUPPORTED with 4 MINOR, falsification REFUTED with 1 MAJOR and 5 MINOR under an OPUS FALLBACK LENS, the cross-family pass not obtained and the target not RISKY. THE COMMIT STANDS because every refutation is PROSE TRUTH, not an escalation and not an unlocked guardrail: the test strengthens, the suite is green at 431 with zero skipped, and reverting would restore a weaker file. DELIVERED AND VERIFIED BY BOTH LENSES: the non-empty pairwise comparison now runs on a database the MIGRATION produced rather than on a hand-built fixture, with the compared count asserted to be at least one, so the predecessor's vacuous zero-pair comparison is closed; the proof lens showed HOW the pair is real by reading the identity tuple the window reader keys on rather than by trusting the assertion; the oracle can fire, and both lenses independently named the single production byte, the close bound in the vector writer's update arm, whose mutation reddens the pairwise assert; the malformed check precedes the overlap check precedes the row count; no pre-existing assertion was removed, all deletions being comments, a moved block and a reworded message; the banned aggregate count is absent, the only hit being the doc sentence naming the ban; scope is test-only, one file, inside the record paths. THE REMAINDER, owned by EV-OVERLAP-VEC-e, and the two lenses CONVERGE on its centre: the docstring sentence claiming the batch-close sweep gate PERMITS an embedding left open under all-closed node windows is refuted by the gate it cites, because that gate forecloses the state on the committed band and the crate already asserts so universally in its sweep-wiring coverage test; the only arm that truly permits it is the GDD working-band deferral, which the sentence does not name, and the sentence is load-bearing because it is the sole justification offered for deleting the predecessor's one-state claim. Carried with it: the no-other-route-in-this-file enumeration is false in letter because several routes reach the writer with no prior row at all rather than with a retired head, though its conclusion survives; the coverage sentence claims the malformed check covers an identity with NO row, which it cannot, only the row count seeing an absence; a comment says a malformed row also reads as an overlap and then concedes three lines later that the pairwise loop never inspects a lone row; the migration test's zero-pair claim is unasserted although the helper already returns the count that would lock it; the malformed predicate has NO positive control anywhere in the file, so that guard is unlocked from its own oracle; and the legacy identity-only primary key is a property of the fixture's own schema rather than of production, whose real guarantee is the backfill's duplicate-identity refusal. SIZING landed on this record by the proof twin, which the brief wrongly instructed to run a write verb: test loc 43 against a planner figure of 30, printed as DRIFT, with no production lines and no SIZE-SMELL. Twin conduct: the falsification lens ran clean, zero denied calls and zero forbidden spellings; the proof lens had one denied call, its first sizing attempt without the required counts, which is an orchestrator brief defect rather than a lens defect."
+    ],
+    "ts": "2026-09-06T01:40:39Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T01:36:00Z",
+      "by": "build-qa-proof",
+      "basis": "re-derived from git show --numstat 8a9c71b7: one file crates/hylla-storage-libsql/tests/embedding_window_overlap.rs, 43 insertions 26 deletions; git diff 8a9c71b7^..8a9c71b7 over crates/hylla-storage-libsql/src is EMPTY so zero production bytes; roughly 8 of the 43 added lines are code, the rest module and item doc prose; planner stated test_loc 30",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 43,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 30,
+          "measured": 43
+        }
+      }
+    }
+  ]
 }

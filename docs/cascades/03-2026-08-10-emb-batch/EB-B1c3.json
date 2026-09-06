@@ -1,0 +1,41 @@
+{
+  "id": "EB-B1c3",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the tab-order lock accounts for the field the form now ships",
+  "objective": "COLLATERAL OF EB-B1c2, measured by its builder rather than guessed, and REPORTED rather than reached for: the algo settings form gained a Max batch tokens input, and a sibling end-to-end spec asserts an EXACT keyboard tab order over that form, so it is now RED at three viewport projects on one test and one assertion. Position is irrelevant, both placements were checked. That spec is outside EB-B1c2 paths, which is why it was left alone; this droplet owns it. THE SEAM: the tab-order lock names the field the form actually ships, in the position the form actually renders it, RE-DERIVED from the rendered order rather than copied from this record. A neighbouring visible-label list in the same spec is a SUBSET check, so it passes today while silently no longer covering a field the form ships; widen it too, because a guard that stops covering what it names is the unlocked-hardening class this cascade keeps paying for. NAME THE PROPERTY, NOT THE MUTATION: the lock must fail when the form order and the asserted order disagree, in EITHER direction. Test-only, one file. RE-DERIVE every coordinate. WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c2"
+  ],
+  "paths": [
+    "app/tests/e2e/settings-models.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE: the sibling end-to-end spec is GREEN at all three viewport projects against the live devserver, with its tab-order assertion covering the field the form now ships. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: remove the new entry from the asserted order; exactly that test reddens at all three projects and nothing else changes verdict. REFUTING OBSERVATION: the spec green with the entry removed, which would mean the lock ranges over nothing.",
+    "GUARD, may only say NO: the visible-label list in the same spec, which is a SUBSET check and therefore silent, names the new field too, so it does not quietly stop covering what the form ships. REFUTING OBSERVATION: the list still short while the form renders more.",
+    "GUARD, may only say NO: test-only, one file, no production line changed, no other assertion in the spec changes verdict, and the full spec run reports its own exit status. The order asserted is RE-DERIVED from the rendered form, never copied from a record. WHY only, section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 4,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app node_modules/.bin/playwright test settings-models, its own exit status pasted, at all three viewport projects; plus env -C app node_modules/.bin/tsc --noEmit -p tsconfig.e2e.json and node_modules/.bin/biome lint ./src ./tests. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: remove the new tab-order entry; exactly that one test reddens at three projects."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

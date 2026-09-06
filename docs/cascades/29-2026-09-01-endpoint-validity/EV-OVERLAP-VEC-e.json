@@ -1,0 +1,45 @@
+{
+  "id": "EV-OVERLAP-VEC-e",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the malformed guard gets a positive control and the doc names the real arm",
+  "objective": "SUCCESSOR OF EV-OVERLAP-VEC-d (FAILED, work KEPT at 8a9c71b7, which closed the predecessor vacuous zero-pair comparison by running the non-empty comparison on a database the MIGRATION produced). BOTH LENSES CONVERGE on one sentence: the module doc says an embedding left open under all-closed node windows is a state the SAME SWEEP GATE PERMITS. The gate it cites forecloses that state on the committed band, because any batch closing a committed node window runs the orphan embedding sweep, and this crate already asserts that universally in its sweep-wiring coverage test; the unbounded variant returns a drift error rather than leaking. The ONLY arm that truly permits an open embedding under a closed node window is the GDD working-band deferral, which the sentence does not name. That sentence is load-bearing, being the sole justification offered for deleting the predecessor one-state claim, so it is corrected or deleted, never left standing. THE SEAM AND ITS ORACLE: the malformed-endpoint guard has NO positive control anywhere in this file, so it is unlocked from its own oracle and a predicate returning a constant false would redden nothing. Seed a row carrying an inverted or negative endpoint and assert the guard FIRES on it. NAME THE PROPERTY, NOT THE MUTATION: if the seeded shape cannot be produced through the writer, produce it through the test own second connection and say so. GUARDS, each may only say NO: the migration test zero-pair claim is LOCKED by asserting the count the helper already returns, rather than left as prose; the no-other-route enumeration is corrected, because several routes reach the writer with NO prior row at all rather than with a retired head, though its conclusion survives; the coverage sentence stops claiming the malformed check covers an identity with NO row, which only the row count can see; the comment saying a malformed row also reads as an overlap is reconciled with its own concession three lines later that the pairwise loop never inspects a lone row; and the legacy identity-only primary key is attributed to the fixture own schema rather than to production, whose real guarantee is the backfill duplicate-identity refusal. Test-only, one file. RE-DERIVE every coordinate. WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-OVERLAP-VEC-d"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/embedding_window_overlap.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ONE ORACLE: the malformed-endpoint guard gets a POSITIVE CONTROL. A row carrying an inverted or negative endpoint is seeded, and the guard FIRES on it, naming the offending identity. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: make the malformed predicate return a constant false; the new control reddens and nothing else in the file changes verdict. REFUTING OBSERVATION: the control passes against a constant-false predicate; or the seeded row is malformed only in the test helper reading rather than in the stored bytes; or the control reddens the pairwise overlap assert instead, which would mean it is testing the wrong guard.",
+    "GUARD, may only say NO, prose truth conditions with NO wording dictated: the sentence claiming the batch-close sweep gate PERMITS an embedding open under all-closed node windows is corrected or deleted. If a permitting arm is named it is the one that actually permits, and the sentence says what drives it and what does not. REFUTING OBSERVATION: a surviving sentence attributing the permission to a gate that forecloses it; or a named arm no trace supports.",
+    "GUARD, may only say NO: the migration test zero-pair claim is LOCKED by asserting the count the disjointness helper already returns, so the prose is no longer the only thing saying it. REFUTING OBSERVATION: the count still discarded while a sentence asserts it.",
+    "GUARD, may only say NO, prose truth conditions: the no-other-route enumeration accounts for the routes that reach the writer with NO prior row at all; the coverage sentence no longer claims the malformed check sees an identity with no row; the malformed-reads-as-overlap comment is reconciled with its own concession about a lone row; and the at-most-one-window guarantee is attributed to the backfill duplicate-identity refusal rather than to the fixture own primary key. REFUTING OBSERVATION: any sentence in the touched prose false against the bytes.",
+    "GUARD, may only say NO: test-only, one file, no production line changed; every existing assertion keeps its verdict; the crate suite re-derives green with its count re-derived and not copied; no aggregate row count and no bare constant select; cargo fmt and clippy with warnings denied clean. WHY only, section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 45,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-fail-fast, count RE-DERIVED not copied; then cargo fmt --all -- --check and cargo clippy -p hylla-storage-libsql --all-targets --all-features with warnings denied. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: make the malformed predicate return a constant false; only the new positive control reddens. The nextest filter bar is literal: a bar inside test() selects ZERO, so use test(a) + test(b)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
