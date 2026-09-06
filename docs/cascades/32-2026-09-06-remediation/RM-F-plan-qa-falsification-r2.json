@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification on RM-F",
   "objective": "Attack RM-F to REFUTE. Prize target: RM-F2 claims to close the whole forwarding CLASS - attack whether its range is genuinely total, or whether an impl can exist that the scan does not reach (a macro-generated impl, a blanket impl, an impl in a test-only module that ships). Attack RM-F4 through F7: can the band-predicate scan pass while a hand-typed predicate survives in a string built by concatenation or a macro? Attack whether RM-F3's newtype actually makes the fraction-versus-percent confusion UNCONSTRUCTIBLE or merely unlikely - the ranges overlap, so an equal-numeral test may pass by coincidence.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [],
