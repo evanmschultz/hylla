@@ -62,15 +62,20 @@
 >   settling whether the number input sanitizes before the value ever reaches the draft — §12 blocks
 >   the claim in either direction until it does.
 >   **TWO SERIALIZERS GOVERN THAT FE LANE.** One Playwright agent at a time, because the tier shares
->   one port and one corpus. AND NO CARGO-RUNNING AGENT AT ALL while the tier runs:
->   `settings-models.spec.ts` BUILDS ITS OWN devserver per worker, and `app/tests/global-setup.ts`
->   runs cargo too, so a concurrent build holds the package-cache lock. The budget that expires is
->   NOT the spec's — its `beforeAll` allows 600 s for build plus readiness, and its 30 s is a
->   post-spawn readiness poll reached only after the build succeeded. It is `playwright.config.ts`'s
->   VITE `webServer` at 30 s, alongside a devserver `webServer` at 900 s: the config's own comment
->   says a devserver build stall then reads as a Vite timeout. So the red arrives at a viewport at
->   zero milliseconds and looks exactly like a frontend defect. Re-run on a quiet tree before
->   believing any red of that shape.
+>   one port and one corpus. AND NO CARGO-RUNNING AGENT AT ALL while the tier runs. **WHAT IS
+>   MEASURED is the EFFECT, not the mechanism: co-scheduling a cargo agent with the tier produced
+>   failures at one viewport at zero milliseconds that read exactly like a frontend defect, and a
+>   quiet re-run was green.** Two mechanism guesses have been written here and BOTH were wrong at the
+>   bytes — that the spec's own 30 s wait expires (it is a post-spawn readiness poll, and its
+>   `beforeAll` allows 600 s for build plus readiness), and that a held package-cache lock is the
+>   cause (the FE tier builds against the workspace `target/` while a Rust lane uses the gate dir, so
+>   the two share no `.cargo-lock`). **State the effect and stop guessing.** What IS re-derived: the
+>   tier has THREE cargo surfaces with different bounds — `global-setup.ts` at 300 s, the
+>   `settings-models.spec.ts` per-worker build inside a 600 s `beforeAll`, and
+>   `playwright.config.ts`'s devserver `webServer` at 900 s, with the Vite `webServer` at 30 s
+>   alongside it. The 300 s is the tightest, which makes CPU starvation the better hypothesis than
+>   lock contention. **UNSETTLED and owed an executed probe; do not lift the serializer on either
+>   guess.** Re-run on a quiet tree before believing any red of that shape.
 >   RISKY, ALREADY BUILT, graded by an OPUS FALLBACK falsification lens and so owed a cross-family
 >   Sol re-pass: `ECR-58`, `ECR-70`, `EB-B4h`, `EB-B4o`, `EB-B4t`.
 >   RISKY and UNBUILT, `risky: true` and `pending`, so Sol is REQUIRED at build time and nothing is
