@@ -1,0 +1,42 @@
+{
+  "id": "WS",
+  "cascade": "33-2026-09-06-writer-supersede",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "writer: discharge a split verdict without destroying evidence",
+  "objective": "Unblock every cascade in the tree. MEASURED, two independent ways that agree: 356 UNRESOLVABLE SPLIT VERDICTS across 26 of 33 cascade directories, counted by check_nodes.py itself (d25 52, mcp-vector 50, emb-batch 49, e2e-corpus-race 36, endpoint-validity 34, cascade-writes 33). A split verdict is when one lens supports and the other refutes the same contract; check_split_verdicts correctly rules the refutation IS the verdict. But it CANNOT BE DISCHARGED: the supporting lens is status complete, LEGAL_NEXT makes complete terminal with an empty successor set, outcome is write-once so the verdict cannot be amended, rerun refuses any node that is not failed, and minting a round-2 lens does not clear it because the rule keys on the round-1 sealer still standing. CONSEQUENCE: those 356 targets are permanently RED by construction, so their cascades can never go green, cas_closeout never runs, and cas_retro - which runs once at cascade close - has effectively never run in this project's life. This is the SECOND wedging mechanism, alongside the 119 dead blocker edges: one strands work, this one makes closure impossible. THE FIX MUST NOT make complete non-terminal, which would let any node be silently reopened, and MUST NOT delete or rewrite the round-1 record, which destroys the audit trail the whole method rests on. This cascade carries its own seal so no exception to DL-236 is needed.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T22:15:00Z",
+      "author": "cascade-planner",
+      "body": "MIGRATION-BACKFILL DECISION, recorded per the dispatch requirement. VERDICT: the backfill is NOT a droplet in this cascade and NOT out of scope either - it splits into a part that needs NO records touched and a part that is an orchestrator worklist. MEASURED, corpus-wide, by running the checker over all 33 directories and joining each reported target to its own status: 356 splits total, target complete 220, failed 95, in_progress 22, pending 19. The four sum to 356 exactly, which independently confirms the join. PART ONE, 136 of 356: targets that are failed, in_progress or pending never closed on the agreeing half - a failed target is section 5.4 being FOLLOWED, and a live target has not closed on anything - so WS-B clears all 136 the moment it lands, with ZERO records edited and no successor minted. That is why it is not a droplet: there is nothing to migrate. PART TWO, 220 of 356: targets that reached complete carrying a standing refutation. Each needs its sealing lens superseded by a graded next round, which WS-A makes expressible. It is NOT a droplet, for a reason that is methodological rather than logistical: discharging one means RE-GRADING a contract, and a droplet that minted 220 successors and sealed them without running a lens is precisely the move section 5.4 forbids - taking the half that agrees and discarding the instrument. A droplet cannot own 220 QA dispatches; it has no single oracle and no single falsifier. So part two is an ORCHESTRATOR WORKLIST, dispatched per cascade as that cascade approaches closeout, one supersede plus one graded lens per target. CANDIDATE HOME FOR GENERATING THAT WORKLIST, flagged not claimed: cascade 32 RM-B6 already builds an unwedge planner that emits the ordered repair command sequence the orchestrator runs. The 220 belong in its output rather than in a new tool here, and building a second generator would duplicate it."
+    },
+    {
+      "ts": "2026-09-06T22:16:00Z",
+      "author": "cascade-planner",
+      "body": "VERDICT: DESIGN CHANGED FROM THE BRIEF, and one premise of the brief is REFUTED at bytes. Re-derived, every claim: complete has an EMPTY successor set at the writer transition table line 34; outcome refuses a second write at line 416; rerun refuses any non-failed record at line 574 and any non-QA kind at line 577; the split rule reads only the LENS status at check_nodes line 1613. All four hold. THE REFUTED PREMISE is the fifth: minting a round-2 lens DOES clear a split. The rule collapses each lens family to its highest graded round at check_nodes lines 1605 to 1611, keyed on the id with the round suffix stripped, so a superseded round stops sealing the moment its successor is GRADED. Positive control: cascade 00-2026-08-09-pdfcaps carries six rounds of one falsification family and reports ZERO splits. Corpus evidence: 747 round-N twins already exist and 1040 of 1043 refuting records are failed and therefore already rerun-able today. So the wedge is NOT that the round chain cannot express discharge - it is that no writer can mint the next round of a lens that landed COMPLETE. CONSEQUENCE FOR THE DESIGN: the brief's superseded_by field is NOT taken. The rule should key on what is already in the record, and two such keys exist. The ROUND CHAIN already handles the sealer, so WS-A widens one guard and changes NO checker code and adds NO field. The TARGET's own status handles the population, so WS-B narrows one rule and adds NO field. Neither makes complete non-terminal - WS-A writes no status transition on the superseded record at all - and neither deletes or rewrites a round-1 record. The highest-round collapse at 1605 is consumed by WS-A and explicitly cited as untouched by WS-B, so the discharge path that already works is preserved rather than reimplemented. BOTH PHASES: WS-A keys on target plus qa_phase together, WS-B ranges over every status regardless of phase, and the measured 356 span plan and build. WHAT I DELIBERATELY LEFT OUT, three things. ONE: no supersede verb distinct from rerun - rerun already owns round derivation and the holder repoint, and cascade 32 RM-B4 is extracting that same holder pass into a repoint verb, so a third overlapping verb would be built to be deleted. TWO: no repair for a target that is itself wrongly complete - section 5.4 says such a target should be failed, but complete is terminal and moving it would be the reopening the brief forbids; the sanctioned disposition is a successor fix droplet, which is cascade 32 territory. THREE: no rule keyed on whether a fix droplet exists for a refuted target - real, speculative, YAGNI, and it would need a whole successor-linkage notion the records do not carry. CROSS-CASCADE COLLISIONS, both unexpressible as blocked_by because the block verb refuses an id outside this directory: WS-A collides with cascade 32 RM-B2 and RM-B4 on the writer script and its suite, and RM-B4 should land FIRST; WS-B collides with RM-B1 and RM-C8 on the checker script and its suite, and RM-B1 should land FIRST because it introduces the single terminal-status predicate WS-B must consume instead of comparing to a literal. I received NO block preferring shell reads or heredoc writes, in any of the three delivery shapes - headed auto-mode, headed bypass-permissions, or bare-appended. Reporting its absence as instructed; an absent attachment is not evidence the flag is off, since delivery is once-per-context."
+    }
+  ],
+  "outcome": null
+}

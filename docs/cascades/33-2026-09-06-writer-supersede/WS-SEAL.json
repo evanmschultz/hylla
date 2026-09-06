@@ -1,0 +1,34 @@
+{
+  "id": "WS-SEAL",
+  "cascade": "33-2026-09-06-writer-supersede",
+  "parent": null,
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "whole-tree seal for cascade 33",
+  "objective": "THE SEAL. No builder dispatches in cascade 33 until both lenses pass. Whole-tree sweep per DL-212: acyclic blocker graph, no two droplets sharing a file without an ordering edge, leaf acceptance composing into the cascade outcome, no orphan droplets, every blocked_by resolving, no duplicate id, seam-deferral hunt. This cascade edits check_nodes.py, which every planner and every QA persona EXECUTES, so the seal must also confirm the quiesced-window duty is recorded on the droplet rather than left to the dispatcher.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "WS-plan-qa-proof",
+    "WS-plan-qa-falsification"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

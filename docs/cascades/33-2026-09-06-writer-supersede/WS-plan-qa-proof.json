@@ -1,0 +1,31 @@
+{
+  "id": "WS-plan-qa-proof",
+  "cascade": "33-2026-09-06-writer-supersede",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof on WS",
+  "objective": "Verify the WS decomposition is supported AFTER the orchestrator narrowed it. The cascade now holds ONE live droplet, WS-B, with WS-A withdrawn. Confirm at bytes: that check_split_verdicts collapses each lens family to its highest GRADED round, so a refutation discharged by a later sealing rerun is not counted; that 00-pdfcaps carries an -r6 lens and reports zero splits, which is the positive control proving the discharge path works; that of 356 splits corpus-wide exactly one carries a non-failed refuter, making WS-A poor value against its risk; and that the 136 WS-B clears are precisely those whose TARGET status is failed, in_progress or pending. Re-derive all four counts independently - 220 complete, 95 failed, 22 in_progress, 19 pending - and say so if they do not reproduce. Do NOT run the sizing write verb against the node you are grading.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "WS",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

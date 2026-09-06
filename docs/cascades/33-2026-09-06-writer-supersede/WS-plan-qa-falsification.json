@@ -1,0 +1,31 @@
+{
+  "id": "WS-plan-qa-falsification",
+  "cascade": "33-2026-09-06-writer-supersede",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on WS",
+  "objective": "Attack WS to refute. PRIZE TARGET: WS-B changes which targets a live checker REPORTS, so attack whether it can SUPPRESS a real split rather than only a noisy one. A target that is failed or pending today can become complete tomorrow - does WS-B then silently hide a genuine split, and does any clause catch that? Attack whether its oracle RANGES over every status in the checker's own vocabulary or merely enumerates the four seen today; a check asserting a universal while sampling it is the dominant measured defect in this repo and a round-1 lens caught exactly that in cascade 32. Attack the other-problems-unchanged guard: can it pass while WS-B perturbs an unrelated rule? Attack the orchestrator's withdrawal of WS-A: is one instance really the corpus-wide total, and is handling it by hand at closeout actually safe? Attack the claim that a failed target makes a split report NOISE - section 5.4 may want that target re-graded rather than skipped.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "WS",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
