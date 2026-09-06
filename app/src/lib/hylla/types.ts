@@ -388,7 +388,7 @@ export interface PromptTemplate {
 
 /**
  * A per-algo model-routing setting, PRE-normalization — byte-mirror of
- * `hylla_config::AlgoModelSetting` (models.rs:297), the FE/orch-MCP WRITE-side
+ * `hylla_config::AlgoModelSetting`, the FE/orch-MCP WRITE-side
  * DTO (SPEC §7.7/§5.4). `model` is required; every other field is optional. The
  * backend `validate(algo_id)` gates the closed token domains + `> 0` caps BEFORE
  * any write, so an out-of-domain value fails loud (typed 4xx / IPC Err) with
@@ -403,6 +403,13 @@ export interface AlgoModelSetting {
   reasoning_effort?: string;
   /** Embedding input-token cap; MUST be `> 0` (backend fail-loud, no `0 = unlimited`). */
   max_input_tokens?: number;
+  /**
+   * Aggregate per-request token budget; MUST be `> 0` (backend fail-loud).
+   * Distinct axis from {@link AlgoModelSetting.max_input_tokens}: that bounds ONE
+   * item, this bounds a whole request. Absent stays absent — a value dropped here
+   * silently falls the resolver back to the shipped definition (HYLLA.md §1).
+   */
+  max_batch_tokens?: number;
   /** Vector-index dimensionality; MUST be `1..=u32::MAX` (backend fail-loud, fixed width). */
   embedding_dim?: number;
   /** Tokenizer name for the pre-flight guard (embedding algos only). */

@@ -10,8 +10,9 @@
  * negative `margin`, or non-canonical `algo_id` is a typed 4xx / IPC `Err` with
  * NOTHING persisted; the detail rides through {@link HyllaClientError.message}
  * onto a `[role="alert"]` / `[data-tone="error"]` surface, never console-only,
- * never silently clamped. Client-side guard is minimal on purpose (required
- * `algo_id` + `model`) so read/write can never drift out of domain sync.
+ * never silently clamped. Client-side guards stay minimal so read and write
+ * cannot drift out of domain sync: they REFUSE and surface the reason, they do
+ * not coerce or inject a default, and the backend keeps the full domain.
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -42,6 +43,7 @@ interface Draft {
   model: string;
   reasoning_effort: string;
   max_input_tokens: string;
+  max_batch_tokens: string;
   embedding_dim: string;
   tokenizer: string;
   fallback_policy: string;
@@ -53,13 +55,20 @@ const BLANK: Draft = {
   model: "",
   reasoning_effort: "",
   max_input_tokens: "",
+  max_batch_tokens: "",
   embedding_dim: "",
   tokenizer: "",
   fallback_policy: "",
   margin: "",
 };
 
-/** Row → draft (numbers back to text; absent stays `""`). */
+/**
+ * Row → draft (numbers back to text; absent stays `""`).
+ *
+ * Every declared field of the setting is carried: save rebuilds the row from the
+ * draft, so a field missing here is ERASED from a setting an operator declared
+ * elsewhere, and the resolver silently falls back to the shipped definition.
+ */
 function toDraft(w: ModelSettingWire): Draft {
   const s = w.setting;
   return {
@@ -67,6 +76,7 @@ function toDraft(w: ModelSettingWire): Draft {
     model: s.model,
     reasoning_effort: s.reasoning_effort ?? "",
     max_input_tokens: s.max_input_tokens?.toString() ?? "",
+    max_batch_tokens: s.max_batch_tokens?.toString() ?? "",
     embedding_dim: s.embedding_dim?.toString() ?? "",
     tokenizer: s.tokenizer ?? "",
     fallback_policy: s.fallback_policy ?? "",
@@ -80,6 +90,8 @@ function toWire(d: Draft): ModelSettingWire {
   if (d.reasoning_effort) setting.reasoning_effort = d.reasoning_effort;
   if (d.max_input_tokens.trim())
     setting.max_input_tokens = Number(d.max_input_tokens);
+  if (d.max_batch_tokens.trim())
+    setting.max_batch_tokens = Number(d.max_batch_tokens);
   if (d.embedding_dim.trim()) setting.embedding_dim = Number(d.embedding_dim);
   if (d.tokenizer.trim()) setting.tokenizer = d.tokenizer.trim();
   if (d.fallback_policy) setting.fallback_policy = d.fallback_policy;
@@ -136,6 +148,14 @@ export function AlgoModelsPanel() {
     // Minimal client guard — backend owns the full domain (§1.1.22).
     if (!draft.algo_id.trim()) return setFormError("Algo id is required.");
     if (!draft.model.trim()) return setFormError("Model is required.");
+    // A budget the request never reaches is worse than a rejected one: the save
+    // would rebuild the row without it and the resolver would quietly fall back.
+    const budget = draft.max_batch_tokens.trim();
+    if (budget && !(Number.isInteger(Number(budget)) && Number(budget) > 0)) {
+      return setFormError(
+        `Max batch tokens must be a positive whole number — got “${budget}”.`,
+      );
+    }
     // NEW draft colliding with a stored algo_id would silently clobber — refuse loudly.
     if (isNew && rows?.some((r) => r.algo_id === draft.algo_id.trim())) {
       return setFormError(
@@ -320,6 +340,14 @@ export function AlgoModelsPanel() {
                 type="number"
                 value={draft.max_input_tokens}
                 onChange={(e) => set("max_input_tokens", e.target.value)}
+              />
+            </Field>
+            <Field label="Max batch tokens" id="algo-field-max_batch_tokens">
+              <Input
+                id="algo-field-max_batch_tokens"
+                type="number"
+                value={draft.max_batch_tokens}
+                onChange={(e) => set("max_batch_tokens", e.target.value)}
               />
             </Field>
             <Field label="Margin" id="algo-field-margin">

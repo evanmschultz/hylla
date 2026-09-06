@@ -1,0 +1,274 @@
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
+import { collectBrowserErrors } from "./console-collectors";
+
+/**
+ * EB-B1c2 — the algo-models panel must CARRY a declared setting through an
+ * edit-and-save, not rebuild a lossy one. Save reconstructs the row from the
+ * draft, so a field the FE mirror does not know about is ERASED from a setting
+ * declared through MCP and the resolver silently falls back to the shipped
+ * definition (HYLLA.md §1 fail-loud). No compiler sees that: the mirror is
+ * hand-written and the wire is JSON.
+ *
+ * Runs against the LIVE devserver at 127.0.0.1:4952 (playwright.config.ts
+ * `webServer`), never a binding-less Vite (§9), at all three viewport projects.
+ *
+ * ORACLE: a fully populated setting seeded through the backend survives an
+ * edit-and-save with its whole field SET intact — asserted by whole-object
+ * equality, so dropping ANY declared field goes red, not just the newest one.
+ * `Required<AlgoModelSetting>` on the fixture makes that range compile-checked:
+ * a field added to the mirror without a value here fails `tsc`.
+ *
+ * ISOLATION: the settings.db is shared across viewport projects, so every row
+ * carries a project + time + random algo id and teardown deletes it.
+ */
+
+const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
+const ORIGIN = `http://${BACKEND}`;
+const SETTINGS_URL = "/settings.html?tab=models";
+
+/**
+ * Every declared field carries a distinct value, so a swap between two fields
+ * is as visible as a drop. `Required` is the range: the fixture cannot omit a
+ * field the mirror declares.
+ */
+const DECLARED: Required<AlgoModelSetting> = {
+  model: "fixture/text-embedding-fixture",
+  reasoning_effort: "high",
+  max_input_tokens: 8192,
+  max_batch_tokens: 300_000,
+  embedding_dim: 8,
+  tokenizer: "cl100k_base",
+  fallback_policy: "split",
+  margin: 16,
+};
+
+/** Installs the Tauri shell the settings window mounts under, model IPC bridged live. */
+async function installTauriBridge(page: Page): Promise<void> {
+  await page.addInitScript((origin: string) => {
+    const w = window as unknown as {
+      __TAURI_INTERNALS__?: Record<string, unknown>;
+      __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
+    };
+    w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
+    w.__TAURI_EVENT_PLUGIN_INTERNALS__ = w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
+    w.__TAURI_INTERNALS__.metadata = {
+      currentWindow: { label: "settings" },
+      currentWebview: { windowLabel: "settings", label: "settings" },
+    };
+    const callbacks = new Map<number, (data: unknown) => unknown>();
+    // Tauri IPC Err values cross as strings; preserving the live backend detail
+    // is what lets a rejected write reach the panel's alert unaltered.
+    const checked = async (url: string, init?: RequestInit) => {
+      const response = await fetch(url, init);
+      if (!response.ok) {
+        return Promise.reject(`${response.status} ${await response.text()}`);
+      }
+      return response;
+    };
+    w.__TAURI_INTERNALS__.invoke = async (
+      cmd: string,
+      payload?: Record<string, unknown>,
+    ) => {
+      switch (cmd) {
+        case "hylla_model_settings_list":
+          return (await checked(`${origin}/model_settings`)).json();
+        case "hylla_model_settings_upsert": {
+          const createOnly = payload?.createOnly === true ? "?create_only=true" : "";
+          await checked(`${origin}/model_settings${createOnly}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(payload?.setting),
+          });
+          return null;
+        }
+        case "hylla_model_settings_delete": {
+          const algoId = encodeURIComponent(String(payload?.algoId));
+          const response = await fetch(`${origin}/model_settings?algo_id=${algoId}`, {
+            method: "DELETE",
+          });
+          if (response.status === 404) return false;
+          if (!response.ok) throw new Error(`${response.status} ${await response.text()}`);
+          return true;
+        }
+        case "secrets_get_all":
+          return Array.isArray(payload?.accounts) ? payload.accounts.map(() => null) : [];
+        case "secrets_get":
+          return null;
+        case "plugin:store|entries":
+        case "plugin:store|keys":
+        case "plugin:store|values":
+          return [];
+        case "plugin:store|get":
+          return [null, false];
+        case "plugin:store|length":
+          return 0;
+        case "plugin:store|has":
+          return false;
+        default:
+          return null;
+      }
+    };
+    w.__TAURI_INTERNALS__.transformCallback = (
+      cb?: (data: unknown) => unknown,
+      once = false,
+    ) => {
+      const id = Math.floor(Math.random() * 2 ** 31);
+      callbacks.set(id, (data: unknown) => {
+        if (once) callbacks.delete(id);
+        return cb?.(data);
+      });
+      return id;
+    };
+    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) => callbacks.delete(id);
+    w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
+      callbacks.get(id)?.(data);
+    w.__TAURI_INTERNALS__.callbacks = callbacks;
+    w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
+  }, ORIGIN);
+}
+
+/** Canonical `[a-z0-9_]` id, unique per project and test (no `__`, no trailing `_`). */
+function freshAlgoId(info: TestInfo): string {
+  const project = info.project.name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+  return `eb_${project}_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+}
+
+/** Rows this run created; teardown removes them from the shared settings.db. */
+const liveRows = new Set<string>();
+
+/** Declares one row straight through the backend, outside the UI client. */
+async function seed(
+  page: Page,
+  algoId: string,
+  setting: AlgoModelSetting,
+): Promise<void> {
+  const response = await page.request.post(
+    `${ORIGIN}/model_settings?create_only=true`,
+    { data: { algo_id: algoId, setting, updated_at: 0 } satisfies ModelSettingWire },
+  );
+  expect(response.status(), await response.text()).toBe(204);
+  liveRows.add(algoId);
+}
+
+/** Reads one row straight from the backend, outside the UI client. */
+async function backendSetting(
+  page: Page,
+  algoId: string,
+): Promise<AlgoModelSetting | undefined> {
+  const response = await page.request.get(`${ORIGIN}/model_settings`);
+  expect(response.ok(), await response.text()).toBe(true);
+  const rows = (await response.json()) as ModelSettingWire[];
+  return rows.find((row) => row.algo_id === algoId)?.setting;
+}
+
+/** Opens the models tab and waits for the panel's first load to settle. */
+async function openModels(page: Page): Promise<void> {
+  await page.goto(SETTINGS_URL);
+  await expect(page.getByTestId("algo-models-panel")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("algo-list")).not.toContainText("Loading", {
+    timeout: 10_000,
+  });
+}
+
+/** Records browser-issued writes; `page.request` seeding bypasses this by design. */
+function collectWrites(page: Page): string[] {
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().includes("/model_settings")) {
+      writes.push(request.url());
+    }
+  });
+  return writes;
+}
+
+test.describe("algo model settings carry every declared field (live devserver)", () => {
+  test.beforeEach(async ({ page }) => {
+    await installTauriBridge(page);
+  });
+
+  test.afterEach(async ({ page }) => {
+    for (const algoId of liveRows) {
+      const response = await page.request.delete(
+        `${ORIGIN}/model_settings?algo_id=${encodeURIComponent(algoId)}`,
+      );
+      expect([204, 404]).toContain(response.status());
+    }
+    liveRows.clear();
+  });
+
+  test("an edit-and-save preserves the whole declared field set", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const algoId = freshAlgoId(testInfo);
+    await seed(page, algoId, DECLARED);
+
+    await openModels(page);
+    await page.getByTestId(`algo-edit-${algoId}`).click();
+    await expect(page.getByTestId("algo-form")).toBeVisible();
+
+    // The budget is untouched by the operator; only the model changes.
+    await expect(page.getByLabel("Max batch tokens", { exact: true })).toHaveValue(
+      String(DECLARED.max_batch_tokens),
+    );
+    const revised = "fixture/text-embedding-revised";
+    await page.getByLabel("Model", { exact: true }).fill(revised);
+    await page.getByTestId("algo-save").click();
+    await expect(page.getByTestId("algo-form")).toHaveCount(0);
+
+    expect(await backendSetting(page, algoId)).toEqual({
+      ...DECLARED,
+      model: revised,
+    });
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("a non-positive budget is refused with an alert and no write", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const writes = collectWrites(page);
+    const algoId = freshAlgoId(testInfo);
+    await seed(page, algoId, DECLARED);
+
+    await openModels(page);
+    await page.getByTestId(`algo-edit-${algoId}`).click();
+    await page.getByLabel("Max batch tokens", { exact: true }).fill("0");
+    await page.getByTestId("algo-save").click();
+
+    const alert = page.getByTestId("algo-error");
+    await expect(alert).toBeVisible();
+    await expect(alert).toHaveAttribute("role", "alert");
+    await expect(alert).toHaveAttribute("data-tone", "error");
+    await expect(alert).toContainText("Max batch tokens");
+    expect(writes, writes.join("\n")).toHaveLength(0);
+    // The refusal is a NO, never a mutation: the declared row is untouched.
+    expect(await backendSetting(page, algoId)).toEqual(DECLARED);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("an absent budget stays absent through an edit-and-save", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const algoId = freshAlgoId(testInfo);
+    const withoutBudget: AlgoModelSetting = {
+      model: DECLARED.model,
+      max_input_tokens: DECLARED.max_input_tokens,
+    };
+    await seed(page, algoId, withoutBudget);
+
+    await openModels(page);
+    await page.getByTestId(`algo-edit-${algoId}`).click();
+    await expect(page.getByLabel("Max batch tokens", { exact: true })).toHaveValue("");
+    await page.getByLabel("Margin", { exact: true }).fill("4");
+    await page.getByTestId("algo-save").click();
+    await expect(page.getByTestId("algo-form")).toHaveCount(0);
+
+    const stored = await backendSetting(page, algoId);
+    expect(stored).toEqual({ ...withoutBudget, margin: 4 });
+    expect(stored && "max_batch_tokens" in stored).toBe(false);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+});

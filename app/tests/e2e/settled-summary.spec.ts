@@ -181,6 +181,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   // would silently invalidate.
   "readiness-bound-lock.ts": claimant(1, ["renderer:\\s*ready"]),
   "search.spec.ts": "not-readiness",
+  "settings-algo-models.spec.ts": "not-readiness",
   "settings-harness.spec.ts": "not-readiness",
   "settings-models.spec.ts": "not-readiness",
   "settings-prompts.spec.ts": "not-readiness",
