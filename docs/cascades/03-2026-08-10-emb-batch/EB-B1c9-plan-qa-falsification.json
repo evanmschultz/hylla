@@ -1,0 +1,33 @@
+{
+  "id": "EB-B1c9-plan-qa-falsification",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification twin for EB-B1c9",
+  "objective": "Can this PLAN be false, BEFORE a builder acts on it. Attack the record, not any code. THE CLASS THIS CHAIN KEEPS FAILING ON, measured across three consecutive droplets: a COUNTERFACTUAL asserted as settled fact \u2014 a claim of the form that doing X would cause Y, where Y was never observed. Twice the false counterfactual was the ORCHESTRATOR'S, written into a record and transcribed faithfully by a builder into production prose. Hunt every such claim in this objective and acceptance array and ask what observation would refute it and whether that observation is named. THIS RECORD IS A LIVE INSTANCE: its objective asserts that a non-finite value serializes to null and reads back as absent, and a probe on the sibling droplet has EXECUTED against the live control and found the opposite \u2014 the number input blanks the value first, so the null path cannot happen and the erasure runs by key omission instead. The correction is landed as a COMMENT. Check whether the objective and every acceptance clause were actually repaired or merely annotated beside, because repairing the prose and leaving the executable half is a named recurring defect. Then attack the rest: an acceptance clause an INERT change satisfies, a guard that can say YES, a second oracle smuggled into one clause, a falsifier addressed to a role that cannot run it, and a declared residual that is really the seam. Re-derive every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c8"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1c9",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

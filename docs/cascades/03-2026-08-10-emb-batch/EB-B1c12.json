@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "EB-B1c11"
+    "EB-B1c11",
+    "EB-B1c9"
   ],
   "paths": [
     "app/tests/e2e/settings-models.spec.ts",
