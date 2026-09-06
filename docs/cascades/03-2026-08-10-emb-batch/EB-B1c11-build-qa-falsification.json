@@ -1,0 +1,33 @@
+{
+  "id": "EB-B1c11-build-qa-falsification",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for EB-B1c11",
+  "objective": "Can the claim be false. Attack to REFUTE. You are READ-ONLY by ratified design (DL-291); do not attempt a mutation, and do not report the inability as a blocker. THE HAZARD THAT MATTERS MOST: a repair that narrows the resolver is the easiest way to LOSE coverage, so hunt for a control the spec's own assertions CAN resolve that the enumerator has stopped naming \u2014 that trades a false green for a false red and is worse than what it fixed. Read Playwright's own label engine in node_modules rather than assuming its order, as the predecessor's falsification lens did, and check the repair against it element kind by element kind. Then: does any rewritten sentence still describe coverage the code lacks; did the live equality move for today's panel; is the button exclusion still justified by a premise the engine contradicts; and can any OTHER branch of the resolver still mint a name getByLabel cannot reach. Re-derive every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c11"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1c11",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

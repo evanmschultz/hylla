@@ -1,0 +1,33 @@
+{
+  "id": "EB-B1c11-build-qa-proof",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for EB-B1c11",
+  "objective": "Is the claim supported. You are READ-ONLY by ratified design (DL-291) and are NOT expected to mutate anything; grade by reading and by running what already exists. You MAY run Playwright and you will be the only agent permitted to; run NO cargo command. The predecessor's proof lens earned its verdict by EXECUTING the resolver body against a live DOM rather than reasoning about it \u2014 do that again, over a control set you synthesise to hit each branch, and include the two shapes this droplet exists to fix: a div with an ARIA control role wrapped in a bare label, and an icon-only aria-labelled button. Confirm the enumerated set for TODAY'S panel is unchanged in both directions, that every rewritten sentence is now true of the code, and re-derive the sizing. Re-derive every coordinate and every count.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c11"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1c11",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

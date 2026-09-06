@@ -1,0 +1,43 @@
+{
+  "id": "EB-B1c11",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the enumerator cannot mint a name the test itself cannot resolve",
+  "objective": "SUCCESSOR OF EB-B1c7, which is FAILED with its work KEPT at f260dfa0 because the shipped enumerator is a real improvement on the for-target version it replaced. RE-DERIVE every coordinate; this spec has moved under several droplets. It carries two MAJOR and three MINOR. THE ONE SEAM: the enumerator's accessible-name resolver ends in a wrapping-label fallback applied to EVERY matched element, while the control union it ranges over includes eight ARIA-role terms and contenteditable, which land on DIVS. A wrapping label element names only LABELABLE elements, so for a div the platform resolves no name and Playwright's own label engine returns nothing. A div carrying role spinbutton wrapped in a bare label inside the form is therefore NAMED by the enumerator and NOT resolvable by getByLabel: the set equality passes, and the spec's own fill helper, which drives each control through getByLabel by that same name, cannot reach it. THAT IS A FALSE-GREEN ON THE ONE ORACLE, which is precisely the refuting observation the predecessor's first clause names, and it is a property of the ENUMERATOR rather than of today's panel \u2014 the panel renders its labels as siblings, so nothing wraps today, and that is why the proof lens read the branch as harmless and was wrong about what the clause claims. THE PROPERTY: the enumerator names a control only where the spec's own assertions can resolve that same name. THREE PROSE DEFECTS TRAVEL WITH IT, all of the false-guarantee shape, where the CODE is right and the sentence describing it is not, which is the shape that stops the next reader looking for the defect it names. The comment justifying the exclusion of buttons asserts that a plain button is named by its own content and not by a label; that is false, because the label engine reads aria-labelledby and then aria-label off any element ahead of the tag allowlist, so an icon-only aria-labelled button in this form is getByLabel-reachable and unenumerated. Adding a button term is NOT the fix: it would enumerate Cancel and Save, both inside the form, and redden the equality permanently \u2014 the narrowing is correct and only its justification is wrong. The docstring's claim that a control every sibling assertion can already reach is covered here too is over-broad by that same shape. And its claim that the population is controls in the ACCESSIBILITY TREE over-states the implemented filter, which is the aria-hidden ancestor test alone, leaving the hidden attribute, display none, visibility hidden, inert and the presentation roles unfiltered; the parenthetical that follows narrows correctly, so it is the positive sentence that is false. DECLARED RESIDUALS, NOT to be fixed here and NOT to be re-litigated: the empty-name filter drops a control that ought to have a name and does not, which both lenses agreed to keep, because a regression on an existing field still reddens as the set shrinks, only a wholly new nameless control is silent, the docstring declares it, and the predecessor was equally blind. Three further divergences from the label engine are latent and fire on nothing in this tree: aria-labelledby fall-through where a reference resolves to an empty element, absent whitespace normalisation, and a for-target lookup that is document-wide rather than form-scoped. Name them in the limits if you touch the resolver; do not chase them. RE-DERIVE every coordinate. Test-only. WHY only, HYLLA.md section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c7"
+  ],
+  "paths": [
+    "app/tests/e2e/settings-models.spec.ts",
+    "app/src/settings/sections/AlgoModelsPanel.tsx"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE: the enumerator names a control ONLY where the spec's own getByLabel assertions can resolve that same name, so it can no longer mint a name that passes the equality while the fill helper cannot drive the control. FALSIFIER, RUN AND OBSERVED RED then restored with Edit \u2014 this clause addresses the BUILDER, since DL-291 makes QA read-only: add to the panel a control the enumerator would name but getByLabel cannot, a div carrying an ARIA control role wrapped in a bare label, and show that the spec now REDDENS where before the equality passed. Paste the red, then restore the panel byte-exact and prove the restore with a diff against the pre-droplet commit rather than by claiming it. REFUTING OBSERVATION: that shape still passing; or a control the spec's assertions CAN resolve that the enumerator has now stopped naming, which would trade a false green for a false red and lose coverage.",
+    "GUARD, may only say NO, prose truth conditions with NO wording dictated: no sentence in this file asserts something the code does not do. Three are false today and each must become true or go. The button exclusion is justified by a premise about how buttons are named that the label engine contradicts \u2014 and the CODE IS RIGHT, so fix the sentence, never the union, because adding a button term would enumerate Cancel and Save and redden the equality permanently. The claim that a control every sibling assertion can reach is covered here too is over-broad by that same shape. The claim that the population is controls in the accessibility tree over-states a filter that tests only for an aria-hidden ancestor. REFUTING OBSERVATION: any surviving sentence describing coverage the check does not have.",
+    "GUARD, may only say NO: every existing assertion keeps its verdict, the tab-order lock and the separate role-and-name button assertions included, and the enumerated set for TODAY'S panel is unchanged \u2014 this droplet closes a latent hole and must not move the live equality. REFUTING OBSERVATION: the set for the current panel changing in either direction.",
+    "GUARD, may only say NO: NO production line ships. The panel is touched by the falsifier ONLY and restored byte-exact, disclosed in the report as a transient. The full end-to-end tier exits ZERO with its own status pasted, at all three viewport projects; the type check and the linter each report their own exit status. DECLARED RESIDUALS, NOT to be fixed here: the empty-name filter, and the three latent label-engine divergences named in the objective. WHY only, HYLLA.md section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 20,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm test:e2e with its own exit status pasted, which runs the type check and then the whole tier at three viewport projects; plus env -C app pnpm lint with its own status. FALSIFIER, RUN AND OBSERVED RED then restored with Edit, by the BUILDER and not by a twin: a div carrying an ARIA control role wrapped in a bare label inside the form, which the OLD resolver names and getByLabel cannot resolve; the spec reddens; restore byte-exact and show the diff against the pre-droplet commit. A SECOND OBSERVATION IS OWED and is the half most easily skipped: after the fix, add a control the spec's assertions CAN resolve and confirm it is still enumerated, so the repair narrowed the resolver without losing coverage. NO CARGO COMMAND: the tier builds its own devserver and global-setup runs cargo, so a concurrent cargo process takes the package-cache lock and produces a red that reads as a frontend defect."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
