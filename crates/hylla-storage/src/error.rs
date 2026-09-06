@@ -90,10 +90,11 @@ pub enum WindowBound {
 }
 
 impl WindowBound {
-    /// Every variant, so a reader RANGES over the vocabulary instead of
-    /// re-listing it. Not proven complete by the type system — stable Rust
-    /// cannot — but a variant left out still cannot ship UNSPELLED: the pinned-
-    /// vocabulary match is total with no wildcard and must supply a column.
+    /// The vocabulary a reader RANGES over instead of re-listing it. Extending
+    /// this list is a REVIEW obligation, since stable Rust cannot see an
+    /// omission. What a new variant DOES force is a written column: the
+    /// pinned-vocabulary test matches on the enum with no wildcard, so the arm
+    /// must be authored even when this list never reaches it.
     pub const ALL: [Self; 2] = [Self::Start, Self::End];
 }
 
@@ -136,16 +137,15 @@ pub enum ClobberRemedy {
 }
 
 impl ClobberRemedy {
-    /// Every variant, so a reader RANGES over the vocabulary instead of
-    /// re-listing it — a second hand-written list drifts the moment an arm is
-    /// added.
+    /// The vocabulary a reader RANGES over instead of re-listing it — a second
+    /// hand-written list drifts the moment an arm is added.
     ///
-    /// Completeness is round-trip-locked at COMPILE time against [`Self::slot`],
-    /// which is total with no wildcard: an entry whose slot does not address its
-    /// own position fails the build, and a new variant cannot compile without
-    /// claiming a slot AND supplying a pinned spelling. Stable Rust cannot prove
-    /// a variant was ADDED here, so that much is a review obligation — but an
-    /// omitted one still cannot ship unspelled.
+    /// What the neighbouring `const` block locks at COMPILE time is POSITION
+    /// AGREEMENT against [`Self::slot`]: an entry whose slot does not address
+    /// its own index fails the build. That is the whole of the machine check.
+    /// Extending this list when a variant is added is a REVIEW obligation —
+    /// stable Rust cannot see the omission, and an arm missing from here is
+    /// reached by no test that ranges over it.
     pub const ALL: [Self; 4] = [
         Self::Ingest,
         Self::GddSession,

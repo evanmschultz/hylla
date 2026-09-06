@@ -880,11 +880,20 @@ async fn enrichment_submit_review_pass_must_be_exactly_one_past_prior_through_th
 /// PORT invariant: a submit payload carrying a GDD working-band stamp on EITHER
 /// window end is a CLOBBER, and every backend must refuse it through the port's
 /// shared VOCABULARY — the typed variant, the marker, the remedy, and the
-/// colliding bound at its exact snapshot. The bound label is [`WindowBound`]'s,
-/// so both backends read it from ONE source and a spelling that agrees only by
-/// hand cannot pass. The surrounding sentence is the adapter's, and this case
-/// asserts nothing about it: holding adapters to one wording would make a
-/// clearer diagnostic a test failure.
+/// colliding bound at its exact snapshot.
+///
+/// What this case decides is the bound IDENTITY and the exact snapshot, on each
+/// backend. It does NOT decide SPELLING: the needle is built from
+/// [`WindowBound`], so a backend hand-writing the same bytes renders an
+/// identical detail and passes here. Spelling is pinned in the port's own
+/// vocabulary test, and the one-source property is a fact about the SOURCE TREE
+/// rather than about this assertion — held by the self-test's
+/// `clobber_details_take_their_bound_label_from_the_port`.
+///
+/// The surrounding sentence stays the adapter's, under ONE constraint asserted
+/// below: the bound that did NOT collide is absent from the detail, since a
+/// refusal naming both sends its reader to a column that is fine. Rewording for
+/// a clearer diagnostic is free inside that limit.
 ///
 /// The state is the real race: a GDD session advanced the target into the
 /// working band between the agent's pinned read and its submit, so the pinned
@@ -1021,12 +1030,13 @@ async fn enrichment_submit_working_stamped_payload_is_a_clobber_casdrift_through
 
 /// True when `detail` names `bound` immediately followed by exactly `snapshot`.
 ///
-/// Two things a bare `contains` gets wrong. The NUMBER matches inside a longer
-/// one — `1000001` sits in `21000001` — so a refusal naming a different row
-/// would satisfy it; the byte after the value is therefore required to be a
-/// non-digit. And the LABEL must come from [`WindowBound`], the port's one
-/// source, or this case compares each backend's spelling only against itself.
-/// Nothing here pins the surrounding sentence, which stays the adapter's.
+/// A bare `contains` gets the NUMBER wrong: `1000001` sits inside `21000001`,
+/// so a refusal naming a different row would satisfy it. The byte after the
+/// value is therefore required to be a non-digit.
+///
+/// The LABEL is taken from [`WindowBound`] so the needle follows the port when
+/// the port is reworded. That makes this a check of bound IDENTITY, not of
+/// spelling: a backend rendering the same bytes by hand matches too.
 fn names_bound(detail: &str, bound: WindowBound, snapshot: Snapshot) -> bool {
     let needle = format!("{bound} {}", snapshot.value());
     detail.match_indices(&needle).any(|(at, _)| {

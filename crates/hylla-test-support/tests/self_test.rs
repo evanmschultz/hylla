@@ -1571,14 +1571,15 @@ impl Storage for InMemoryStorage {
             let target = &cs.nodes[0];
             // BOTH window ends scanned (K1), and the offending bound is NAMED:
             // the detail sends its reader to a schema column, so labelling an
-            // end offender `version_start` points at a column that did not
+            // end offender with the START bound points at a column that did not
             // collide. A working stamp HERE is a CLOBBER, not a mis-routed
             // mint: a session moved the target under a submit already in
             // flight. The submitter holds no session authority and can act
             // only on the remedy, so the double renders the PORT's vocabulary —
-            // remedy and bound label both — or it is not a faithful mirror; a
-            // literal here would be a second spelling the contract suite could
-            // only compare against itself.
+            // remedy and bound label both — or it is not a faithful mirror. A
+            // hand-written label would render the same bytes and PASS the
+            // contract case; what forbids it is the source scan in
+            // `clobber_details_take_their_bound_label_from_the_port`.
             for (end, snapshot) in
                 std::iter::once((WindowBound::Start, target.version.version_start))
                     .chain(target.version.version_end.map(|s| (WindowBound::End, s)))
@@ -2790,6 +2791,202 @@ async fn double_enrichment_submit_clobber_names_the_colliding_window_end() {
         !detail.contains(&WindowBound::Start.to_string()),
         "the bound that did not collide must not be named, got {detail}"
     );
+}
+
+/// Contents of each Rust string literal in `src`, with comments skipped.
+///
+/// Hand-rolled because the property needs only the bytes between quotes, and a
+/// `///` line naming a port item must not read as rendered text. Raw strings and
+/// char literals are consumed so neither swallows the quote that follows them.
+fn string_literals(src: &str) -> Vec<String> {
+    let c: Vec<char> = src.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < c.len() {
+        match c[i] {
+            '/' if c.get(i + 1) == Some(&'/') => {
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+            }
+            '/' if c.get(i + 1) == Some(&'*') => {
+                let mut depth = 1usize;
+                i += 2;
+                while i < c.len() && depth > 0 {
+                    if c[i] == '/' && c.get(i + 1) == Some(&'*') {
+                        depth += 1;
+                        i += 2;
+                    } else if c[i] == '*' && c.get(i + 1) == Some(&'/') {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            'r' => {
+                let mut h = i + 1;
+                while c.get(h) == Some(&'#') {
+                    h += 1;
+                }
+                if c.get(h) == Some(&'"') {
+                    let hashes = h - i - 1;
+                    let mut j = h + 1;
+                    let mut lit = String::new();
+                    while j < c.len() {
+                        if c[j] == '"' && c[j + 1..].iter().take(hashes).all(|h| *h == '#') {
+                            j += 1 + hashes;
+                            break;
+                        }
+                        lit.push(c[j]);
+                        j += 1;
+                    }
+                    out.push(lit);
+                    i = j;
+                } else {
+                    i += 1;
+                }
+            }
+            '\'' => {
+                // A char literal owns its closing quote; a LIFETIME has none, so
+                // consuming one that is not there would swallow the next string.
+                if c.get(i + 1) == Some(&'\\') {
+                    i += 3;
+                    while i < c.len() && c[i] != '\'' {
+                        i += 1;
+                    }
+                    i += 1;
+                } else if c.get(i + 2) == Some(&'\'') {
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+            }
+            '"' => {
+                let mut j = i + 1;
+                let mut lit = String::new();
+                while j < c.len() && c[j] != '"' {
+                    if c[j] == '\\' {
+                        j += 2;
+                        continue;
+                    }
+                    lit.push(c[j]);
+                    j += 1;
+                }
+                out.push(lit);
+                i = j + 1;
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// The string literals in `src` that render a clobber refusal's detail,
+/// recognised by the PORT's remedy marker — interpolated by name, or written as
+/// the marker's own bytes. Recognising renderers by a port-owned anchor is what
+/// makes this a range rather than a list of the sites that exist today.
+fn clobber_detail_literals(src: &str) -> Vec<String> {
+    string_literals(src)
+        .into_iter()
+        .filter(|lit| lit.contains("REMEDY_MARKER") || lit.contains(REMEDY_MARKER))
+        .collect()
+}
+
+/// The first window-bound label `lit` spells out by hand, if it spells one.
+fn hand_written_bound(lit: &str) -> Option<WindowBound> {
+    WindowBound::ALL
+        .into_iter()
+        .find(|bound| lit.contains(&bound.to_string()))
+}
+
+fn rust_sources(root: &std::path::Path, into: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(root).expect("readable source directory") {
+        let path = entry.expect("readable directory entry").path();
+        if path.is_dir() {
+            rust_sources(&path, into);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            into.push(path);
+        }
+    }
+}
+
+/// A clobber detail's bound label reaches the text through [`WindowBound`], in
+/// the adapter and in the double alike, so the two backends have ONE spelling
+/// between them rather than two that agree by hand.
+///
+/// This is a fact about the SOURCE TREE, which is why it is read from source. The
+/// shared contract case cannot supply it: that case builds its needle from
+/// [`WindowBound`] too, so a backend hand-writing the identical bytes renders a
+/// byte-identical detail and PASSES there — it catches a hand-DIFFERING spelling
+/// only.
+///
+/// WHAT IT SEES: string literals under the adapter's `src` and this crate's
+/// `src` and `tests`, that carry the port's remedy marker, in files reached by
+/// walking those directories — so a clobber renderer added to a NEW file under
+/// them is covered.
+///
+/// WHAT IT DOES NOT SEE: any other crate; refusals of a DIFFERENT family, which
+/// carry no remedy marker — the surviving hand-written bound labels on the
+/// working-band apply refusal and the concurrent-write refusals are outside this
+/// range and are owed their own work; a label assembled from pieces or reached
+/// through a second constant; and text built outside a string literal. It is
+/// also OVER-red by design: a format argument NAMED for a bound column reddens
+/// it, which costs a false failure rather than a false pass.
+#[test]
+fn clobber_details_take_their_bound_label_from_the_port() {
+    let crate_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let crates_dir = crate_root.parent().expect("the crates directory");
+    let mut sources = Vec::new();
+    for root in [
+        crates_dir.join("hylla-storage-libsql").join("src"),
+        crate_root.join("src"),
+        crate_root.join("tests"),
+    ] {
+        rust_sources(&root, &mut sources);
+    }
+
+    let mut details = 0usize;
+    for path in &sources {
+        let src = std::fs::read_to_string(path).expect("readable source");
+        for lit in clobber_detail_literals(&src) {
+            details += 1;
+            assert!(
+                hand_written_bound(&lit).is_none(),
+                "{} renders a clobber detail spelling a bound column by hand; \
+                 render it through the port's WindowBound instead: {lit}",
+                path.display()
+            );
+        }
+    }
+    assert!(
+        !sources.is_empty() && details > 0,
+        "the scan read {} files and matched {details} clobber details — a zero here \
+         means it recognised nothing, so the assertion above proved nothing",
+        sources.len()
+    );
+}
+
+/// The positive control on the scan above: the real tree is clean, so that test
+/// passes identically if the recogniser stops recognising. This one makes it
+/// FIRE, and separates a rendered label from one merely mentioned in a comment.
+#[test]
+fn the_clobber_detail_scan_fires_on_a_rendered_label_and_not_on_a_comment() {
+    let label = WindowBound::Start.to_string();
+
+    let mentioned = format!("// {{REMEDY_MARKER}} {label}\nlet s = \"x {{REMEDY_MARKER}} y\";\n");
+    let seen = clobber_detail_literals(&mentioned);
+    assert_eq!(
+        seen.len(),
+        1,
+        "the comment must not read as a rendered detail"
+    );
+    assert_eq!(hand_written_bound(&seen[0]), None);
+
+    let rendered = format!("let s = \"x {{REMEDY_MARKER}} ({label} 7)\";\n");
+    let seen = clobber_detail_literals(&rendered);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(hand_written_bound(&seen[0]), Some(WindowBound::Start));
 }
 
 /// F-D1 M4 (double mirror): `stage_evictions` is SCOPE-FILTERED — evicting a

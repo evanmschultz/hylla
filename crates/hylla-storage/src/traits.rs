@@ -1901,15 +1901,21 @@ pub trait Storage: Send + Sync {
     ///   [`StorageError::WorkingBandApply`] has no room for.
     /// - [`StorageError::WorkingBandApply`] — a `VeracityWrite` batch carries a
     ///   node/edge with a GDD working-band snapshot on either window end, or a
-    ///   `Structural` batch carries a working-band EDGE. The `Structural` arm
-    ///   EXEMPTS a working-band node START — the legitimate in-session first-edit
-    ///   OPEN mint, `version_end` `None` — but not its edges: an edge reaches the
-    ///   working band only through the GDD edge leg, so one arriving in a
-    ///   committed batch is a mis-routed write. A node closed INTO the band
-    ///   (`version_end` in a working band) is NOT exempt either: a working-band
-    ///   close is minted only by the adapter's own close legs or
-    ///   [`Storage::advance_working_set`], never a caller payload, so it is
-    ///   refused as [`StorageError::CasDrift`] naming the offending node.
+    ///   `Structural` batch carries a working-band EDGE. The two arms take
+    ///   DIFFERENT rejectors, so `Structural` is not a carve-out inside the
+    ///   `VeracityWrite` scan: on this door that whole-batch scan runs under
+    ///   `VeracityWrite` and is not applied to `Structural` at all (plain
+    ///   [`Storage::apply`] keeps it, which is why a working-band row has no
+    ///   route in there). What `Structural` runs instead refuses a
+    ///   working-band EDGE (an edge reaches the working band only through the
+    ///   GDD edge leg, so one in a committed batch is a mis-routed write), and
+    ///   refuses, as [`StorageError::CasDrift`], a caller NODE closed INTO the
+    ///   band (`version_end` working — minted only by the adapter's own close
+    ///   legs or [`Storage::advance_working_set`]), a working-band node at
+    ///   corpus scope (a band is artifact-keyed), and a band that is not the
+    ///   artifact's session band. What survives all four is the legitimate
+    ///   in-session first-edit OPEN mint: a working-band node START, `version_end`
+    ///   `None`, artifact-scoped, at the session band.
     ///   The variant carries the offending snapshot in its `version_start`
     ///   field even when the END was the offender — the field names where the
     ///   value is reported, not which bound collided.
