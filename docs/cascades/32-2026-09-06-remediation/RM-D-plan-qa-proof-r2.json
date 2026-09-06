@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan-QA proof on RM-D round 2",
   "objective": "Round 2. The round-1 proof lens on RM-D returned SUPPORTED while its falsification twin REFUTED the same contract, and one lens refuting IS the verdict. Re-grade RM-D AFTER its repair against the round-1 refutation findings, which are recorded verbatim in the outcome evidence of the failed round-1 twins. Verify the repair actually closes each BLOCKING finding rather than restating it, and that no clause introduced by the repair is one a CORRECT fix would fail or an INERT change would satisfy. Re-derive sizing independently; do NOT run the sizing write verb against the node you are grading.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [],

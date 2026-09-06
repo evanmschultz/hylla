@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan-QA proof on RM-B",
   "objective": "Verify the RM-B decomposition is supported. Confirm RM-B1's fixture-parity oracle genuinely RANGES over every rule rather than sampling any, since that is the defect class this repo keeps shipping. Confirm the four quiesced-window droplets are exactly those editing files that planners and QA personas execute, and that the B2-B3-B4 chain is serial because they share node_test.py rather than by preference. Re-derive the 303 prod LOC. Verify the withdrawn status transition table is closed - nothing leaves withdrawn.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [],
