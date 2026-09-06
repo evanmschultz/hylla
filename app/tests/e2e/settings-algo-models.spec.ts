@@ -14,10 +14,9 @@ import { collectBrowserErrors } from "./console-collectors";
  * `webServer`), never a binding-less Vite (§9), at all three viewport projects.
  *
  * ORACLE: a fully populated setting seeded through the backend survives an
- * edit-and-save with its whole field SET intact — asserted by whole-object
- * equality, so dropping ANY declared field goes red, not just the newest one.
- * `Required<AlgoModelSetting>` on the fixture makes that range compile-checked:
- * a field added to the mirror without a value here fails `tsc`.
+ * edit-and-save with its whole field SET intact — whole-object equality over a
+ * `Required<AlgoModelSetting>` fixture, so a field the MIRROR declares reddens
+ * on drop, and a mirror field added without a value here fails `tsc`.
  *
  * ISOLATION: the settings.db is shared across viewport projects, so every row
  * carries a project + time + random algo id and teardown deletes it.
@@ -171,7 +170,13 @@ async function openModels(page: Page): Promise<void> {
   });
 }
 
-/** Records browser-issued writes; `page.request` seeding bypasses this by design. */
+/**
+ * Records browser-issued writes; `page.request` seeding bypasses this by design.
+ *
+ * A zero from this collector discriminates a refusal from a listener that failed
+ * to attach once the collector is shown to FIRE, so the edit-and-save path
+ * asserts the count it observes.
+ */
 function collectWrites(page: Page): string[] {
   const writes: string[] = [];
   page.on("request", (request) => {
@@ -201,6 +206,7 @@ test.describe("algo model settings carry every declared field (live devserver)",
     page,
   }, testInfo) => {
     const errors = collectBrowserErrors(page);
+    const writes = collectWrites(page);
     const algoId = freshAlgoId(testInfo);
     await seed(page, algoId, DECLARED);
 
@@ -217,6 +223,9 @@ test.describe("algo model settings carry every declared field (live devserver)",
     await page.getByTestId("algo-save").click();
     await expect(page.getByTestId("algo-form")).toHaveCount(0);
 
+    // Positive control for the refusal test's collector: the save is ONE
+    // browser-issued write, so a zero there is silence rather than deafness.
+    expect(writes, writes.join("\n")).toHaveLength(1);
     expect(await backendSetting(page, algoId)).toEqual({
       ...DECLARED,
       model: revised,

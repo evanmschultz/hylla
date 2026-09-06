@@ -4,15 +4,15 @@
  * (devserver HTTP in the browser, Tauri `invoke` in the shell — ONE surface,
  * Em4d client). Mounted inside {@link ModelsSection}.
  *
- * FAIL-LOUD, NO CLIENT COERCION (HYLLA.md §1, §1.1.22): the FE forwards the draft
- * VERBATIM and lets the backend `AlgoModelSetting::validate(algo_id)` own the
- * SINGLE validation domain — an out-of-domain effort/fallback token, `<= 0` cap,
- * negative `margin`, or non-canonical `algo_id` is a typed 4xx / IPC `Err` with
- * NOTHING persisted; the detail rides through {@link HyllaClientError.message}
- * onto a `[role="alert"]` / `[data-tone="error"]` surface, never console-only,
- * never silently clamped. Client-side guards stay minimal so read and write
- * cannot drift out of domain sync: they REFUSE and surface the reason, they do
- * not coerce or inject a default, and the backend keeps the full domain.
+ * FAIL-LOUD, NO CLIENT COERCION (HYLLA.md §1, §1.1.22): the backend
+ * `AlgoModelSetting::validate(algo_id)` HOLDS the validation domain — an
+ * out-of-domain effort/fallback token, `<= 0` cap, negative `margin`, or
+ * non-canonical `algo_id` is a typed 4xx / IPC `Err` with NOTHING persisted; the
+ * detail rides through {@link HyllaClientError.message} onto a `[role="alert"]` /
+ * `[data-tone="error"]` surface, not console-only, not silently clamped. A client
+ * guard may REFUSE ahead of that domain but may not widen it: it surfaces a
+ * reason and stops the save, it does not coerce a value or inject a default, so
+ * read and write stay in domain sync.
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -65,9 +65,14 @@ const BLANK: Draft = {
 /**
  * Row → draft (numbers back to text; absent stays `""`).
  *
- * Every declared field of the setting is carried: save rebuilds the row from the
- * draft, so a field missing here is ERASED from a setting an operator declared
- * elsewhere, and the resolver silently falls back to the shipped definition.
+ * Carries the write type's fields: save rebuilds the row from the draft, so a
+ * field missing here is ERASED from a setting an operator declared elsewhere and
+ * the resolver silently falls back to the shipped definition.
+ *
+ * The read-side inventory (`MODEL_ENTRY_LEAF_FIELDS`, hylla-config `models.rs`)
+ * lists a ninth leaf, `max_batch_items`, that {@link AlgoModelSetting} does not
+ * declare — the settings row carries no such field, so this path has nothing to
+ * erase and the layer that declares it answers unchanged.
  */
 function toDraft(w: ModelSettingWire): Draft {
   const s = w.setting;
@@ -148,8 +153,10 @@ export function AlgoModelsPanel() {
     // Minimal client guard — backend owns the full domain (§1.1.22).
     if (!draft.algo_id.trim()) return setFormError("Algo id is required.");
     if (!draft.model.trim()) return setFormError("Model is required.");
-    // A budget the request never reaches is worse than a rejected one: the save
-    // would rebuild the row without it and the resolver would quietly fall back.
+    // Absent this guard a `<= 0` budget would reach the backend and come back as
+    // `ConfigError::InvalidCap`, keyed by keypath rather than by the form field
+    // the operator is looking at. So this substitutes a field-labelled refusal
+    // for that one; it rescues no value from a silent loss.
     const budget = draft.max_batch_tokens.trim();
     if (budget && !(Number.isInteger(Number(budget)) && Number(budget) > 0)) {
       return setFormError(
