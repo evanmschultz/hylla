@@ -1,83 +1,82 @@
-# Same-path collision findings: groups vs pairs
+# Same-path collision findings: what actually drives the volume
 
-Measured 2026-09-06 over `docs/cascades/*/*.json`. Reproduce with the script recorded at the bottom.
-Every number here is a hint to RE-DERIVE, not a fact to copy.
+Measured 2026-09-06 against `check_nodes.py` at HEAD. Every figure is a hint to RE-DERIVE, not a
+fact to copy.
 
-## Method
+## Method, and TWO scoping rules that dominate the answer
 
-A node counts as LIVE when its `status` is `pending`, `in_progress` or `blocked` — terminal nodes
-(`complete`, `failed`) are EXCLUDED, because a node that will never dispatch again cannot collide
-with anything. QA twins (`qa_phase` set) and cascade roots are excluded. Two live nodes sharing an
-entry in `paths` are an UNORDERED PAIR when NEITHER is reachable from the other through
-`blocked_by`.
+A node counts as LIVE when its `status` is `pending`, `in_progress` or `blocked`. Terminal nodes
+(`complete`, `failed`) cannot dispatch again and so cannot collide. QA twins (`qa_phase` set) and
+cascade roots are excluded from the collision population.
 
-**ORDERING IS TRANSITIVE AND THE MEASUREMENT MUST WALK THE CLOSURE.** `check_nodes.py` excludes a
-pair when either node is reachable from the other, not merely when one names the other directly. A
-first pass here used direct edges only and OVER-REPORTED by roughly a quarter — 176 groups / 3,434
-pairs against the correct 145 / 2,686. Every edge in the corpus feeds the closure, including edges
-through terminal nodes, since a chain routed through a completed node still orders its endpoints.
+**1. THE COLLISION UNIVERSE IS ONE CASCADE DIRECTORY, NOT THE CORPUS.** `check_nodes.py` takes
+exactly one directory — the argv guard exits 2 on any other count — and globs `*.json` inside it
+non-recursively. Two nodes in DIFFERENT cascades that name the same path are never compared and can
+never produce a finding. Pooling `docs/cascades/*/*.json` into one namespace invents cross-cascade
+pairs the tool cannot report, and it inflates the answer by roughly SEVENFOLD. The clearest case:
+`crates/hylla-ingest/src/pipeline.rs` has 27 live owners corpus-wide, which looks like the worst
+path in the tree — but they are spread across six cascades, and the real tool returns **zero**
+collision lines for that file anywhere.
+
+**2. ORDERING IS TRANSITIVE.** A pair is excluded when either node is reachable from the other
+through `blocked_by`, not merely when one names the other directly. Blocker edges may cross cascade
+boundaries even though collisions may not, so the closure is built over the whole corpus while the
+comparison stays inside one directory.
 
 ## Result
 
 | measure | value |
 | --- | --- |
-| paths with at least one unordered live pair | 145 |
-| pairwise findings those paths emit | 2,686 |
-| mean pairs per path | 18.5 |
+| (cascade, path) groups with an unordered live pair | 125 |
+| pairwise findings those groups emit | 396 |
+| mean pairs per group | 3.2 |
 
-## What this changes
+## What this means for the three droplets aimed at the noise
 
-`CW-N45`'s objective attributes the checker's unreadability to one cause: the collision check
-ignores `status`, so terminal pairs are still reported. That cause is real and independently
-confirmed. **It is not the whole cause, and the record currently implies it is.**
+**The grouping amplifier is REAL but SMALL, and it is not a co-equal cause.** Reporting per pair
+rather than per group turns 125 situations into 396 lines. That is a 3.2x multiplier, not the order
+of magnitude a corpus-wide measurement suggests, because a single cascade rarely holds more than a
+handful of live owners of one file. `CW-N50` is therefore a genuine but MARGINAL improvement — it
+saves roughly 271 lines — and it must not be described as what makes the checker readable.
 
-The table above is measured with the status filter ALREADY APPLIED — terminal nodes are excluded by
-construction. A perfect implementation of `CW-N45` therefore still emits **2,686 lines** describing
-**145 situations**. The second amplifier is that the finding is reported PAIRWISE over a set: a path
-held by *n* live nodes yields up to *n(n-1)/2* lines, so the report grows QUADRATICALLY in the size
-of a group while the thing a reader must act on grows LINEARLY. The worst single path,
-`crates/hylla-ingest/src/pipeline.rs`, holds 27 live nodes and alone accounts for 287 lines.
+**The volume lives somewhere else entirely.** Against the real tool across all 32 directories the
+`both build` family is on the order of 1,500 lines, while the total collision output is roughly
+10,900 — meaning the large majority is the TWIN-PAIR family, which `CW-N46` deletes outright on the
+ground that its warrant was never ratified. Any plan to make this checker readable is mostly a
+`CW-N46` plan, secondarily a `CW-N45` plan, and only marginally a `CW-N50` plan.
 
-**The actionable unit is the GROUP, not the pair.** "These 27 live nodes write `pipeline.rs` and are
-not ordered" is one decision for a human. Its 322 pairwise restatements are the same decision
-repeated, and they are what buries the 176 real groups.
+## The largest groups the tool can actually see
 
-The two causes are independent and multiply: status noise was measured separately at roughly 89% of
-pairwise findings naming a pair that cannot dispatch, and this grouping amplifier is ~19.5x on what
-survives that filter. Fixing either alone leaves the tool unreadable.
+| live | pairs | cascade | path |
+| ---: | ---: | --- | --- |
+| 11 | 22 | `14-temporal-proof` | `crates/hylla-storage/src/traits.rs` |
+| 7 | 15 | `23-cascade-writes` | `.claude/hooks/subagent_gate_test.py` |
+| 7 | 15 | `23-cascade-writes` | `.claude/hooks/subagent_gate.py` |
+| 13 | 12 | `09-toolgate` | `.claude/hooks/subagent_gate_test.py` |
+| 12 | 11 | `09-toolgate` | `.claude/hooks/subagent_gate.py` |
+| 13 | 10 | `19-embed-split` | `crates/hylla-ingest/src/builder/chunk.rs` |
+| 11 | 10 | `28-prompt-templates` | `crates/hylla-settings/src/profile_name.rs` |
+| 7 | 10 | `20-temporal-range` | `crates/hylla-test-support/src/contract.rs` |
 
-## The ten largest groups
+Note rows four and five: THIRTEEN live owners producing only twelve pairs, because most of that
+group is already internally ordered. Group size alone is not the signal — the unordered pair count
+is, and the two diverge sharply.
 
-| live | pairs | path |
-| ---: | ---: | --- |
-| 27 | 287 | `crates/hylla-ingest/src/pipeline.rs` |
-| 20 | 179 | `crates/hylla-mcp/src/tools/ingest.rs` |
-| 20 | 163 | `crates/hylla-fe-api/src/bin/devserver.rs` |
-| 20 | 118 | `.claude/hooks/subagent_gate_test.py` |
-| 16 | 111 | `crates/hylla-cli/src/cmd/ingest.rs` |
-| 19 | 110 | `.claude/hooks/subagent_gate.py` |
-| 18 | 105 | `crates/hylla-storage-libsql/src/reads.rs` |
-| 15 | 98 | `app/src-tauri/src/hylla.rs` |
-| 15 | 94 | `crates/hylla-mcp/src/lib.rs` |
-| 14 | 82 | `crates/hylla-config/src/lib.rs` |
+## Real ordering defects this surfaced
 
-## Real ordering defects this surfaced, distinct from the reporting question
-
-These are genuine unordered live groups on files under active work, not reporting noise:
-
-- `.claude/skills/cascade/check_nodes.py` — RESOLVED. Eleven live nodes now form ONE order:
-  `CW-N14 -> CW-N17 -> CW-N27 -> CW-N30 -> CW-N45 -> CW-N46 -> CW-N47 -> CW-N49 -> CW-N50 ->
-  CW-N48`, with `CW-N8` upstream of `CW-N27`. The file has left the top twelve. Two existing
-  chains were each internally ordered and carried NO edge between them, which is the shape this
-  check exists to catch and the shape a pairwise report buries.
-- `app/src/settings/sections/AlgoModelsPanel.tsx` — 7 live: the `EB-B1c12`..`EB-B1c16` chain plus
-  `ES-FE` and `ES-FE-C`, which sit OUTSIDE that chain with no edge to it. STILL OPEN.
-- `.claude/hooks/subagent_gate.py` and its test file — 19 and 20 live nodes with essentially no
-  ordering, spanning the `TG-F*`, `CW-GATE-*` and `CW-N29*` families. This is the hook lane, which
-  is already required to run alone; the records do not say so.
+- `.claude/skills/cascade/check_nodes.py` — RESOLVED. Eleven live nodes now form one order:
+  `CW-N14 -> CW-N17 -> CW-N27 -> CW-N30 -> CW-N45 -> CW-N46 -> CW-N47 -> CW-N49 -> CW-N50`, with
+  `CW-N8` upstream of `CW-N27` and the head sealed behind `CW-SEAL`. Two chains existed, each
+  internally ordered, with NO edge between them — the shape this check exists to catch and the shape
+  a pairwise report buries.
+- `.claude/hooks/subagent_gate.py` and its test file — the largest remaining live groups, and they
+  appear in TWO cascades independently (`09-toolgate` and `23-cascade-writes`). The hook lane already
+  has to run alone; the records do not say so, so the checker cannot know it.
+- `app/src/settings/sections/AlgoModelsPanel.tsx` — the `EB-B1c12`..`EB-B1c16` chain plus `ES-FE` and
+  `ES-FE-C`, which carry no edge to it. STILL OPEN.
 
 ## Reproduction
 
 `python3 -B` the script kept with this session's scratchpad. It reads only `docs/cascades/*/*.json`,
-writes nothing, and prints group counts rather than the pairwise expansion — printing the pairs
-produced 154 KB of output, which is the finding demonstrating itself.
+writes nothing, groups per (cascade, path), and walks the blocker closure. **A reproduction that
+pools cascades, or that checks only direct edges, will disagree — in that order of magnitude.**
