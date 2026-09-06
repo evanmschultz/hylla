@@ -7,6 +7,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+// The shipped DTOs, not a local copy: a copy drifts silently from the types the
+// panel itself is written against.
+import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
 import { collectBrowserErrors } from "./console-collectors";
 
 /**
@@ -423,21 +426,33 @@ class RealBackend {
 
 let backend: RealBackend;
 
-interface ModelSetting {
-  model: string;
-  reasoning_effort?: string;
-  max_input_tokens?: number;
-  embedding_dim?: number;
-  tokenizer?: string;
-  fallback_policy?: string;
-  margin?: number;
+/**
+ * One editable control of the algo form, keyed by the setting field it writes.
+ * `algo_id` keys the ROW rather than the setting, so it carries no setting key.
+ *
+ * ONE declaration, two consumers: {@link fillSetting} ranges over it, and the
+ * accessibility test holds it set-equal to the labelled controls
+ * {@link renderedFormFields} reads off the live form — so a control added to the
+ * panel reddens this spec with no edit here, and a non-null `key` that
+ * {@link AlgoModelSetting} does not declare fails the type check.
+ */
+interface AlgoField {
+  label: string;
+  kind: "text" | "number" | "token";
+  key: keyof AlgoModelSetting | null;
 }
 
-interface ModelSettingWire {
-  algo_id: string;
-  setting: ModelSetting;
-  updated_at: number;
-}
+const ALGO_FIELDS: readonly AlgoField[] = [
+  { label: "Algo id", kind: "text", key: null },
+  { label: "Model", kind: "text", key: "model" },
+  { label: "Reasoning effort", kind: "token", key: "reasoning_effort" },
+  { label: "Fallback policy", kind: "token", key: "fallback_policy" },
+  { label: "Max input tokens", kind: "number", key: "max_input_tokens" },
+  { label: "Max batch tokens", kind: "number", key: "max_batch_tokens" },
+  { label: "Margin", kind: "number", key: "margin" },
+  { label: "Tokenizer", kind: "text", key: "tokenizer" },
+  { label: "Embedding dim", kind: "number", key: "embedding_dim" },
+];
 
 /** Installs the minimum Tauri shell and proxies only model-setting IPC live. */
 async function installTauriBridge(page: Page): Promise<void> {
@@ -585,7 +600,7 @@ async function backendRow(
 async function backendUpsert(
   page: Page,
   algoId: string,
-  setting: ModelSetting,
+  setting: AlgoModelSetting,
 ): Promise<void> {
   const response = await page.request.post(`${backend.origin}/model_settings`, {
     data: { algo_id: algoId, setting, updated_at: 0 },
@@ -605,32 +620,55 @@ async function backendDelete(page: Page, algoId: string): Promise<void> {
 /** Selects one Radix token by its labelled trigger. */
 async function selectToken(
   page: Page,
-  label: "Reasoning effort" | "Fallback policy",
+  label: string,
   token: string,
 ): Promise<void> {
-  await page.getByLabel(label).click();
+  await page.getByLabel(label, { exact: true }).click();
   await page.getByRole("option", { name: token, exact: true }).click();
 }
 
-/** Fills every editable field with one complete setting. */
+/**
+ * Fills one control per {@link ALGO_FIELDS} entry, ranging over that declaration
+ * rather than a written-out sequence. `algo_id` is skipped when the caller says
+ * so; an edit reopens a row whose id the panel has already disabled.
+ */
 async function fillSetting(
   page: Page,
   algoId: string,
-  setting: Required<ModelSetting>,
+  setting: Required<AlgoModelSetting>,
   includeAlgoId: boolean,
 ): Promise<void> {
-  if (includeAlgoId) await page.getByLabel("Algo id").fill(algoId);
-  await page.getByLabel("Model", { exact: true }).fill(setting.model);
-  await selectToken(page, "Reasoning effort", setting.reasoning_effort);
-  await selectToken(page, "Fallback policy", setting.fallback_policy);
-  await page
-    .getByLabel("Max input tokens")
-    .fill(String(setting.max_input_tokens));
-  await page.getByLabel("Margin").fill(String(setting.margin));
-  await page.getByLabel("Tokenizer").fill(setting.tokenizer);
-  await page
-    .getByLabel("Embedding dim")
-    .fill(String(setting.embedding_dim));
+  for (const field of ALGO_FIELDS) {
+    if (field.key === null) {
+      if (includeAlgoId) {
+        await page.getByLabel(field.label, { exact: true }).fill(algoId);
+      }
+      continue;
+    }
+    const value = String(setting[field.key]);
+    if (field.kind === "token") {
+      await selectToken(page, field.label, value);
+    } else {
+      await page.getByLabel(field.label, { exact: true }).fill(value);
+    }
+  }
+}
+
+/**
+ * The labelled controls the panel actually renders, read off the live form.
+ *
+ * Ranges over `label[for]` inside `[data-testid="algo-form"]` whose target id
+ * resolves, so a control the panel gains appears here with no spec edit. It
+ * reads each label's text and whether that `for` target resolves, and nothing
+ * else — so it is blind to a control rendered with no bound label, to a control
+ * outside that form, and to a control's kind, id, order and round-trip.
+ */
+async function renderedFormFields(page: Page): Promise<string[]> {
+  return page.getByTestId("algo-form").evaluate((form) =>
+    Array.from(form.querySelectorAll<HTMLLabelElement>("label[for]"))
+      .filter((label) => form.ownerDocument.getElementById(label.htmlFor) !== null)
+      .map((label) => (label.textContent ?? "").trim()),
+  );
 }
 
 /** Rows that survived an interrupted assertion, cleaned after the test. */
@@ -666,19 +704,21 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
     const errors = collectPrefixedBrowserErrors(page);
     const algoId = freshAlgoId(testInfo);
     liveRows.add(algoId);
-    const first: Required<ModelSetting> = {
+    const first: Required<AlgoModelSetting> = {
       model: "openai/gpt-5-mini",
       reasoning_effort: "high",
       max_input_tokens: 8192,
+      max_batch_tokens: 65536,
       embedding_dim: 1536,
       tokenizer: "cl100k_base",
       fallback_policy: "split",
       margin: 256,
     };
-    const revised: Required<ModelSetting> = {
+    const revised: Required<AlgoModelSetting> = {
       model: "openai/gpt-5.6",
       reasoning_effort: "medium",
       max_input_tokens: 16384,
+      max_batch_tokens: 131072,
       embedding_dim: 3072,
       tokenizer: "o200k_base",
       fallback_policy: "reject",
@@ -737,7 +777,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
     const errors = collectPrefixedBrowserErrors(page);
     const algoId = freshAlgoId(testInfo);
     liveRows.add(algoId);
-    const original: ModelSetting = {
+    const original: AlgoModelSetting = {
       model: "openai/original",
       reasoning_effort: "low",
       max_input_tokens: 4096,
@@ -848,7 +888,7 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
     await openModels(page);
     const algoId = freshAlgoId(testInfo);
     liveRows.add(algoId);
-    const setting: ModelSetting = {
+    const setting: AlgoModelSetting = {
       model: "openai/http-leg",
       reasoning_effort: "xhigh",
       max_input_tokens: 32768,
@@ -911,17 +951,13 @@ test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => 
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("algo-form")).toBeVisible();
 
-    for (const label of [
-      "Algo id",
-      "Model",
-      "Reasoning effort",
-      "Fallback policy",
-      "Max input tokens",
-      "Max batch tokens",
-      "Margin",
-      "Tokenizer",
-      "Embedding dim",
-    ]) {
+    // Sorted EQUALITY, not per-name presence: a per-name check stays silent when
+    // the form grows, which is how an uncovered control reaches an operator.
+    const rendered = await renderedFormFields(page);
+    expect([...rendered].sort()).toEqual(
+      ALGO_FIELDS.map((field) => field.label).sort(),
+    );
+    for (const label of rendered) {
       await expect(page.getByLabel(label, { exact: true })).toBeVisible();
     }
     await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
