@@ -173,9 +173,9 @@ async function openModels(page: Page): Promise<void> {
 /**
  * Records browser-issued writes; `page.request` seeding bypasses this by design.
  *
- * A zero from this collector discriminates a refusal from a listener that failed
- * to attach once the collector is shown to FIRE, so the edit-and-save path
- * asserts the count it observes.
+ * A zero here means a refusal only if the collector fires at all, so the
+ * edit-and-save path asserts the ONE write it observes. Each test drives its own
+ * page, so that control licenses this FUNCTION rather than any one instance.
  */
 function collectWrites(page: Page): string[] {
   const writes: string[] = [];
@@ -187,7 +187,15 @@ function collectWrites(page: Page): string[] {
   return writes;
 }
 
-test.describe("algo model settings carry every declared field (live devserver)", () => {
+/**
+ * One value per half of the client guard, each refused by that half alone: `0`
+ * is whole and non-positive, `1.5` is positive and not whole. A non-finite value
+ * is not a third case — `input[type="number"]` blanks anything that does not
+ * parse to a finite double, so it never reaches the draft to be guarded.
+ */
+const REFUSED_BUDGETS = ["0", "1.5"] as const;
+
+test.describe("algo model settings carry every field the mirror declares (live devserver)", () => {
   test.beforeEach(async ({ page }) => {
     await installTauriBridge(page);
   });
@@ -233,29 +241,31 @@ test.describe("algo model settings carry every declared field (live devserver)",
     expect(errors, errors.join("\n")).toHaveLength(0);
   });
 
-  test("a non-positive budget is refused with an alert and no write", async ({
-    page,
-  }, testInfo) => {
-    const errors = collectBrowserErrors(page);
-    const writes = collectWrites(page);
-    const algoId = freshAlgoId(testInfo);
-    await seed(page, algoId, DECLARED);
+  for (const budget of REFUSED_BUDGETS) {
+    test(`a budget of ${budget} is refused with an alert and no write`, async ({
+      page,
+    }, testInfo) => {
+      const errors = collectBrowserErrors(page);
+      const writes = collectWrites(page);
+      const algoId = freshAlgoId(testInfo);
+      await seed(page, algoId, DECLARED);
 
-    await openModels(page);
-    await page.getByTestId(`algo-edit-${algoId}`).click();
-    await page.getByLabel("Max batch tokens", { exact: true }).fill("0");
-    await page.getByTestId("algo-save").click();
+      await openModels(page);
+      await page.getByTestId(`algo-edit-${algoId}`).click();
+      await page.getByLabel("Max batch tokens", { exact: true }).fill(budget);
+      await page.getByTestId("algo-save").click();
 
-    const alert = page.getByTestId("algo-error");
-    await expect(alert).toBeVisible();
-    await expect(alert).toHaveAttribute("role", "alert");
-    await expect(alert).toHaveAttribute("data-tone", "error");
-    await expect(alert).toContainText("Max batch tokens");
-    expect(writes, writes.join("\n")).toHaveLength(0);
-    // The refusal is a NO, never a mutation: the declared row is untouched.
-    expect(await backendSetting(page, algoId)).toEqual(DECLARED);
-    expect(errors, errors.join("\n")).toHaveLength(0);
-  });
+      const alert = page.getByTestId("algo-error");
+      await expect(alert).toBeVisible();
+      await expect(alert).toHaveAttribute("role", "alert");
+      await expect(alert).toHaveAttribute("data-tone", "error");
+      await expect(alert).toContainText("Max batch tokens");
+      expect(writes, writes.join("\n")).toHaveLength(0);
+      // The refusal is a NO, never a mutation: the declared row is untouched.
+      expect(await backendSetting(page, algoId)).toEqual(DECLARED);
+      expect(errors, errors.join("\n")).toHaveLength(0);
+    });
+  }
 
   test("an absent budget stays absent through an edit-and-save", async ({
     page,

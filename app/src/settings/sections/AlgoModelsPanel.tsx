@@ -153,10 +153,12 @@ export function AlgoModelsPanel() {
     // Minimal client guard — backend owns the full domain (§1.1.22).
     if (!draft.algo_id.trim()) return setFormError("Algo id is required.");
     if (!draft.model.trim()) return setFormError("Model is required.");
-    // Absent this guard a `<= 0` budget would reach the backend and come back as
-    // `ConfigError::InvalidCap`, keyed by keypath rather than by the form field
-    // the operator is looking at. So this substitutes a field-labelled refusal
-    // for that one; it rescues no value from a silent loss.
+    // Both halves substitute a field-labelled refusal for a backend error keyed
+    // where the operator is not looking. NON-POSITIVE reaches
+    // `AlgoModelSetting::validate` as `ConfigError::InvalidCap`, keyed by
+    // keypath. NON-INTEGRAL never reaches validation: the field is `i64`, so a
+    // fractional value dies in deserialization as a type error naming the wire
+    // path. A value neither half admits is refused downstream, never lost.
     const budget = draft.max_batch_tokens.trim();
     if (budget && !(Number.isInteger(Number(budget)) && Number(budget) > 0)) {
       return setFormError(
