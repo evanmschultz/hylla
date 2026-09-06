@@ -1451,6 +1451,23 @@ mod tests {
             .await
             .expect("advance working set");
 
+        // The doc argument above holds while the STORED overlay start sits below
+        // the band-2 pin, so pin the stored row rather than the value handed to
+        // the write: a fixture that mints the overlay at the later band would let
+        // the negative arm pass on the window bound instead of the band clause.
+        // This unpinned `get_node` is also the head control the argument needs —
+        // it resolves an OPEN row in this scope, artifact and branch, so those
+        // are not what excludes the overlay at the band-2 pin either.
+        let stored = storage
+            .get_node(&scope, &w.core.id)
+            .await
+            .expect("the stored overlay resolves at HEAD");
+        assert!(
+            stored.version.version_start.value() < Snapshot::committed(2).unwrap().value(),
+            "the stored overlay must start BELOW the committed(2) pin, or the band clause is not what excludes it there: {:?}",
+            stored.version.version_start
+        );
+
         // Band 2 lands AFTER the overlay opened: `advance_working_set` binds a
         // session to the CURRENT committed band, so this is the only order that
         // leaves an overlay BELOW a committed pin.

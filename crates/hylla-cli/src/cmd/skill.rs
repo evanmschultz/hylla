@@ -448,8 +448,10 @@ mod tests {
     ///
     /// WHY band 2 exists: at a `committed(1)` pin the overlay at `working(1,1)` is
     /// already excluded by the window's `version_start <= pin` arm, so that pin
-    /// cannot tell the band clause apart from ordinary window ordering. Only a pin
-    /// ABOVE the overlay's start leaves the band clause as the sole exclusion.
+    /// cannot tell the band clause apart from ordinary window ordering. A pin
+    /// ABOVE the overlay's start is what puts the band clause in reach; which
+    /// exclusion actually fires is pinned down by the stored-start assertion
+    /// below TOGETHER WITH the HEAD positive control in the test.
     async fn band_fixture(artifact: &ArtifactRef) -> (LibsqlStorage, Node, Node) {
         let scope = Scope::Artifact(artifact.clone());
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
@@ -489,9 +491,21 @@ mod tests {
             .await
             .expect("advance working set");
 
-        // The doc argument above is only true while the STORED overlay start is
-        // below the pin; a reordering that mints it above would let the negative
-        // arm pass on the window bound instead of the band clause.
+        // The doc argument above holds only while the STORED overlay start sits
+        // below the pin, so read it back rather than trusting the mint. A bare
+        // reorder of the band-2 apply above this open does NOT reach here: the
+        // open's band would no longer be the artifact's session band and the
+        // adapter rejects it loudly with zero writes. What this catches is that
+        // reorder CARRIED THROUGH — re-minting the overlay in the band the
+        // reorder binds the session to, which stores a start ABOVE the pin and
+        // would let the negative arm below pass on the window bound instead of
+        // the band clause.
+        //
+        // Sole exclusion is this assertion PLUS the HEAD positive control in the
+        // test below: a start under the pin rules out the window-start
+        // explanation, while the HEAD read finding the same id in the same scope
+        // rules out a closed window, a mismatched scope, and a mismatched
+        // artifact or branch.
         let stored = storage
             .get_node(&scope, &w.core.id)
             .await
