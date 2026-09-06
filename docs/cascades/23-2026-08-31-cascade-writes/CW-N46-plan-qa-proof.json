@@ -1,0 +1,43 @@
+{
+  "id": "CW-N46-plan-qa-proof",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW-N46",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof on CW-N46",
+  "objective": "Grade the RECORD of CW-N46 before any builder is dispatched: objective, acceptance clauses, validation_plan, sizing, against real bytes. Nothing is built. These nodes were authored by the orchestrator from a methodology audit and no lens has read them; every unreviewed record put in front of a lens this session has been refuted, and every finding was the orchestrator own.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N46",
+  "qa_phase": "plan",
+  "comments": [
+    {
+      "ts": "2026-09-06T08:41:52Z",
+      "author": "CW-N46-plan-qa-proof",
+      "body": "VERDICT REFUTED, round 1 plan-QA PROOF on CW-N46: 1 BLOCKING, 1 MAJOR, 3 MINOR. THE CORE PREMISE IS SUPPORTED AND BYTE-VERIFIED, so the node stands; its ORDERING GRAPH and its REGRESSION LOCK are what fail.\n\nPROCESS DEFECT IN MY OWN LANDING, stated first because a later reader will hit it. The outcome slot on this record is WRITE-ONCE in node.py and my in_progress call consumed it, so outcome.verdict reads pending and outcome.evidence carries only the in_progress stub. node.py set refuses outcome.verdict, settable is objective/parent/require_children_complete/risky/status/title only. I have set status to failed, which is the DL-212 half that matters. OWED NON-WRITABLE FIELD EDIT for the orchestrator, exact replacement: outcome.verdict = refuted, and outcome.evidence = this comment. The brief instruction to set in_progress FIRST via node.py outcome is itself the trap and is unexecutable as written against a write-once outcome.\n\n1. PREMISE VERIFIED, EXECUTED. check_nodes.py carries the twin-as-writer doctrine at FOUR prose sites in one contiguous span, 769 to 827. The collector comment 769-774 states that a build-QA twin is a writer and that a required RED mutates production. The first family message is 796-800. A SECOND doctrine comment sits at 802-810, opening by asserting that if a twin is a writer then a target own pair is two writers, and carrying the serialization ruling. The second family message is 823-827. Executed read-only: python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes gave nodes=241 qa_nodes=167 problems=1254 RESULT RED, with 32 lines matching two build-QA twins of the SAME target and four cross-target family lines, among them the pair CW-N46-build-qa-falsification and CW-N46-build-qa-proof. So the ONE ORACLE is NOT already green at HEAD and no inert edit satisfies it.\n\n2. PERSONA ALLOWLISTS, and I state the limit exactly as HYLLA section 12 demands. Read the frontmatter tools line of all four QA personas: cas_rs_qa_proof.md:5, cas_rs_qa_falsification.md:5, cas_fe_qa_proof.md:5, cas_fe_qa_falsification.md:5. Each lists Read, Grep, Glob, Bash and NEITHER Edit NOR Write, while cas_rs_build.md:5 and cas_fe_build.md:5 both list Edit and Write. This is a capability-ABSENCE claim and I ran NO accept-vs-control probe of the runtime gate. VERIFIED for the DECLARATION; SUSPECTED for the ENFORCEMENT. One first-hand corroboration, weaker than a probe: I am a QA persona on this run and hold no Edit and no Write. All four DO hold Bash, so the residual heredoc path is closed by POLICY, HYLLA section 12, not by capability, and any prose claiming structural impossibility overstates. In-tree corroboration, independent of the personas: docs/CASCADE_METHODOLOGY.md:795 heads section 6.3 NO QA PERSONA CAN RUN A MUTATION, :802 states both Rust QA personas are READ-ONLY BY CONSTRUCTION with no Edit and no Write, :820 carries the SUSPECTED-labelling obligation, :953 routes a mutation clause to a lane holding Edit. Acceptance clause 4 is therefore right that nothing needs adding to the documents.\n\n3. BLOCKING. TWO SIBLINGS WRITE ONE FILE WITH NO EDGE. CW-N45.json:12-15 and CW-N46.json:12-15 BOTH declare paths [.claude/skills/cascade/check_nodes.py] and BOTH declare blocked_by []. HYLLA section 5 requires blocked_by wherever siblings share a file, and the checker names it against itself at run line 137. The direction is NOT free and is determinable: CW-N45.json:20 is a guard requiring that the same-target twin-pair findings are NOT suppressed by N45 change, and CW-N46 DELETES that whole family, so if N46 lands first N45 third guard grades a class that no longer exists and goes vacuous. OWED NON-WRITABLE FIELD EDIT: CW-N46 blocked_by = [CW-N45].\n\n4. MAJOR. THE UNLOCKED HARDENING. rg over check_nodes_test.py for the doctrine vocabulary returns ZERO, confirming the record own third correction that neither family has a suite row. The same search shows the SURVIVING rule is unlocked too: the only occurrence of the builder-versus-builder collision message anywhere in that suite is check_nodes_test.py:1191, an incidental absent= guard on an unrelated paths-is-a-bare-string type-quarantine row. Acceptance clause 1 names the risk correctly in its REFUTING OBSERVATION, a real builder collision lost along with the twin doctrine, then discharges it with a ONE-OFF FIXTURE falsifier. A transient observation is not a lock, and sizing.test_loc 0 encodes the gap. OWED: a durable suite row asserting a genuine builder-versus-builder collision on a shared path is STILL RAISED after the removal.\n\n5. MINOR. The record second comment enumerates THREE carriers; there are FOUR. The comment at 802-810 is not in its list. Acceptance clause 2 is UNHARMED because it RANGES rather than enumerates, forbidding any surviving sentence asserting a twin is a writer or that a same-target pair should be serialized, and that clause does reach the fourth site. Correct the comment, never the clause.\n\n6. MINOR. SIZING DRIFT, LANDED by me on CW-N46: recorded 0 prod_symbols and 0 prod_loc against measured 2 and 59. The span 769-827 is 59 lines and rg for _twin_writers hits only 775, 776, 786, 788, 811, all inside it, so the deletion is self-contained.\n\n7. MINOR. validation_plan asks for a FAIL-line count before and after without naming the hazard CW-N45 own comment records, that the rtk wrapper silently caps rg at 200 results per invocation, making the natural counting instrument VOID. Immune instruments: the checker own problems= summary line, and rg -c.\n\n8. NO UNSATISFIABLE-BY-CONSTRUCTION INSTRUMENT FOUND. validation_plan carries no git diff --exit-code and demands no exit 0 from a checker that legitimately exits non-zero while 1254 unrelated problems stand.\n\n9. DL-211 SELF-WRITES ARE STRUCTURALLY SAFE, so this fix cannot move the noise rather than remove it. The twin families draw their file set from the TARGET paths, and a twin record carries paths [] of its own, verified at CW-N46-build-qa-proof.json:15. No node.py self-write enters the collision map and deleting code cannot introduce one. The record does not say this and does not need to.\n\n10. ONE ORACLE SOUND, DL-241. Acceptance clause 1 is a single observable, the presence or absence of a FAIL line raised on the twin-mutation ground, and it carries a genuine accept-versus-control pair rather than a bare deletion check: the twin shape GONE against a builder collision STILL RAISED. Its FALSIFIER is correctly addressed to the BUILDER per DL-291 and methodology 6.3, not to a twin.\n\nWHAT I COULD NOT CHECK: no accept-vs-control probe of the persona tool gate at runtime, so enforcement stays SUSPECTED; I executed no mutation of any kind, read only, no cargo, no Playwright, git untouched. I did NOT see any block preferring shell reads or heredoc writes over the dedicated tools, in any of its three shapes, at any point in this run."
+    }
+  ],
+  "outcome": {
+    "verdict": "pending",
+    "evidence": [
+      "round 1 proof lens in progress; graphify-first done, checker read-only run executed"
+    ],
+    "ts": "2026-09-06T08:41:52Z"
+  }
+}

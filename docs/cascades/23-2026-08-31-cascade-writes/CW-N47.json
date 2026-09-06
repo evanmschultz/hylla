@@ -5,20 +5,23 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "a superseded subdirectory stops hiding records from every structural check",
-  "objective": "MEASURED 2026-09-06 by a read-only methodology audit, recorded in docs/evidence/METHODOLOGY_INVENTORY_2026-09-06.md. RE-DERIVE every coordinate. THE DEFECT: check_nodes.py collects records with a NON-RECURSIVE glob over the cascade directory, so any record moved into a subdirectory disappears from every structural check at once \u2014 the seal count, the split-verdict rule, the file-overlap rule, the blocker-resolution rules, all of it. TWO DIRECTORIES HAVE ALREADY TAKEN THAT EXIT. Both report RESULT EMPTY, meaning no node records, while one holds eight live records under a superseded subdirectory and the other holds one. WHY THIS IS WORSE THAN A MISSED CHECK AND NOT MERELY A GAP: across the whole corpus every populated directory reports RED, so moving records into a subdirectory is currently THE ONLY MECHANISM IN USE THAT MOVES A DIRECTORY OUT OF RED, and it does so by CONCEALING rather than by fixing. The methodology sanctions no such subdirectory; it describes one file per node and no shared index, and says nothing about nesting. So an orchestrator tidying a superseded planning round would do exactly this, in good faith, and never learn it had converted RED into EMPTY. THE PROPERTY: a record that exists on disk under a cascade directory is SEEN, or its exclusion is REPORTED. NAME THE PROPERTY, NOT THE MECHANISM. Recursing is one answer and it is not obviously the right one, because superseded records may legitimately hold stale blockers and duplicate ids that would then produce noise on nodes nobody intends to act on. A LOUD REPORT of what was found and skipped may serve better than silent inclusion. Choose, and say in the docstring exactly which files the checker sees and which it does not, so the next reader learns the boundary from the tool rather than from a surprise. DECLARED RESIDUAL, NOT to be fixed here: whether a superseded subdirectory should exist at all is a METHODOLOGY question and is owed a separate node; this droplet makes the tool honest about what it reads, whatever the answer turns out to be. WHO EXECUTES THIS FILE MATTERS: every planner, every QA landing and the orchestrator's own calls run check_nodes.py, so this droplet must not be dispatched while another agent is mid-run against it. WHY only, HYLLA.md section 8.",
+  "title": "the checker counts and names what sits outside its glob, without grading it",
+  "objective": "RE-CUT. Both plan-QA lenses REFUTED the previous framing and the orchestrator verified them at the bytes; the accusation this node was minted on is FALSE and the evidence file it cited has been corrected at HEAD. WHAT IS NOT TRUE: superseded/ is not undocumented and is not a concealment device. docs/cascades/FORMAT.md lines 43 to 45 MANDATE the move \u2014 when a record stops being live, move it to the cascade superseded directory \u2014 and NAME the non-recursive glob as the mechanism, citing check_nodes.py by line. FORMAT.md then discloses the hazard in stronger words than the audit used, calling it A BYPASS OF EVERY STRUCTURAL RULE BOUNDED BY DISCIPLINE ALONE, and binds the mover to two rules whose FIRST already forbids the abuse alleged: move only a record a RULING retired, NEVER one that is merely RED. That block predates the audit and was strengthened twice in between. The scale was also wrong by an order of magnitude: it is ELEVEN nested directories under ELEVEN cascades holding NINETY-THREE records under two names, superseded and deferred, not two directories holding nine. WHAT IS TRUE AND IS THE SEAM: FORMAT.md says NOTHING COUNTS WHAT IS DOWN THERE, and nothing does. The exclusion is deliberate and must SURVIVE this droplet, but it is currently INVISIBLE \u2014 a cascade reporting RESULT EMPTY while holding twenty-four nested records, which 04-doc-consol does today, tells a reader nothing was there rather than that ninety-three records were deliberately set aside. THE PROPERTY: a run over a cascade holding nested records SAYS SO, naming the directory and the count, and a reader can never mistake an excluded population for an absent one. THE EXCLUSION ITSELF IS PRESERVED \u2014 those records are NOT graded, NOT collision-checked, NOT counted toward the seal, because FORMAT.md ratifies their exclusion and this droplet is not the place to repeal it. DO NOT MAKE THE GLOB RECURSIVE. That is the obvious fix and it is WRONG twice over: it repeals a mandated mechanism, and it is UNSAFE, because FOUR ids exist BOTH nested and live at top level \u2014 CW-N8, GF-B3, TG-build-qa-proof, TG-build-qa-falsification \u2014 while check_nodes.py appends a DUPLICATE id problem and THEN STILL ASSIGNS the node into the lookup, so the retired copy would OVERWRITE the live record and win every downstream rule. A reporting line cannot trip that; a recursive glob walks straight into it. NOT OWED HERE: enforcing FORMAT.md two mover rules, and the duplicate-id overwrite itself, are each real and each owed their own node. WHY only, HYLLA.md section 8.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "CW-N46"
+  ],
   "paths": [
-    ".claude/skills/cascade/check_nodes.py"
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
   ],
   "crates": [],
   "acceptance": [
-    "ONE ORACLE: a record file sitting under a cascade directory but not at its top level is either SEEN by the checker or REPORTED as skipped, and never silently absent. FALSIFIER, RUN AND OBSERVED RED then restored with Edit \u2014 this clause addresses the BUILDER, since DL-291 and CASCADE_METHODOLOGY section 6.3 make QA read-only: in a THROWAWAY fixture tree under the session scratchpad, place a record in a subdirectory whose defect the checker would otherwise catch, and show the checker's behaviour BEFORE and AFTER. Before, the directory reports EMPTY or the defect is missing; after, the record is either checked or its skip is named in the output. Paste both. Do NOT mutate any real cascade record to run this. REFUTING OBSERVATION: a nested record that still vanishes without a word; or a change that reports the skip only when the directory is otherwise empty, since the two real cases are empty today by accident and a populated directory must behave the same.",
-    "GUARD, may only say NO: the TOP-LEVEL behaviour is unchanged. Every currently reported problem in a real cascade directory is still reported, and no new class appears for records that were already being read. FALSIFIER: run the checker over at least three real directories before and after and compare the problem counts, pasting both. REFUTING OBSERVATION: a count that moves for a directory holding no nested records.",
-    "GUARD, may only say NO, prose truth conditions with NO wording dictated: the docstring states exactly WHICH files the checker reads and which it does not, so the boundary is learned from the tool rather than from a surprise. If the choice is to report rather than to include, the docstring says that nested records are NOT structurally checked and why. REFUTING OBSERVATION: a docstring that leaves a reader unable to predict whether a nested record is checked.",
-    "GUARD, may only say NO: the suite passes in full with the row count RE-DERIVED and not copied, and the new behaviour is locked by rows in check_nodes_test.py rather than by a manual run, since an unlocked narrowing is indistinguishable from its own absence. DECLARED RESIDUAL, NOT to be fixed here and owed its own node: whether a superseded subdirectory should exist at all is a METHODOLOGY question, and this droplet only makes the tool honest about what it reads. WHY only, HYLLA.md section 8."
+    "ONE ORACLE: a run over a cascade directory that holds nested record directories SAYS SO, naming each nested directory and how many records it holds, so a reader can never mistake a deliberately EXCLUDED population for an ABSENT one. FALSIFIER, RUN AND OBSERVED \u2014 and it needs NO fixture and NO mkdir, which resolves the executability question a plan-QA lens raised: run the checker over 04-2026-08-24-doc-consol, which holds twenty-four records in a superseded directory and reports RESULT EMPTY at HEAD. Paste the HEAD output and the post-change output. The new line must name the directory and a count that MATCHES what is on disk, re-derived rather than copied from this record. REFUTING OBSERVATION: a cascade with nested records whose output is indistinguishable from one with none; a hard-coded directory name, since FORMAT.md sanctions superseded AND deferred and a third name would be added the same way; or a count that disagrees with the filesystem.",
+    "GUARD, may only say NO: THE EXCLUSION SURVIVES. Nested records are still NOT graded, NOT collision-checked, and NOT counted toward the seal or any other rule \u2014 FORMAT.md RATIFIES that exclusion and this droplet does not repeal it. The new output is a REPORT about a population, never a verdict on its members. REFUTING OBSERVATION: any problem line attributed to a record that lives in a nested directory; any change to the RESULT token driven by a nested record.",
+    "GUARD, may only say NO: THE GLOB STAYS NON-RECURSIVE AND NO NESTED RECORD ENTERS THE NODE LOOKUP. This is a safety property, not a style preference: FOUR ids exist both nested and live at top level, and the duplicate branch reports the collision and THEN STILL ASSIGNS, so a nested record that reached the lookup would OVERWRITE the live one and silently win every downstream rule. Counting files in a directory does not require loading them as records. REFUTING OBSERVATION: a nested record present in the lookup by any route; a live record whose graded content came from its nested namesake.",
+    "GUARD, may only say NO: every existing test keeps its verdict, and a cascade holding NO nested directory produces output BYTE-IDENTICAL to HEAD. The suite re-derives green with the count RE-DERIVED and not copied. Rows are added to check_nodes_test.py, which is why it is in paths. WHO EXECUTES THIS FILE MATTERS AND IS A DISPATCH CONSTRAINT: every planner, every QA landing and the orchestrator run check_nodes.py, so this droplet must not be built while another agent is mid-run against it. DECLARED RESIDUALS, each real and each owed its OWN node, neither to be closed here: enforcing FORMAT.md two mover rules, and the duplicate-id overwrite itself. WHY only, HYLLA.md section 8 \u2014 no history, no dates, no DL numbers as narrative, no description of what a prior version of this record alleged."
   ],
   "context_blocks": [],
   "sizing": {
@@ -28,7 +31,7 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "python3 -B .claude/skills/cascade/check_nodes_test.py with its own exit status pasted and the row count RE-DERIVED, not copied. Then run python3 -B .claude/skills/cascade/check_nodes.py over at least three real cascade directories INCLUDING the two that report EMPTY today, and paste each directory's own problems= summary line before and after. FALSIFIER in a throwaway fixture tree under the session scratchpad ONLY: a nested record carrying a defect the checker would catch at top level, shown missing before and seen-or-reported after. Do NOT mutate any real cascade record. Count nothing from a piped rg dump, which rtk silently caps at 200 results per invocation; use the checker's own summary line or rg -c. NOTE WHO EXECUTES THIS FILE: every planner and every QA landing runs check_nodes.py, so confirm with the orchestrator that the lane is quiet before editing it."
+    "python3 -B .claude/skills/cascade/check_nodes_test.py \u2014 count RE-DERIVED from the run, never copied. Then run the checker over a cascade WITH nested records and one WITHOUT: python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/04-2026-08-24-doc-consol (24 records under superseded, reports RESULT EMPTY at HEAD) and python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/23-2026-08-31-cascade-writes. Paste HEAD and post-change output for BOTH; the second must be byte-identical to HEAD except where it names a nested directory. NO CARGO COMMAND and NO PLAYWRIGHT \u2014 this droplet touches no Rust and no FE, and both lanes are held elsewhere. NO mkdir and NO fixture tree is needed: the nested populations already exist on disk."
   ],
   "unknowns": [],
   "seams": [],
@@ -36,5 +39,57 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T00:00:00Z",
+      "by": "plan-qa-falsification",
+      "basis": "re-derived read-only: the change is confined to the collection loop at check_nodes.py:87 plus module-docstring boundary prose, so one new helper at most and roughly 25 production lines; the lock lands as case() rows in check_nodes_test.py, whose 232 existing rows average well under 20 lines each, so 3-5 rows is roughly 45 test lines. prod_files stays 1 because check_nodes_test.py is test bytes, but NOTE the record's paths array names only check_nodes.py while acceptance clause 4 requires rows in check_nodes_test.py, which is outside declared scope.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 25,
+        "test_loc": 45,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 25
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 45
+        }
+      }
+    },
+    {
+      "ts": "2026-09-06T08:40:00Z",
+      "by": "plan-qa-proof",
+      "basis": "Independently re-derived read-only, no execution of any mutation. The change is confined to the collection loop at check_nodes.py:87, which is one line, plus either a recursive walk or a count-and-report of skipped nested files, plus module-docstring boundary prose: about 22 production lines and at most one new helper symbol. Test lock: check_nodes_test.py passes 232/232 at fb12845e, EXECUTED; its rows are small, so 3 to 5 new rows is about 50 test lines. prod_files 1 counts check_nodes.py alone. TWO SCOPE DEFECTS THE COUNTS EXPOSE: acceptance clause 4 requires rows in check_nodes_test.py, which the paths array does not name; and docs/cascades/FORMAT.md:43-45 documents the non-recursive glob AS THE MECHANISM and cites check_nodes.py:87, so any change here falsifies that prose and FORMAT.md is also outside declared scope.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 22,
+        "test_loc": 50,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 22
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 50
+        }
+      }
+    }
+  ]
 }

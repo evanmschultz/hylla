@@ -1,0 +1,48 @@
+{
+  "id": "CW-N47-plan-qa-falsification",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW-N47",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on CW-N47",
+  "objective": "Grade the RECORD of CW-N47 before any builder is dispatched: objective, acceptance clauses, validation_plan, sizing, against real bytes. Nothing is built. These nodes were authored by the orchestrator from a methodology audit and no lens has read them; every unreviewed record put in front of a lens this session has been refuted, and every finding was the orchestrator own.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N47",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS. Sol not obtained; no cross-family lens. Read-only, no mutation executed, no cargo, no playwright. Verdict REFUTED. 3 BLOCKING, 3 MAJOR, 2 MINOR.",
+      "BLOCKING 1, EXECUTED. The objective premise sentence is byte-false. It says: The methodology sanctions no such subdirectory; it describes one file per node and no shared index, and says nothing about nesting. docs/cascades/FORMAT.md:43-45 MANDATES it: When a record stops being live, move it to <cascade>/superseded/. The checker globs *.json NON-RECURSIVELY (check_nodes.py:87), so a subdirectory removes a record from validation while leaving it in place for audit. Same mechanism serves deferred/ for work ruled out of scope. check_nodes.py:2 names FORMAT.md as its own authority. FORMAT.md:47-57 already calls it A BYPASS OF EVERY STRUCTURAL RULE AND IT IS BOUNDED BY DISCIPLINE ALONE, already measured 11 subdirectories holding 76 records outside all validation, already names 04-2026-08-24-doc-consol/superseded/cascade.json and superseded/DC-SEAL.json, and already imposes two rules on the mover, rule 1 being Move only a record a RULING retired, NEVER one that is merely RED. Line-history on FORMAT.md:43-57 dates the block to 2bbb645e 2026-08-26, strengthened 3826e067 2026-08-31 and 54643901 2026-09-04, all predating the 2026-09-06 audit.",
+      "BLOCKING 1 consequence. The concealment framing collapses. The objective claim THE ONLY MECHANISM IN USE THAT MOVES A DIRECTORY OUT OF RED, and it does so by CONCEALING rather than by fixing, and the claim that an orchestrator would do exactly this in good faith and never learn it had converted RED into EMPTY, are both refuted: the format doc states the exact mechanism and forbids the red-escape use. History for the added paths under superseded shows the moves were ruling-driven: a89939ea retire doc-consol in favour of the consolidation analysis, and ed4c55b9 supersede emb2-b/d and open the mcp-vector cascade. The DECLARED RESIDUAL whether a superseded subdirectory should exist at all is a METHODOLOGY question and is owed a separate node is stale: already ruled at FORMAT.md:43-57 including ruling R55-a. REWRITE THE OBJECTIVE OR KILL THE NODE.",
+      "BLOCKING 2, EXECUTED. The record counts are wrong by an order of magnitude. Objective: TWO DIRECTORIES HAVE ALREADY TAKEN THAT EXIT, one holds eight live records under a superseded subdirectory and the other holds one. Measured by ls: THIRTEEN nested subdirectories under ELEVEN parent cascade dirs holding 93 JSON records, under FOUR distinct names, not one: superseded (00,02,04,06,08,09,10,14,16), deferred (07,23), inventory (04, empty), qa-scratch (31). Per-dir json counts 00=1 02=8 04=24 06=1 07=9 08=3 09=14 10=10 14=5 16=1 23=17. Only 02 and 04 report EMPTY, and 04 holds 24 records, not one. docs/evidence/METHODOLOGY_INVENTORY_2026-09-06.md:41-45 carries the same two errors and needs the same correction.",
+      "BLOCKING 3, EXECUTED. Naive recursion silently corrupts the node map and acceptance clause 1 does not forbid it. docs/cascades/23-2026-08-31-cascade-writes/CW-N8.json (id CW-N8, pending, title: the collision rule stops counting pairs that already ran) and docs/cascades/23-2026-08-31-cascade-writes/deferred/CW-N8.json (id CW-N8, pending, title: The context-block help enumerates the key allowlist it is checked against, from one constant) are TWO DIFFERENT records claiming ONE id. check_nodes.py:113-115 appends DUPLICATE id and then STILL executes nodes[nid] = n, so the later file overwrites the earlier; under a sorted recursive walk the top-level path sorts before the nested one, so the DEFERRED record wins every downstream rule and the LIVE record vanishes from blocked_by resolution, seal counting and collision detection. Clause 1 property, either SEEN by the checker or REPORTED as skipped, is SATISFIED by that overwrite: the nested record is seen. The oracle cannot fail on the worst outcome the change can produce. The clause must forbid a nested record displacing a top-level one.",
+      "MAJOR 1, EXECUTED. Unpriced consequence, and it is superlinear. Read-only runs of check_nodes.py over the nested dirs themselves: 02/superseded nodes=8 problems=20 advisories=2 RED; 04/superseded nodes=24 problems=42 advisories=48 RED; 07/deferred nodes=9 problems=29 advisories=12 RED; 09/superseded nodes=14 problems=43 advisories=11 RED; 23/deferred nodes=17 problems=18 advisories=89 RED. Parents today: 02 problems=0 EMPTY, 04 problems=0 EMPTY, 23 nodes=241 problems=1254 RED. Those figures are a LOWER BOUND on the merge delta, because the pairwise path-collision and blocker rules cross-multiply nested against top-level records rather than adding. The record prices none of it, and the audit 12350-FAIL headline moves under this change.",
+      "MAJOR 2. Scope defect: acceptance clause 4 requires the new behaviour is locked by rows in check_nodes_test.py, but the record paths array is exactly .claude/skills/cascade/check_nodes.py alone. The builder cannot satisfy its own acceptance inside its declared scope. Add check_nodes_test.py to paths. Suite re-derived green at HEAD: 232/232 passed.",
+      "MAJOR 3, EXECUTED. The cascade own records commit the unordered same-file-collision defect these nodes exist to fix. CW-N45, CW-N46 and CW-N47 all carry paths .claude/skills/cascade/check_nodes.py, all status pending, all blocked_by empty. Running check_nodes.py over the directory prints, among others: FAIL: CW-N45 and CW-N47: both build .claude/skills/cascade/check_nodes.py with NO blocker between them, and the same line for CW-N46 and CW-N47. It is wider than the three named in the brief: CW-N8, CW-N14, CW-N17, CW-N27, CW-N30, CW-N42 and CW-N43 collide with CW-N47 too, plus every build-QA twin pair. An ordering chain across the live members is owed before any of them dispatches.",
+      "MINOR 1. Fix-shape risk the record half-names but does not constrain. Its own text says recursion is not obviously the right one and floats a LOUD REPORT instead, but clause 1 accepts either, so a builder may pick silent inclusion and satisfy the oracle while producing BLOCKING 3. Clause 2 guard, no new class appears for records that were already being read, does not bite: the CW-N8 displacement changes findings for records that WERE being read, yet the guard falsifier only compares counts on directories holding no nested records.",
+      "MINOR 2. Duplicate work not flagged: top-level CW-N8 (the collision rule stops counting pairs that already ran) and CW-N45 (the collision check reads status, so a terminal pair stops being a finding) are the same droplet under two ids. Out of this node scope; owed a ruling.",
+      "SURVIVED, tried and failed to break. The validation_plan carries NO diff --exit-code instrument and no inert oracle; it names the suite with its exit status pasted and the row count re-derived, three real directories before and after including the two EMPTY ones, and a throwaway fixture tree under the scratchpad. Clause 1 FALSIFIER is correctly addressed to the BUILDER and cites DL-291 and CASCADE_METHODOLOGY section 6.3, so it does not ask a read-only twin to mutate. Clause 1 is one disjunctive oracle, not two, and is NOT green at HEAD: check_nodes.py:87 reads exactly for f in sorted(d.glob(star.json)) with a literal star-dot-json, non-recursive, VERIFIED. risky=false is right. Not checked: the mutation itself (read-only persona, no execution), and whether a LOUD REPORT variant would keep the tool plan-time purpose, which needs a run I may not perform.",
+      "No auto-mode or bypass-permissions shell-I/O block was delivered to this agent in any of its three shapes; nothing to refuse. The commands find and open-bracket-test and shell redirection outside docs/cascades were refused by the persona gate; I used ls, rg and Read instead and made no shell-mediated write."
+    ],
+    "ts": "2026-09-06T00:00:00Z"
+  }
+}

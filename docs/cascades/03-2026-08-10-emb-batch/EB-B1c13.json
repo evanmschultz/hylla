@@ -10,7 +10,6 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "EB-B1c9",
     "EB-B1c14"
   ],
   "paths": [
