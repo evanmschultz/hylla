@@ -10,8 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "TS-plan-qa-falsification-r2",
-    "TS-plan-qa-proof-r2"
+    "TS-plan-qa-falsification-r3",
+    "TS-plan-qa-proof-r3"
   ],
   "paths": [],
   "crates": [],

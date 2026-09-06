@@ -1,0 +1,40 @@
+{
+  "id": "CM-7-3-plan-qa-falsification-r3",
+  "cascade": "capability-mint",
+  "parent": "CM-7",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Plan-QA falsification: CM-7-3",
+  "objective": "ROUND 2. Round 1 REFUTED this target. Grade the REPAIRED record and the CURRENT bytes, never the round-1 text. The round-1 verdict is verbatim in the superseded twin's outcome.evidence in this directory - read it first.\n\nWHAT WAS REPAIRED ACROSS CM-7-1, CM-7-2 AND CM-7-3, all applied through node.py to the OPERATIVE fields rather than recorded beside them:\n  CM-7-1 objective now states SCHEMA_VERSION is 4, not 3. Acceptance was rebuilt from four clauses to seven, splitting the fused declared-NOT-NULL introspection from the behavioural INSERT rejection, splitting the vacuous migration-failure falsifier from the positive empty-v3-upgrades oracle, and naming the two oracles that live in the audit crate's lib.rs. Its validation_plan filter was WIDENED and the widening was EXECUTED: the bare test(migrate) filter lists 10 tests and reaches NEITHER of those oracles; the new filter lists 12 and reaches both.\n  CM-7-2 acceptance now requires the secret lock to ENUMERATE the columns the INSERT writes rather than hard-coding eleven, states that snapshot is i64 so emptiness is unrepresentable and no snapshot arm exists, and owns the whole-workspace caller update with a cargo check --workspace --all-targets --all-features clause - the only instrument that can observe it, since the focused admission filter runs two crates and cannot see the CLI.\n  CM-7-3 objective and acceptance now scope it TESTS-ONLY, because CM-7-2 landed the production diff under its green-workspace clause. Its error-rendering clause was narrowed to the failures reachable from the CLI's own file, which is what its declared paths can observe.\n\nTWO ORCHESTRATOR RULINGS YOU MAY ATTACK RATHER THAN DEFER TO.\n  R1 - CM-7-2 owns the production diff INCLUDING the CLI call site; CM-7-3 is tests-only. A signature change with an unupdated caller ships a red workspace, and this cascade already shipped that break once. The alternative reading leaves CM-7-3 with zero production diff and re-creates the compile break.\n  R2 - the DL-242 split demanded for CM-7-3's four independently-falsifiable clauses is NOT applied, because those nodes are already complete with shipped, green code (executed: 20/20 admission, 13/13 capability). A plan-shape split cannot be applied retroactively through set or replace, and reopening working code to satisfy a record shape trades software for tidiness. The acceptance rewrite makes each oracle separately GRADEABLE; the residual one-oracle violation is CARRIED as a finding, not closed. Say so if you think that is wrong.\n\nWHAT REMAINS UNAPPLICABLE and is deliberately not hidden: several repairs need paths, crates, parent or unknowns, all CREATE-ONLY in node.py today. They are recorded as owed rather than silently dropped. Also NOT applied: the round-1 list proposed set --field status --value failed on three sealing proof twins. That is ILLEGAL - complete is TERMINAL in node.py's transition table - so their acceptance arrays were synced to the repaired targets instead, and the status half is owed.\n\nEVIDENCE RULES: RE-DERIVE every path, symbol and line before relying on it, including every one above. An ORACLE is a clause an INERT change FAILS; a GUARD is inert-satisfied and can only say NO. An ENUMERATED observation cannot settle a UNIVERSALLY QUANTIFIED clause. Be hard on ABSENCE claims - distinguish no PRODUCTION callers from no callers, which has been muddled here before. Counts are telemetry, never grounds to fail a plan. Where you cannot settle something, say UNVERIFIED and why.\n\nYOUR TARGET IS CM-7-3. Read CM-7-3.json in full, plus its parent and siblings.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "`capability mint` REQUIRES artifact-id, branch and snapshot. Absent is a typed missing-argument error and empty is a typed invalid-value error - two distinct outcomes, as the existing workflow-id handling already does.",
+    "HYLLA CHOOSES NO DEFAULT. No fallback to 'main', no inference from git HEAD, no compiled constant. FALSIFIER: a mint that succeeds with any of the three unsupplied.",
+    "The printed line still feeds `workflow run --capability` VERBATIM, and the scope the operator passed to mint is the scope stored. FALSIFIER: mint accepting one branch and storing another.",
+    "The token still enters no Report path and no tracing call, and no rendering of any error carries it. EACH NEW FAILURE MODE renders with no token and no uuid-shaped substring, in all four renderings. That is the outcome; which oracle carries it is the builder's.",
+    "THE TWO EXISTING WIRED-TREE TESTS ARE UPDATED, NOT DELETED. Adding three required args breaks capability_subcommand_parses_through_the_real_tree and capability_subcommand_rejects_an_empty_workflow_id, both in cmd/mod.rs. FALSIFIER: either test missing from the tree at the end of this droplet."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "GRADE AGAINST THE TARGET'S OWN VALIDATION PLAN, reproduced below, and use ITS instruments -- not one you or an earlier draft of this twin preferred. A twin that runs an instrument the target FORBIDS grades a property the target does not claim, and it passes, which is the direction that hides defects. Re-derive every line number the target cites; they are hints. Report the suite counts you measure DIFFERENTIALLY, and distinguish a CRASH from a RED SUITE on two observables -- traceback count AND case count -- since a crash aborts collection and reports fewer cases.",
+    "TARGET PLAN STEP 1: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(capability)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CM-7-3",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
