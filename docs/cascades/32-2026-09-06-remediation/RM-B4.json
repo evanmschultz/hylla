@@ -89,5 +89,32 @@
       "body": "OWED NON-WRITABLE FIELD EDIT - sizing, create-only in the writer. Orchestrator, the re-derived block for this node after the round-2 widening is prod_symbols 2, prod_loc 75, test_loc 150, prod_files 1. The previous 1 and 55 and 120 were written against a directory-scoped verb reusing the existing records helper unchanged. Tree-wide discovery needs its own walk over every cascade directory keyed by id with a duplicate-id refusal, which is a second symbol, and the fixture trees for clause 1 and for falsifier mutation ONE are multi-directory, which is where the test growth is."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T22:38:17Z",
+      "by": "orchestrator",
+      "basis": "Re-derived after the holder-discovery universe widened from one directory to the whole cascades tree, which is what closes the round-1 blocking finding that a directory-scoped pass misses the verified cross-cascade edge from D25-SPECCITE2 to the EV-3g twins.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 75,
+        "test_loc": 150,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 55,
+          "measured": 75
+        },
+        "test_loc": {
+          "recorded": 120,
+          "measured": 150
+        }
+      }
+    }
+  ]
 }

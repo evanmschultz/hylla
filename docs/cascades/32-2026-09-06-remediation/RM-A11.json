@@ -18,7 +18,8 @@
   ],
   "crates": [],
   "acceptance": [
-    "Every record id named in the replacement pointer resolves to a file in this cascade directory, and every live section 4 item number is accounted for by exactly one named id - checked as set equality, so a defect cannot be lost in the deletion."
+    "Every record id named in the replacement pointer resolves to a file in docs/cascades/32-2026-09-06-remediation, checked as containment that prints by name any id which does not - so the pointer cannot name a record that was never minted, and a defect cannot be pointed at nothing.",
+    "GUARD: docs/HANDOFF.md contains no section 4 heading and no item-numbered defect entry after the edit."
   ],
   "context_blocks": [
     {
@@ -37,15 +38,22 @@
     "prod_files": 1
   },
   "validation_plan": [
+    "comm -23 <(rg -oN 'RM-[A-Za-z0-9]+' docs/HANDOFF.md | sort -u) <(ls docs/cascades/32-2026-09-06-remediation | rg -oN '^RM-[A-Za-z0-9]+' | sort -u) must print NOTHING - every record id the pointer names has a file, named if it does not.",
     "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/32-2026-09-06-remediation",
-    "FALSIFIER, run and observed RED: name a record id in the pointer that does not exist; the set-equality check must report it. A pointer at nothing is how a defect list is lost."
+    "FALSIFIER, run and observed RED: name a record id in the pointer that does not exist; the containment command must print it. A pointer at nothing is how a defect list is lost."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T22:41:00Z",
+      "author": "planner-opus-r2",
+      "body": "ROUND-2 REPAIR closing falsification BLOCKING-3. The old single clause demanded set equality between record ids named in the pointer and LIVE SECTION 4 ITEM NUMBERS, while the only named instrument was check_nodes.py, which reads cascade node records and has zero knowledge of docs/HANDOFF.md prose or of section-4 item numbers. The clause was unfalsifiable as specified and its falsifier named a check no droplet in this segment builds. REPAIRED BY SCOPING TO WHAT AN INSTRUMENT CAN SEE: id-to-file containment, which comm and ls do observe. The item-to-record accounting has NOT been dropped from the segment - RM-A10 acceptance clause 2 owns it, over the item numbers found in the bytes, and it is deliberately not restated here because restating a clause in a node that cannot observe it is how an unfalsifiable clause survives review."
+    }
+  ],
   "outcome": null,
   "sizing_rederived": [
     {

@@ -5,7 +5,7 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "ContributionShare newtype: make the fraction-versus-percent unit unrepresentable before assembly arms it",
+  "title": "ContributionShare in hylla-model: one unit-carrying value type across the three declarations, so no raw f64 crosses a boundary",
   "objective": "One concept, three declarations, two units, and the two range validators OVERLAP so neither can catch a missed conversion. crates/hylla-audit/src/model.rs:179 declares Contribution.pct as a FRACTION in 0..1, range-validated at the insert API. crates/hylla-workflow/src/fusion/mod.rs:70 declares Contribution.pct as PERCENT with a scaling accessor audit_fraction at :274, and its own comment at :66 calls a verbatim insert a 100x error. crates/hylla-workflow/src/audit_agent.rs:1040 declares AgentContribution.pct as PERCENT with an independent second copy of the same conversion at :1053. audit_agent.rs:1049 states the overlap precisely: pct = 0.5 passes the 0..100 report guard AND the 0..1 audit guard and lands as 50 percent. The comment is the enforcement, and a comment is not one. Introduce one value type owned by the shared leaf, with a private field and from_fraction / from_percent / as_fraction / as_percent constructors and accessors, and carry it in all three structs so no call site can pass the wrong unit. The addition to hylla-model is ADDITIVE ONLY: no existing hylla-model signature changes, so no dependent crate's compile can break while this lands.",
   "status": "pending",
   "risky": false,
@@ -34,9 +34,11 @@
     "hylla-mcp"
   ],
   "acceptance": [
-    "A value constructed from a percent reading and a value constructed from the numerically equal fraction reading are NOT equal, and the audit insert boundary receives the fraction in both cases; the pre-change code accepts the percent reading verbatim and stores it 100x high.",
-    "The three declarations carry the shared value type rather than a bare f64, so a raw f64 cannot be assigned into any of them; the scaling expressions divided by 100 at crates/hylla-workflow/src/fusion/mod.rs:275 and crates/hylla-workflow/src/audit_agent.rs:1054 no longer exist in production bytes.",
-    "The value type rejects a fraction outside 0..1 and a percent outside 0..100 at construction, fail-loud with a typed error, and the rejection is asserted at both bounds of both constructors."
+    "ORACLE. Driving the PRODUCTION naive fusion path at crates/hylla-workflow/src/fusion/naive.rs, which today builds shares from segment text lengths as percents at :110, and handing its result to the hylla-audit insert boundary, the value the boundary receives for a 10/30/60 split is 0.1, 0.3 and 0.6 - the FRACTION - with no scaling expression anywhere between the two, because the shared value type carries the unit across the boundary. Pre-change the same route depends on a hand-written divide-by-100 at crates/hylla-workflow/src/fusion/mod.rs:275, and deleting that line stores 10.0, 30.0 and 60.0. An inert change fails this: it is a numeric assertion on the value that arrives, not a check that a converter was called.",
+    "GUARD, and it pins a NON-ZERO numeral inside the overlap deliberately: a share built from the percent reading 50 and a share built from the fraction reading 0.5 are EQUAL, while a share built from the percent reading 0.5 and a share built from the fraction reading 0.5 are NOT equal. Asserting at 0.0 would pass by coincidence because from_percent(0.0) and from_fraction(0.0) are equal, so 0.0 is explicitly not the pinned value. This clause does NOT claim the confusion is unconstructible - a producer holding a percent reading of 0.5 can still call from_fraction and be accepted. What the type buys is that no RAW f64 crosses any of the three declarations, so a value cannot be silently reinterpreted in transit; the residual is a wrong constructor CHOICE at one site, which is visible in a diff.",
+    "GUARD: the three declarations at crates/hylla-audit/src/model.rs:195, crates/hylla-workflow/src/fusion/mod.rs:79 and crates/hylla-workflow/src/audit_agent.rs:1040 carry the shared value type rather than a bare f64, so a raw f64 cannot be assigned into any of them; and the scaling expressions divided by 100 at crates/hylla-workflow/src/fusion/mod.rs:275 and crates/hylla-workflow/src/audit_agent.rs:1054 no longer exist in production bytes.",
+    "GUARD: the type rejects a fraction outside 0..1 and a percent outside 0..100 at construction with a typed fail-loud error, asserted at BOTH bounds of BOTH constructors, and separately for NaN and for infinity. NaN is named because the current hylla-audit check at crates/hylla-audit/src/lib.rs:1176 is a range contains that is FALSE for NaN by design; a builder respelling it as a pair of comparisons would silently admit NaN and this clause would otherwise stay green.",
+    "GUARD: the wire cannot bypass the constructors. All three structs derive Deserialize (crates/hylla-audit/src/model.rs, crates/hylla-workflow/src/fusion/mod.rs, crates/hylla-workflow/src/audit_agent.rs), so a transparent newtype would deserialize a raw f64 straight into the private field and a wire value of 50.0 would become a fraction unchecked. The type therefore deserializes THROUGH its checked constructor, asserted by feeding a JSON 50.0 into a fraction-typed field and observing a deserialization error rather than a value."
   ],
   "context_blocks": [
     {
@@ -104,6 +106,43 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-06T18:26:00Z",
+      "author": "cascade-planner-opus",
+      "body": "ROUND-2 REPAIR. THE SINGLE ORACLE, named as the size-smell requires: the value the hylla-audit insert boundary receives when the PRODUCTION naive fusion path runs a 10/30/60 split is 0.1/0.3/0.6. Everything else is a GUARD that can only say NO - constructor equality at the pinned non-zero numeral, no bare f64 in the three declarations, range and NaN rejection, and the serde bypass refusal. Break the unit anywhere on that route and the numeric assertion goes red. BLOCKING-4 CLOSED. The falsification lens finding is CONFIRMED at bytes this session: changing the field type breaks FIVE files the old paths never named - crates/hylla-audit/src/lib.rs:1176 (the range validator reading c.pct) and :1248 (the SQL bind), crates/hylla-audit/src/error.rs:150-154 (PctOutOfRange carries pct: f64), crates/hylla-workflow/src/fusion/naive.rs:106-110 (PRODUCTION, cfg(test) is at :263), crates/hylla-workflow/src/fusion/bage.rs:387 and :391 (PRODUCTION, cfg(test) at :412), and crates/hylla-mcp/src/tools/audit.rs:370-374 (TEST bytes, cfg(test) at :318, but it still must COMPILE). All six are now in paths; hylla-mcp is now in crates; validation_plan gained a hylla-mcp command. LANE DISJOINTNESS WAS FALSE AND IS NOW FIXED: with hylla-mcp in scope this droplet could have run concurrently with the RM-F1 to RM-F8 to RM-F9 chain, which MUTATES hylla-mcp while this one RUNS its suite. blocked_by now carries RM-F9, putting this at the TAIL of the segment hylla-mcp lane, so the crate has a strict total order within RM-F: RM-E5 and RM-E6, then RM-F1, then RM-F8 with RM-D10, then RM-F9, then RM-F3. Placing it at the tail rather than the head is deliberate: at the head it would ALSO have needed edges to RM-E5 and RM-E6, and the four-crate blast radius is larger than any single mcp droplet. TWO MAJORS ALSO CLOSED. The unrepresentable claim is WITHDRAWN from the title and from acceptance - the ranges overlap in 0..1 so a producer holding a percent reading of 0.5 can still call from_fraction; what the type buys is stated exactly, and clause 2 pins 0.5 against 50.0 because 0.0 passes both constructors equally and would be satisfied by coincidence. The serde bypass is now its own guard: all three structs derive Deserialize, so a transparent newtype would admit a wire 50.0 as a fraction with no check. NaN is named explicitly because the current guard at hylla-audit/src/lib.rs:1176 is a range contains, FALSE for NaN by design, and a respelling into two comparisons would admit it silently. FORK 2 IS RESOLVED BY DEVELOPER RULING: ContributionShare lives in hylla-model, additive-only. Recorded because the record previously asked - it no longer does. The proof-lens MINOR about the -E test(contribution) filter missing crates/hylla-workflow/src/fusion/mod.rs:546 is closed by running -p hylla-workflow UNFILTERED."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T18:25:00Z",
+      "by": "cascade-planner-opus",
+      "basis": "Re-derived round 2 after the falsification lens found FOUR production files and one test file outside the old paths. prod_files 7 to 11 - production edits are hylla-model contribution.rs and lib.rs, hylla-audit model.rs lib.rs error.rs and Cargo.toml, hylla-workflow fusion/mod.rs fusion/naive.rs fusion/bage.rs audit_agent.rs and Cargo.toml. crates/hylla-mcp/src/tools/audit.rs is in paths but its edit is TEST bytes (cfg(test) at :318, the Contribution literal at :370-374) so it is not counted in prod_files. prod_loc 95 to 110 for the two extra production call sites - naive.rs:106-110 and bage.rs:387,391 - plus the serde try_from. prod_symbols 3 to 2: the two new types, ContributionShare and its typed error; the deleted audit_fraction accessors are not new symbols. test_loc 120 to 160 for the NaN, infinity and deserialization guards.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 110,
+        "test_loc": 160,
+        "prod_files": 11
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 3,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 95,
+          "measured": 110
+        },
+        "test_loc": {
+          "recorded": 120,
+          "measured": 160
+        },
+        "prod_files": {
+          "recorded": 7,
+          "measured": 11
+        }
+      }
+    }
+  ]
 }

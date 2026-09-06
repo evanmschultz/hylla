@@ -77,6 +77,11 @@
       "ts": "2026-09-06T18:15:00Z",
       "author": "planner-opus",
       "body": "SINGLE ORACLE, named because the sizing writer flagged the counts. THE ORACLE IS: a mutation of the fixture workspace tree changes the derived record for exactly the crate mutated and no other. All three acceptance clauses are instances of that one observable - test-count mutation, dependent-edge mutation, and the missing-manifest case which is the same observable at its boundary where the derivation cannot be performed at all. There is no second falsifier here: nothing in this droplet renders, gates, or reads a document. The counts are high because five properties share one derivation walk; splitting per property would produce five droplets whose oracle is the same sentence with one word changed, which is not a seam."
+    },
+    {
+      "ts": "2026-09-06T22:43:00Z",
+      "author": "planner-opus-r2",
+      "body": "ROUND-2: acceptance UNCHANGED, and falsification MAJOR-10 is closed on the sibling rather than here. MAJOR-10 was a direct contradiction - this record clause 3 makes a manifest-less directory under crates/ an Err, while the old RM-A3 clause 1 required adding a directory under crates/ to turn doc-counts red and then GREEN after regeneration, which is impossible when the derivation errors and --write cannot run. RM-A3 has been re-cut to a Rust-only repoint whose acceptance is an artifact-mutation discrimination and names no empty directory at all, so the contradiction has no remaining surface. Clause 3 stays as written: a check that passes when it cannot see its target is worse than no check, and that is the whole premise of this segment."
     }
   ],
   "outcome": null,

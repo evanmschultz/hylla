@@ -7,7 +7,7 @@
   "lens": null,
   "title": "generate state out of prose (replan)",
   "objective": "Successor to RM-A, which the orchestrator wrongly set to failed - a status LEGAL_NEXT makes terminal. Rounds belong to LENSES, never to targets: a refuted plan node should stay in_progress while its children are repaired. RM-AR carries RM-A's objective and owns its eleven children after repair. Round-1 lenses found: sizing overstated at 907 against a real 757; RM-A3 and RM-A6 assigning production Rust edits to the orchestrator against HYLLA section 5; RM-A4 validating a count where its own clause requires set containment naming the missing item; four clauses a CORRECT fix would fail; RM-A3 clause 2 satisfiable by an INERT reformat of the same false prose; RM-A7 pinned by no acceptance anywhere so it would ship green governing nothing; and RM-A2's derived-versus-committed oracle passing over a wrong artifact because no clause requires the full key set.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [],

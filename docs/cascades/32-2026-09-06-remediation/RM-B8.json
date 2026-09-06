@@ -12,7 +12,10 @@
   "blocked_by": [
     "RM-B4"
   ],
-  "paths": [],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
   "crates": [],
   "acceptance": [
     "For every ordered pair of statuses where the destination is reachable from the source by ANY path through the writer own transition table, a single outcome call from the source lands the verdict and leaves the node at the destination - the pairs are derived by walking the table rather than enumerated in the test, so a table edge added or removed later moves the covered set without editing the test, and a pair that is NOT reachable by any path is still refused.",

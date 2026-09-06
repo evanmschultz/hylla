@@ -54,7 +54,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T22:36:00Z",
+      "author": "planner-opus-r2",
+      "body": "ROUND-2 REPAIR closing falsification BLOCKING-1 and MINOR-12. BLOCKING-1: set equality in both directions is unsatisfiable by a correct work-index, which emits ids from all 24 record-carrying cascade directories while the deleted block covers the active chain. Now one-direction containment. MINOR-12: the old falsifier called both of its outcomes a result and therefore could never go red; the new one mutates the derived view and demands the comparison name the missing id. THE STATUS-CLASS COMPARISON WAS DELIBERATELY DROPPED FROM ACCEPTANCE, not forgotten - no command in this segment can join an id to a class word in prose, so a clause requiring it would be unfalsifiable in exactly the way BLOCKING-3 named on RM-A11. If the operator observes a class mismatch while running the containment command it is a pre-existing false status and belongs in a new record, not in this one acceptance."
+    }
+  ],
   "outcome": null,
   "sizing_rederived": [
     {

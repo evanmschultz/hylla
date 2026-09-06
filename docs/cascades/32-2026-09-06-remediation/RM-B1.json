@@ -91,5 +91,32 @@
       "body": "ROUND-2. THREE BLOCKING FINDINGS CLOSED, ALL THREE THE SAME DEFECT CLASS - AN ORACLE THAT SAMPLES A UNIVERSAL. CLOSED, sampling: the old clause 1 differential ran over ONE fixture directory, so coverage was bounded by the fixture and not by the rule set - the two lenses independently measured it reaching at most 6 of the 14 executable terminal gates. The new clause 1 PARSES the checker module and asserts the collected set of executable comparisons against the refutation literal is exactly the ones inside the two named predicates and empty elsewhere. That RANGES over every site BY CONSTRUCTION, is fixture-independent, and covers a site added to the module later. CLOSED, the sink blindness: the old clause read the problems sink only, and three of the fourteen sites write ADVISORIES - lines 1238, 1393 and 1704, two of them the very anchor and prose-ref exemptions the objective names as targets. A parse-level oracle is sink-agnostic, so the blindness cannot recur, and falsifier mutation TWO reverts an advisories-sink site specifically to prove it. CLOSED, the unprovokable positions: the old clause 2 enumerated four GRAPH positions and zero field-content positions, so sites 752, 779, 783 and 1652 - which fire only on a record carrying contended paths or crates unreachable from an owned path - were unreachable by its fixture. Clause 2 is now a predicate-semantics guard rather than a position enumeration, and falsifier mutation ONE reverts 1652 specifically, which no fixture built from graph positions can reach. NEW AND STRUCTURAL, found by re-deriving the bytes rather than by either lens: the fourteen sites carry TWO DISTINCT MEANINGS and the old objective demanded ONE predicate, which would have been a semantic regression. The dead-blocker rule at 578 treats a COMPLETE blocker as SATISFYING, while the anchor exemption at 1238 treats complete as non-dispatching alongside failed. One predicate collapses those and either starts reporting complete blockers as dead or stops exempting complete records. Two predicates, DEAD and NON-DISPATCHING, with clause 2 and falsifier mutation THREE locking them apart. THE HARM CASE the falsification lens named is closed by this droplet and needs no separate work: once site 752 reads withdrawn as DEAD, a withdrawn cascade-09 record stops contending for the gate file, so the unclearable red - where the only sanctioned repair, blocking one on the other, is itself refused at 578 - cannot arise. OWED NON-WRITABLE FIELD EDIT - sizing, which is create-only in the writer. Orchestrator, the re-derived block for this node is prod_symbols 2, prod_loc 40, test_loc 110, prod_files 1. The previous 1 and 30 and 70 were written against the one-predicate design and against a fixture-differential test."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T22:38:17Z",
+      "by": "orchestrator",
+      "basis": "Re-derived by the round-2 repair planner after the oracle was rebuilt from a fixture differential into a module-parse check. The parse ranges by construction and is sink-agnostic, which is what closes the 6-of-14 sampling defect the round-1 falsification lens found.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 40,
+        "test_loc": 110,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 40
+        },
+        "test_loc": {
+          "recorded": 70,
+          "measured": 110
+        }
+      }
+    }
+  ]
 }

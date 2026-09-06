@@ -12,7 +12,10 @@
   "blocked_by": [
     "RM-B8"
   ],
-  "paths": [],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
   "crates": [],
   "acceptance": [
     "For every status in the writer own published set, a withdraw call is accepted if and only if that status has an EMPTY outgoing row in the transition table - the sources are derived by reading the table rather than enumerated in the test, so a status whose terminality changes later moves the covered set without editing the test - and an accepted call leaves the record at withdrawn with the stated reason recorded and every other field of the record byte-identical, outcome included.",

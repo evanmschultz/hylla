@@ -122,8 +122,12 @@ One JSON object per file. Unknown keys are a validation error, not a warning —
   across cascades.
 - **`status`** — `pending | in_progress | complete | failed | blocked`. `failed` is first-class and
   stays visible in position (§8).
-- **`blocked_by`** — the ONLY ordering primitive (§7). Every id must resolve to a node file in this
-  cascade. Nesting expresses containment, NEVER order.
+- **`blocked_by`** — the ONLY ordering primitive (§7). Every id must resolve to a node file SOMEWHERE
+  under `docs/cascades/`. Same-cascade is the common case. **A CROSS-CASCADE id is LEGAL**: real
+  dependencies cross cascades and the corpus carries such edges today. An id resolving NOWHERE in the
+  tree is DANGLING and is a defect. The single-directory checker cannot tell the two apart and reports
+  both, so a per-directory dead-edge count INFLATES by the number of cross-cascade edges. The tree-wide
+  classifier is what distinguishes them. Nesting expresses containment, NEVER order.
 - **`context_blocks[].ref`** — `path:line` or `path:line-line`.
   **`anchor_state` is REQUIRED on every block: `"existing"` or `"new"`.** `"existing"` MUST resolve
   against real bytes; the checker enforces it. Never encode this in prose — the first planner under
