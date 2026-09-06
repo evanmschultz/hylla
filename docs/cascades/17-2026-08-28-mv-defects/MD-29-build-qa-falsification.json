@@ -1,0 +1,38 @@
+{
+  "id": "MD-29-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "MD-29 build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: crates/hylla-model/src/changeset.rs:42 states that a single ChangeSet NEVER MIXES SCOPES. The type does not enforce that and cannot: every field is public, so a caller can construct or deserialize a valid batch scope alongside a node carrying a DIFFERENT ArtifactRef. Batch validation passes, then node validation returns Node(InvalidScope) -- which is correct behaviour and exactly the reachable construction the docstring says does not exist. This matters beyond tidiness because Hylla INGESTS this repo and generates summaries from these bytes, so a false invariant in a docstring becomes a false fact in the graph. State what validate() ACTUALLY guarantees: the batch scope is checked first and its fault outranks item faults, and item scopes are checked independently.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-29"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The docstring no longer asserts that a ChangeSet cannot mix scopes, and states the real ordering guarantee instead. REFUTING OBSERVATION: any surviving claim that mixing is unreachable.",
+    "A TEST constructs the counterexample -- valid batch scope, node carrying a different invalid ArtifactRef -- and asserts it yields Node(InvalidScope), pinning the behaviour the docstring now describes. REFUTING OBSERVATION: no such test, which would leave the new wording as unbacked as the old.",
+    "GUARD: the four existing ChangeSet scope tests stay green and untouched.",
+    "GUARD: zero production logic changes -- docstring plus one test only."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-29",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

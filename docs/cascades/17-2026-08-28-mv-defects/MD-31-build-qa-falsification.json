@@ -1,0 +1,38 @@
+{
+  "id": "MD-31-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "MD-31 build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: TWO ORACLE DEFECTS in one test, both on the same observable -- what the v11 refusal actually guarantees. First, acceptance requires that a REOPENED CONNECTION report the schema version still 10, and the test never closes or reopens: it checks the handle it created. The discriminating case is real -- swap the path for a v11 database while the old handle stays attached to the previous inode and the shipped assertions pass while the prescribed observer goes red. Second, the profile-name oracle is assert msg.contains(leaky), which passes when the profile field is omitted entirely and unrelated text contains unleaky. The refusal itself is byte-supported and runs before the transaction; what is weak is how it is graded.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-31"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The version assertion runs against a CONNECTION OPENED AFTER the refusal, not the handle that performed it. REFUTING OBSERVATION: the same handle being reused, which cannot distinguish an uncommitted stamp from a committed one.",
+    "The profile-name assertion pattern-matches the name or its quoted rendering rather than testing containment. REFUTING OBSERVATION: a rendering that omits the profile field passing because an unrelated word contains the name as a substring.",
+    "GUARD: the credential-absence assertions are unchanged and still pass across Display, alternate Display, Debug and alternate Debug, on the error AND its source.",
+    "GUARD: no production change to the refusal or its ordering before the transaction."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-31",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

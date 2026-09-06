@@ -180,7 +180,18 @@
 >   DL-89 helper-only, and the DTO-entry parity docstring is false while `max_batch_items` is
 >   read-only). `EV-OVERLAP-VEC-c` likewise failed-kept on a guard met in intent and missed in
 >   letter (the migration test still compares zero pairs while two sentences say otherwise);
->   `EV-OVERLAP-VEC-d` owns it, test-only. `CW-N29i` itself then failed-kept on its NINTH prose round (an example printed unquoted
+>   `EV-OVERLAP-VEC-d` owns it, test-only. · `42dc38db` (`MD-27p` failed-kept: the working-band
+>   clobber refusal now names the bound that COLLIDED, through a typed adapter enum rather than a
+>   free-form label, with all ten start-passing call sites checked by both lenses and the pair
+>   bidirectionally locked so the bound cannot be a constant in either direction; the port gained a
+>   pinned-bytes test; **both sweeps returned every universal holding, the first empty false-universal
+>   result in this cascade.** Refuted on the UNLOCKED-HARDENING class: the bound label is not port
+>   vocabulary at all, since the adapter enum is private and the double renders the same two labels as
+>   hand-written literals that the shared contract case never asserts, so changing the double's label
+>   leaves every suite green. Two backends agree by hand with nothing holding them together.
+>   `MD-27p2` joins them through the contract case and repairs three prose defects, including a
+>   docstring claiming no reader holds the port to a spelling while the MCP enrichment suite asserts
+>   that remedy sentence verbatim end to end). `CW-N29i` itself then failed-kept on its NINTH prose round (an example printed unquoted
 >   where only the quoted spelling is unseen): the medium is wrong, so `CW-N29k` binds every docstring
 >   example to a locked suite row through a reconciliation case rather than writing another sentence.
 >   `EV-3n` COMPLETE at `015900b1` (the CLI GraphSource forwards storage's band rule; direct

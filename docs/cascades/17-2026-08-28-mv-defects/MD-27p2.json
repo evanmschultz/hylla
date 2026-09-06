@@ -1,0 +1,43 @@
+{
+  "id": "MD-27p2",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the colliding bound label is joined across backends",
+  "objective": "SUCCESSOR OF MD-27p (FAILED, work KEPT at 42dc38db, which made the working-band clobber refusal name the bound that actually collided on both backends). THE REFUTATION IS AN UNLOCKED HARDENING: the colliding bound label is NOT port vocabulary. The adapter enum is private to crates/hylla-storage-libsql, the in-memory double in crates/hylla-test-support renders the same two labels as HAND-WRITTEN LITERALS, and the shared contract case asserts the variant, the marker, the remedy and the offending snapshot NUMBER but never the label. Changing the double literal to any other spelling leaves test-support, the contract case on both backends and every other suite green; only a same-file assertion reds. Two backends were made to agree by hand and nothing holds them together, which is exactly the hazard the adapter enum docstring itself names. THE SEAM: the contract case asserts the colliding bound label, and the two backends take that label from ONE source rather than from two hand-written spellings. THREE PROSE REPAIRS RIDE ALONG, stated as truth conditions with no wording dictated: the port test docstring claims no reader can hold the port to a spelling, which is byte-false because the MCP enrichment suite asserts the submit remedy sentence verbatim end to end; the traits rustdoc dropped a qualifier the adapter carries and now says the Structural arm exempts working-band nodes when a node closed INTO the band is refused; and the vocabulary compile lock enumerates rather than ranges, so a variant added with a bare match arm ships unpinned. The contract snapshot assertion also matches a bare integer inside a longer number. SERIALIZER: hylla-storage and hylla-test-support are base dependencies of nearly every crate, so this builds as the SOLE cargo user. WHY only; section 8. RE-DERIVE every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-27p"
+  ],
+  "paths": [
+    "crates/hylla-test-support/src/contract.rs",
+    "crates/hylla-test-support/tests/self_test.rs",
+    "crates/hylla-storage/src/error.rs",
+    "crates/hylla-storage/src/traits.rs",
+    "crates/hylla-storage-libsql/src/apply.rs"
+  ],
+  "crates": [],
+  "acceptance": [
+    "[\"ONE ORACLE, executed, in the SHARED port contract suite so both backends are held by one assertion: the working-band clobber case asserts the COLLIDING BOUND LABEL, not only the variant, marker, remedy and snapshot number, and it runs on the in-memory double and on both libsql configurations as it does today. The FALSIFIER changes ONLY the double's rendered label to a spelling the adapter does not use, runs the contract suite, and observes the contract case RED ON THE IN-MEMORY BACKEND while libsql stays green; restored. REFUTING OBSERVATION: the double's label changed and the contract case still green, which is the state at HEAD today.\", \"GUARD, may only say NO: the two backends agree on the label because something JOINS them, not because two hand-written spellings happen to match. Whatever carries it (a port-side name for the bound, or the contract case asserting against a single shared source) is the only place the two labels come from. REFUTING OBSERVATION: a second hand-written literal of either label surviving anywhere outside the one source.\", \"GUARD, may only say NO, prose truth conditions with no wording dictated: the port test docstring no longer claims that no reader holds the port to a spelling, because the MCP enrichment suite asserts the submit remedy sentence verbatim end to end; it says which arms are pinned elsewhere and which are pinned only at the port. The traits rustdoc restores the qualifier the adapter carries, so the Structural exemption covers a working-band node START and a node closed INTO the band is named as refused. REFUTING OBSERVATION: either sentence still false against the bytes.\", \"GUARD, may only say NO: the vocabulary lock RANGES rather than enumerates, so a remedy variant added with a bare match arm cannot ship without a pinned spelling; and the contract case's snapshot assertion is delimited so a bare integer cannot match inside a longer number. REFUTING OBSERVATION: a new variant added with a bare arm keeping the suite green; a snapshot assertion satisfied by a substring of a larger number.\", \"GUARD, may only say NO: every existing assertion kept; hylla-storage, hylla-test-support, hylla-storage-libsql and hylla-mcp suites green with counts re-derived; clippy on the four; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features; universal-word sweep over touched prose reported even when empty; WHY only, section 8.\"]"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 20,
+    "test_loc": 40,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage (24, re-derive); -p hylla-test-support --no-fail-fast (22); -p hylla-storage-libsql --no-fail-fast (431); -p hylla-mcp --no-fail-fast (515); clippy on the four; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: change ONLY the double rendered label; the contract case reds on the in-memory backend and libsql stays green. SERIALIZER: sole cargo user."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,36 @@
+{
+  "id": "EV-1-FIX6-DOC-build-qa-proof",
+  "cascade": "EV",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "EV-1-FIX6-DOC build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: HYLLA.md section 8 bans comments describing a prior version of the code, and the rule is HARD rather than stylistic because Hylla INGESTS this repository and agents generate summaries from these bytes - a history-laden comment teaches the graph our changelog instead of our system. The docstring introduced by EV-1-FIX6 says the unconditional insert USED TO commit an overlap. State the present invariant instead, keeping the WHY that makes the refusal defensible.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-1-FIX6-DOC"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE DOCSTRING ON THE OVERLAP-REFUSAL TEST STATES A PRESENT-TENSE INVARIANT AND NAMES NO PRIOR VERSION. A search of the two lines for used to, was, formerly, previously, no longer, or a round or DL reference used as narrative returns nothing. The WHY SURVIVES: a reader must still learn that close_open_node_window reads only open rows, which is what makes a closed window invisible to it and the refusal necessary.",
+    "NO BEHAVIOUR CHANGE: only comment lines move. Confirm by git diff that no executable line changed, and that the -p hylla-storage-libsql suite reports the SAME counts before and after, re-derived by running it both times rather than carried forward."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-1-FIX6-DOC",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,37 @@
+{
+  "id": "MD-30-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "MD-30 build falsification",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; a crate whose acceptance names an unreachable surface. Re-derive the measured counts and REPORT them, but never refute on a count alone. TARGET OBJECTIVE: The non-vacuity test for declaration_label says the ordinary label must SURVIVE VERBATIM and then asserts only rendered.contains(claude_code). That passes if the label comes back decorated -- prefix_claude_code_suffix -- or if unrelated text in the rendering happens to contain the string. The clause describes equality and the assertion tests containment, so the oracle is weaker than the claim it is written under. This is the same fragment-oracle class already killed twice in this tree, and it is the LOAD-BEARING half of the pair: without a working non-vacuity control, an implementation returning a constant redaction for every input would satisfy the leak test.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-30"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The ordinary-label assertion tests EQUALITY of the label as rendered, not containment. REFUTING OBSERVATION: a decorated return value such as prefix_claude_code_suffix still passing.",
+    "GUARD: the credential-leak assertions are unchanged and still pass -- this droplet strengthens the control arm and must not touch the arm it controls for.",
+    "GUARD: no production change. The test is what is wrong, not declaration_label."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-30",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

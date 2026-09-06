@@ -1,0 +1,41 @@
+{
+  "id": "MD-27p-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "MD-27p build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: RE-SCOPED after MD-27v2 (COMPLETE) delivered this droplet's original seam: REMEDY_MARKER and ClobberRemedy with Display now live in crates/hylla-storage/src/error.rs as the only definitions, and libsql and mcp consume them. What this droplet now owns is MD-27v2's DECLARED RESIDUAL SET, with ONE oracle and the rest as guards. THE DEFECT (oracle): both renders of the working-band clobber refusal label a version_end offender as version_start; the libsql render is reached through reject_working_clobber in crates/hylla-storage-libsql/src/apply.rs and the in-memory double's render sits in crates/hylla-test-support (tests/self_test.rs, the CasDrift arm near the enrichment-submit double); the offending field must be named by the end that actually collided. Fold in the missing port unit test: crates/hylla-storage/src/error.rs gains a test over its own vocabulary (REMEDY_MARKER text and each ClobberRemedy Display arm). GUARDS, prose only, may only say NO: crates/hylla-storage/src/traits.rs WorkingBandApply rustdoc bullet (near :1902) names the Structural working-band-edge producer it omits; crates/hylla-test-support/src/contract.rs (near :881) stops saying the two backends emit the SAME words and says they share the vocabulary; the double's head text carries the adapter's in-flight-edit clause or the contract case stops implying it; the variant-only matcher in apply.rs tests (near :8336-8339) also asserts the remedy variant reached. DECLARED RESIDUAL, not this droplet: the contract case cannot distinguish the payload guard from the CAS-row clobber (its own oracle, its own node). No manifest edits. WHY only; section 8. RE-DERIVE every coordinate.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "MD-27p"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "[\"ORACLE, executed: a named test on each backend drives a working-band clobber whose offender is the version_end bound and asserts the rendered refusal names version_end, not version_start (paste the assertion and its green line); the FALSIFIER swaps the label back in the libsql render and shows exactly that test red on libsql and green on the double, restored green. REFUTING OBSERVATION: a version_end collision still rendered as version_start on either backend, or the test staying green under the swap.\", \"GUARD, may only say NO: crates/hylla-storage/src/error.rs carries a unit test over its own vocabulary (REMEDY_MARKER bytes and every ClobberRemedy Display arm) that reds when any arm's text changes. REFUTING OBSERVATION: changing one Display arm keeps hylla-storage green.\", \"GUARD, may only say NO: the four prose items (traits.rs WorkingBandApply bullet names the Structural working-band-edge producer; contract.rs no longer claims SAME words; the double's head text and the adapter's in-flight-edit clause agree; the apply.rs matcher asserts the remedy variant) survive a universal-word sweep and say WHY only; section 8. REFUTING OBSERVATION: a universal (same, every, only, never, all) in the touched prose that the code does not hold.\", \"GUARD, may only say NO: hylla-storage, hylla-test-support, hylla-storage-libsql and hylla-mcp suites green (re-derive counts); clippy on the four; cargo fmt --all -- --check; cargo check --workspace --all-targets --all-features clean.\"]"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27p",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "VERDICT SUPPORTED (0 BLOCKING, 0 MAJOR, 0 MINOR, 2 INFO), landed by the orchestrator from the twin's plain-text report; attachment ABSENT; zero denied calls, one argparse rejection that wrote nothing. Executed: storage 24/24 with both new port tests passing, test-support 22/22 with the new double test passing, libsql 431/431, mcp 515/515. The clippy, fmt and workspace-check half of the guard clause was not run by the twin and is covered by the orchestrator's own re-run, all exit zero, 992 tests across the four crates. THE DEVIATION IS GRADED AND ACCEPTED: the builder renamed and strengthened an existing libsql test instead of adding one, and the twin verified that the ONLY assertion deleted was the buggy start label, which is the defect itself; the typed variant, the marker and the remedy assertions survive, and the start-side property a rename could have cost is carried by the strengthened matcher on a genuine start offender seeded as an open row. The two tests together discriminate in BOTH directions, so the new end enum cannot be a constant either way; a render hardcoded to the start label fails two assertions in the oracle and one hardcoded to the end label fails the matcher. That is the call-site-covering oracle the acceptance asked for. Byte-verified: all ten start-passing call sites genuinely read an open-row start, and the eleventh is the pair loop; the wildcard-free match is a compile lock because the enum is not marked non-exhaustive, so a fifth variant is a compile error rather than unasserted text; the traits claim about the Structural working-band-edge producer resolves to the real refusal and its node exemption; the contract docstring matches what its case actually asserts, which is variant, marker, remedy and offending snapshot value and nothing about the surrounding sentence. Universal-word sweep over added lines only: twelve hits, every one checked against code and holding, two of them Rust identifiers rather than prose; ZERO false universals, which is the first empty result on this axis in this cascade. INFO-1: the new compile lock is partly redundant with the Display impl's own exhaustive match, which would fail to compile first, so the incremental value is the pinned-bytes test rather than the match. INFO-2: a DIFFERENT variant still reports its offender in a field named for the start bound even when the end offended; that is disclosed in the rustdoc rather than renamed, and it is outside this droplet's oracle."
+    ],
+    "ts": "2026-09-06T00:25:25Z"
+  }
+}

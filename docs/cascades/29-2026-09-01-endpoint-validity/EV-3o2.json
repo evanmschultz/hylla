@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the CLI band fixture asserts the overlay sits below the pin",
   "objective": "DECLARED RESIDUALS of EV-3n (COMPLETE). (1) In crates/hylla-cli/src/cmd/skill.rs the band_fixture comment argues that only a pin above the overlay start leaves the band clause as the sole exclusion, but nothing asserts it: reordering the band-2 apply above the overlay open would mint the overlay above the pin and the negative arm would pass on the window bound while the suite stays green. THE SEAM: after advance_working_set, read the stored overlay back and assert its version_start is below the pin (or equals Snapshot::working(1,1)); the FALSIFIER is that reordering, observed RED on the new assertion, restored. (2) In crates/hylla-skill/src/group.rs the STORAGE OWNS THE BAND RULE clause is byte-identical on node_exists_at and outgoing_edges; carry it once (trait-level or one method with a pointer) so the two cannot drift. WHY only; section 8. RE-DERIVE coordinates.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3n"
