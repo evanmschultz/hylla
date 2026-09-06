@@ -180,17 +180,30 @@ export function AlgoModelsPanel() {
         return setFormError(`${label} must be a number — got “${raw}”.`);
       }
     }
-    // Both halves substitute a field-labelled refusal for a backend error keyed
-    // where the operator is not looking. NON-POSITIVE reaches
+    // The first arm substitutes a field-labelled refusal for a backend error
+    // keyed where the operator is not looking. NON-POSITIVE reaches
     // `AlgoModelSetting::validate` as `ConfigError::InvalidCap`, keyed by
     // keypath. NON-INTEGRAL never reaches validation: the field is `i64`, so a
     // fractional value dies in deserialization as a type error naming the wire
     // path. A value neither half admits is refused downstream, never lost.
     const budget = draft.max_batch_tokens.trim();
-    if (budget && !(Number.isInteger(Number(budget)) && Number(budget) > 0)) {
-      return setFormError(
-        `Max batch tokens must be a positive whole number — got “${budget}”.`,
-      );
+    if (budget) {
+      const parsed = Number(budget);
+      if (!(Number.isInteger(parsed) && parsed > 0)) {
+        return setFormError(
+          `Max batch tokens must be a positive whole number — got “${budget}”.`,
+        );
+      }
+      // The wire field is a JSON number and the transport is `JSON.stringify`,
+      // so an integer past the safe range arrives at storage as a NEIGHBOUR
+      // nobody declared. Storage would accept it; the transport cannot carry
+      // it, so REFUSE and name the limit rather than alter a declaration. The
+      // cost is exact-but-unsafe integers, `2 ** 53` first among them.
+      if (!Number.isSafeInteger(parsed)) {
+        return setFormError(
+          `Max batch tokens must be at most ${Number.MAX_SAFE_INTEGER} — a larger value cannot cross the wire unchanged; got “${budget}”.`,
+        );
+      }
     }
     // NEW draft colliding with a stored algo_id would silently clobber — refuse loudly.
     if (isNew && rows?.some((r) => r.algo_id === draft.algo_id.trim())) {

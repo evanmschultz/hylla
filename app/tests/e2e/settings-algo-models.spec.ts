@@ -248,6 +248,14 @@ const ACCEPTED_ENTRIES = [
   { raw: "1e5", stored: 100_000 },
 ] as const;
 
+/**
+ * An integer one past the JavaScript safe range. The wire field is a JSON number
+ * and the transport serializes with `JSON.stringify`, so this value reaches
+ * storage as its EVEN NEIGHBOUR — a declaration altered with nothing said.
+ * Scoped to the budget, where the drift was measured.
+ */
+const UNSAFE_BUDGET = "9007199254740993";
+
 /** The operator's replace gesture — select what is there, type over it. */
 async function retype(page: Page, label: string, raw: string): Promise<void> {
   const field = page.getByLabel(label, { exact: true });
@@ -326,6 +334,38 @@ test.describe("algo model settings carry every field the mirror declares (live d
       expect(errors, errors.join("\n")).toHaveLength(0);
     });
   }
+
+  test("a budget past the safe integer range is refused, never rounded", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const writes = collectWrites(page);
+    const algoId = freshAlgoId(testInfo);
+    await seed(page, algoId, DECLARED);
+
+    await openModels(page);
+    await page.getByTestId(`algo-edit-${algoId}`).click();
+    await page.getByLabel("Max batch tokens", { exact: true }).fill(UNSAFE_BUDGET);
+    await page.getByTestId("algo-save").click();
+
+    // Stored FIRST: a value differing from the typed one IS the defect, so the
+    // failure has to show what reached storage rather than what the panel said.
+    await expect
+      .poll(async () => (await backendSetting(page, algoId))?.max_batch_tokens, {
+        message: `typed “${UNSAFE_BUDGET}” into Max batch tokens — any other stored value is a silently altered declaration`,
+      })
+      .toBe(DECLARED.max_batch_tokens);
+
+    const alert = page.getByTestId("algo-error");
+    await expect(alert).toBeVisible();
+    await expect(alert).toHaveAttribute("role", "alert");
+    await expect(alert).toHaveAttribute("data-tone", "error");
+    await expect(alert).toContainText("Max batch tokens");
+    // The limit is NAMED: an operator told only "too large" cannot pick a value.
+    await expect(alert).toContainText(String(Number.MAX_SAFE_INTEGER));
+    expect(writes, writes.join("\n")).toHaveLength(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
 
   test("an absent budget stays absent through an edit-and-save", async ({
     page,
