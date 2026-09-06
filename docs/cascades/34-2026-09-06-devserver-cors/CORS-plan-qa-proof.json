@@ -1,0 +1,31 @@
+{
+  "id": "CORS-plan-qa-proof",
+  "cascade": "34-2026-09-06-devserver-cors",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof on CORS",
+  "objective": "Verify the CORS decomposition is supported. Re-derive at bytes: that dev_cors sets Access-Control-Allow-Origin star on every response and short-circuits OPTIONS to 204 allowing POST; that it is applied as the OUTERMOST layer over the single Router::new; that trust_set is a POST route on that same router; and that the bind address is loopback. Verify the enumerated NINE mutating routes are complete and that the three POST-verb READS - graph_view, search, trust_check - are correctly excluded rather than overlooked. Verify the central design claim: that the verdict is a pure function of method and origin with NO path input, so a route added later is covered with zero edits. Verify the no-cors simple-POST reasoning that makes a server-side 403 necessary rather than a header stamp. Re-derive sizing 2/55/150/1. Do NOT run the sizing write verb against the node you grade.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CORS",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

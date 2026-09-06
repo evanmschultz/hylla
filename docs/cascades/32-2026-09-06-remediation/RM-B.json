@@ -51,6 +51,11 @@
       "ts": "2026-09-06T22:38:17Z",
       "author": "orchestrator",
       "body": "CAPABILITY CORRECTION THAT SUPERSEDES EVERY OWED-PATHS COMMENT IN THIS CASCADE, including the ones I wrote. The gate refusal on more than one token ending in the script suffix applies to ARGV ONLY. node.py replace accepts a repeatable --value-file, and a path written INSIDE a file is not an argv token, so paths, validation_plan and context_blocks naming Python files ARE writable from a confined persona. Verified at bytes: the flag is declared in the replace parser and the reader loop consumes it. The RM-C round-2 planner found this and used it, landing zero owed field edits while every other segment landed several. CONSEQUENCE: the owed-paths pattern across cascades 32 and 33 was avoidable, and my briefs told five planners the opposite. Future briefs must name --value-file. I have applied the RM-B8 and RM-B9 paths myself rather than re-dispatching, since the values were already recorded exactly."
+    },
+    {
+      "ts": "2026-09-06T23:37:21Z",
+      "author": "orchestrator",
+      "body": "DEVELOPER RULINGS APPLIED. First, the round-3 exception is GRANTED and already executed: twelve failed seal blockers were superseded with node.py rerun, every seal edge repointed automatically, and RM-SEAL now holds ZERO terminal blockers. The developer's instruction was to unblock now AND correct the mechanism so it cannot recur, so RM-B10 is minted to make a gate depend on the LATEST GRADED attempt rather than on every historical record - the deadlock fix itself, not another manual unwedge. Second, the twice-bound sealing-verdict constant is split into two names per the developer's agreement, minted as RM-B11 behind RM-B10 since both edit the same file. NOTE FOR SCHEDULING: RM-B10 and RM-B11 join RM-B1 through RM-B4, RM-B8 and RM-B9 in the quiesced-window set - every planner, every QA persona and the orchestrator's own outcome and comment calls execute check_nodes.py and node.py, so each lands alone with the fleet held."
     }
   ],
   "outcome": null

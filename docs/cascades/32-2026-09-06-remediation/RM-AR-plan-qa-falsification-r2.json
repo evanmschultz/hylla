@@ -1,0 +1,31 @@
+{
+  "id": "RM-AR-plan-qa-falsification-r2",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on RM-AR",
+  "objective": "Attack RM-AR to refute. The round-1 lens on RM-A found FOUR clauses a CORRECT fix would fail and one an INERT change satisfies, so hunt the same shapes in the repair - a repair that introduces a new unfalsifiable clause is the measured failure mode here, not a hypothetical. Attack whether the RM-A3 and RM-A6 split genuinely separates orchestrator prose from builder Rust rather than relabelling it. Attack whether RM-A7 now has an acceptance clause that can actually fail. Remember the declared blind spots: this mechanism catches neither absence claims nor state with no shape, so any child claiming to close either is making a false claim.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "RM-AR",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

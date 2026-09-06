@@ -1,0 +1,42 @@
+{
+  "id": "CORS",
+  "cascade": "34-2026-09-06-devserver-cors",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "devserver: stop any browser page reaching a mutating route",
+  "objective": "SECURITY. crates/hylla-fe-api/src/bin/devserver.rs dev_cors stamps Access-Control-Allow-Origin star on EVERY response and short-circuits OPTIONS to 204 allowing POST, applied as the outermost layer. trust_set is a POST route on that same router and is what records that a path may be edited through GDD. The server binds 127.0.0.1:4952, which is NOT private from the developer's own browser: a page open in that browser can reach loopback, its preflight succeeds by construction, and it can POST to trust_set. That is local CSRF against the one gate standing between an editing agent and real source. NOT REMOTE - no internet exposure exists, and this router is dev-only since the shipped surface is the Tauri invoke bridge. It matters because the window in which the devserver runs is exactly the window in which we dogfood. THE FIX IS NARROW: restrict the allowed origin to the Vite origin, and reject a non-allowlisted Origin on MUTATING routes only. Reads stay wide because that is the ergonomic win the wide policy was written for. Playwright drives the app from http://localhost:1420, which the devserver docstring already names, so the allowlist has a known correct value and the e2e tier is the regression oracle.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T23:31:27Z",
+      "author": "planner-opus",
+      "body": "VERDICT: DECOMPOSED to ONE droplet, CORS-B1. Re-derived at bytes, HEAD. dev_cors = devserver.rs:257-283; star ACAO at :265-268, OPTIONS short-circuit to 204 at :258-260, methods GET/POST/DELETE/OPTIONS at :269-272, ACAH star at :278-281. Applied outermost at :584 over the ONE Router::new() at :552. MUTATING ROUTES ENUMERATED FROM THE ROUTER (:552-581), NINE: POST /ingest :560, POST /trust_set :562, POST+DELETE /harness :564-569, POST+DELETE /prompt :570-573, POST+DELETE /model_settings :574-579, DELETE /routes :580. NON-mutating POSTs that must NOT be swept into a route enumeration: /graph_view :554, /search :555, /trust_check :561 - they are reads on a POST verb, and they are the reason the rule keys on (method, Origin-present-and-foreign) rather than on a route list: a foreign browser page has no business POSTing them either, while every non-browser caller sends no Origin and is untouched. HOW IT RANGES: the verdict is a pure fn of method + origin with NO path input, the layer is the single outermost one over the single router, so a route added later is covered with zero edits; the residual (a SECOND router, or the layer dropped) is closed by a loud exactly-one-occurrence guard clause. WHY SERVER-SIDE 403 AND NOT A HEADER STAMP: a no-cors simple POST (content-type text/plain) skips preflight, so header policy alone does not stop it. ORIGIN-ABSENT IS ALLOWED BY DESIGN - app/tests/e2e/trust.spec.ts posts /trust_set through APIRequestContext with no Origin and must stay green, and a browser cannot omit Origin on a cross-origin mutation. NO NEW DEPS: crates/hylla-fe-api carries no tower dev-dep (its own test module doc at devserver.rs:1301-1305 says so), hence the pure-verdict shape; the request-level oracle lives in the e2e tier, which is already the regression oracle. DELIBERATELY LEFT OUT: tower-http cors layer (new dep), Vary: Origin (no cache in dev), Access-Control-Allow-Credentials (nothing credentialed), any change to ACAH star, any narrowing of GET reads, and any second droplet."
+    },
+    {
+      "ts": "2026-09-06T23:32:00Z",
+      "author": "planner-opus",
+      "body": "DESIGN FORK FOR ORCH - NOT SILENTLY PICKED. Where does the allowlisted origin live? (a) a compiled const in the dev bin (http://localhost:1420, the value the dev_cors docstring at devserver.rs:249 and app/playwright.config.ts:196 already name) - SMALLEST, zero startup change, zero new failure surface; (b) a clap --allow-origin flag defaulting to that value - honours HYLLA.md HARDCODES-NOTHING/DL-196 literally, but it is a devserver STARTUP change, which is the exact class HYLLA.md section 2.1 calls out as invisible to the workspace gate and which has broken the e2e tier before. CORS-B1's acceptance is written mechanism-AGNOSTIC so either satisfies it. PLANNER LEAN: (a) - DL-196 governs product policy (workflow/fusion/hook/isolation/taxonomy), and this is a dev-only bin whose whole existence is the Playwright target; but the call is the orchestrator's. OWED NON-WRITABLE FIELD EDIT - node.py replace does not expose unknowns[]; CORS-B1.unknowns should read exactly: [\"Allowlist source is an open fork: compiled const vs --allow-origin flag. See CORS.json comments. Acceptance is satisfied by either.\"]"
+    }
+  ],
+  "outcome": null
+}

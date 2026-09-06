@@ -1,0 +1,31 @@
+{
+  "id": "RM-plan-qa-falsification-r2",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on RM",
+  "objective": "Attack cascade 32 as a WHOLE to refute it. Prize target: a segment whose completion would leave the RM objective unmet, or two segments both claiming the same outcome. Attack the seam between RM-A and RM-C, which both generate reports over records - if their outputs can disagree we have rebuilt the two-sources-of-truth defect this cascade exists to remove. Attack whether RM-B can unwedge while RM-C simultaneously adds checks that newly RED the same records: 415 over-cap records exist today and turning the cap on with no baseline reds 16 directories with no path to green. Attack whether the quiesced-window requirement, which no blocked_by can express, can be violated by a legal schedule.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "RM",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

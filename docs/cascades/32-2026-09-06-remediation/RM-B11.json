@@ -1,0 +1,33 @@
+{
+  "id": "RM-B11",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "split the twice-bound sealing-verdict name into its two meanings",
+  "objective": "SEALING_VERDICTS is bound TWICE in check_nodes.py with DIFFERENT contents - four members at one site and six at another, the extra two being the hypothesis verdicts - and two rules each read the name and get different answers, so a record counts as sealing to one rule and not to the other. Developer-agreed fix: GIVE THEM TWO NAMES, because they answer two different questions - did this QA node close properly, versus do two lenses disagree. DO NOT UNIFY THE MEMBERSHIPS. Unifying up makes hypothesis verdicts seal, unifying down makes the split rule refuse more; both change what the checker reports corpus-wide, and nobody currently knows which rule the extra two members were added for. Renaming changes no behaviour and is the whole seam. The oracle is that each rule reads its own named constant and that the two constants are not aliases of one another; the falsifier re-points one rule at the other constant and observes the report change.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-B10"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

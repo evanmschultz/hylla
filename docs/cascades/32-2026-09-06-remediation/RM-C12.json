@@ -11,8 +11,7 @@
   "risky": false,
   "blocked_by": [
     "RM-C7",
-    "RM-C10",
-    "RM-C14"
+    "RM-C10"
   ],
   "paths": [
     ".claude/skills/cascade/SKILL.md",
@@ -58,6 +57,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T23:37:48Z",
+      "author": "orchestrator",
+      "body": "Unblocked from RM-C14, which the developer withdrew: the round-cap check reports ADVISORY and reads no baseline, so there is no baseline file for this droplet to wait on. Nothing else about RM-C12 changes."
+    }
+  ],
   "outcome": null
 }

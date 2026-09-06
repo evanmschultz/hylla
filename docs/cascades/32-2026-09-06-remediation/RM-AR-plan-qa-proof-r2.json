@@ -1,0 +1,31 @@
+{
+  "id": "RM-AR-plan-qa-proof-r2",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof on RM-AR",
+  "objective": "Verify the RM-AR replan is supported. RM-AR inherits RM-A's eleven children and must close every round-1 finding: sizing overstated at 907 against a real 757; RM-A3 and RM-A6 assigning production Rust edits to the orchestrator against HYLLA section 5, which must be split so the doc edit is the orchestrator's and the Rust edit a builder's; RM-A4 validating a count where its clause requires set containment naming the missing item; RM-A7 pinned by no acceptance anywhere; RM-A2's oracle passing over a wrong artifact because no clause requires the full key set. Confirm each is CLOSED rather than restated, and re-derive sizing independently without running the sizing write verb against the node you grade.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "RM-AR",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

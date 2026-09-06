@@ -1,0 +1,34 @@
+{
+  "id": "CORS-SEAL",
+  "cascade": "34-2026-09-06-devserver-cors",
+  "parent": null,
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "seal for cascade 34",
+  "objective": "THE SEAL. No builder dispatches until both lenses pass. Whole-tree sweep per DL-212 over a one-droplet cascade: the blocker graph is acyclic, the single leaf acceptance composes into the cascade outcome, every blocked_by resolves, no duplicate id, and the seam-deferral hunt asks whether the single droplet hides a second seam. Confirm specifically that the allowlist-source fork - compiled const versus a startup flag - is genuinely mechanism-agnostic in the acceptance, because if the acceptance silently requires one of them the fork is not open and the record is wrong.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CORS-plan-qa-proof",
+    "CORS-plan-qa-falsification"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

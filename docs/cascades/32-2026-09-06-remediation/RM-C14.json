@@ -7,7 +7,7 @@
   "lens": null,
   "title": "ORCHESTRATOR-EXECUTED: seed the round-cap baseline so the cap lands green and shrinks",
   "objective": "NO BUILDER MAY BE DISPATCHED HERE - a waiver is a policy declaration, so it is orchestrator-written governance under HYLLA.md section 5 and subject to the adversarial doc-QA rule there. Turning the DL-237 cap on reds the tree on day one: re-derived this session, 416 plan-QA records at round three or higher, across 16 cascade directories, whose rounds cannot be un-run. A permanent red is the exact failure this segment exists to prevent, because a permanent red gets normalised - 119 dead blockers was true for weeks. So the cap ships with a DECLARED baseline rather than a compiled exception: docs/cascades/ROUND_CAP_BASELINE.md names every family that is already over the cap, both tools read it, a named family is advisory and a family absent from it blocks. That is enforce-the-declaration rather than hardcodes-nothing violated, the file is the un-ignorable worklist, and every line deleted from it is a real unwedging.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "RM-C5",
@@ -63,6 +63,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T23:28:49Z",
+      "author": "orchestrator",
+      "body": "WITHDRAWN ON A DEVELOPER RULING. The baseline file is deleted from the plan, not deferred. WHY: I proposed seeding a 416-entry pardon list with a shrink-only rule, and the developer rejected it as invented complexity with its own failure surface - correctly. A pardon list is a second source of truth about which violations are forgiven, it needs its own enforcement to stay shrink-only, and it must be maintained forever. THE SIMPLER ANSWER THAT NEEDS NO NEW ARTEFACT: the round-cap check reports ADVISORY, never blocking. Historical over-cap families are then visible without wedging 16 directories, no file records a pardon because no pardon is granted, and the count trends down as real work completes. The health delta ledger already planned in RM-C7 carries the trend, so nothing is lost. This deletes 110 prod LOC and one permanent maintenance obligation."
+    }
+  ],
   "outcome": null
 }

@@ -1,0 +1,33 @@
+{
+  "id": "RM-B10",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a gate depends on the latest graded attempt, never on every historical one",
+  "objective": "PERMANENT FIX for the deadlock this cascade hit three times and that wedges 15 of 34 cascades tree-wide, evidence in docs/evidence/DEAD_SEALS_2026-09-06.md. THE MECHANISM: a QA lens that refutes goes failed, LEGAL_NEXT makes failed terminal, and a seal blocks on every lens, so a refuted lens permanently kills its seal unless a human mints a successor round and repoints the edge by hand. THE FIX: the seal-blocker rule resolves each blocker to the LATEST GRADED ROUND of its lens family and judges THAT, so a superseded failed record stays visible for audit and stops participating in scheduling. The collapse logic already exists and is already trusted - check_split_verdicts collapses a lens family to its highest graded round for exactly this reason - so this droplet EXTENDS an existing proven predicate to the seal rule rather than inventing one. SCOPE BOUND, do not exceed it: this changes which record a blocker RESOLVES TO. It does NOT make failed non-terminal, does not delete or rewrite any record, and does not touch node.py. WHY RISKY: it changes what the validator reports over every cascade in the tree, so its oracle must range over the seal rule's whole blocker set and a fixture must prove that a seal with a superseded failed blocker is LIVE while a seal with a terminally failed blocker having no successor is still DEAD.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "RM-B1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

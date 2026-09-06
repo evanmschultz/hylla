@@ -57,7 +57,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T23:28:49Z",
+      "author": "orchestrator",
+      "body": "SCOPE CHANGE ON A DEVELOPER RULING, and it SIMPLIFIES this droplet. The DL-237 round-cap check reports ADVISORY, never blocking, and reads no baseline file. RM-C14 is withdrawn, so the blocked_by on it is void and every clause referring to a baseline, a seeded set or a waiver must be struck rather than rewritten. WHAT REPLACES THEM: the check reports the over-cap families it finds, and that is all it does. Round-1 measured 416 records across 104 families in 16 directories, of which 387 post-date DL-237; under an advisory check none of that has to be adjudicated before the check can ship. The anti-inertness concern that motivated the baseline dies with it: an advisory that reports a NEW over-cap family the day it appears is exactly the signal wanted, and the RM-C7 delta ledger makes the trend visible without a second artefact."
+    }
+  ],
   "outcome": null,
   "sizing_rederived": [
     {

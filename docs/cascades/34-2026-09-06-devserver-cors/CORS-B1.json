@@ -1,0 +1,139 @@
+{
+  "id": "CORS-B1",
+  "cascade": "34-2026-09-06-devserver-cors",
+  "parent": "CORS",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "devserver: refuse a foreign-Origin mutating request, keep reads wide",
+  "objective": "SEAM: the single outermost middleware dev_cors in crates/hylla-fe-api/src/bin/devserver.rs, the one thing standing between a page open in the developer's own browser and POST /trust_set on 127.0.0.1:4952. Today it stamps Access-Control-Allow-Origin star on every response and short-circuits OPTIONS to 204 allowing POST, so a preflight succeeds by construction and any origin may mutate. FIX, narrow: decide from the METHOD plus the Origin header only. If the method is not GET, HEAD or OPTIONS AND an Origin header is present AND it is not the declared dev origin (the http://localhost:1420 the docstring and app/playwright.config.ts already name), refuse 403 BEFORE next.run, so the handler never sees it. Everything else runs as now. An ABSENT Origin is never refused - that is non-browser tooling and Playwright's APIRequestContext, and a browser always sends Origin on a cross-origin mutation, so absence is not a bypass a page can mint. Reads stay wide: a safe-method response keeps a permissive Access-Control-Allow-Origin, which is the ergonomic win the wide policy exists for. Preflight from the dev origin still answers 204 and now echoes that origin so the FE's cross-origin POST keeps working. The gate keys on method, not on path, and the middleware is the single outermost layer over the single Router, so every mutating route is covered by construction and a route added later needs no edit here. Server-side 403 rather than header-only policy is load-bearing: a no-cors simple POST with content-type text/plain skips preflight entirely, so a header stamp alone would not stop it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CORS-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "app/tests/e2e/cors.spec.ts"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE (request level, e2e). For EVERY mutating route on the devserver router - POST /ingest, POST /trust_set, POST /harness, DELETE /harness, POST /prompt, DELETE /prompt, POST /model_settings, DELETE /model_settings, DELETE /routes - the same request sent twice differs ONLY in the Origin header: with Origin http://evil.invalid it answers 403, with Origin http://localhost:1420 it answers something that is NOT 403 (whatever status its own handler produces for the body given, 200/400/404 all acceptable). Bodies are chosen so the allowed arm mutates nothing, so no teardown is owed and the discrimination is the gate, not the handler.",
+    "READS STAY WIDE. GET /artifacts and GET /trust_list carrying Origin http://evil.invalid answer 200 and still carry an access-control-allow-origin response header. A cross-origin browser READ is unchanged by this droplet.",
+    "ABSENT ORIGIN IS NEVER REFUSED. A POST to /trust_set carrying NO Origin header is not 403. This is the clause that keeps every non-browser caller and the existing Playwright APIRequestContext posts in trust.spec.ts working, and it is safe because a browser cannot omit Origin on a cross-origin mutation.",
+    "THE RULE RANGES OVER METHOD, NOT OVER PATH. The verdict is computed by a pure function of (method, origin) with no path input, and its unit test asserts the WHOLE non-safe method set - POST, PUT, PATCH, DELETE - refuses a foreign origin, INCLUDING PUT and PATCH which the router does not currently register, plus GET, HEAD and OPTIONS not refusing. A mutating route added later is therefore covered without touching this code.",
+    "GUARD (may only say NO). A test asserts devserver.rs contains exactly ONE Router::new() construction and exactly ONE middleware::from_fn(dev_cors) application, read from the file's own bytes. A second router, or a dropped layer, is the only way a route can escape a method-keyed gate, and it now fails loudly instead of silently.",
+    "PREFLIGHT FROM THE DEV ORIGIN STILL WORKS. OPTIONS carrying Origin http://localhost:1420 answers 204 with access-control-allow-origin equal to that exact origin (not star) and an access-control-allow-methods listing POST and DELETE, so the FE's cross-origin JSON POST from the Vite page still passes preflight. Observable: the full e2e tier stays green, with no spec newly failing or newly skipping.",
+    "NO NEW DEPENDENCY. The change adds no crate to crates/hylla-fe-api/Cargo.toml and no package to app/. The pure-verdict shape exists precisely so a router round-trip dev-dep (tower ServiceExt, which this crate deliberately does not carry - see the devserver test module doc) is not needed."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:248-283",
+      "anchor_state": "existing",
+      "anchor_text": "async fn dev_cors(",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the seam being changed - stamps star ACAO and 204s every OPTIONS"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:580-586",
+      "anchor_state": "existing",
+      "anchor_text": ".layer(axum::middleware::from_fn(dev_cors))",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the SINGLE outermost application - why a method-keyed gate covers every route"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:552-581",
+      "anchor_state": "existing",
+      "anchor_text": "Router::new()",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the ONE router; NINE mutating routes here and three POST-verb READS (/graph_view /search /trust_check)"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:560-563",
+      "anchor_state": "existing",
+      "anchor_text": "post(trust_set)",
+      "importance": "high",
+      "kind": "code",
+      "label": "the GDD trust gate reachable by POST - the reason this is a security droplet"
+    },
+    {
+      "ref": "crates/hylla-fe-api/Cargo.toml:47-49",
+      "anchor_state": "existing",
+      "anchor_text": "required-features",
+      "importance": "high",
+      "kind": "config",
+      "label": "why every rust command here needs --all-features"
+    },
+    {
+      "ref": "app/playwright.config.ts:190-200",
+      "anchor_state": "existing",
+      "anchor_text": "http://localhost:1420",
+      "importance": "critical",
+      "kind": "config",
+      "label": "the allowlisted dev origin has a known correct value"
+    },
+    {
+      "ref": "app/tests/e2e/trust.spec.ts:205-265",
+      "anchor_state": "existing",
+      "anchor_text": "trust_list",
+      "importance": "high",
+      "kind": "test",
+      "label": "donor pattern for direct backend requests; its posts send NO Origin and MUST stay green"
+    },
+    {
+      "ref": "app/tests/e2e/cors.spec.ts",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "test",
+      "label": "this droplet's request-level oracle"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 55,
+    "test_loc": 150,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "RUST UNIT (narrowest, this droplet's own): cargo nextest run -p hylla-fe-api --all-features -E 'test(cors)'. --all-features is REQUIRED - the devserver bin is required-features = [devserver] (crates/hylla-fe-api/Cargo.toml:47-49), so a plain -p run compiles none of this file.",
+    "DEVSERVER-BIN BLINDNESS: cargo check --workspace --all-targets --all-features. A per-crate check without --all-features never builds the bin at all.",
+    "BLIND SURFACE 1 (app/src-tauri is workspace-EXCLUDED): env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets. Expected a no-op here (no pub fe-api signature changes) - run it anyway per HYLLA.md section 2.1.",
+    "BLIND SURFACE 2 (Playwright is not a Cargo target) - THE REGRESSION ORACLE: env -C app pnpm exec tsc --noEmit -p tsconfig.e2e.json, then env -C app pnpm exec playwright test tests/e2e/cors.spec.ts, then env -C app pnpm test:e2e ONCE for the whole tier. SERIALIZER: one Playwright agent at a time - it binds :4952 and :1420 and shares one corpus - and no cargo agent may be building, or the self-built devserver blocks on the package-cache lock and the tier times out as a false red.",
+    "FALSIFIER 1, MUST BE RUN AND OBSERVED RED (builder, who holds Edit; a QA twin cannot mutate). In the production verdict, delete the method arm - make the fn refuse only when the origin is foreign, ignoring the method. cors.spec.ts's reads-stay-wide clause must go RED (foreign-Origin GET /artifacts becomes 403). Revert.",
+    "FALSIFIER 2, MUST BE RUN AND OBSERVED RED. In the production verdict, treat an ABSENT Origin as foreign. The absent-Origin clause AND app/tests/e2e/trust.spec.ts must go RED. Revert. This is the arm that discriminates a real gate from one that merely breaks tooling.",
+    "FALSIFIER 3, MUST BE RUN AND OBSERVED RED. Stamp the 403 as a response HEADER only and let next.run proceed (header policy without a server-side refusal). The e2e oracle's 403 assertions must go RED, proving the oracle observes a refused REQUEST and not a stamped header.",
+    "NOTE the two specs that SKIP by design in a default tier run (search.spec.ts, graph-scale.spec.ts want the hylla@main corpus): a reported skip is not a regression, but NAME it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T23:35:36Z",
+      "author": "orchestrator",
+      "body": "DECLARED RESIDUAL, because node.py has no writer for the unknowns field and this is therefore genuinely unreachable rather than merely unwritten. The intended value, verbatim: Allowlist source is an open fork, compiled const versus an --allow-origin flag, see CORS.json comments, acceptance is satisfied by either. ORCHESTRATOR LEAN, recorded so the builder is not left guessing and so plan-QA can attack it: the compiled const, because a startup flag is a devserver STARTUP change and this repo has a measured history of startup changes breaking the Playwright tier invisibly to the workspace gate. That lean is not binding - the acceptance is mechanism-agnostic by design and either satisfies it."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T23:31:27Z",
+      "by": "planner",
+      "basis": "re-derived from bytes: dev_cors is devserver.rs:257-283 (27 loc) and is REWRITTEN; one new pure verdict fn of ~20 loc; the router chain at :552-585 is untouched except that nothing moves. prod_files=1 - app/tests/e2e/cors.spec.ts is TEST. test_loc = ~60 rust (method-range table + the exactly-one-router guard) + ~90 the new spec looping the 9 mutating routes twice.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 55,
+        "test_loc": 150,
+        "prod_files": 1
+      },
+      "drift": {}
+    }
+  ]
+}

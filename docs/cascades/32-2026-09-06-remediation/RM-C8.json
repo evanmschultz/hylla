@@ -57,7 +57,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T23:28:49Z",
+      "author": "orchestrator",
+      "body": "SCOPE CHANGE ON A DEVELOPER RULING, matching RM-C5. The single new rule this droplet adds to the record validator reports ADVISORY, never a FAIL, and reads no baseline. The round-1 blocking finding was that turning a blocking cap on reds 16 legacy directories with no path to green; an advisory has no such failure mode, so that finding is closed by scope rather than by mechanism. Clause text asserting RED, a baseline read, or a waiver must be struck. NOTE FOR THE BUILDER: this removes the RM-C14 ordering constraint entirely, so the earlier scheduling note about landing adjacent to RM-C14 is void."
+    }
+  ],
   "outcome": null,
   "sizing_rederived": [
     {
