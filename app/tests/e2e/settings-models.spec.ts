@@ -658,7 +658,9 @@ async function fillSetting(
   }
 }
 
-/** Editable controls only: a plain button is named by its own content, not by a label. */
+/** Editable controls only: the form's buttons carry their own role-and-name
+ * assertions, and ranging over them here would pull in Cancel and Save, which no
+ * field declares. */
 const EDITABLE_CONTROLS = [
   'input:not([type="hidden"])',
   "select",
@@ -677,20 +679,22 @@ const EDITABLE_CONTROLS = [
 /**
  * The named controls the panel actually renders, read off the live form.
  *
- * Resolves each control's accessible name from the same sources this spec's own
- * `getByLabel` assertions do — `aria-labelledby`, `aria-label`, a `label` bound
- * by `for`, a wrapping `label` — so a control every sibling assertion can
- * already reach is covered here too rather than silently missing from the
- * equality that is supposed to catch it.
+ * Reads the sources Playwright's label engine reads, in its order —
+ * `aria-labelledby`, then `aria-label`, then the element's own `labels`, which
+ * the platform grants only where a `label` may name a control. A `label`
+ * wrapping anything else names nothing there, so honouring one would mint a name
+ * the sibling `getByLabel` assertions cannot resolve and the equality could go
+ * green over a control no test can drive.
  *
- * It reads NAMES of EDITABLE controls INSIDE `[data-testid="algo-form"]` that
- * are in the accessibility tree, and nothing else. So it is blind to a control
- * rendered outside that form; to one the tree hides (`aria-hidden`, which is how
- * Radix's shadow `select` stays out); to one carrying no name from those four
- * sources, including one named only by `title`, `placeholder` or its own content
- * — buttons are asserted by role and name separately for that reason; and to
- * every property other than the name, so kind, id, order, value and round-trip
- * stay uncovered.
+ * It reads NAMES of EDITABLE controls INSIDE `[data-testid="algo-form"]` that no
+ * `aria-hidden` ancestor hides, and nothing else. So it is blind to a control
+ * rendered outside that form; to one `aria-hidden` covers (which is how Radix's
+ * shadow `select` stays out); to one carrying no name from those three sources,
+ * including one named only by `title`, `placeholder`, its own content, or a
+ * `label` the platform does not apply; and to every property other than the
+ * name, so kind, id, order, value and round-trip stay uncovered. It parts from
+ * the engine where an `aria-labelledby` reference resolves to empty text, where
+ * a name needs whitespace normalisation, and past the first of several `labels`.
  */
 async function renderedFormFields(page: Page): Promise<string[]> {
   return page.getByTestId("algo-form").evaluate((form, selector) => {
@@ -707,10 +711,10 @@ async function renderedFormFields(page: Page): Promise<string[]> {
       }
       const aria = el.getAttribute("aria-label")?.trim();
       if (aria) return aria;
-      const bound = el.id
-        ? doc.querySelector(`label[for="${CSS.escape(el.id)}"]`)
-        : null;
-      return ((bound ?? el.closest("label"))?.textContent ?? "").trim();
+      const labelable = el as Element & {
+        labels?: NodeListOf<HTMLLabelElement> | null;
+      };
+      return (labelable.labels?.[0]?.textContent ?? "").trim();
     };
     return Array.from(form.querySelectorAll(selector))
       .filter((el) => el.closest('[aria-hidden="true"]') === null)
