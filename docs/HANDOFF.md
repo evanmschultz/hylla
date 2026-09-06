@@ -30,6 +30,20 @@
 >   `CW-N29r` sits behind every other `node.py` droplet — `CW-N13`, `CW-N15`, `CW-N16`, `CW-N1E`
 >   and `CW-N6`, all pending and none of them created by this wave — and needs the cascade write
 >   path quiesced, because every planner and every QA landing EXECUTES that file.
+>   **⚠ THE CASCADE METHOD ITSELF WAS AUDITED 2026-09-06 AND THE RESULT IS IN
+>   `docs/evidence/METHODOLOGY_INVENTORY_2026-09-06.md`. READ IT BEFORE PLANNING A CASCADE.**
+>   Full census of all 32 directories: **4,180 nodes, 14,882 problems, 30 of 30 populated
+>   directories RED, zero GREEN.** Classified: 3 rules CONTRADICTED by another authority, 6
+>   STATED-ONLY with nothing enforcing them, 3 DEAD, and 9 rules `check_nodes.py` ENFORCES that the
+>   method authority never states — so a planner learns them only by going RED. **Already FIXED:
+>   both BUILDER personas carried a pasted QA block instructing the builder to write
+>   `outcome --status complete` on its OWN node, which is terminal, so an obedient builder froze a
+>   self-certified droplet before either twin ran.** Still open and highest-value: `superseded/` is
+>   an undocumented exit from RED that works by HIDING records from a non-recursive glob (two
+>   directories have taken it); `### 5.4` is a DUPLICATE heading and `5.3b`/`5.4` sit physically
+>   inside `## 6`, which is how §6.3's ruling was missed; droplet rule 3's `clippy -D warnings`
+>   is forbidden to the builder AND to the lens, so nobody can verify it; and `retro`, the feedback
+>   loop meant to catch exactly this drift, has run ONCE in 32 cascades.
 >   **`check_nodes.py` IS NOT USABLE AS A HEALTH SIGNAL TODAY and two droplets own why.** It reports
 >   RED on 30 of the 32 cascade directories, at a scale that buries any newly introduced defect among
 >   thousands of standing ones — re-derive the counts yourself from its own `problems=` line, never
