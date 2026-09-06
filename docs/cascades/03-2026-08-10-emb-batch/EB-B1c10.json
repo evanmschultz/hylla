@@ -1,0 +1,42 @@
+{
+  "id": "EB-B1c10",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the hand-written TS mirror is bound to the Rust type it claims to mirror",
+  "objective": "OWED RESIDUAL, declared by EB-B1c5 and unowned until now. RE-DERIVE every coordinate. THE SEAM: app/src/lib/hylla/types.ts declares an interface AlgoModelSetting whose own docstring calls it a byte-mirror of hylla_config::AlgoModelSetting, and NOTHING enforces that claim. Verified before writing this: the workspace has no ts-rs and no typeshare (only hylla-workflow and hylla-mcp depend on schemars, and that generates a JSON schema artifact rather than TypeScript), and no test on either side compares the two field sets. So the mirror is a CONVENTION carried by a docstring, which is the same shape as a FALSE-GUARANTEE DOCSTRING: a reader who trusts it stops looking for the drift. THE FAILURE IT ADMITS, and it is silent in the direction that matters: add a field to the Rust struct and the FE simply never sends it, so a user-declared value is dropped with no error anywhere, which collides head-on with the first rule that Hylla enforces declarations and fails loud rather than papering over. Rename a field on either side and the FE writes a key the backend ignores. Neither shows up in any suite we run. THE PROPERTY: the TypeScript interface's field set and the Rust struct's SERDE field set agree, and the agreement is checked by something that RUNS. NAME THE PROPERTY, NOT THE MECHANISM: choose the oracle yourself and state in the docstring exactly what it does and does not see, in particular whether it compares field NAMES only or also optionality and type shape, because a name-only check leaves a required-versus-optional drift invisible and must SAY so rather than imply otherwise. NOTE THE SERDE ATTRIBUTES ARE LOAD-BEARING: the Rust fields carry serde default with skip_serializing_if on every optional, so the wire name and the Rust identifier can diverge and the scan must read what serde actually emits rather than the identifier. WRITE SCOPE IS THE RUST SIDE ONLY. The TypeScript file is READ-ONLY input to this droplet; if the check reveals a real drift, report it and do NOT fix it here, because a mirror correction is a separate change with its own frontend tier to run. DECLARED RESIDUAL, NOT to be fixed here: this binds ONE pair. Every other hand-written mirror in that file stays unbound, and a general mechanism, whether generation or a ranging check over all of them, is a larger piece of work than this droplet. WHY only, HYLLA.md section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-config/src/models.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "ONE ORACLE: a divergence between the TypeScript interface's field set and the Rust struct's SERDE field set is caught by something that RUNS. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: add a field to the Rust struct and observe the check go red; separately add a field to the TypeScript interface and observe it go red again, because a check that fires in only ONE direction leaves the other drift silent and that is the direction the FE breaks in. Paste BOTH reds and restore both files byte-exact, shown by a diff that exits zero. REFUTING OBSERVATION: either mutation leaving the check green; or a check that reddens because a total moved rather than because the two sets stopped agreeing, which proves responsiveness and not derivation.",
+    "GUARD, may only say NO: the check reads what SERDE EMITS, not the Rust identifier. FALSIFIER: rename a field's wire name through a serde attribute while leaving the identifier alone; the check must redden. REFUTING OBSERVATION: a wire-name change the check cannot see, which would make it a lock on the wrong thing.",
+    "GUARD, may only say NO, prose truth conditions with no wording dictated: the docstring states exactly what the check does and does not see, and in particular whether it compares field NAMES only or also optionality and type shape. A name-only check MUST say that a required-versus-optional drift stays invisible to it, rather than leaving a reader to assume full parity. REFUTING OBSERVATION: a declared limit false in either direction; a docstring implying coverage the check does not have.",
+    "GUARD, may only say NO: NO production line ships and NO TypeScript line ships. The TypeScript file is read-only input; if the new check reveals a REAL drift, REPORT it and stop rather than fixing it, because correcting the mirror is a separate change owing its own frontend tier. Every existing test keeps its verdict; the crate suite re-derives green with the count RE-DERIVED and not copied; formatting and lint clean. DECLARED RESIDUAL, NOT to be fixed here: this binds ONE pair, and every other hand-written mirror in that file stays unbound. WHY only, HYLLA.md section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 45,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config --no-fail-fast, count RE-DERIVED not copied; then cargo fmt --all -- --check and env CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-config --all-targets --all-features -- -D warnings. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: three separate mutations, each pasted and each restored byte-exact with a zero-exit diff \u2014 a field added on the Rust side, a field added on the TypeScript side, and a serde wire-name rename leaving the identifier alone. The TypeScript touch is a falsifier-only transient outside the write scope and MUST be disclosed as such in the report. No frontend tier is required here because no TypeScript line ships. The nextest filter bar is literal: a bar inside test() selects ZERO, so use test(a) + test(b) if you filter at all."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

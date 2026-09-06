@@ -1,0 +1,33 @@
+{
+  "id": "EB-B1c10-build-qa-falsification",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for EB-B1c10",
+  "objective": "Can the claim be false. Attack the built work of EB-B1c10 to REFUTE it. The named hazards: a check that ranges over one side and SAMPLES the other, so a field present in neither list is invisible; a check that compares two hand-written lists rather than deriving either from the real bytes, which is the mirror problem one level up and would need a third list to go wrong; a parse of the TypeScript that silently matches nothing, so the check passes vacuously \u2014 try emptying the interface entirely and see whether anything reddens; a check keyed on the Rust identifier where serde renames it; a docstring claiming coverage the check lacks. Also confirm no TypeScript line survives and reconcile any out-of-scope touch against the builder's disclosure. Re-derive every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c10"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1c10",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
