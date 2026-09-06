@@ -1,0 +1,43 @@
+{
+  "id": "EB-B1c13",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the panel prose stops ranging over engines it never ran on",
+  "objective": "SUCCESSOR OF EB-B1c8, which is FAILED with its work KEPT at a879f193. Everything that droplet shipped is correct and STAYS: the executed probe, the parametrized refusal over a value each guard half refuses alone, the rescoped suite title and the rescoped collector docstring. RE-DERIVE every coordinate. THIS DROPLET IS PROSE-ONLY AND SMALL, and it exists because two sentences range wider than the evidence under them. FIRST, THE SURVIVING UNSCOPED UNIVERSAL. The constant's docstring says a non-finite value is not a third case because the number input blanks anything that does not parse to a finite double. That was measured on Chromium, and the Playwright config declares three Desktop Chrome projects and no WebKit, so the evidence base is ONE engine while the sentence ranges over all of them. The value-sanitization behaviour it describes is specified rather than vendor-specific, so the likely repair is to CITE the specification rather than to narrow to Chromium, but that is the builder's call: either scope the claim to what was observed, or ground it in the standard that makes it universal. Do NOT simply delete the sentence; it is load-bearing, it is what tells the next reader why there is no third case. SECOND, THE TERMINAL CLAUSE OF THE PANEL COMMENT, and read this carefully because its predecessor's acceptance clause was WRONG about it. That clause forbade the comment from claiming the guard rescues no value from a silent loss, and it was written believing the integrality half stood in front of a real erasure. THE PROBE REFUTED THAT: neither half rescues a value, both only substitute a better-addressed error. So the shipped sentence, that a value neither half admits is refused downstream and never lost, is close to TRUE and was graded against a false clause. What it still lacks is a referent a reader can recover: the sentence is true of values that REACH the guard and says nothing about values the control has already blanked, and both lenses landed on that ambiguity from opposite directions. Give the sentence a referent, or drop it. DECLARED RESIDUALS, NOT to be fixed here and both routed to EB-B1c9: the silent value drift beyond two to the fifty-third, and the blank-then-omit erasure. ALSO NOT HERE, and owed its own node: the non-positive refusal renders a backend message mentioning a PDF-gate cap to an operator editing a model budget. WHY only, HYLLA.md section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c8"
+  ],
+  "paths": [
+    "app/tests/e2e/settings-algo-models.spec.ts",
+    "app/src/settings/sections/AlgoModelsPanel.tsx"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE, prose truth conditions with NO wording dictated: every universal sentence in the changed region is TRUE of the evidence that backs it. The blanking sentence either scopes itself to what was observed, or cites the specification that makes it hold beyond one engine. REFUTING OBSERVATION: a sentence still ranging over browser engines on Chromium-only evidence; or a citation to a specification that does not in fact say what the sentence claims, which would trade an honest narrow claim for a dishonest wide one. VERIFY THE CITATION IF YOU ADD ONE \u2014 quote the clause you are relying on.",
+    "GUARD, may only say NO, prose truth conditions with NO wording dictated: the panel comment's terminal clause carries a referent a reader can recover from the text, or it is gone. It is true of values that REACH the guard and silent about values the control already blanked, and both lenses found that ambiguity from opposite directions. Do NOT reinstate the predecessor's forbidden shape by accident: the clause that forbade it was written on a premise this chain's own probe REFUTED, so the sentence is close to true and the defect is the missing referent, not the claim. REFUTING OBSERVATION: a reader unable to tell which values the sentence speaks about.",
+    "GUARD, may only say NO: the blanking sentence is NOT deleted. It is load-bearing \u2014 it is what tells the next reader why a non-finite value is not a third case \u2014 and removing it would hide the probe's own result. REFUTING OBSERVATION: the explanation gone rather than corrected.",
+    "GUARD, may only say NO: NO production behaviour changes and NO test assertion changes; this droplet is prose. Every existing assertion keeps its verdict, the guard condition stays byte-identical, the full end-to-end tier exits ZERO with its own status pasted, and the type check and the linter each report their own exit status. DECLARED RESIDUALS, NOT to be fixed here: the value drift beyond two to the fifty-third and the blank-then-omit erasure, both routed to EB-B1c9; and the PDF-gate wording in the non-positive refusal, owed its own node. WHY only, HYLLA.md section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 6,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "env -C app pnpm test:e2e with its own exit status pasted, which runs the type check then the whole tier at three viewport projects; plus env -C app pnpm lint with its own status. THERE IS NO FALSIFIER MUTATION HERE and that is deliberate: this droplet changes only prose, so a red-then-green pair would prove nothing about it. What is owed instead is that every assertion count is UNCHANGED from the predecessor commit, re-derived and pasted rather than copied, so the prose repair is shown to have moved no test. If you add a specification citation, QUOTE the clause you relied on in your report. NO CARGO COMMAND: the tier builds its own devserver and global-setup runs cargo. ONE PLAYWRIGHT AGENT AT A TIME."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
