@@ -39,5 +39,24 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T06:33:10Z",
+      "by": "orchestrator",
+      "basis": "Re-derived from the real diff at f260dfa0 by the build-QA proof lens and confirmed by the orchestrator: one file, plus sixty-seven minus nineteen, net forty-eight changed test lines. The planner set test_loc at 12, so this is a four-fold drift and it is recorded as TELEMETRY under DL-241 and DL-242, never as a veto. The drift is honest rather than scope creep: the planner sized a label-resolution swap, and the shipped work replaced the selector strategy entirely, added a twelve-entry editable-control union, and rewrote two docstrings to state the new blindness truthfully. The production counts are all zero and match exactly, which is the number that mattered for this droplet's no-production-line guard.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 48,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 12,
+          "measured": 48
+        }
+      }
+    }
+  ]
 }
