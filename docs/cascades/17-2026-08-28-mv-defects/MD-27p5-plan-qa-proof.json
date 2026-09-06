@@ -1,0 +1,31 @@
+{
+  "id": "MD-27p5-plan-qa-proof",
+  "cascade": "17-2026-08-28-mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof twin for MD-27p5",
+  "objective": "Grade this RECORD as a plan, before any builder reads it. It is a successor droplet minted after its cascade's seal lifted, so no lens has ever read its objective or its acceptance array \u2014 plan-QA twins are created only for PLANNER nodes and a build droplet gets none. THE MEASURED YIELD OF CLOSING THAT GAP: on a sibling chain the same day, plan-QA refuted FIVE successor records out of five, and every finding was the orchestrator's rather than a builder's. HUNT EACH OF THESE DIRECTLY against current bytes rather than trusting the record about itself. An ONE ORACLE that ALREADY PASSES at HEAD, so an INERT change satisfies it, which is a builder-STOP under DL-242 \u2014 read the existing tests and say whether the oracle would fail today. An oracle UNSATISFIABLE inside the record's own paths. A SECOND ORACLE relabelled as one, which DL-152 bars. A COUNTERFACTUAL asserted as settled fact, of the form that doing X would cause Y where Y was never observed, INCLUDING in the justification for the droplet's scope. A REFUTING OBSERVATION so wide it would refute the correct fix, which is the half nobody re-reads. A guard that can say YES rather than only NO. A clause whose test is a reader's state of mind rather than an observable. Paths that scope where the defect was SEEN rather than where the fix lands. Sizing that pre-commits to an outcome the droplet is meant to decide. And a falsifier addressed to a role that cannot run it \u2014 under DL-291 and CASCADE_METHODOLOGY section 6.3 a RUN-AND-OBSERVE-RED clause addresses the BUILDER, never a twin. Re-derive every coordinate and cite file and line for every claim.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27p5",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
