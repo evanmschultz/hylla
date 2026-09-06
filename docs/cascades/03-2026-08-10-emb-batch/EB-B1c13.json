@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "EB-B1c9"
+    "EB-B1c9",
+    "EB-B1c14"
   ],
   "paths": [
     "app/tests/e2e/settings-algo-models.spec.ts",
