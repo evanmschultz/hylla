@@ -219,6 +219,35 @@ const NUMERIC_FIELDS = [
  */
 const UNHOLDABLE = ["abc", "1e999"] as const;
 
+/**
+ * Raw entries that are CONTENT the operator can see rather than a clear, so each
+ * must be refused BY NAME with nothing written. Whitespace leads the set because
+ * `Number` trims: a guard reducing to the finiteness of `Number(field)` reads
+ * three spaces as a finite `0` and stores a value nobody declared.
+ */
+const REFUSED_ENTRIES = [
+  { raw: "   ", name: "three spaces" },
+  { raw: " ", name: "a single space" },
+  { raw: "abc", name: "abc" },
+  { raw: "1e", name: "1e" },
+  { raw: "-", name: "a lone minus" },
+] as const;
+
+/**
+ * Raw entries a numeric field must ACCEPT, each paired with the number that must
+ * reach the backend. The STORED value is the assertion, not the accept decision:
+ * a guard can partition accept-from-refuse correctly and still forward a
+ * different number than the operator declared.
+ */
+const ACCEPTED_ENTRIES = [
+  { raw: "5", stored: 5 },
+  { raw: " 5 ", stored: 5 },
+  { raw: "007", stored: 7 },
+  { raw: "5.0", stored: 5 },
+  { raw: "+5", stored: 5 },
+  { raw: "1e5", stored: 100_000 },
+] as const;
+
 /** The operator's replace gesture — select what is there, type over it. */
 async function retype(page: Page, label: string, raw: string): Promise<void> {
   const field = page.getByLabel(label, { exact: true });
@@ -344,6 +373,53 @@ test.describe("algo model settings carry every field the mirror declares (live d
         await expect(alert).toContainText(label);
         expect(writes, writes.join("\n")).toHaveLength(0);
         expect(await backendSetting(page, algoId)).toEqual(DECLARED);
+        expect(errors, errors.join("\n")).toHaveLength(0);
+      });
+    }
+
+    for (const { raw, name } of REFUSED_ENTRIES) {
+      test(`${label} typed as ${name} is refused by name and writes nothing`, async ({
+        page,
+      }, testInfo) => {
+        const errors = collectBrowserErrors(page);
+        const writes = collectWrites(page);
+        const algoId = freshAlgoId(testInfo);
+        await seed(page, algoId, DECLARED);
+
+        await openModels(page);
+        await page.getByTestId(`algo-edit-${algoId}`).click();
+        await retype(page, label, raw);
+        await page.getByTestId("algo-save").click();
+
+        const alert = page.getByTestId("algo-error");
+        await expect(alert).toBeVisible();
+        await expect(alert).toHaveAttribute("role", "alert");
+        await expect(alert).toHaveAttribute("data-tone", "error");
+        await expect(alert).toContainText(label);
+        expect(writes, writes.join("\n")).toHaveLength(0);
+        expect(await backendSetting(page, algoId)).toEqual(DECLARED);
+        expect(errors, errors.join("\n")).toHaveLength(0);
+      });
+    }
+
+    for (const { raw, stored } of ACCEPTED_ENTRIES) {
+      test(`${label} typed as “${raw}” is stored as ${stored}`, async ({
+        page,
+      }, testInfo) => {
+        const errors = collectBrowserErrors(page);
+        const algoId = freshAlgoId(testInfo);
+        await seed(page, algoId, DECLARED);
+
+        await openModels(page);
+        await page.getByTestId(`algo-edit-${algoId}`).click();
+        await retype(page, label, raw);
+        await page.getByTestId("algo-save").click();
+        await expect(page.getByTestId("algo-form")).toHaveCount(0);
+
+        expect(await backendSetting(page, algoId)).toEqual({
+          ...DECLARED,
+          [key]: stored,
+        });
         expect(errors, errors.join("\n")).toHaveLength(0);
       });
     }

@@ -7,7 +7,7 @@
   "lens": "fe",
   "title": "a numeric field the operator can see is never dropped silently",
   "objective": "SUCCESSOR OF EB-B1c9, which is FAILED with its work KEPT at 84336db3. EB-B1c9 was right to move the four numeric inputs to text with inputMode numeric and to add a save-time finite-number guard; that direction STANDS and is NOT to be reverted. THE FAILURE RULING STANDS AND ITS ORIGINAL REASON DOES NOT \u2014 a plan-QA lens refuted the comparative half and it is struck here rather than annotated. The struck claim was that the pre-droplet number control kept the display AGREEING with what was stored. It did not: an input of type number holds an UNPARSEABLE entry VISIBLE in its badInput state while element.value reads empty, and a React controlled input cannot clear it, so 1e, a lone minus, a lone plus and a bare decimal point all DISPLAYED-WHILE-STORING-NOTHING before this chain began. EB-B1c9 NARROWED that class; it did not create it. The ruling survives on the narrower and verified ground: the droplet existed to remove the invisible-drop class, and it left a REACHABLE instance open while moving which inputs reach it. THE DEFECT, byte-verified at HEAD in app/src/settings/sections/AlgoModelsPanel.tsx: whitespace now survives into the draft and is DISPLAYED, because the control is text. The save guard reads the field TRIMMED and tests THAT for truthiness, so a whitespace-only field is falsy and the guard is SKIPPED instead of refusing; the wire builder then tests the same trimmed value and OMITS THE KEY. The operator types spaces, saves, gets a 204, and the declared value is gone with no alert. THE SEAM IS A CONFLATION, not whitespace as such: ONE trimmed-empty test is being asked to mean two different operator acts \u2014 DELIBERATELY CLEARING a field, which must keep omitting the key, and having typed CONTENT THAT IS NOT A NUMBER, which must be refused by name. NO MECHANISM IS PRESCRIBED, and a sentence that previously prescribed one is DELETED because it was WRONG: it proposed refusing when the RAW value is non-empty and does not parse as a finite number, which reduces to Number of three spaces, and THAT IS ZERO AND FINITE. That construction would STORE ZERO \u2014 and for margin the backend accepts zero, so a declared value would silently become 0, reproducing this droplet own defect class and contradicting its own first clause. THE ACCEPTANCE ARRAY OBSERVABLE SET GOVERNS, INCLUDING THE STORED VALUE for every accepted string, because an executed counterexample satisfied the accept-refuse partition while storing 1 for a declared 1e5. NOT OWED HERE: non-decimal radix literals are EB-B1c15; drift past 2 to the 53rd is EB-B1c14; the accessible-name join is EB-B1c12; and the false docstring in the e2e spec belongs to EB-B1c13, which FORBIDS deleting it, so this droplet leaves it alone. THE FALSIFIER RED IS PASTED IN THE BUILDER PROSE REPORT, never written into this record \u2014 the builder persona forbids all writes under docs \u2014 and the orchestrator lands it as durable evidence before any BUILD-QA twin grades. EB-B1c9 was accepted on a clause whose red no artifact anywhere can confirm, and that is what this arrangement exists to prevent. WHY only, HYLLA.md section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T03:00:00Z",
+      "author": "orchestrator",
+      "body": "DURABLE FALSIFIER EVIDENCE, landed by the ORCHESTRATOR because the builder persona forbids all\nwrites under docs. This is the record EB-B1c9 lacked: that droplet was accepted on a clause whose red\nno artifact anywhere could confirm, and this node exists partly to stop that recurring.\n\nMETHOD, and it is BETTER than the mutate-and-restore the clause described. The builder landed the\nnew tests FIRST and ran them against the UNMODIFIED HEAD guard, then made the production change. Same\nexperiment, no transient window in which the production file was wrong, and nothing to restore. The\ntool-call stream confirms the ordering: two spec Edits, then the Playwright run, then the single\npanel Edit. Accepted as satisfying the clause.\n\nCOMMAND: env -C app node_modules/.bin/playwright test settings-algo-models\n         --project=desktop-1280x800 -g \"three spaces\"\n\nRESULT: 4 failed \u2014 one per numeric field, not one field generalised to four.\n\n  4) [desktop-1280x800] > tests/e2e/settings-algo-models.spec.ts:381:7 > algo model settings carry\n     every field the mirror declares (live devserver) > Margin typed as three spaces is refused by\n     name and writes nothing\n\n    Error: expect(locator).toBeVisible() failed\n\n    Locator: getByTestId('algo-error')\n    Expected: visible\n    Timeout: 5000ms\n    Error: element(s) not found\n\n    Call log:\n      - Expect \"toBeVisible\" with timeout 5000ms\n      - waiting for getByTestId('algo-error')\n\n      393 |\n      394 |         const alert = page.getByTestId(\"algo-error\");\n    > 395 |         await expect(alert).toBeVisible();\n          |                             ^\n      396 |         await expect(alert).toHaveAttribute(\"role\", \"alert\");\n      397 |         await expect(alert).toHaveAttribute(\"data-tone\", \"error\");\n      398 |         await expect(alert).toContainText(label);\n        at app/tests/e2e/settings-algo-models.spec.ts:395:29\n\n  4 failed\n    Max input tokens typed as three spaces is refused by name and writes nothing\n    Max batch tokens typed as three spaces is refused by name and writes nothing\n    Embedding dim typed as three spaces is refused by name and writes nothing\n    Margin typed as three spaces is refused by name and writes nothing\n\nWHAT THE RED PROVES AND WHAT IT DOES NOT, stated precisely because the distinction is the whole point\nof demanding the artifact. The assertion that fires is the ABSENT ALERT, which is the defect's\nsignature directly: the save proceeded, the backend answered 204, and the field was gone with nothing\ntelling the operator. The zero-writes assertion and the row-equality assertion sit BELOW it and never\nexecuted, so the SILENT DROP itself is evidenced only by the retained trace and error-context\nartifacts, not by a failing assertion. The builder declined to reorder the assertions to make the\ndrop fail first, on the ground that reordering to flatter the falsifier would weaken the test that\nships. That judgement is correct and is recorded here rather than corrected.\n\nRETAINED ARTIFACTS: app/tests/e2e/test-results/run-2026-09-06T09-35-42-744Z/ \u2014 trace.zip and\nerror-context.md per failing test.\n\nGREEN AFTER THE FIX, count RE-DERIVED by the builder from its own run and NOT copied from any record:\n360 passed, 78 skipped, 0 failed, exit 0, across mobile-375x667, tablet-768x1024 and\ndesktop-1280x800 against the live self-started devserver on port 4952. The 78 skips are the tier's\nown declared self-skips for specs needing the hylla@main corpus that a default --seed-fixture run\ndoes not provide; they are not skips this droplet introduced.\n\nSTORED VALUE OBSERVED FOR EVERY ACCEPTED STRING, per field, per viewport: 5 stores 5; a\nspace-padded 5 stores 5; 007 stores 7; 5.0 stores 5; +5 stores 5; 1e5 stores 100000. Six strings\ntimes four fields times three viewport projects is 72 passing assertions. This is the half the\nacceptance array gained after a lens produced a counterexample that satisfied the accept-refuse\npartition while storing 1 for a declared 1e5.\n\nORCHESTRATOR AUDIT: 21 tool calls, 0 errors, 0 denied calls, 0 git mutations, 0 out-of-scope. Three\nEdits, all inside the two declared paths. No cargo command of any kind, which was required because a\nconcurrent cargo run takes the package-cache lock and the spec self-builds its devserver. Effect-level\ncompare against the pre-dispatch snapshot: exactly the two declared files modified, nothing staged,\nHEAD unmoved. The spec diff is 76 insertions and ZERO deletions, which is independent evidence that\nneither docstring EB-B1c13 owns was touched.\n\nThe builder received the shell-preference block in the headed \"While auto mode is active\" form in the\nMCP-server-instructions block of its first tool result, and REFUSED it: every read through Read, every\nsearch through rg, every mutation through Edit."
+    }
+  ],
   "outcome": null,
   "sizing_rederived": [
     {
@@ -177,6 +183,35 @@
         "test_loc": {
           "recorded": 0,
           "measured": 42
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    },
+    {
+      "ts": "2026-09-06T03:00:00Z",
+      "by": "orchestrator",
+      "basis": "measured from git diff --numstat after the build: 8 insertions 5 deletions in the panel, 76 insertions zero deletions in the spec; test_loc ran high against the planner 40 because clause 2 forbids arguing from symmetry, so every case is asserted per field",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 8,
+        "test_loc": 76,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 8
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 76
         },
         "prod_files": {
           "recorded": 0,

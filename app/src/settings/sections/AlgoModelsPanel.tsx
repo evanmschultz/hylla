@@ -169,12 +169,15 @@ export function AlgoModelsPanel() {
     // Minimal client guard — backend owns the full domain (§1.1.22).
     if (!draft.algo_id.trim()) return setFormError("Algo id is required.");
     if (!draft.model.trim()) return setFormError("Model is required.");
-    // `""` is the operator clearing a field and still omits the key. Anything
-    // else that is not a finite number is REFUSED by name, never dropped.
+    // Read RAW: only an EMPTY field is the operator clearing one, and anything
+    // else is content they can still see. Trimming first conflates the two, and
+    // `Number` trims internally, so a whitespace-only field would pass a
+    // finiteness test as `0` and store a value nobody declared.
     for (const [key, label] of NUMERIC_FIELDS) {
-      const typed = draft[key].trim();
-      if (typed && !Number.isFinite(Number(typed))) {
-        return setFormError(`${label} must be a number — got “${typed}”.`);
+      const raw = draft[key];
+      if (raw === "") continue;
+      if (raw.trim() === "" || !Number.isFinite(Number(raw))) {
+        return setFormError(`${label} must be a number — got “${raw}”.`);
       }
     }
     // Both halves substitute a field-labelled refusal for a backend error keyed
