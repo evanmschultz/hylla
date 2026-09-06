@@ -503,11 +503,17 @@ def _shell_payloads(args):
     would hand the recursion a filename to run.
 
     CLOSED where the script is not in this string — a file operand, a `<` from
-    a file, an operand only a substitution names, or a shell left to read stdin.
-    Those bytes are never opened here and can change between the verdict and the
-    run, so no reading of the string can decide them.
+    a file, an operand only a substitution names, or an fd 0 no readable operand
+    SATISFIED. Those bytes are never opened here and can change between the
+    verdict and the run, so no reading of the string can decide them.
+
+    Whether a here-string SATISFIED stdin is the question, never whether any
+    operand was collected: `-s` and a bare `-` both say the script arrives on
+    fd 0, and the word after them is `$0` for a script still coming from a pipe
+    or a terminal. Counting operands reads that word as the script and answers
+    yes to a string that holds none of it.
     """
-    payloads, source, closed = [], None, False
+    payloads, source, closed, satisfied = [], None, False, False
     k, n, terminated = 0, len(args), False
     while k < n:
         a = args[k]
@@ -517,14 +523,17 @@ def _shell_payloads(args):
             if op.startswith("<<<"):
                 if op[3:]:
                     payloads.append(op[3:])
+                    satisfied = True
                 elif k + 1 < n and args[k + 1] == "(":
                     body = _paren_body(args, k + 1)
                     if body:
                         payloads.append(body)
+                    satisfied = True
                     k = _paren_span(args, k + 1)
                     continue
                 elif k + 1 < n:
                     payloads.append(args[k + 1])
+                    satisfied = True
             elif op.startswith("<"):
                 closed = True
             k = span
@@ -556,9 +565,9 @@ def _shell_payloads(args):
             payloads.append(a)
             closed = closed or _opaque(a)
         k += 1
-    # Nothing in the string to read means the script arrives on stdin — from a
-    # pipe, a terminal, a redirection another segment owns.
-    if not payloads and source in (None, "stdin"):
+    # An fd 0 nothing here filled means the script arrives from a pipe, a
+    # terminal, or a redirection another segment owns.
+    if source in (None, "stdin") and not satisfied:
         closed = True
     return payloads, closed
 
@@ -613,12 +622,12 @@ def _carrier_payloads(tokens):
 # refusal an agent cannot act on is the one it routes around.
 CLOSED_SCRIPT_DENY = (
     "a shell running a script the gate cannot see is denied: the bytes stand "
-    "outside this command — a file operand, an input redirection, a process "
-    "substitution, or stdin from elsewhere — so they are never opened here and "
-    "can change between this verdict and the run. Spell the command inline "
-    "(`bash -c '<command>'`) so it is judged, or make the edit with the Edit or "
-    "Write tool. Report BLOCKED to the orchestrator if neither can express what "
-    "you need."
+    "outside this command — a file operand, an input redirection, a "
+    "substitution, or an stdin no here-string filled — so they are never opened "
+    "here and can change between this verdict and the run. Spell the command "
+    "inline (`bash -c '<command>'`) so it is judged, or make the edit with the "
+    "Edit or Write tool. Report BLOCKED to the orchestrator if neither can "
+    "express what you need."
 )
 
 # git global flags that take a value as the NEXT token
@@ -1421,8 +1430,14 @@ def write_segment_verdict(tokens, segment: str, root: str = WRITE_ROOT,
 
     # Redirections first, and once for the whole segment: a redirection belongs
     # to the segment's text, not to any one command word. An operator with no
-    # target is refused for THAT reason, and a bare operator has no command word
-    # to judge.
+    # target is refused for THAT reason.
+    #
+    # A segment that is ONLY a redirection is DECIDED HERE, by its target alone.
+    # Bash truncates the file and runs nothing, so there is no command word to
+    # ask about — and a command word never decided a redirection's verdict
+    # anyway. The mechanism arm refuses any repo target; the confined arm
+    # refuses a node record and anything outside the write root, and allows an
+    # ordinary in-scope file, which is what it allows with a command word too.
     for kind, target in _redirections(segment):
         if kind in ("FD-DUP", "FD-CLOSE", "DEVICE"):
             continue  # no repo file is written
@@ -1923,9 +1938,8 @@ def _effective_cmd_index(tokens):
             i += 1
             continue
         # A redirection may STAND BEFORE the command it belongs to, so the
-        # operator is not the command word: `<<< "cmd" bash` runs bash, and
-        # reading the operator named a word no list carries and left the shell
-        # unjudged.
+        # operator is not the command word: `<<< "cmd" bash` runs bash, and an
+        # operator in that position names no program at all.
         span = _redirection_span(tokens, i)
         if span is not None:
             i = span

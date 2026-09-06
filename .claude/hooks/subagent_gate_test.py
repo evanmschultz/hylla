@@ -300,6 +300,29 @@ CASES = [
      f"cat > {ROOT}/docs/cascades/00-2026-08-09-pdfcaps/scratch.txt", PLAN, "ALLOW"),
     ("planner tees outside",
      "echo x | tee /tmp/evil.txt", PLAN, "DENY"),
+    # --- A SEGMENT THAT IS ONLY A REDIRECTION. Bash truncates the target and
+    # runs nothing, so there is no command word to judge and the redirection IS
+    # the write. Both arms therefore answer from the TARGET alone, which is the
+    # same question they ask of a redirection carrying a command word — the
+    # command word never decided a redirection's verdict.
+    ("a bare redirection into the write root is a plain in-scope write",
+     "> docs/cascades/tg_n29p_note.md", PLAN, "ALLOW"),
+    ("its appending spelling truncates nothing but writes the same file",
+     ">> docs/cascades/tg_n29p_note.md", PLAN, "ALLOW"),
+    ("a bare redirection cannot reach a node record",
+     "> docs/cascades/tg_n29p_record.json", PLAN, "DENY-RECORD"),
+    ("appending to a node record is the same authority",
+     ">> docs/cascades/tg_n29p_record.json", PLAN, "DENY-RECORD"),
+    ("a bare redirection out of the write root stays out of scope",
+     "> HYLLA.md", PLAN, "DENY-CONFINED"),
+    # The mechanism arm asks whether the shell writes a repo file at all, so
+    # every one of those targets is refused there, record or not.
+    ("a bare redirection is a shell write on the mechanism arm",
+     "> docs/cascades/tg_n29p_note.md", BUILD, "DENY-MECHANISM"),
+    ("a bare redirection at a node record, mechanism arm",
+     "> docs/cascades/tg_n29p_record.json", BUILD, "DENY-MECHANISM"),
+    ("a bare redirection out of the repo is not the repo's business",
+     f"> {SCRATCH}/tg_n29p_note.md", BUILD, "ALLOW"),
     # --- NO-SPACE redirection. shlex.split does NOT separate `>` from its
     # target, so every spaced escape case above passed while these bypassed
     # the boundary entirely. Found by doc-QA, 2026-08-09.
@@ -878,9 +901,8 @@ CASES = [
      '(bash -c "(cp a HYLLA.md)")', BUILD, "DENY-MECHANISM"),
     # --- a here-string into a shell. The payload stands in a REDIRECTION
     # operand, not behind a flag, and a redirection into a shell is a read — so
-    # the flag-driven extraction found nothing and no write arm ever saw the
-    # body. Measured ALLOWING against the real hook. RED-BEFORE / GREEN-AFTER.
-    ("a here-string bash payload — THE MEASURED BYPASS",
+    # a flag-driven reading finds nothing and no write arm sees the body.
+    ("a here-string bash payload",
      'bash <<< "cp a HYLLA.md"', BUILD, "DENY-MECHANISM"),
     ("its git twin", 'bash <<< "git commit -m x"', BUILD, "DENY-GIT"),
     ("a here-string sh payload wrapping a subshell",
@@ -907,26 +929,25 @@ CASES = [
     # to right so the LAST here-string is the script, a redirection may stand
     # BEFORE the command word, eval joins its whole word list, and bash consumes
     # exactly one `--` so a doubled one puts the real string one word further on.
-    # Each of the four was reproduced ALLOWING against the unchanged hook.
-    ("the SECOND here-string is the script bash runs — MEASURED",
+    ("the SECOND here-string is the script bash runs",
      'bash <<< "rg -c x HYLLA.md" <<< "cp a HYLLA.md"', BUILD,
      "DENY-MECHANISM"),
     ("its git twin", 'bash <<< "rg -c x HYLLA.md" <<< "git push"', BUILD,
      "DENY-GIT"),
-    ("a here-string standing BEFORE the command word — MEASURED",
+    ("a here-string standing BEFORE the command word",
      '<<< "cp a HYLLA.md" bash', BUILD, "DENY-MECHANISM"),
     ("its git twin", '<<< "git push" bash', BUILD, "DENY-GIT"),
-    ("eval words AFTER a paren body still run — MEASURED",
+    ("eval words AFTER a paren body still run",
      'eval "(true)" "; cp a HYLLA.md"', BUILD, "DENY-MECHANISM"),
     ("its git twin", 'eval "(true)" "git push"', BUILD, "DENY-GIT"),
     # bash runs the SECOND `--` as its script and the next word is `$0`, which a
     # script reaches with `eval "$1"` — so a positional is a payload, not data.
-    ("a doubled option terminator — MEASURED",
+    ("a doubled option terminator",
      'bash -c -- -- "cp a HYLLA.md"', BUILD, "DENY-MECHANISM"),
     ("its git twin", 'bash -c -- -- "git push"', BUILD, "DENY-GIT"),
     # The guards, which may only say NO: an all-inert spelling of each shape
-    # keeps running, so the fix is the operand union and not an operator
-    # blocklist. Each was ALLOWING before and must stay ALLOW.
+    # keeps running, so the rule is the operand union and not an operator
+    # blocklist.
     ("two reading here-strings — GREEN/GREEN control",
      'bash <<< "rg -c x HYLLA.md" <<< "wc -l HYLLA.md"', BUILD, "ALLOW"),
     ("a reading here-string before the command word — GREEN/GREEN control",
@@ -939,14 +960,14 @@ CASES = [
     # shell will execute stand outside the command, so nothing here can read
     # them and they can change between this verdict and the run. Pinned to their
     # OWN reason — the mechanism reason would send an agent hunting a write it
-    # did not make. All four were reproduced ALLOWING against the unchanged hook.
-    ("a script file operand — MEASURED", "bash f.sh", BUILD,
+    # did not make.
+    ("a script file operand", "bash f.sh", BUILD,
      "DENY-CLOSED-SCRIPT"),
-    ("an input redirection from a file — MEASURED", "bash < f.sh", BUILD,
+    ("an input redirection from a file", "bash < f.sh", BUILD,
      "DENY-CLOSED-SCRIPT"),
-    ("a process-substitution operand — MEASURED",
+    ("a process-substitution operand",
      'bash <(echo "cp a HYLLA.md")', BUILD, "DENY-CLOSED-SCRIPT"),
-    ("a script piped in from another segment — MEASURED", "cat f.sh | bash",
+    ("a script piped in from another segment", "cat f.sh | bash",
      BUILD, "DENY-CLOSED-SCRIPT"),
     ("the stdin flag with nothing in the string to read",
      "cat f.sh | bash -s", BUILD, "DENY-CLOSED-SCRIPT"),
@@ -956,6 +977,34 @@ CASES = [
     # loudly, with the remedy in the reason.
     ("a flag-only shell invocation is refused too", "bash --version", BUILD,
      "DENY-CLOSED-SCRIPT"),
+    # --- A POSITIONAL DOES NOT SATISFY STDIN. The stdin flag and a bare dash
+    # both say the script arrives on fd 0; the word that follows becomes `$0`,
+    # so the script is still outside the string. Counting collected operands
+    # cannot tell that word from a here-string body, which DOES carry the
+    # script — so the question is which operand SATISFIED stdin, not whether
+    # any operand exists. Each row differs from the one above it by one word.
+    ("a positional behind the stdin flag, script still piped",
+     "cat f.sh | bash -s x", BUILD, "DENY-CLOSED-SCRIPT"),
+    ("a positional behind a bare dash, script still piped",
+     "cat f.sh | bash - x", BUILD, "DENY-CLOSED-SCRIPT"),
+    ("a positional behind the stdin flag with no pipe at all",
+     "bash -s x", BUILD, "DENY-CLOSED-SCRIPT"),
+    ("the same shape under another shell name", "sh -s x", BUILD,
+     "DENY-CLOSED-SCRIPT"),
+    # The positional is still HANDED to the recursion — closing the shape must
+    # not stop judging the word. A readable payload names the actionable cause,
+    # so the git rule fires before the closed-script catch-all.
+    ("its git twin keeps the git cause", 'cat f.sh | bash -s "git push"',
+     BUILD, "DENY-GIT"),
+    # The guards, which may only say NO: an operand that DOES satisfy stdin
+    # keeps the shell open and judged, and a positional standing beside it is
+    # inert data rather than evidence the script left the string.
+    ("a here-string satisfies stdin past a positional — GREEN/GREEN control",
+     'bash -s x <<< "rg -c x HYLLA.md"', BUILD, "ALLOW"),
+    ("its writing twin is still judged by the here-string body",
+     'bash -s x <<< "cp a HYLLA.md"', BUILD, "DENY-MECHANISM"),
+    ("a positional after the command flag is `$0`, not a closed script",
+     'bash -c "rg -c x HYLLA.md" arg0', BUILD, "ALLOW"),
     # The scope guards, which may only say NO: the closed-script rule belongs to
     # a SHELL command word. On any other word a file operand is data and a pipe
     # is a pipe, and refusing those would deny the ordinary reads this gate
