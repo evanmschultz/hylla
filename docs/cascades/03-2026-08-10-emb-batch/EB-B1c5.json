@@ -1,0 +1,43 @@
+{
+  "id": "EB-B1c5",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the settings spec ranges over the form instead of naming nine labels",
+  "objective": "CARRIES the two MAJORs from EB-B1c3, which is COMPLETE at 46c513ca with both twins SUPPORTED. THE FIRST IS A PLANNER DEFECT OF MINE, stated so it is not repeated: EB-B1c3 acceptance told the builder to WIDEN a subset check, and a purely additive edit satisfies that clause while the property the objective invoked stays open. The label list in the settings spec is existential per name with NO cardinality assertion anywhere in the file, so it can only say NO about a label it already names and stays silent when the form grows. That is the enumerate-not-range class appearing in my RECORD rather than in the code. THE SECOND is a FALSE-GUARANTEE DOCSTRING in the same file: a helper documented as filling EVERY editable field does not fill the field the form gained, so the universal is false at HEAD. A local shadow interface in that spec omits the same field, which is why the type checker cannot see the gap and why the staleness went unnoticed. THE SEAM: the spec RANGES over the form rather than naming a fixed list, so a field added to the panel reddens it with no edit to the spec. NAME THE PROPERTY, NOT THE MECHANISM: choose how to range yourself, state what your check does and does not see, and do not claim it proves more than it ranges over. The panel is in paths ONLY so the falsifier can add a field temporarily; it MUST be restored and this droplet ships NO production change. RE-DERIVE every coordinate. WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c3"
+  ],
+  "paths": [
+    "app/tests/e2e/settings-models.spec.ts",
+    "app/src/settings/sections/AlgoModelsPanel.tsx"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE, executed: the settings spec RANGES over the algo form, so a field added to the panel reddens it with NO edit to the spec. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: add one field to the panel, observe the ranging check red at all three viewport projects, restore the panel and re-run green. The panel restore must be byte-exact and shown by diff. REFUTING OBSERVATION: the check green with an extra field present; or a check that reds only because a NAMED label went missing, which is the existential property it is meant to replace.",
+    "GUARD, may only say NO, prose truth conditions with no wording dictated: the helper documented as filling every editable field either fills them all or its docstring says what it actually fills. REFUTING OBSERVATION: a surviving universal false against the fields the helper touches.",
+    "GUARD, may only say NO: the local shadow interface in that spec no longer omits a field the real mirror declares, so the type checker can see a future gap; or, if it is deliberately narrower, a sentence says why and what it therefore cannot express. REFUTING OBSERVATION: an omission with no stated reason.",
+    "GUARD, may only say NO: NO production line ships. The panel is touched only by the falsifier and restored byte-exact. Every existing assertion in the spec keeps its verdict, the tab-order lock included; the full end-to-end tier exits ZERO with its own status pasted; the type check and the linter report their own exit statuses. WHY only, section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 12,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm test:e2e with its own exit status pasted, which runs the type check and then the whole tier at three viewport projects; plus node_modules/.bin/biome lint ./src ./tests. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: add one field to the panel, the ranging check reds at three projects, then restore the panel byte-exact and re-run green, showing the restore by diff."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

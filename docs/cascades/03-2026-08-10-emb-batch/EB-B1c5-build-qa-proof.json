@@ -1,0 +1,33 @@
+{
+  "id": "EB-B1c5-build-qa-proof",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for EB-B1c5",
+  "objective": "Is the claim supported. Grade the built work of EB-B1c5 against its own acceptance array, re-run its validation_plan, read the real diff. Re-derive every coordinate. Do NOT run node.py sizing, a WRITE verb: re-derive the counts from the diff and REPORT them beside the planner figures.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c5"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1c5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

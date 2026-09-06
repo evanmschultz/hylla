@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification twin for EB-B1c3",
   "objective": "Can the claim be false. Attack the built work of EB-B1c3 to REFUTE it: an oracle that cannot fire, a subset check dressed as coverage, a universal over a sample, prose false against the bytes. Re-derive every coordinate.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B1c3"
@@ -29,5 +29,11 @@
   "target_id": "EB-B1c3",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "evidence": [
+      "OPUS FALLBACK LENS, Sol usage-limited, so this is same-family review and its independence is REDUCED. VERDICT SUPPORTED, 0 BLOCKING, 2 MAJOR, 2 MINOR. Landed by the orchestrator from the twin's plain-text report, its durable carrier; attachment ABSENT; ZERO denied calls and ZERO forbidden spellings in its audit stream. It graded by READING only, on the orchestrator's instruction, because a sibling held the Playwright tier, and marked every conclusion accordingly. BOTH MAJORS ARE AGAINST MY RECORD AND AGAINST A NEIGHBOURING STALE GUARD, not against the three clauses as written, which is why the verdict is SUPPORTED. THE LOCK IS REAL: the assertion presses one tab per element and asserts focus positionally after each press, so inserting, removing or reordering any entry mismatches at that index and every later index. It is order-sensitive in BOTH directions, which is what the record demanded when it said to name the property rather than a mutation. The rendered order was re-derived from the panel source and matches element for element with the new entry at the position the form renders it. All four oracle hazards were checked and all four came back clean: no tab index in the traversed span, no CSS order or reversed flex, the select trigger is in tree because only the content portals and only while open, and the label is not tabbable. So the lock measures rendered focus order rather than encoding an assumption, and it is breakpoint independent because the only responsive change is column count. MAJOR ONE, and it is a PLANNER DEFECT OF MINE: my acceptance clause told the builder to widen a SUBSET check, and a purely additive edit satisfies that clause while the property the objective invoked stays open. The list is existential per name with no count and no exhaustiveness assertion anywhere in the file, so it still cannot say NO when the form grows. The record should have demanded an EXHAUSTIVE check, and the twin named a one-line correction in the same file that converts existential to ranging and reddens on the next field with no edit. MAJOR TWO, a FALSE-GUARANTEE DOCSTRING in the very file this droplet owns: a helper is documented as filling EVERY editable field and does not fill the new one, so the universal is false at HEAD, in the same defect class the objective named. The record enumerated ONE neighbour and the builder complied literally, which is the enumerate-not-range failure appearing in my own record rather than in the code. MINOR: a local shadow interface in that spec omits the new field, so the type checker cannot see the gap and the spec's own persistence assertion cannot express it, which is not a shipping gap because the sibling spec covers value round trip, refusal and absence, but it is why the stale docstring went unnoticed. MINOR: the tab loop asserts a prefix of the sequence and never asserts that the sequence TERMINATES, so a control added after the last button is invisible to it, a narrow blind spot. SURVIVED, each genuinely attacked: membership instead of sequence, a wrong asserted position, a tab index or CSS reordering, a portal moving the trigger, breakpoint-dependent order, a disabled first field breaking the seed focus, an ambiguous locator by prefix, a third stale order list elsewhere in the tree, and the possibility that the new field's persistence is covered nowhere. SCOPE is clean: the path-scoped diff is exactly two insertions and zero deletions, both strictly ADDING an obligation, with no existing assertion changed in meaning. PROCESS MINOR from the same twin: two droplets landed in one commit, so the commit alone cannot reconcile either by name and a path-scoped diff is required."
+    ],
+    "ts": "2026-09-06T02:15:30Z"
+  }
 }

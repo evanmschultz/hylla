@@ -1,0 +1,33 @@
+{
+  "id": "EB-B1c5-build-qa-falsification",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for EB-B1c5",
+  "objective": "Can the claim be false. Attack the built work of EB-B1c5 to REFUTE it: an enumeration dressed as a range, a check that reds for the wrong reason, a production line left behind by a falsifier, prose false against the bytes. Re-derive every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c5"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1c5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

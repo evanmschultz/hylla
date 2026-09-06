@@ -1,0 +1,33 @@
+{
+  "id": "EV-3o5-build-qa-falsification",
+  "cascade": "29-2026-09-01-endpoint-validity",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for EV-3o5",
+  "objective": "Can the claim be false. Attack the built work of EV-3o5 to REFUTE it: a control credited with more than it filters, an oracle that cannot fire, a universal over a sample, a pointer whose referent does not do what the sentence says, prose false against the bytes. Re-derive every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3o5"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3o5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
