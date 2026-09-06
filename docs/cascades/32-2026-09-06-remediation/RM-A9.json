@@ -1,0 +1,72 @@
+{
+  "id": "RM-A9",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "ORCHESTRATOR-ONLY: replace HANDOFF section 0-START work index with the derived view",
+  "objective": "Delete the hand-maintained pending-work index from HANDOFF section 0-START and replace it with a pointer at cargo xtask work-index. docs/HANDOFF.md is orchestrator-written per HYLLA.md section 5 so a builder must not make this edit; the record specifies it and the orchestrator executes it. The block being deleted already declares itself a cache - Statuses are from the records; re-derive with the checker, never from this list - so the replacement changes nothing about where the truth lives and only stops the copy existing. Measured: HANDOFF section 0-START is 2641 lines carrying about 58596 tokens of the read-first set, and 66 percent of the file is STATE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-A8"
+  ],
+  "paths": [
+    "docs/HANDOFF.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Every node id named in the deleted block appears in the output of cargo xtask work-index under the same status class, checked as set equality in both directions - so the block was a faithful cache and the replacement loses nothing, or the mismatch is reported and is itself the finding.",
+    "HANDOFF section 0-START contains no list of node ids and no per-node status word after the edit."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/HANDOFF.md:11",
+      "anchor_state": "existing",
+      "anchor_text": "### START HERE \u2014 THE NEXT UNIT OF WORK",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the block being replaced"
+    },
+    {
+      "ref": "docs/HANDOFF.md:30",
+      "anchor_state": "existing",
+      "anchor_text": "PENDING WORK THIS BULLET LEAVES OWED",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the hand-maintained index proper"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo xtask work-index",
+    "FALSIFIER, run and observed RED: run the set-equality comparison against the block as it stands BEFORE the edit. If it reports zero mismatches the cache was accurate and the deletion is safe; if it reports mismatches those are pre-existing false statuses and must be recorded rather than deleted silently. Either outcome is a result; a comparison that is never run is not."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T18:10:00Z",
+      "by": "planner",
+      "basis": "Basis: pure prose deletion plus a pointer. Volume removed is the measured 2641 lines and about 58596 tokens of HANDOFF section 0-START, of which the hand-maintained index proper is the roughly 120-line pending-work block.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 1
+      },
+      "drift": {}
+    }
+  ]
+}

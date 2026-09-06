@@ -1,0 +1,60 @@
+{
+  "id": "RM-C8",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "check_nodes gains exactly one rule: the DL-237 plan-QA round cap",
+  "objective": "Add rule_plan_qa_round_cap to .claude/skills/cascade/check_nodes.py and nothing else. It is the ONE tree-wide property that is decidable inside a single directory, so it belongs where the other per-record rules live. DL-237 appears zero times in that file today: the machinery that derives round N plus 1 for the seal-discharge walk already parses the suffix and never compares it to the cap. Scope discipline - do NOT widen the argv guard, do NOT change the glob to rglob, do NOT import from or export to cascade_health. THIS EDIT NEEDS A QUIESCED WINDOW: every planner and every QA persona EXECUTES this file, and a mid-rewrite read has already produced a traceback that did not match the bytes on disk.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-SEAL"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A directory holding a record whose qa_phase is plan, whose kind starts with qa, and whose id carries a bare round suffix of 3 or more reports one FAIL line naming the id and the cap, and the run prints RESULT: RED and exits 1.",
+    "The same record at round 2, and the same record with no round suffix, produce no FAIL line from this rule.",
+    "A record whose qa_phase is build at round 3 produces no FAIL line from this rule, because DL-237 caps plan-QA and leaves build-QA untouched.",
+    "An id ending -r45-backfill contributes no round: the rule reads a round only from a suffix of -r followed by digits at the end of the id, so that record does not report as round 45.",
+    "The rule is registered through the existing sweep driver so a record that raises inside it is charged to that record and the run still prints its RESULT line.",
+    "FALSIFIER, run and observed RED: change the comparison from greater-than-2 to greater-than-3. The round-3 fixture then reports GREEN and the first acceptance clause goes RED."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the argv guard and non-recursive glob that must not move plus the sweep driver the new rule registers through"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "doc",
+      "label": "DL-237 part 2 the ratified cap of two rounds and the exit being SPLIT or BUILD"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py - the narrowest command covering this droplet, run from the repo root"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

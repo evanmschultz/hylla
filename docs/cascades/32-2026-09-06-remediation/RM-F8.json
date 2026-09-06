@@ -1,0 +1,76 @@
+{
+  "id": "RM-F8",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "commit and abandon take the concurrency guard before deriving a band, as the file states four times",
+  "objective": "crates/hylla-mcp/src/tools/gdd.rs states the rule verbatim at :3006-3010, :3139-3143, :3277-3281 and :3405-3409: hold the edit guard BEFORE enforce_write_session derives the band, because a racing commit must not promote N to N+1 between the band read and this write. Two legs invert it, verified at bytes. run_gdd_commit calls enforce_write_session at :4264 and only then gdd_exclusive_guard at :4272; run_gdd_abandon calls enforce_write_session at :4594 and gdd_exclusive_guard at :4599. run_gdd_resume does it correctly, guard at :2168 then session at :2210. enforce_write_session derives band at :1942 outside the guard; run_gdd_commit re-derives it under the guard at :4297 and promotes THAT band at :4495, so the identity gate can validate against one band while the promote targets another, and run_gdd_abandon wipes the band it reads at :4609 with the same shape. The fix is to move the guard acquisition above the session call in both legs. It preserves the stated reason for the current order at :4260-4263: acquiring a lock reads and writes nothing, so a bound spawn is still refused before anything is read or written.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-F1",
+    "RM-D10"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/gdd.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "A test that RANGES over gdd.rs production bytes finds, for every run_ handler body that itself acquires a gdd guard, that the guard acquisition precedes every enforce_write_session call in that body; it names any body that inverts them. Bodies taking a dispatcher-supplied guard hold no guard call and are vacuously in scope. The test is red against the pre-change file at exactly run_gdd_commit and run_gdd_abandon.",
+    "A commit and an abandon against a real in-process embedded libsql fixture still succeed end to end and still refuse a rival session identity, so the reorder buys the ordering without weakening the identity gate."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:4264",
+      "anchor_state": "existing",
+      "anchor_text": "let session_pin = self.enforce_write_session(&artifact).await?;",
+      "importance": "critical",
+      "kind": "code",
+      "label": "commit takes the session pin first"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:4272",
+      "anchor_state": "existing",
+      "anchor_text": "let _exclusive_guard = self.gdd_exclusive_guard(&artifact).await;",
+      "importance": "critical",
+      "kind": "code",
+      "label": "commit takes the lock second"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:4594",
+      "anchor_state": "existing",
+      "anchor_text": "let _session_pin = self.enforce_write_session(&artifact).await?;",
+      "importance": "critical",
+      "kind": "code",
+      "label": "abandon takes the session pin first"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:1942",
+      "anchor_state": "existing",
+      "anchor_text": "let band = self.artifact_head_band(artifact).await?.max(1);",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the unguarded band derivation"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 20,
+    "test_loc": 95,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -E 'test(gdd)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,77 @@
+{
+  "id": "RM-E1b",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-E",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "seeded default argv must satisfy the parser its output_mode selects",
+  "objective": "The seeded claude default declares OutputMode Json, which to_harness_profile lowers to OutputMode ClaudeJson, which parser_for_mode dispatches the real stream-json stdout parser on - while its argv is only claude -p, omitting the --output-format stream-json --verbose pair that hylla-harness defaults.rs documents as required to stream under -p. The ClaudeJson parser is therefore pointed at plain text. Replace the prose obligation with a checked one: add a total function over OutputMode in hylla-harness naming the argv flags that mode's parser requires, exhaustively matched so a new variant fails to compile, and bring the three seeded argv lists plus their timeouts and model pins up to what the parser demands. Keep argv the ONE declared shape - do not reintroduce the prefix/cmd/headless_cmd/args split.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-E1"
+  ],
+  "paths": [
+    "crates/hylla-harness/src/parse/mod.rs",
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-runtime/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-harness",
+    "hylla-settings",
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "For EVERY row seed_default_harness_profiles writes - enumerated from harness_list, never a named subset - lowering it with to_harness_profile and then checking the resulting argv against the required-flag set the new function returns for that tuple's own output_mode yields no missing flag. The claude row fails this before the argv change and passes after.",
+    "The required-flag function matches OutputMode exhaustively with no wildcard arm, so adding a variant to OutputMode is a compile error rather than a silently unconstrained mode; the droplet ships no catch-all.",
+    "FALSIFIER, run and observed RED: remove --verbose from the seeded claude argv while leaving output_mode Json. The enumeration test goes RED naming claude and the missing flag."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-harness/src/parse/mod.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "parser_for_mode near line 55 - the dispatch the required-flag table must sit beside"
+    },
+    {
+      "ref": "crates/hylla-harness/src/profile.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "OutputMode enum near line 38 - the domain the new function must cover exhaustively"
+    },
+    {
+      "ref": "crates/hylla-settings/src/harness.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "default_profiles() - the three argv lists, timeouts and output_mode declarations to correct"
+    },
+    {
+      "ref": "crates/hylla-harness/src/defaults.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "documents --verbose as required under -p and --skip-git-repo-check as required for the non-repo RunDir; source of the flag content, not of the shape"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 85,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-runtime -E 'test(seeded_default_argv)' - the cross-crate enumeration oracle, narrowest command that can observe the settings row against the harness requirement table.",
+    "cargo nextest run -p hylla-harness -E 'test(required_argv_flags)' - the exhaustive-match unit for the new function alone."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

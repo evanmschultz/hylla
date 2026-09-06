@@ -1,0 +1,58 @@
+{
+  "id": "RM-D13",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-D",
+  "structural_type": "droplet",
+  "kind": "human-verify",
+  "lens": null,
+  "title": "M6 acceptance: manage one real GDD session end to end from the app",
+  "objective": "The developer's actual goal, verified on a scratch repository and never on this one. The GDD read-edit-commit loop is already proven working over stdio MCP - a real region edit, a real gix commit, rows_promoted 2 and a clean tree. What is unproven is that the app is a usable cockpit over it. Point an editing agent at a throwaway trusted repo, watch the band appear in the panel, commit it from the panel, and confirm the worktree and the graph agree.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-D12",
+    "RM-D3"
+  ],
+  "paths": [
+    "app/src/features/graph/GddPanel.tsx"
+  ],
+  "crates": [],
+  "acceptance": [
+    "On a scratch trusted repository on a dedicated branch, an MCP GDD edit opens a working band and the panel in the desktop app shows it with a row count matching what the edit wrote.",
+    "Pressing Commit in the panel with a message produces a real git commit on that branch and promotes the band: git log shows the commit, git status is clean, and the panel returns to reporting no open session.",
+    "Abandon on a second scratch session restores the touched worktree paths and clears the band, and the panel reflects it.",
+    "The two refusals a user will actually hit are legible in the panel rather than only in a log: an unset commit identity, and an untrusted repo path.",
+    "GDD is never pointed at this repository's main branch during this verification. The gix path enforces the expected branch and errors on a mismatch; that is the control being relied on."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:4253-4300",
+      "anchor_state": "existing",
+      "anchor_text": "run_gdd_commit",
+      "importance": "medium",
+      "label": "the commit path being exercised"
+    },
+    {
+      "ref": "app/src/features/graph/GddPanel.tsx",
+      "anchor_state": "new",
+      "importance": "high",
+      "label": "the surface under verification"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "manual: scratch repo on a dedicated branch, MCP edit, observe the panel, commit from the panel, read git log and git status, then repeat with abandon; record the observed values in this node"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,65 @@
+{
+  "id": "RM-F6",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "convert the read paths to the band fragment owner: reads.rs and search.rs",
+  "objective": "The two READ files restate the same band predicate the owner introduced by RM-F5 now emits. A line-level scan for a modulo against a bound parameter or the bare literal counts roughly 16 sites in crates/hylla-storage-libsql/src/reads.rs and 8 in crates/hylla-storage-libsql/src/search.rs; re-derive the exact set rather than trusting those figures. These are the arms the second recorded incident touched: crates/hylla-storage-libsql/src/reads.rs:1821 and crates/hylla-storage-libsql/src/search.rs:1080 carry the working-end-stamp disjunct whose absence resurfaced residue. Convert both files to the owner so a read arm cannot be typed differently from the write arms that produced the rows.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-F5"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/reads.rs",
+    "crates/hylla-storage-libsql/src/search.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "The ranging test introduced by RM-F5 is extended to reads.rs and search.rs and finds zero hand-typed band predicate in either file's production bytes, naming any survivor by line; it is red against the pre-change files.",
+    "For every converted fragment the owner emits text byte-identical to the pre-change SQL at that site, asserted fragment by fragment, so the conversion provably changes no query."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "code",
+      "label": "read path restatements"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/search.rs",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "code",
+      "label": "search path restatements"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/band_sql.rs",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the owner RM-F5 introduces"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 95,
+    "test_loc": 55,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-storage-libsql -E 'test(reads)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

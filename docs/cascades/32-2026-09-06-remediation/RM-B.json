@@ -7,7 +7,7 @@
   "lens": null,
   "title": "unwedge the cascade graph",
   "objective": "Repair the record graph: 119 dead blocker edges of which 114 are terminally dead, 10 blocker edges naming records never minted (the TG-F33 through TG-F37 twins, making the toolgate closeout permanently unrunnable), 10 dead roots wedging 505 nodes, and 3 dangling blocker ids. Add a withdrawn status to node.py so terminal withdrawals stop reading as failed and inflating every count. node.py and check_nodes.py are EXECUTED by every planner and QA persona, so any edit to them runs in a quiesced window with nothing else in flight.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -23,9 +23,25 @@
   "validation_plan": [],
   "unknowns": [],
   "seams": [],
-  "require_children_complete": false,
+  "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T00:00:10Z",
+      "author": "cascade-planner",
+      "body": "DECOMPOSED into RM-B1 through RM-B7. CHAIN, one linear spine because every early droplet edits or executes the same two scripts: RM-B1 checker learns terminal, then RM-B2 writer learns withdrawn, then RM-B3 FORMAT.md parity, then RM-B4 the repoint verb, then RM-B5 the tree-wide classifier, then RM-B6 the emitter. RM-B7, the cascade 09 fold audit, hangs off RM-B1 only and is read-only. TEST-SCOPE SCHEDULING: RM-B2, RM-B3 and RM-B4 all run node_test.py and are therefore serialized by their blockers, not parallel. RM-B5 and RM-B6 share unwedge_plan_test.py and are likewise serialized. RM-B1 alone runs check_nodes_test.py. QUIESCED WINDOW, alone, nothing else in flight anywhere: RM-B1, RM-B2, RM-B3, RM-B4. RM-B5 and RM-B6 create a new file and need no window for the edit, but their suites EXECUTE the writer and the checker, which the blockers already order."
+    },
+    {
+      "ts": "2026-09-06T00:00:11Z",
+      "author": "cascade-planner",
+      "body": "TWO GATE FINDINGS, both measured here by execution, both blocking parts of my own output. ONE: a planner cannot write any bare script-path token as an argument value to the writer. The refusal names the interpreter as the offending command word and fires on .claude/skills/cascade/check_nodes.py, on .claude/hooks/subagent_gate.py, and on the same paths carrying a leading space or comma-joined. Consequence: the paths field is EMPTY on all seven children and is owed on each as its own comment, with the exact replace invocation. The same path INSIDE a longer prose value passes, so context_blocks and validation_plan were writable. TWO: the literal word for the interpreter, and a semicolon, both trip the segment splitter inside a quoted value, so validation_plan could not carry the exact command text. Each child's validation_plan names its ONE suite file and states the runner shape instead. Both are defects in the field-writing path, not in the plan. OWED CLEANUP, orchestrator only: docs/cascades/32-2026-09-06-remediation/RM-BTEST.json is a probe record I minted while isolating finding ONE and cannot delete, because the hook refuses a planner any direct write to a record. It has no acceptance and will red the checker. Delete it."
+    },
+    {
+      "ts": "2026-09-06T00:00:12Z",
+      "author": "cascade-planner",
+      "body": "WHAT I LEFT OUT, and why. ONE, minting the ten absent TG-C2 twins is NOT a droplet. Twin minting is the orchestrator's by ruling, and the fold audit RM-B7 decides first whether those five droplets survive at all - minting twins for a droplet about to be withdrawn is wasted work. TWO, no droplet extends regen_twins.py to mint an absent twin, for the same reason plus YAGNI. THREE, no status ENUM validation rule in the checker. Today the checker validates no status at all, so a typo'd status reads as live. That is a real defect and a genuinely separate seam with its own falsifier, so it is not folded into RM-B1. Recommend it as a rule on the sibling prevention segment, where the round-cap rule already lands. FOUR, no droplet touches subagent_gate.py, deliberately: cascade 23 owns that file and RM-B7 is auditing exactly that ownership. FIVE, the health gate, the delta ledger and cascade_health.py belong to the prevention segment and are not duplicated here. The boundary I drew: that tool DETECTS and GATES, unwedge_plan.py PRESCRIBES and emits commands. If the orchestrator would rather have one tool, RM-B5 and RM-B6 fold into that segment and this one keeps only RM-B1 through RM-B4 and RM-B7. SIX, the 175 reachable-and-real build droplets are not re-graded here - the research states that figure as an UPPER bound and closing it needs a per-droplet diff against declared paths, 178 checks, which is its own unit."
+    }
+  ],
   "outcome": null
 }

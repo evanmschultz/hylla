@@ -1,0 +1,53 @@
+{
+  "id": "RM-D7",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-D",
+  "structural_type": "droplet",
+  "kind": "human-verify",
+  "lens": null,
+  "title": "M3a: the developer declares the embedding route for the dogfood corpus",
+  "objective": "HARD BLOCKER on M3 and nothing else can resolve it. Hylla chooses no provider, model or dimension - the user declares them, and a missing declaration is invalid input every ingest surface rejects before publication. Executed 2026-09-06: OPENROUTER_API_KEY and OPENAI_API_KEY are both unset in this environment, so no re-ingest can run. The developer names the route: either an API key present in the launching environment, or a local keyless endpoint at auth_mode none. This node exists so the absence is a tracked blocker rather than a builder discovering it mid-run.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A declaration exists that hylla-config resolves for models.embed_content: provider base_url, auth_mode, key_env_var where applicable, model id, and dimension. It is recorded in this node as the exact leaves or TOML block, with the SECRET VALUE ABSENT - key names persist, values stay in the environment.",
+    "A one-shot embed of a short string against that route returns a vector whose length equals the declared dimension. This is the accept-vs-control: an unreachable endpoint or a wrong dimension is caught here rather than 180000 nodes into a re-ingest.",
+    "The developer states whether the existing 270 MB dogfood corpus is to be replaced or kept alongside. It carries dim-8 constant fixture embeddings; opening it at 1536 fails with VectorDimMismatch existing 8 configured 1536, so the two cannot share one database file."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-config/src/models.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "label": "where the embed_content declaration resolves"
+    },
+    {
+      "ref": "app/tests/e2e/README.md:75-90",
+      "anchor_state": "existing",
+      "anchor_text": "embed_content",
+      "importance": "high",
+      "label": "the declaration leaves the devserver already refuses to start without"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "manual: resolve the declaration, run one embed against it, record the returned vector length and the declared dimension in this node"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

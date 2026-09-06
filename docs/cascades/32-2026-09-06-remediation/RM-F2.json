@@ -1,0 +1,81 @@
+{
+  "id": "RM-F2",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "xtask gate: every production impl Storage for either overrides every method or classifies what it inherits",
+  "objective": "The forwarding hazard is a CLASS, not an instance. crates/hylla-mcp/src/tools/skill.rs:2149-2179 already closes it for ONE wrapper with the right instrument: it RANGES over the trait method set read from crates/hylla-storage/src/traits.rs via include_str, subtracts the names the impl block overrides, and requires the difference to equal a declared classification table, so a new trait method with no stance fails the test rather than opening a door. That discipline reaches one of the workspace's production impls. Lift it to an xtask gate, following the repo's own precedent for a check that must read two sides from the filesystem and hardcode neither (xtask/src/doc_counts.rs, xtask/src/env_guard.rs, xtask/src/test_doubles_guard.rs). The gate parses the Storage trait's method names and every production impl Storage for block under crates/, and fails naming the crate, the impl and the unhandled method names unless that impl overrides all of them or carries a declared classification table.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-F1",
+    "RM-A1",
+    "RM-A2",
+    "RM-A5",
+    "RM-A6",
+    "RM-A7",
+    "RM-A8"
+  ],
+  "paths": [
+    "xtask/src/storage_impl_guard.rs",
+    "xtask/src/main.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "Running the gate over a synthetic fixture source that declares a Storage impl omitting one trait method with no classification exits non-zero and names that exact method; running it over the same fixture with the method added exits zero. The positive control is asserted in the same test as the negative one.",
+    "The gate discovers its impl set by scanning production bytes under crates/ rather than from a hardcoded file or impl list, so a new impl Storage for in a crate the gate never named is covered without editing the gate.",
+    "cargo xtask ci runs the gate; its absence from the ci task list is a failure of this droplet."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/skill.rs:2150",
+      "anchor_state": "existing",
+      "anchor_text": "async fn the_inherited_defaults_are_classified_and_refuse_or_pin_through_the_view() {",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the ranging instrument to lift"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/skill.rs:2108",
+      "anchor_state": "existing",
+      "anchor_text": "fn method_names_in_block(src: &str, header: &str) -> std::collections::BTreeSet<String> {",
+      "importance": "high",
+      "kind": "code",
+      "label": "the scanner it uses"
+    },
+    {
+      "ref": "xtask/src/test_doubles_guard.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "code",
+      "label": "the in-repo precedent for a filesystem-ranging xtask gate"
+    },
+    {
+      "ref": "xtask/src/storage_impl_guard.rs",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the new gate"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 170,
+    "test_loc": 130,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p xtask -E 'test(storage_impl_guard)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

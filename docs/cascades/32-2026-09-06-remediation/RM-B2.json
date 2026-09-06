@@ -1,0 +1,82 @@
+{
+  "id": "RM-B2",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "node.py: withdrawn is a writable terminal status",
+  "objective": "Three terminal withdrawals in the corpus are recorded as failed because the writer has no other terminal value, which inflates every failed count and makes the method read as 1426 broken builds when the true build-failure population is 164. Add withdrawn to the writer's status set and to its transition table as a TERMINAL destination reachable from every non-terminal status and reachable FROM nothing. A withdrawal is not a refutation: failed means a lens refuted the work, withdrawn means the premise was retired, and the two must stop sharing a token. Blocked on the checker learning the value first, because a withdrawn record minted while the checker still reads it as live would strand its dependents silently. EDITS THE ONE WRITE PATH EVERY PLANNER AND QA PERSONA EXECUTES: QUIESCED WINDOW, alone. PATHS ARE OWED - a planner cannot write a bare script-path token past the hook, see the comment on this node.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "RM-B1"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Iterating the writer's OWN published status set, every non-terminal status accepts a transition to withdrawn and no status at all is accepted as a transition out of withdrawn, so a status added later is covered without editing the test and no member is enumerated by hand.",
+    "A refused transition writes no byte: the record on disk is unchanged after the refusal and the process exits non-zero."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/skills/cascade/node.py:28",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the enforced status set",
+      "anchor_text": "STATUSES"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:30",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the transition table whose terminal rows are empty sets",
+      "anchor_text": "LEGAL_NEXT"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:292",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the set verb status arm where the transition is enforced",
+      "anchor_text": "elif a.field"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:418",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the outcome verb reads the same table so a second write path must agree",
+      "anchor_text": "LEGAL_NEXT.get"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 12,
+    "test_loc": 50,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "the suite .claude/skills/cascade/node_test.py alone, run under the exempt bare-interpreter spelling, never cargo and never the workspace",
+    "FALSIFIER, must be RUN and observed RED: give withdrawn a non-empty outgoing row in the transition table - a single destination is enough - and re-run. The terminality half must go RED. Second mutation: remove withdrawn from ONE source status's outgoing set rather than from the status set itself, so the value still parses - the iterate-over-the-published-set half must go RED, which a test that hardcodes its source list would not."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T00:00:01Z",
+      "author": "cascade-planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT - paths. Orchestrator, run the writer replace verb with --id RM-B2 --field paths --value .claude/skills/cascade/node.py --value .claude/skills/cascade/node_test.py . QUIESCED WINDOW REQUIRED: this edits the ONE write path every planner and QA persona executes."
+    },
+    {
+      "ts": "2026-09-06T20:04:28Z",
+      "author": "orchestrator",
+      "body": "OWED EDIT APPLIED by the orchestrator: the paths array named in the preceding comment is now written to this record and is visible to the file-collision rule. Verified by reading the field back. The planner could not write it because the subagent gate refuses any python3 command carrying more than one token ending in .py, which is a real restriction and not the phantom one that stalled cascade 19."
+    }
+  ],
+  "outcome": null
+}

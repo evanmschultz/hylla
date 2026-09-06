@@ -1,0 +1,78 @@
+{
+  "id": "RM-A6",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "ORCHESTRATOR-ONLY: govern HYLLA.md under prose-anchors",
+  "objective": "Add HYLLA.md and docs/reference/ to the prose-anchors governed set, and give every citation that survives in HYLLA.md after RM-A3 and RM-A4 an anchor. Wire the task into the ci step list so a drifted citation turns the merge gate red. HYLLA.md is orchestrator-written per HYLLA.md section 5 so a builder must not make the markdown edit; the record specifies it and the orchestrator executes it, together with the one-line governed-set and ci change. Without this droplet RM-A5 governs nothing: a checker with an empty governed set is inert, and an inert checker reads as a passing one.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-A4",
+    "RM-A5"
+  ],
+  "paths": [
+    "HYLLA.md",
+    "xtask/src/prose_anchors.rs",
+    "xtask/src/main.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "cargo xtask prose-anchors exits zero on the post-edit tree and reports zero UNANCHORED citations for HYLLA.md, so coverage is total for that file rather than partial and unstated.",
+    "Editing any cited source file so the anchored text moves turns cargo xtask ci red at the prose-anchors step, and the message names the HYLLA.md line the stale citation lives on."
+  ],
+  "context_blocks": [
+    {
+      "ref": "HYLLA.md:1",
+      "anchor_state": "existing",
+      "anchor_text": "# HYLLA.md \u2014 the constitution",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the always-loaded file being brought under the anchor rule"
+    },
+    {
+      "ref": "xtask/src/main.rs:74",
+      "anchor_state": "existing",
+      "anchor_text": "fn ci() -> Result<()> {",
+      "importance": "high",
+      "kind": "code",
+      "label": "the gate step list a new check must join"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 15,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "cargo xtask prose-anchors",
+    "cargo nextest run -p xtask -E 'test(prose_anchor)'",
+    "FALSIFIER, run and observed RED: insert four blank lines above a cited symbol in a source file HYLLA.md cites - the exact plus-four shift measured in the research - and re-run cargo xtask prose-anchors. It must go red. This is the one mutation the whole mechanism exists to catch."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T18:10:00Z",
+      "by": "planner",
+      "basis": "Basis: one governed-set constant and one ci step line, about 12 lines. The bulk is the HYLLA.md citation edit, which is prose and not counted; HYLLA.md carries a measured 63 to 69 citations depending on the extractor, and each gains an inline anchor.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 12,
+        "test_loc": 15,
+        "prod_files": 3
+      },
+      "drift": {}
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+{
+  "id": "RM-A4",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "ORCHESTRATOR-ONLY: move section 11 gotchas to docs/reference/GOTCHAS.md",
+  "objective": "Move HYLLA.md section 11 - 173 lines, about 3966 tokens, 14 percent of the always-loaded file - into docs/reference/GOTCHAS.md, leaving section 11 as a pointer naming when to read it. Section 11 is durable environment procedure plus dated measurement narrative; the procedure moves verbatim, the dated narrative is history that git and the decisions log already hold losslessly. HYLLA.md is orchestrator-written per HYLLA.md section 5 so a builder must not make this edit; the record specifies it and the orchestrator executes it. This buys blast radius and cost, not correctness - it catches nothing by itself, and the record says so.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-A3"
+  ],
+  "paths": [
+    "HYLLA.md",
+    "docs/reference/GOTCHAS.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Every bolded gotcha lead-in present in section 11 before the edit appears in docs/reference/GOTCHAS.md, so the move loses no procedure - checked as set containment over that list, not by reading for sense.",
+    "HYLLA.md section 11 body is a pointer paragraph only, and the file byte count falls below 80000 from a measured 113076."
+  ],
+  "context_blocks": [
+    {
+      "ref": "HYLLA.md:889",
+      "anchor_state": "existing",
+      "anchor_text": "## 11. Known gotchas",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the section being moved"
+    },
+    {
+      "ref": "HYLLA.md:1062",
+      "anchor_state": "existing",
+      "anchor_text": "## 12. Safety + bare-root discipline",
+      "importance": "medium",
+      "kind": "doc",
+      "label": "lower boundary of the moved span"
+    },
+    {
+      "ref": "docs/reference/GOTCHAS.md",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the destination"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "rg -c \"^- \\*\\*\" docs/reference/GOTCHAS.md compared against the same count taken from HYLLA.md section 11 at the parent commit via git show",
+    "FALSIFIER, run and observed RED: drop one gotcha lead-in from the destination file; the containment comparison must report the missing lead-in by name."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T18:10:00Z",
+      "by": "planner",
+      "basis": "Basis: pure prose relocation, zero production symbols by construction. Volume moved is the measured 173 lines and 15867 bytes of HYLLA.md section 11, minus the dated measurement narrative that git already holds.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 2
+      },
+      "drift": {}
+    }
+  ]
+}

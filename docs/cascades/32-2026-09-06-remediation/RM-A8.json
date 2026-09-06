@@ -1,0 +1,98 @@
+{
+  "id": "RM-A8",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "xtask work-index: derive the next-work view from the records",
+  "objective": "New task cargo xtask work-index, new module xtask/src/work_index.rs, computing the READY BLOCKED and IN-FLIGHT view over the cascade record tree. HANDOFF section 0-START hand-maintains that view and says so about itself - re-derive with the cascade checker never from this list - which is a cache of a query written next to the query it caches. A query result cannot drift from the records because it is computed from them. WHY RUST AND NOT A SCRIPT BESIDE THE EXISTING CHECKER, recorded because a reader will otherwise assume the obvious home was overlooked: the pinned cascade skill directory is EXECUTED by every planner and every QA landing, a mid-flight rewrite there already produced a traceback that disagreed with the bytes on disk, and the planner tool-gate structurally refuses to name any new script file at all - so a script could not be specified in a record even if it were the better shape. As an xtask it also joins the merge gate, which the script never would. DEPS NEEDED, flagged to the orchestrator and NOT for the builder to add: xtask needs serde_json wired from the existing workspace pin at Cargo.toml:25 - no new external dependency and no ledger row.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-A7"
+  ],
+  "paths": [
+    "xtask/src/work_index.rs",
+    "xtask/src/main.rs",
+    "xtask/Cargo.toml"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "Over a fixture record directory a pending node whose blocked_by names a non-complete node appears under BLOCKED naming that blocker id, and flipping that blocker to complete moves the node to READY on the next run with no other change.",
+    "A blocked_by naming an id that has no record file is reported as a DEAD blocker rather than treated as satisfied or as blocking, because 119 such edges were measured and both silent readings are wrong.",
+    "A record file that fails to parse is an ERROR naming the file, never a record silently omitted from the index - an index that drops what it cannot read reports fewer blockers than exist."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/HANDOFF.md:11",
+      "anchor_state": "existing",
+      "anchor_text": "### START HERE \u2014 THE NEXT UNIT OF WORK",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the hand-maintained block this replaces"
+    },
+    {
+      "ref": "docs/HANDOFF.md:31",
+      "anchor_state": "existing",
+      "anchor_text": "re-derive with",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the block naming the query it caches"
+    },
+    {
+      "ref": "Cargo.toml:25",
+      "anchor_state": "existing",
+      "anchor_text": "serde_json = { version",
+      "importance": "high",
+      "kind": "code",
+      "label": "the existing workspace pin xtask must reuse"
+    },
+    {
+      "ref": "xtask/src/work_index.rs",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "code",
+      "label": "the new module"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 6,
+    "prod_loc": 170,
+    "test_loc": 180,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "cargo nextest run -p xtask -E 'test(work_index)'",
+    "FALSIFIER, run and observed RED: treat an unsatisfied blocker as satisfied; the fixture case that flips a node from BLOCKED to READY must fail. A work index listing a blocked node as ready dispatches work out of order which is the exact harm."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T18:15:00Z",
+      "author": "planner-opus",
+      "body": "SINGLE ORACLE. THE ORACLE IS: a nodes membership of READY versus BLOCKED is decided by the current status of the nodes it names in blocked_by, and by nothing else. The flip clause is that observable directly; the dead-blocker clause and the parse-error clause are its two boundaries, where the deciding input is absent or unreadable and the only correct behaviour is to say so rather than pick a side. Counting classes is reported telemetry, not a falsifier."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T18:10:00Z",
+      "by": "planner",
+      "basis": "Basis: the record loader plus a blocked_by resolution pass over roughly 4372 records in 32 directories. Larger than the other xtask modules because it owns three status classes, the dead-blocker case and a parse-error path; about 170 lines. Test load carries the fixture-tree flip and the dead-blocker discrimination.",
+      "derived": {
+        "prod_symbols": 6,
+        "prod_loc": 170,
+        "test_loc": 180,
+        "prod_files": 3
+      },
+      "drift": {}
+    }
+  ]
+}

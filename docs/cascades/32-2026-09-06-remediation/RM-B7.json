@@ -1,0 +1,80 @@
+{
+  "id": "RM-B7",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-B",
+  "structural_type": "droplet",
+  "kind": "research",
+  "lens": null,
+  "title": "fold cascade 09 into 23: a per-record disposition re-derived at HEAD",
+  "objective": "Cascade 09 was cut 2026-08-25 and has shipped nothing into the gate file since its own build phase, while cascade 23 has taken 40 or more commits into that same file through 2026-09-05 and built the whole carrier-payload subsystem AFTER 09's droplets were written. Five seam pairs are already matched at the bytes: the carrier-detection pair that HYLLA treats as ONE dev-ruled queued item, the command_verdict carrier recursion, the mechanism arm built from name lists, the substitution masker's enumerated sigil set, and the segment head reading a redirection as a command word. 09 owns 12 pending droplets against those seams and 23 owns 7. Produce a per-record disposition, re-derived against HEAD rather than against the record's own premise, so the orchestrator can withdraw, fold, or re-cut each one with the withdrawn status RM-B2 ships. This settles the ten unminted TG-C2 twins as a CONSEQUENCE: a droplet that is withdrawn needs no twins, and only a droplet that survives the fold does. READ-ONLY. It writes no record and runs no writer - record surgery and git are the orchestrator's.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-B1"
+  ],
+  "paths": [
+    "docs/cascades/09-2026-08-25-toolgate",
+    "docs/cascades/23-2026-08-31-cascade-writes",
+    ".claude/hooks/subagent_gate.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "The disposition carries exactly one row per non-terminal record in the toolgate directory, with the row count asserted against that directory's own count re-derived at HEAD in the same report, so a record cannot be omitted and the reader can check the coverage rather than trust it.",
+    "Each row states one disposition of fold, re-derive, withdraw or keep, and cites a HEAD coordinate in the gate file or its suite that a reader can open - and every fold row names the cascade 23 record that owns the seam, so a fold with no owner is visible as a defect rather than a decision.",
+    "Every one of the five already-matched seam pairs appears in the table with a disposition, and any 09 record whose premise no longer resolves at HEAD is marked re-derive rather than fold, because a premise written against a file shape that no longer exists cannot be folded into anything."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/cascades/09-2026-08-25-toolgate/TG-F33.json",
+      "anchor_state": "existing",
+      "kind": "data",
+      "label": "one of five droplets whose twins were never minted"
+    },
+    {
+      "ref": "docs/cascades/23-2026-08-31-cascade-writes/CW-N39.json",
+      "anchor_state": "existing",
+      "kind": "data",
+      "label": "the live owner of the mechanism arm and the carrier recursion seam"
+    },
+    {
+      "ref": ".claude/hooks/subagent_gate.py",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the shared file, whose current shape is what every 09 premise must be re-derived against"
+    },
+    {
+      "ref": "docs/cascades/09-2026-08-25-toolgate/TG-C2.json:65",
+      "anchor_state": "existing",
+      "kind": "data",
+      "label": "the closeout blocking on ten twins that exist nowhere",
+      "anchor_text": "TG-F33-build-qa-falsification"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only re-derivation: the checker run against docs/cascades/09-2026-08-25-toolgate under the exempt bare-interpreter spelling for the baseline problem set, plus git log limited to the gate file and its suite. NO cargo, NO writer invocation."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T00:00:06Z",
+      "author": "cascade-planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT - paths. Orchestrator, run the writer replace verb with --id RM-B7 --field paths --value docs/cascades/09-2026-08-25-toolgate --value docs/cascades/23-2026-08-31-cascade-writes --value .claude/hooks/subagent_gate.py . RESIDUAL, stated because it cuts against this node: its acceptance is checked by a reader counting rows against a re-derived directory count, not by a suite. That is weaker than every other droplet here, and it is deliberate - the disposition per record is a judgement about whether a premise still holds at HEAD, which is exactly the class the prevention research assigns to an agent rather than a script. The COVERAGE half is mechanical and is what the first clause pins."
+    },
+    {
+      "ts": "2026-09-06T20:04:28Z",
+      "author": "orchestrator",
+      "body": "OWED EDIT APPLIED by the orchestrator: the paths array named in the preceding comment is now written to this record and is visible to the file-collision rule. Verified by reading the field back. The planner could not write it because the subagent gate refuses any python3 command carrying more than one token ending in .py, which is a real restriction and not the phantom one that stalled cascade 19."
+    }
+  ],
+  "outcome": null
+}

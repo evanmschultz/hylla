@@ -1,0 +1,31 @@
+{
+  "id": "RM-D-plan-qa-proof",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof on RM-D",
+  "objective": "Verify the RM-D decomposition is supported. Confirm RM-D1's oracle really compares the builder's window label against what capabilities/default.json permits, since a mismatch there is RUNTIME-ONLY and invisible to every compile-time check. Confirm RM-D5's falsifiable clause is the NON-STICKINESS of allow_dirty and not merely the checkbox. Confirm RM-D8 reads rows with count(node_id) rather than count(star), which misplans on node_embeddings, and that its top_k uses a k strictly greater than the expected row count. Confirm the three human-verify nodes are correctly typed - no automated tier may claim the window opened.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "RM-D",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

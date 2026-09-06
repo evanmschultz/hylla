@@ -1,0 +1,87 @@
+{
+  "id": "RM-D12",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-D",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "M6d: the minimal GDD panel in the graph window",
+  "objective": "The cockpit surface: for the currently scoped artifact, show whether a GDD working band is open and what it holds, and offer Commit and Abandon behind an explicit confirm. It lives in the GRAPH window, not the main terax window, because every e2e spec loads GRAPH_URL, SETTINGS_URL or KANBAN_URL and none loads index.html - so this is the only placement whose behaviour is provable against a live backend. RESIDUAL, stated not hidden: no FE-reachable path CREATES a working band, since no graph-edit route exists, so the positive band-bearing state is proven by RM-D9 and RM-D11 Rust tests, and this droplet proves the empty state, the confirm gating, and that the backend refusal reaches the user.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-D11",
+    "RM-D6"
+  ],
+  "paths": [
+    "app/src/features/graph/GddPanel.tsx",
+    "app/src/features/graph/GraphPage.tsx",
+    "app/tests/e2e/gdd-panel.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "GddPanel is a semantic labelled region in the graph window reading the current scope from the graph store. With no open working band it states that plainly - never a blank area and never a zeroed band presented as a real one. With one it shows the band, the highest consumed sequence and the exact working row count, verbatim from the wire and never rounded or capped.",
+    "Commit requires a non-blank message and an explicit confirm step; Abandon requires an explicit confirm step whose copy says the uncommitted edits are DESTROYED. Neither action fires from a single click. Both controls are disabled while no band is open and while a request is in flight.",
+    "ONE oracle in app/tests/e2e/gdd-panel.spec.ts against the LIVE devserver on port 4952: with no working band for the pinned scope, the panel reports no open session; entering a message, pressing Commit and confirming produces the backend nothing-to-commit refusal in a [role=alert] with data-tone=error carrying the typed wording, not a generic failure string. Swallowing the error into console or into a silent no-op turns this RED - and so does a panel that never calls the route.",
+    "The spec pins its scope with artifact_id and branch query parameters on GRAPH_URL and does not read another spec's artifact. It runs at 375x667, 768x1024 and 1280x800; the panel is reachable, readable and operable by keyboard at all three, with a visible focus ring on every control and zero console errors collected at each.",
+    "pnpm -C app exec playwright test tests/e2e/gdd-panel.spec.ts passes and pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json is clean."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src/features/graph/NodeDetailPanel.tsx",
+      "anchor_state": "existing",
+      "importance": "high",
+      "label": "the existing responsive graph-window panel to mirror for breakpoint behaviour"
+    },
+    {
+      "ref": "app/src/features/graph/GraphPage.tsx:342-350",
+      "anchor_state": "existing",
+      "anchor_text": "export default function GraphPage",
+      "importance": "high",
+      "label": "where always-mounted surfaces are composed outside the status branches"
+    },
+    {
+      "ref": "app/src/features/graph/store.ts",
+      "anchor_state": "existing",
+      "importance": "high",
+      "label": "the scope the panel reads"
+    },
+    {
+      "ref": "app/src/features/trust/TrustDialog.tsx",
+      "anchor_state": "existing",
+      "importance": "medium",
+      "label": "the existing confirm-dialog pattern in this window"
+    },
+    {
+      "ref": "app/src/features/graph/GddPanel.tsx",
+      "anchor_state": "new",
+      "importance": "high",
+      "label": "new component"
+    },
+    {
+      "ref": "app/tests/e2e/gdd-panel.spec.ts",
+      "anchor_state": "new",
+      "importance": "high",
+      "label": "new spec"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 180,
+    "test_loc": 160,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "pnpm -C app exec playwright test tests/e2e/gdd-panel.spec.ts",
+    "pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json",
+    "FALSIFIER, run and observed RED: swallow the commit rejection into a console.error instead of the alert surface; the [role=alert] assertion must FAIL. Restore, GREEN.",
+    "FALSIFIER B, run and observed RED: fire Commit directly on click with no confirm step; the assertion that no request leaves before confirmation must FAIL. Restore, GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

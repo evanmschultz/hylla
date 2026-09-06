@@ -1,0 +1,61 @@
+{
+  "id": "RM-C12",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "ORCHESTRATOR-EXECUTED: skill wiring and the seeded health ledger",
+  "objective": "NO BUILDER MAY BE DISPATCHED HERE. .claude/skills/cascade/SKILL.md is orchestrator-written governance under HYLLA.md section 5, and docs/cascades/HEALTH.md is a git-tracked orchestrator ledger; both are subject to the adversarial doc-QA rule in that section rather than to a builder. This droplet specifies the edit exactly and the orchestrator applies it. Two insertions in SKILL.md: a new step 6 at the end of section 0 that runs the health sweep and dispatches cas_precheck, stating that RESULT: WEDGED means do not create a new cascade root and that unwedging is the work the session starts with; and a clause in section 7 Close that a cascade may not be declared closed while it leaves dead blockers behind, which is the missing back-pressure behind 29 open directories. Plus the first HEALTH.md block, in the format RM-C7 reads.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-C7",
+    "RM-C10"
+  ],
+  "paths": [
+    ".claude/skills/cascade/SKILL.md",
+    "docs/cascades/HEALTH.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Section 0 of SKILL.md ends with a step that runs the health sweep and then dispatches cas_precheck, and that step is the last one before section 2 Build the tree.",
+    "That step states that RESULT: WEDGED means a new cascade root is not created, and that a wedge is the work the session starts with rather than a reason to stop.",
+    "Section 7 Close carries a clause refusing closure while the closing cascade leaves a dead blocker behind.",
+    "docs/cascades/HEALTH.md exists holding one totals block whose counter names and layout are the ones RM-C7 parses: running the sweep against that seeded ledger prints HEALTH_DELTA lines and no BASELINE line.",
+    "The seeded totals are the numbers a real sweep of docs/cascades produced on the day it was written, not the figures quoted in the research, so the first delta is measured against a run rather than against prose.",
+    "FALSIFIER, run and observed RED: seed the ledger with a counter name the sweep does not emit. The sweep then reports that block as unparseable and falls back to BASELINE, and the HEALTH_DELTA clause goes RED."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/skills/cascade/SKILL.md",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "doc",
+      "label": "section 0 five-step list the new step 6 is appended to and section 7 Close"
+    },
+    {
+      "ref": "docs/cascades/HEALTH.md",
+      "anchor_state": "new",
+      "importance": "primary",
+      "kind": "doc",
+      "label": "the git-tracked delta ledger this seeds so git log -p over it is the trend line"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 40,
+    "test_loc": 0,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/cascade_health_test.py - the suite that must stay green, run from the repo root"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

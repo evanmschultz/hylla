@@ -1,0 +1,80 @@
+{
+  "id": "RM-F9",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "move the git plumbing down into hylla-gdd; gix stops being a hylla-mcp dependency",
+  "objective": "The wire layer carries its domain's logic. crates/hylla-mcp/src/tools/gdd.rs is 5798 production lines over a 2620-line hylla-gdd, a 2.2x inversion, and the largest single block of that is git plumbing that is not wire-shape conversion at all. Verified at bytes, all of it FREE functions with no HyllaServer coupling: canonicalize_for_trust :5075, relativize_to_workdir :5128, HeadMappingCtx :5163, git_commit_session :5219, abandon_live_matches_head :5593, git_restore_session :5604, restore_exec_bit :5692 and :5706, restore_index_best_effort :5741, disk_entry_kind :5760 and :5771. verify_abandon_undisturbed at :4716 carries an ampersand-self signature and uses no self, so it demotes to a free function and moves with them. gix is declared at crates/hylla-mcp/Cargo.toml:32 and not in hylla-gdd's manifest. Move the block into hylla-gdd, which has a transitive rebuild closure of 2, and move the gix declaration with it. Do NOT move anything into hylla-model, whose closure is 20 of 26 crates.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-F8"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/gdd.rs",
+    "crates/hylla-mcp/Cargo.toml",
+    "crates/hylla-gdd/src/git.rs",
+    "crates/hylla-gdd/src/lib.rs",
+    "crates/hylla-gdd/Cargo.toml"
+  ],
+  "crates": [
+    "hylla-mcp",
+    "hylla-gdd"
+  ],
+  "acceptance": [
+    "crates/hylla-mcp/Cargo.toml declares no gix dependency, and a scan of every production source byte under crates/hylla-mcp/src, excluding test modules, finds zero gix path or type reference. Both halves are asserted; the manifest half alone would be satisfied by a re-export.",
+    "The moved functions are reachable from hylla-gdd's public surface and gdd.rs calls them through it, and the git commit and restore legs still complete end to end against a real disposable git fixture."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:5219",
+      "anchor_state": "existing",
+      "anchor_text": "fn git_commit_session(",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the largest moved function"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:4716",
+      "anchor_state": "existing",
+      "anchor_text": "fn verify_abandon_undisturbed(",
+      "importance": "high",
+      "kind": "code",
+      "label": "free function wearing a method signature"
+    },
+    {
+      "ref": "crates/hylla-mcp/Cargo.toml:32",
+      "anchor_state": "existing",
+      "anchor_text": "gix = { workspace = true",
+      "importance": "critical",
+      "kind": "config",
+      "label": "the dependency that must leave"
+    },
+    {
+      "ref": "crates/hylla-gdd/src/git.rs",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the new home"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 12,
+    "prod_loc": 480,
+    "test_loc": 210,
+    "prod_files": 5
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-gdd -E 'test(git)'",
+    "cargo nextest run -p hylla-mcp -E 'test(gdd)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

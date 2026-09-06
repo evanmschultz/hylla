@@ -1,0 +1,101 @@
+{
+  "id": "RM-F3",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "ContributionShare newtype: make the fraction-versus-percent unit unrepresentable before assembly arms it",
+  "objective": "One concept, three declarations, two units, and the two range validators OVERLAP so neither can catch a missed conversion. crates/hylla-audit/src/model.rs:179 declares Contribution.pct as a FRACTION in 0..1, range-validated at the insert API. crates/hylla-workflow/src/fusion/mod.rs:70 declares Contribution.pct as PERCENT with a scaling accessor audit_fraction at :274, and its own comment at :66 calls a verbatim insert a 100x error. crates/hylla-workflow/src/audit_agent.rs:1040 declares AgentContribution.pct as PERCENT with an independent second copy of the same conversion at :1053. audit_agent.rs:1049 states the overlap precisely: pct = 0.5 passes the 0..100 report guard AND the 0..1 audit guard and lands as 50 percent. The comment is the enforcement, and a comment is not one. Introduce one value type owned by the shared leaf, with a private field and from_fraction / from_percent / as_fraction / as_percent constructors and accessors, and carry it in all three structs so no call site can pass the wrong unit. The addition to hylla-model is ADDITIVE ONLY: no existing hylla-model signature changes, so no dependent crate's compile can break while this lands.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-model/src/contribution.rs",
+    "crates/hylla-model/src/lib.rs",
+    "crates/hylla-audit/src/model.rs",
+    "crates/hylla-audit/Cargo.toml",
+    "crates/hylla-workflow/src/fusion/mod.rs",
+    "crates/hylla-workflow/src/audit_agent.rs",
+    "crates/hylla-workflow/Cargo.toml"
+  ],
+  "crates": [
+    "hylla-model",
+    "hylla-audit",
+    "hylla-workflow"
+  ],
+  "acceptance": [
+    "A value constructed from a percent reading and a value constructed from the numerically equal fraction reading are NOT equal, and the audit insert boundary receives the fraction in both cases; the pre-change code accepts the percent reading verbatim and stores it 100x high.",
+    "The three declarations carry the shared value type rather than a bare f64, so a raw f64 cannot be assigned into any of them; the scaling expressions divided by 100 at crates/hylla-workflow/src/fusion/mod.rs:275 and crates/hylla-workflow/src/audit_agent.rs:1054 no longer exist in production bytes.",
+    "The value type rejects a fraction outside 0..1 and a percent outside 0..100 at construction, fail-loud with a typed error, and the rejection is asserted at both bounds of both constructors."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-audit/src/model.rs:179",
+      "anchor_state": "existing",
+      "anchor_text": "pub struct Contribution {",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the canonical FRACTION site"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/fusion/mod.rs:274",
+      "anchor_state": "existing",
+      "anchor_text": "pub fn audit_fraction(&self) -> f64 {",
+      "importance": "critical",
+      "kind": "code",
+      "label": "PERCENT site one and its converter"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/audit_agent.rs:1053",
+      "anchor_state": "existing",
+      "anchor_text": "pub fn audit_fraction(&self) -> f64 {",
+      "importance": "critical",
+      "kind": "code",
+      "label": "PERCENT site two and its duplicate converter"
+    },
+    {
+      "ref": "crates/hylla-model/src/contribution.rs",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the new value type"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/audit_agent.rs:1040",
+      "anchor_state": "existing",
+      "anchor_text": "pub pct: f64,",
+      "importance": "high",
+      "kind": "code",
+      "label": "PERCENT field two"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/fusion/mod.rs:70",
+      "anchor_state": "existing",
+      "anchor_text": "pub struct Contribution {",
+      "importance": "high",
+      "kind": "code",
+      "label": "PERCENT struct one"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 95,
+    "test_loc": 120,
+    "prod_files": 7
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-model -E 'test(contribution)'",
+    "cargo nextest run -p hylla-audit",
+    "cargo nextest run -p hylla-workflow -E 'test(contribution)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

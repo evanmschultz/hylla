@@ -1,0 +1,49 @@
+{
+  "id": "RM-C11",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-C",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "executed probe: the widened exemption accepts one spelling and refuses its controls",
+  "objective": "HYLLA.md section 5 requires an executed probe on a RISKY unit, and RM-C9 widens the single place the subagent gate grants arbitrary execution. Drive the REAL hook, not its test harness: feed .claude/hooks/subagent_gate.py a hook payload on stdin for each spelling and record the literal verdict and exit status for every one. The accept case is the pinned relative spelling of the health sweep from the repo root. The controls are the spellings the string match is supposed to refuse and one positive control on the instrument itself. Retain the literal output as the evidence artifact - a claimed measurement with no retained artifact is not evidence.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "RM-C9"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The accept case, python3 -B at the pinned relative spelling of the health sweep with a directory operand and a payload cwd of the repo root, is ALLOWED by the real hook and the literal verdict is retained.",
+    "Each control is REFUSED by the same hook in the same run: an interior dot-slash, a dot-dot, a doubled separator, a symlink planted onto the pinned path, a second .py operand alongside the pinned one, and the same path under a different basename.",
+    "POSITIVE CONTROL ON THE INSTRUMENT: a command the hook already refuses today, such as python3 at an unpinned path, is REFUSED in the same run, so an all-allowed result cannot be read as the probe failing to reach the hook.",
+    "Every recorded verdict is the hook actual stdout and exit status, not a summary, and the count of cases recorded equals the count of cases described here.",
+    "FALSIFIER, run and observed RED: point the accept case at a copy of the sweep under a different directory. The hook refuses it and the accept clause goes RED, which is what shows the probe can distinguish."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/hooks/subagent_gate.py",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the real hook the probe drives and the two accepted spellings it pins"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 60,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py - the suite that must stay green alongside the probe, run from the repo root"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

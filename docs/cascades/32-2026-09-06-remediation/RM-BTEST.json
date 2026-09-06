@@ -1,0 +1,35 @@
+{
+  "id": "RM-BTEST",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "probe",
+  "objective": "The checker validates no status enum at all and hardcodes the literal failed at roughly ten sites to mean TERMINAL: the dead-blocker rule, the closeout twin-coverage skip, and the anchor and prose-ref exemptions. A record carrying withdrawn would therefore read as LIVE - its dependents would not be reported as wedged, and its own refs would be re-graded as if it still dispatched somebody. Introduce ONE named terminal-status predicate and route every site that currently compares to the failed literal through it, so the property is stated once instead of enumerated. This must land BEFORE the writer can mint a withdrawn record, or the first such record reds every directory. EDITS A FILE EVERY PLANNER AND QA PERSONA EXECUTES: run in a QUIESCED WINDOW with nothing else in flight, because a measured torn read killed a planner with a traceback that did not match the bytes on disk.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "the suite .claude/skills/cascade/check_nodes_test.py, run under the exempt bare-interpreter spelling, never cargo and never the workspace"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

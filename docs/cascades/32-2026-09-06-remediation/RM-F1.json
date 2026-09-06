@@ -1,0 +1,92 @@
+{
+  "id": "RM-F1",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "delete ingest::StorageAdapter; drive IngestPipeline through the Arc constructor it already has",
+  "objective": "The MCP ingest route hand-forwards 24 of the Storage port's 38 methods (crates/hylla-mcp/src/tools/ingest.rs:148-301) and silently inherits 14 trait defaults. Two of those defaults FABRICATE success rather than refusing: at crates/hylla-storage/src/traits.rs:2194-2203 reconcile_working_band returns Ok of an empty report, and at crates/hylla-storage/src/traits.rs:2244-2252 working_band_state returns Ok of None. Both are truthful only for a band-less adapter. crates/hylla-ingest/src/pipeline.rs:862 calls reconcile_working_band and threads the result into the report, so on this route the pre-ingest stranded-working-row sweep always reports clean, defeating the HYLLA section 1 ingest-refuses-on-stranded-rows invariant exactly when a GDD band exists, i.e. exactly when we dogfood. No blanket impl is needed: IngestPipeline is already generic over S: Storage + ?Sized at crates/hylla-ingest/src/pipeline.rs:472-485 and already exposes from_shared taking an Arc of S at crates/hylla-ingest/src/pipeline.rs:509. Delete the newtype and construct through from_shared with the server Arc.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-E5",
+    "RM-E6"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "An ingest issued through the hylla_ingest MCP tool against an artifact carrying stranded GDD working rows returns a reconcile report whose working_rows_removed is non-zero and whose is_clean is false, over real in-process embedded libsql; the same ingest today returns an empty report.",
+    "No production type in crates/hylla-mcp/src/tools/ingest.rs implements hylla_storage::Storage, and the pipeline is constructed via IngestPipeline::from_shared over the server storage Arc."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:145",
+      "anchor_state": "existing",
+      "anchor_text": "struct StorageAdapter(std::sync::Arc<dyn Storage>);",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the forwarder to delete"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:509",
+      "anchor_state": "existing",
+      "anchor_text": "pub fn from_shared(storage: Arc<S>, doc_loader: Option<L>, blobs: B) -> Self {",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the Arc constructor that already exists"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:862",
+      "anchor_state": "existing",
+      "anchor_text": ".reconcile_working_band(&artifact, head.map_or(0, Snapshot::band))",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the call the fabricating default intercepts"
+    },
+    {
+      "ref": "crates/hylla-storage/src/traits.rs:2194",
+      "anchor_state": "existing",
+      "anchor_text": "async fn reconcile_working_band(",
+      "importance": "high",
+      "kind": "code",
+      "label": "the fabricating default"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:472",
+      "anchor_state": "existing",
+      "anchor_text": "pub struct IngestPipeline<S, L, B>",
+      "importance": "high",
+      "kind": "code",
+      "label": "already generic over an unsized Storage"
+    },
+    {
+      "ref": "crates/hylla-storage/src/traits.rs:2244",
+      "anchor_state": "existing",
+      "anchor_text": "async fn working_band_state(",
+      "importance": "high",
+      "kind": "code",
+      "label": "the second fabricating default"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 12,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -E 'test(ingest)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

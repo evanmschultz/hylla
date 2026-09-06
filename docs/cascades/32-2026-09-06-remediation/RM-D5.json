@@ -1,0 +1,73 @@
+{
+  "id": "RM-D5",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-D",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "M2b: per-run allow_dirty opt-in in the ingest launcher, never sticky",
+  "objective": "Surface RM-D4's flag in IngestLauncher as an explicit per-run checkbox that resets to unchecked after EVERY submit, success or failure. Hylla's dirty-tree refusal is the last line before an agent ingests a half-finished tree; a checkbox that stays on turns a deliberate one-off into a standing default nobody re-consents to. The oracle is the request body plus the control state - the backend behaviour is RM-D4's, not this droplet's.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-D4"
+  ],
+  "paths": [
+    "app/src/features/graph/GraphPage.tsx",
+    "app/tests/e2e/ingest-dirty.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "IngestLauncher renders a labelled checkbox, unchecked on mount, keyboard reachable and focus-visible, with an accessible name naming the dirty-tree consequence. Its state is component state only - nothing writes it to the settings store or to localStorage, so a reload cannot restore it.",
+    "ONE oracle in app/tests/e2e/ingest-dirty.spec.ts against the LIVE devserver on port 4952: the spec intercepts POST /ingest and reads the request body. Submitting with the box unchecked sends allow_dirty false or absent; checking it and submitting sends allow_dirty true; and after that request settles the checkbox reads unchecked again. Making the checkbox sticky - persisting it or omitting the reset - turns the third assertion RED.",
+    "The spec runs at 375x667, 768x1024 and 1280x800 and the checkbox is present, labelled and operable at all three, with zero console errors collected at each.",
+    "A submit that the backend refuses still surfaces in the existing [role=alert] with data-tone=error, and the checkbox is unchecked afterwards - a failed run must not leave consent latched on.",
+    "pnpm -C app exec playwright test tests/e2e/ingest-dirty.spec.ts passes, and pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json is clean."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src/features/graph/GraphPage.tsx:31-124",
+      "anchor_state": "existing",
+      "anchor_text": "function IngestLauncher",
+      "importance": "high",
+      "label": "the launcher form and its existing alert surface"
+    },
+    {
+      "ref": "app/src/features/graph/GraphPage.tsx:56-70",
+      "anchor_state": "existing",
+      "anchor_text": "client.ingestStart",
+      "importance": "high",
+      "label": "the exact call site to extend"
+    },
+    {
+      "ref": "app/tests/e2e/trust-gate.spec.ts",
+      "anchor_state": "existing",
+      "importance": "medium",
+      "label": "an existing spec that drives this same launcher through the trust gate"
+    },
+    {
+      "ref": "app/tests/e2e/ingest-dirty.spec.ts",
+      "anchor_state": "new",
+      "importance": "high",
+      "label": "new spec file"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 35,
+    "test_loc": 95,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "pnpm -C app exec playwright test tests/e2e/ingest-dirty.spec.ts",
+    "pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json",
+    "FALSIFIER, run and observed RED: remove the post-submit reset so the checkbox retains its state, and re-run the spec; the non-sticky assertion must FAIL while the two body assertions stay GREEN, proving the third clause is the one that catches stickiness. Restore, GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

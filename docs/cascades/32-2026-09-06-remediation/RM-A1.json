@@ -1,0 +1,97 @@
+{
+  "id": "RM-A1",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "derive per-crate facts from the workspace bytes",
+  "objective": "New module xtask/src/crate_facts.rs deriving one record per workspace crate STRICTLY from the filesystem: crate name, source line count, test-function count, source file count, and the set of workspace crates that declare it as a path dependency. Nothing hardcoded - no crate name, no count, no expected value - exactly the idiom expected_keys already uses at xtask/src/doc_counts.rs:131. This is the derivation half only; RM-A2 renders and gates it. A crate directory with no manifest is an ERROR, never a skip: a check that passes when it cannot see its target is worse than no check.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-SEAL"
+  ],
+  "paths": [
+    "xtask/src/crate_facts.rs",
+    "xtask/src/main.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "Against a temporary fixture workspace, adding one test function to a crate raises exactly that crate derived test-function count by one and leaves every other crate record byte-identical.",
+    "Against the same fixture, adding a path dependency on crate A to crate B manifest makes B appear in A dependent set and in no other.",
+    "A directory under crates/ carrying no Cargo.toml produces an Err naming that directory, never a silently omitted row."
+  ],
+  "context_blocks": [
+    {
+      "ref": "xtask/src/doc_counts.rs:131",
+      "anchor_state": "existing",
+      "anchor_text": "fn expected_keys(workspace_root",
+      "importance": "high",
+      "kind": "code",
+      "label": "the derive-from-filesystem idiom to copy"
+    },
+    {
+      "ref": "xtask/src/main.rs:55",
+      "anchor_state": "existing",
+      "anchor_text": "Some(\"doc-counts\") => doc_counts::check(&workspace_root())",
+      "importance": "medium",
+      "kind": "code",
+      "label": "task dispatch; this droplet only adds a mod line"
+    },
+    {
+      "ref": "xtask/Cargo.toml:10",
+      "anchor_state": "existing",
+      "anchor_text": "toml.workspace = true",
+      "importance": "medium",
+      "kind": "code",
+      "label": "manifest parsing is available; NO new dependency is permitted"
+    },
+    {
+      "ref": "xtask/src/crate_facts.rs",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "code",
+      "label": "the new module"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 5,
+    "prod_loc": 130,
+    "test_loc": 150,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p xtask -E 'test(crate_facts)'",
+    "FALSIFIER, run and observed RED: replace the derived test-function count with a hardcoded constant; the fixture test that adds one test function must fail. A green suite after that mutation means the derivation is never observed."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T18:15:00Z",
+      "author": "planner-opus",
+      "body": "SINGLE ORACLE, named because the sizing writer flagged the counts. THE ORACLE IS: a mutation of the fixture workspace tree changes the derived record for exactly the crate mutated and no other. All three acceptance clauses are instances of that one observable - test-count mutation, dependent-edge mutation, and the missing-manifest case which is the same observable at its boundary where the derivation cannot be performed at all. There is no second falsifier here: nothing in this droplet renders, gates, or reads a document. The counts are high because five properties share one derivation walk; splitting per property would produce five droplets whose oracle is the same sentence with one word changed, which is not a seam."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T18:10:00Z",
+      "by": "planner",
+      "basis": "Basis: the nearest shipped analogue in the same crate. xtask/src/doc_counts.rs is 147 production lines and 82 test lines for ONE derived property over one directory read. crate_facts derives five properties over crates/ plus a manifest pass, so about 130 production lines; test load is higher than doc_counts because each property needs a fixture-tree discrimination rather than a string-parse assertion.",
+      "derived": {
+        "prod_symbols": 5,
+        "prod_loc": 130,
+        "test_loc": 150,
+        "prod_files": 2
+      },
+      "drift": {}
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "id": "RM-A10-plan-qa-proof",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-A",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof on RM-A10",
+  "objective": "Verify RM-A10 is supported: the 17 HANDOFF section 4 verified live defects become anchored build records whose checker goes GREEN, and a one-character anchor edit fails. Confirm every one of the 17 is actually still live at HEAD - a defect already closed by another landing must not become a record.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "RM-A10",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

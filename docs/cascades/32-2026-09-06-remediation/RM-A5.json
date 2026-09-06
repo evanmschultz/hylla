@@ -1,0 +1,102 @@
+{
+  "id": "RM-A5",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "xtask prose-anchors: content-address the citations that survive in prose",
+  "objective": "New task cargo xtask prose-anchors, new module xtask/src/prose_anchors.rs. A citation in a governed markdown file may carry an anchor - a short distinctive substring the cited lines must contain - and the task resolves the path, reads exactly those lines, and compares. This is not a new invention: check_nodes.py already does exactly this for cascade records at .claude/skills/cascade/check_nodes.py:1085 and it is the reason records rot less than prose. Measured motivation: four citations into one file all drifted by exactly +4 when four lines were inserted above them, and nothing reported it; an independent sample put the hard-dangling rate at 31 percent of 35 read citations. The governed set starts EMPTY and is widened by RM-A6 - a checker whose governed set is empty is inert, and this droplet only builds the instrument.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-A3"
+  ],
+  "paths": [
+    "xtask/src/prose_anchors.rs",
+    "xtask/src/main.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "A fixture markdown file citing a line whose bytes contain the anchor passes, and the SAME anchor cited one line off fails naming the file the line range the wanted text and what those lines actually say.",
+    "A citation whose file does not exist is an ERROR naming the unresolvable path, never a skip and never a pass.",
+    "A citation carrying no anchor is reported as UNANCHORED and counted, so the fraction of the governed corpus this instrument actually covers is visible rather than assumed."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:1085",
+      "anchor_state": "existing",
+      "anchor_text": "def _anchor_miss(name",
+      "importance": "high",
+      "kind": "code",
+      "label": "the proven comparison to port - reads the cited lines and returns what they actually say"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:1124",
+      "anchor_state": "existing",
+      "anchor_text": "def rule_existing_anchor_resolves(nid",
+      "importance": "high",
+      "kind": "code",
+      "label": "the enclosing rule showing existence bounds and comparison layered"
+    },
+    {
+      "ref": "xtask/src/main.rs:63",
+      "anchor_state": "existing",
+      "anchor_text": "usage: cargo xtask",
+      "importance": "medium",
+      "kind": "code",
+      "label": "the usage string a new task must extend"
+    },
+    {
+      "ref": "xtask/src/prose_anchors.rs",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "code",
+      "label": "the new module"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 5,
+    "prod_loc": 150,
+    "test_loc": 170,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p xtask -E 'test(prose_anchor)'",
+    "FALSIFIER, run and observed RED: shift the fixture citation by one line while leaving the anchor text unchanged; the comparison test must fail and the failure text must contain what those lines actually say. A checker that reports only OK or MISMATCH without the observed bytes cannot be re-derived from and is refused here."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T18:15:00Z",
+      "author": "planner-opus",
+      "body": "SINGLE ORACLE. THE ORACLE IS: the cited lines either contain the anchor text or the task reports what they actually say. The mismatch clause, the unresolvable-path clause and the UNANCHORED-count clause are three outcomes of that one read-and-compare - a miss, a read that could not happen, and a compare that was never requested. The UNANCHORED count is deliberately part of the same observable rather than a second one: a checker that silently ignores unanchored citations reports the same green as one that checked them, which is the measured failure this whole droplet exists to remove."
+    },
+    {
+      "ts": "2026-09-06T18:20:00Z",
+      "author": "planner-opus",
+      "body": "OWED NON-WRITABLE FIELD EDIT - node.py exposes no writer for unknowns. Orchestrator: set unknowns to exactly these three elements. (1) This instrument reaches only citations that CARRY an anchor. An unanchored citation is invisible to the comparison, which is why the UNANCHORED count is an acceptance clause rather than a nicety - without it an uncovered corpus and a clean one report the same green. (2) It cannot catch a claim that was wrong the day it was written with its anchor copied from the wrong place, nor a count or size assertion, which has no line to anchor to and needs RM-A1 generation instead. (3) The nextest -E filters in validation_plan were NOT executed by the planner - the brief forbids cargo here. test() is substring matching by default; the builder confirms the filter selects a non-zero set before reporting green, because a filter selecting zero tests exits the same way a passing suite does."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T18:10:00Z",
+      "by": "planner",
+      "basis": "Basis: the ported comparison in check_nodes.py spans _anchor_miss at :1085 through the end of rule_existing_anchor_resolves, about 110 Python lines covering existence, bounds, emptiness, the substring compare and the UNANCHORED report. Rust adds a markdown citation scanner and error types, so about 150 lines. Test load mirrors the four failure classes the Python rule already distinguishes.",
+      "derived": {
+        "prod_symbols": 5,
+        "prod_loc": 150,
+        "test_loc": 170,
+        "prod_files": 2
+      },
+      "drift": {}
+    }
+  ]
+}

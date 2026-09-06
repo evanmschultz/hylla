@@ -1,0 +1,98 @@
+{
+  "id": "RM-D11",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-D",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "M6c: host wiring of GDD commit and abandon into the devserver and the desktop shell",
+  "objective": "Join RM-D10's public surface to the two hosts the FE can reach. This mirrors the trust seam exactly: trust never went onto the FeApi trait either - it lives host-side in crates/hylla-fe-api/src/bin/devserver.rs and app/src-tauri/src/trust.rs over the settings handle - which keeps the contract crate light enough that cargo check -p hylla-fe-api with no features links no adapter. GDD follows the same shape, so hylla-mcp is added as a workspace path dependency of the devserver feature and of app/src-tauri, and NOT of the hylla-fe-api lib. Larger than its siblings; its single oracle is that the one HyllaServer implementation is what answers the route and that its typed refusal reaches the wire unchanged.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "RM-D9",
+    "RM-D10"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/Cargo.toml",
+    "crates/hylla-fe-api/src/dto.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "app/src-tauri/Cargo.toml",
+    "app/src-tauri/src/gdd.rs",
+    "app/src-tauri/src/lib.rs",
+    "app/src/lib/hylla/client.ts",
+    "app/src/lib/hylla/types.ts"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "hylla-mcp is added as a workspace-internal path dependency of the hylla-fe-api devserver FEATURE and of app/src-tauri. It is NOT added to the hylla-fe-api lib dependency set, and cargo check -p hylla-fe-api with no features still links no MCP crate.",
+    "Both hosts construct a HyllaServer over the SAME storage Arc they already hold, with the GDD wal dir, trust gate and commit identity resolved through hylla-config exactly as hylla serve resolves them, and route POST /gdd_commit and POST /gdd_abandon - and the matching hylla_gdd_commit and hylla_gdd_abandon Tauri commands - straight at RM-D10's pub methods. Neither host re-implements a gate, and neither constructs a second Storage handle.",
+    "ONE oracle in the devserver tests: POST /gdd_commit against an artifact with no open working band answers a non-2xx whose body carries the TYPED nothing-to-commit refusal, naming it as the MCP surface names it, not a generic 500 string; and against a real fixture repo with a real working band the same route promotes and returns the commit hash. Replacing the delegation with a storage-level promote turns the refusal arm RED because that path cannot produce the typed error.",
+    "GUARD: an unset or blank commit identity, and an untrusted repo path, are still refused by the route with the SAME typed errors the MCP path returns, and the refusal reaches the wire rather than being flattened. The host adds no bypass; the boundary is unchanged.",
+    "cargo nextest run -p hylla-fe-api --all-features -E 'test(gdd_route)' passes; cargo check --workspace --all-targets --all-features, cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets and cargo nextest run --manifest-path app/src-tauri/Cargo.toml are clean."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src-tauri/src/trust.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "label": "the host-side seam pattern this mirrors - trust is NOT on the FeApi trait"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:558-566",
+      "anchor_state": "existing",
+      "anchor_text": "trust_set",
+      "importance": "high",
+      "label": "the host-side trust routes and how they reach past FeApi"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:235-245",
+      "anchor_state": "existing",
+      "anchor_text": "serializes every writer",
+      "importance": "high",
+      "label": "the devserver writer mutex; a GDD commit is a writer and must take it or explain why not"
+    },
+    {
+      "ref": "crates/hylla-fe-api/Cargo.toml:36-50",
+      "anchor_state": "existing",
+      "anchor_text": "devserver",
+      "importance": "high",
+      "label": "the feature that already gates the adapter and settings deps"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs:445-560",
+      "anchor_state": "existing",
+      "anchor_text": "with_commit_identity",
+      "importance": "high",
+      "label": "the builders a host must call to arm the identity and trust gates"
+    },
+    {
+      "ref": "app/src-tauri/src/gdd.rs",
+      "anchor_state": "new",
+      "importance": "high",
+      "label": "new command module beside hylla.rs and trust.rs"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 6,
+    "prod_loc": 180,
+    "test_loc": 140,
+    "prod_files": 8
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-fe-api --all-features -E 'test(gdd_route)'",
+    "cargo check --workspace --all-targets --all-features",
+    "cargo nextest run --manifest-path app/src-tauri/Cargo.toml",
+    "FALSIFIER, run and observed RED: replace the POST /gdd_commit delegation with a direct Storage promote_working call; the typed nothing-to-commit assertion must FAIL because that path cannot produce the error. Restore, GREEN.",
+    "FALSIFIER B, run and observed RED: construct the HyllaServer without with_commit_identity in the devserver host; the identity-refusal guard clause must FAIL by returning a different error than the MCP path returns. Restore, GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

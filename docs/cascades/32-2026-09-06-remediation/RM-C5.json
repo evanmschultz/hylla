@@ -1,0 +1,59 @@
+{
+  "id": "RM-C5",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "tree-wide plan-QA round cap with a strict round parser",
+  "objective": "Report every plan-phase lens family carrying a graded round of three or more as blocking, per the ratified DL-237 cap of two. The round number is parsed ONLY from a bare suffix of the form -r followed by digits at the end of the id; any other trailing text disqualifies the id from carrying a round. That strictness is the measured defect in the prototype: cascade 03 holds EB-SEAL-plan-qa-falsification-r45-backfill, whose own title says rounds four and five backfilled, and the loose pattern read it as round 45. Build-phase families over two rounds are reported ADVISORY only, because DL-237 caps plan-QA and says build-QA is untouched.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-C4"
+  ],
+  "paths": [
+    ".claude/skills/cascade/cascade_health.py",
+    ".claude/skills/cascade/cascade_health_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A fixture plan-QA family whose highest bare-suffix round is 3 prints one OVER-CAP line naming the directory, the family base id and the round, and the run exits 1 with HEALTH_RESULT: WEDGED.",
+    "A plan-QA family whose highest round is 2, and one with no round suffix at all, print no OVER-CAP line.",
+    "An id ending -r45-backfill is not read as round 45: it contributes no round to its family, so a family whose only other members are round 1 and round 2 stays under the cap.",
+    "A build-phase family at round 3 is printed under an ADVISORY heading and does not change the exit code or the verdict token.",
+    "FALSIFIER, run and observed RED: relax the parser to accept a trailing word after the digits. The backfill fixture then reports round 45 and the under-cap clause goes RED."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/cascades/03-2026-08-10-emb-batch/EB-SEAL-plan-qa-falsification-r45-backfill.json",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "record",
+      "label": "the one non-bare round suffix in the whole corpus and the reason the parser must be strict"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "doc",
+      "label": "DL-237 part 2 caps plan-QA at two rounds and leaves build-QA untouched"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 35,
+    "test_loc": 80,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/cascade_health_test.py - the narrowest command covering this droplet, run from the repo root"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

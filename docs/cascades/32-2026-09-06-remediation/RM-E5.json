@@ -1,0 +1,68 @@
+{
+  "id": "RM-E5",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-E",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "fold the PDF gate defaults layer into both production cascades",
+  "objective": "hylla-config resolve_pdf_gate_caps fails loud with MissingKey on any cascade that does not carry the six doc.pdf_gate keys, and NEITHER production cascade that feeds a pdfium bind carries them. hylla-cli common.rs build_cascade folds its own defaults plus WEIGHTS_DEFAULTS_TOML plus EMBED_BATCH_DEFAULTS_TOML and not the PDF one; hylla-mcp tools/ingest.rs resolve_doc_loader builds Cascade standard with an EMPTY defaults string. Push PDF_GATE_DEFAULTS_TOML into both, ahead of the droplet that makes the resolver load-bearing, so that wiring can never be the change that breaks every PDF ingest on every install. This droplet changes NO behaviour on its own - it only makes the declaration resolvable. Note the devserver and Tauri cascades are deliberately OUT of scope: re-derived at bytes, neither binds pdfium, so neither reaches the resolver.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-E2"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/common.rs",
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-cli",
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "resolve_pdf_gate_caps against the cascade each production site actually builds returns all six caps, and each one carries the defaults provenance - the assertion iterates the six keys from one list rather than naming a subset, so a seventh cap added to PDF_GATE_DEFAULTS_TOML cannot go unchecked.",
+    "An operator TOML declaring one doc.pdf_gate key wins over the folded defaults layer for that key with file provenance while the other five stay at defaults - the accept-vs-control that distinguishes a real cascade layer from a hardcoded struct.",
+    "FALSIFIER, run and observed RED: remove the PDF_GATE_DEFAULTS_TOML push from build_cascade. The six-key resolution goes RED with MissingKey naming the first absent key."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-cli/src/cmd/common.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "build_cascade near line 69 folding three defaults layers and not the PDF one; its own docstring near line 64 describes this exact MissingKey failure mode for weights"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "resolve_doc_loader near line 702 building Cascade standard with an empty defaults string"
+    },
+    {
+      "ref": "crates/hylla-config/src/pdf_gate.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "PDF_GATE_DEFAULTS_TOML near line 41 and the KEYS list - the six keys and the fail-loud MissingKey rule"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 12,
+    "test_loc": 65,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-cli -E 'test(pdf_gate)' - the cli cascade half.",
+    "cargo nextest run -p hylla-mcp -E 'test(pdf_gate)' - the mcp env-only cascade half; a separate command because it is a separate cascade constructor with a separate failure mode."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

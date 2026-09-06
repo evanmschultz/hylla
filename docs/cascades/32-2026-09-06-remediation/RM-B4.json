@@ -1,0 +1,83 @@
+{
+  "id": "RM-B4",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "node.py repoint: move every dependent edge off a record the rerun verb refuses",
+  "objective": "The rerun verb already contains the only correct dependent-move pass in this repo, but it is welded to minting a next round and refuses everything else: it demands the target be status failed AND kind qa-proof or qa-falsification. That leaves three measured classes with no sanctioned repair. A failed BUILD droplet re-cut into a successor, where the record's own comment says successors were re-pointed and two of them were not. Five superseded-but-unmoved edges where a higher round already exists, so rerun refuses to overwrite it. And a genuine blocked_by cycle across ten live records, where breaking it means moving one edge, not minting a round. Expose the move as its own verb taking a source and an existing target, discovering the holder set itself. Hand-running block and unblock across 63 distinct nodes is the error-prone manual surgery this segment exists to remove. EDITS THE ONE WRITE PATH: QUIESCED WINDOW, alone. PATHS ARE OWED - see the comment on this node.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "RM-B3"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "After a repoint from a source record to an existing target, NO record in the directory is blocked_by the source and EVERY record that was blocked_by the source is blocked_by the target - the holder set discovered by the tool from the directory, never supplied by the caller, so a holder the caller forgot cannot be left behind.",
+    "A repoint that cannot be completed for every holder writes no byte and names the holder that refused, so the directory is never left half-moved.",
+    "A target that does not resolve in the directory, a target equal to the source, and a target that is itself terminal are each refused before any write."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/skills/cascade/node.py:555",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the rerun verb whose kind and status guards refuse these three classes",
+      "anchor_text": "def cmd_rerun"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:614",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the validate-all-before-any-write holder pass this verb extracts",
+      "anchor_text": "Every holder"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:483",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the block verb whose duplicate-edge refusal the new verb must honour",
+      "anchor_text": "def cmd_block"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:509",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the one-edge-at-a-time primitive this replaces in bulk",
+      "anchor_text": "def cmd_unblock"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 55,
+    "test_loc": 120,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "the suite .claude/skills/cascade/node_test.py alone, run under the exempt bare-interpreter spelling, never cargo and never the workspace",
+    "FALSIFIER, must be RUN and observed RED: in the repoint verb, narrow the holder discovery to the records the caller named instead of the whole directory - the holder-set test must go RED naming the record left behind. Second mutation: make the verb write each holder as it goes instead of validating all first, then point it at a directory where one holder refuses - the no-byte-written test must go RED with the directory half-moved."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T00:00:03Z",
+      "author": "cascade-planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT - paths. Orchestrator, run the writer replace verb with --id RM-B4 --field paths --value .claude/skills/cascade/node.py --value .claude/skills/cascade/node_test.py . QUIESCED WINDOW REQUIRED. DESIGN NOTE for plan-QA: the alternative to a new verb is hand-running block and unblock across 63 distinct nodes for 124 edges, non-atomically. The move pass already exists inside cmd_rerun and is extracted, not invented."
+    },
+    {
+      "ts": "2026-09-06T20:04:28Z",
+      "author": "orchestrator",
+      "body": "OWED EDIT APPLIED by the orchestrator: the paths array named in the preceding comment is now written to this record and is visible to the file-collision rule. Verified by reading the field back. The planner could not write it because the subagent gate refuses any python3 command carrying more than one token ending in .py, which is a real restriction and not the phantom one that stalled cascade 19."
+    }
+  ],
+  "outcome": null
+}

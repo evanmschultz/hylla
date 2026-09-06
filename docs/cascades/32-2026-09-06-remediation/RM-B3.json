@@ -1,0 +1,67 @@
+{
+  "id": "RM-B3",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "FORMAT.md publishes exactly the status set the writer enforces",
+  "objective": "FORMAT.md line 123 states the status enum as a prose list and nothing compares it to the writer. The list is the CONTRACT every planner reads before it is the writer's constant, so a divergence teaches the whole tree a status that does not exist or hides one that does. Add withdrawn to the published enum with a one-line statement of what distinguishes it from failed, and lock the pair with a test that PARSES the enum out of FORMAT.md and compares it as a set to the writer's own. Blocked on RM-B2 because the writer must already carry the value, and because both droplets edit the same suite file and would otherwise run the same command concurrently. PATHS ARE OWED - see the comment on this node.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-B2"
+  ],
+  "paths": [
+    "docs/cascades/FORMAT.md",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A test parses the status values out of the FORMAT.md document itself and asserts set equality with the writer's published status set, so removing withdrawn from EITHER side turns the suite red, and a status added to one side later fails until the other side names it too."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/cascades/FORMAT.md:123",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "the published status enum and the sentence declaring failed terminal",
+      "anchor_text": "is first-class and"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:28",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the set the parity test compares against",
+      "anchor_text": "STATUSES"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 30,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "the suite .claude/skills/cascade/node_test.py alone, run under the exempt bare-interpreter spelling, never cargo and never the workspace",
+    "FALSIFIER, must be RUN and observed RED: delete the withdrawn entry from the FORMAT.md enum line and re-run - the parity test must go RED. Then restore it and delete withdrawn from the writer's status set instead - the SAME test must go RED again. A mutation on only one side proves the test reads only that side."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T00:00:02Z",
+      "author": "cascade-planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT - paths. Orchestrator, run the writer replace verb with --id RM-B3 --field paths --value docs/cascades/FORMAT.md --value .claude/skills/cascade/node_test.py . QUIESCED WINDOW REQUIRED: it edits the writer's suite, which QA personas execute."
+    },
+    {
+      "ts": "2026-09-06T20:04:28Z",
+      "author": "orchestrator",
+      "body": "OWED EDIT APPLIED by the orchestrator: the paths array named in the preceding comment is now written to this record and is visible to the file-collision rule. Verified by reading the field back. The planner could not write it because the subagent gate refuses any python3 command carrying more than one token ending in .py, which is a real restriction and not the phantom one that stalled cascade 19."
+    }
+  ],
+  "outcome": null
+}

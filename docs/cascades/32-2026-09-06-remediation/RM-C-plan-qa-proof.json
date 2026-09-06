@@ -1,0 +1,31 @@
+{
+  "id": "RM-C-plan-qa-proof",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof on RM-C",
+  "objective": "Verify the RM-C decomposition is supported. Confirm cascade_health.py is a NEW sibling and that check_nodes.py gains EXACTLY ONE rule, since widening its glob would change existing rule meaning and invalidate a 96KB suite. Confirm RM-C6's oracle structurally makes the unratified 25 percent stranded threshold ADVISORY - a 100 percent stranded fixture must still exit 0 - because a blocking threshold nobody ratified is a compiled-in policy HYLLA section 1 forbids. Confirm RM-C5's strict bare-suffix parser fixes the measured -r45-backfill defect. Re-derive the 443 prod LOC.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "RM-C",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

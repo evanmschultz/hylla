@@ -1,0 +1,31 @@
+{
+  "id": "RM-E-plan-qa-falsification",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on RM-E",
+  "objective": "Attack RM-E to REFUTE. Prize target: the PDF trap - attack whether RM-E5 and RM-E6 can land in an order that breaks every PDF ingest on every install with MissingKey, and whether the ordering edge actually prevents it rather than merely documenting it. Attack RM-E1c and RM-E7, both DELETION droplets: can their per-name absence oracle pass while a live caller survives under a different spelling, a re-export, or a macro? Verify tunnel_visible really is called and filter_visible really is not, because deleting the wrong one of that pair removes scope filtering from nav hops.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "RM-E",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

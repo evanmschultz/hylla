@@ -1,0 +1,74 @@
+{
+  "id": "RM-F7",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "convert the remaining write paths and tighten the band guard to the whole crate with no file list",
+  "objective": "The last restatements of the band predicate live in the write and checkpoint paths: crates/hylla-storage-libsql/src/advance.rs, promote.rs, artifact_mutation.rs and ingest_checkpoint.rs, roughly 6, 6, 9 and 4 sites respectively by a line-level scan; re-derive the exact set. Converting them lets the guard stop naming files. Until the guard ranges over the whole crate it is an enumeration wearing a universal's clothes: a NEW file restating the predicate would pass a per-file allowlist. This droplet removes the allowlist, so the property becomes there is exactly one owner of this predicate in this crate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-F6"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/advance.rs",
+    "crates/hylla-storage-libsql/src/promote.rs",
+    "crates/hylla-storage-libsql/src/artifact_mutation.rs",
+    "crates/hylla-storage-libsql/src/ingest_checkpoint.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "The band guard discovers its file set by walking every production source file under crates/hylla-storage-libsql/src rather than from a file list, and finds zero hand-typed band predicate outside the owner module; adding a new file that restates the predicate makes it red, asserted by running the guard over a synthetic source containing one such restatement.",
+    "For every converted fragment the owner emits text byte-identical to the pre-change SQL at that site, asserted fragment by fragment."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/advance.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "code",
+      "label": "write path restatements"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/promote.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "code",
+      "label": "promotion path restatements"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/artifact_mutation.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "code",
+      "label": "mutation epoch restatements"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/ingest_checkpoint.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "code",
+      "label": "checkpoint restatements"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 115,
+    "test_loc": 100,
+    "prod_files": 4
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-storage-libsql -E 'test(band_sql)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

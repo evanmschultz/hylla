@@ -1,0 +1,82 @@
+{
+  "id": "RM-B1",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "check_nodes.py: withdrawn is terminal exactly where failed is",
+  "objective": "The checker validates no status enum at all and hardcodes the literal failed at roughly ten sites to mean TERMINAL: the dead-blocker rule, the closeout twin-coverage skip, and the anchor and prose-ref exemptions. A record carrying withdrawn would therefore read as LIVE - its dependents would not be reported as wedged, and its own refs would be re-graded as if it still dispatched somebody. Introduce ONE named terminal-status predicate and route every site that currently compares to the failed literal through it, so the property is stated once instead of enumerated. This must land BEFORE the writer can mint a withdrawn record, or the first such record reds every directory. EDITS A FILE EVERY PLANNER AND QA PERSONA EXECUTES: run in a QUIESCED WINDOW with nothing else in flight, because a measured torn read killed a planner with a traceback that did not match the bytes on disk. PATHS ARE OWED - see the comment on this node, a planner cannot write a bare script-path token past the hook.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "RM-C8"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Running the checker over a fixture cascade directory in which one record carries status withdrawn yields the same problem list as running it over the byte-identical directory in which that record instead carries status failed, once the status word is normalised in both outputs, so every rule that treats failed as terminal treats withdrawn as terminal with no rule enumerated by hand and none skipped.",
+    "That parity holds with the withdrawn record occupying each structural position the fixture exercises: as the blocker of a live node, as a node holding blockers of its own, as a QA twin of a live target, and as a build-QA twin named by a closeout."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:575",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the dead-blocker rule comparing the bare failed literal",
+      "anchor_text": "rule_blocker_is_not_terminal"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:381",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "closeout twin coverage skips a failed droplet by the same literal",
+      "anchor_text": "failed"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:1238",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "one exemption site reading the pair complete-or-failed",
+      "anchor_text": "complete"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:44",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the problems and advisories sinks the parity oracle reads",
+      "anchor_text": "advisories"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "the suite .claude/skills/cascade/check_nodes_test.py alone, run under the exempt bare-interpreter spelling, never cargo and never the workspace",
+    "FALSIFIER, must be RUN and observed RED: revert ONE rule site back to the bare failed literal - pick the dead-blocker rule - and re-run. The parity test must go RED naming that rule's problem line as present in one output and absent from the other. Reverting a site the fixture does not exercise proves the fixture, not the predicate, so if the mutation stays GREEN the fixture is the defect and the droplet is not done."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T00:00:00Z",
+      "author": "cascade-planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT - paths. The hook refuses a planner any bare script-path token as an argument value, so paths could not be written from here. Orchestrator, run the writer replace verb on this dir with --id RM-B1 --field paths --value .claude/skills/cascade/check_nodes.py --value .claude/skills/cascade/check_nodes_test.py . QUIESCED WINDOW REQUIRED for the build: this droplet edits a file every planner and every QA persona executes, including the orchestrator's own outcome and comment calls. Nothing else in flight."
+    },
+    {
+      "ts": "2026-09-06T20:04:28Z",
+      "author": "orchestrator",
+      "body": "OWED EDIT APPLIED by the orchestrator: the paths array named in the preceding comment is now written to this record and is visible to the file-collision rule. Verified by reading the field back. The planner could not write it because the subagent gate refuses any python3 command carrying more than one token ending in .py, which is a real restriction and not the phantom one that stalled cascade 19."
+    }
+  ],
+  "outcome": null
+}

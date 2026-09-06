@@ -1,0 +1,64 @@
+{
+  "id": "RM-A11",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "ORCHESTRATOR-ONLY: replace HANDOFF section 4 with a pointer at its records",
+  "objective": "Delete HANDOFF section 4 and replace it with a pointer naming the record ids RM-A10 minted, plus a one-line statement that a defect lives in a record and not in prose. docs/HANDOFF.md is orchestrator-written per HYLLA.md section 5 so a builder must not make this edit. Measured: section 4 is 119 lines of STATE whose citations were sampled at a 31 percent hard-dangling rate, including one fabricated quotation elsewhere in the same file - a defect list whose coordinates are wrong a third of the time sends readers to the wrong code, which is worse than having no list.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-A10",
+    "RM-A9"
+  ],
+  "paths": [
+    "docs/HANDOFF.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Every record id named in the replacement pointer resolves to a file in this cascade directory, and every live section 4 item number is accounted for by exactly one named id - checked as set equality, so a defect cannot be lost in the deletion."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/HANDOFF.md:3173",
+      "anchor_state": "existing",
+      "anchor_text": "## 4. VERIFIED LIVE DEFECTS",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the section being replaced"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/32-2026-09-06-remediation",
+    "FALSIFIER, run and observed RED: name a record id in the pointer that does not exist; the set-equality check must report it. A pointer at nothing is how a defect list is lost."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T18:10:00Z",
+      "by": "planner",
+      "basis": "Basis: pure prose deletion plus a pointer over the measured 119 lines of HANDOFF section 4, docs/HANDOFF.md:3173 to :3291.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 1
+      },
+      "drift": {}
+    }
+  ]
+}

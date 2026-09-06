@@ -1,0 +1,31 @@
+{
+  "id": "RM-A10-plan-qa-falsification",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-A",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on RM-A10",
+  "objective": "Attack RM-A10 to REFUTE. Attack whether the anchor oracle can pass on a record whose anchor_text matches bytes that are NOT the defect - anchoring is not truth. Attack whether any of the 17 defects is already closed at HEAD, which would mint work against a dead premise, the exact failure this cascade exists to fix.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "RM-A10",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

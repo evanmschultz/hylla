@@ -1,0 +1,86 @@
+{
+  "id": "RM-E7",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-E",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "delete the confirmed dead duplicates and test-helpers - NEEDS ORCHESTRATOR APPROVAL",
+  "objective": "DELETION - DO NOT DISPATCH WITHOUT EXPLICIT ORCHESTRATOR APPROVAL. Five production symbols carry zero production callers and are not stranded capability but genuine residue. hylla-mcp filter.rs filter_visible near line 54 is a naive earlier version of tunnel_visible near line 83, which is what tools/link.rs actually calls; filter.rs own comments describe the flat linear scan as deliberately NOT used, so wiring filter_visible anywhere would be a correctness regression. hylla-mcp registry.rs wire_names near line 458 and tool_doc_parity near line 536 say in their own docstrings that they exist for a doc-drift test - test support living in a production module. hylla-model edge.rs carries_relation_kind near line 74 has zero references of any kind, tests included. hylla-enrich plan.rs level_of near line 134 and max_level near line 139 are the level API the ready-feed abandoned, and the crate contract states level is NEVER consulted.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-E6"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/filter.rs",
+    "crates/hylla-mcp/src/registry.rs",
+    "crates/hylla-model/src/edge.rs",
+    "crates/hylla-enrich/src/plan.rs"
+  ],
+  "crates": [
+    "hylla-mcp",
+    "hylla-model",
+    "hylla-enrich"
+  ],
+  "acceptance": [
+    "Each of filter_visible, wire_names, tool_doc_parity, carries_relation_kind, level_of and max_level is ABSENT: an rg for each name over crates and app returns zero hits, checked per name rather than as one aggregate so a survivor cannot hide behind a sibling.",
+    "clippy over the four affected crates with all targets and all features is clean under -D warnings and no allow attribute was added anywhere in the diff - the deletion is complete rather than silenced.",
+    "tunnel_visible and its four named tests are UNTOUCHED and still pass, so scope filtering on nav hops is proven intact rather than assumed - the deletion removes the naive duplicate and nothing else."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/filter.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "filter_visible near line 54 to delete, tunnel_visible near line 83 to keep, is_visible near line 46 shared by both"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/registry.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "wire_names near line 458 and tool_doc_parity near line 536, both self-documented as doc-drift test support"
+    },
+    {
+      "ref": "crates/hylla-model/src/edge.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "carries_relation_kind near line 74 - zero references anywhere including tests"
+    },
+    {
+      "ref": "crates/hylla-enrich/src/plan.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "level_of near line 134 and max_level near line 139 plus the tests at lines 188 to 210 that go with them"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/link.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "the tunnel_visible call site near line 237 that proves nav hops are already scope-filtered"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 5,
+    "prod_loc": 120,
+    "test_loc": 60,
+    "prod_files": 4
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -p hylla-model -p hylla-enrich - the three suites the deletion reaches; run as ONE command because the crates are interdependent through the workspace and a per-crate green would not see a downstream break.",
+    "cargo check --workspace --all-targets --all-features - required because a pub item removed from a crate the devserver consumes is invisible to a per-crate green, and the devserver bin builds only under all-features.",
+    "FALSIFIER, RUN and observed RED: re-add a one-line pub fn filter_visible stub. The per-name absence assertion must go RED naming filter_visible, proving the check ranges over each name rather than aggregating them."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

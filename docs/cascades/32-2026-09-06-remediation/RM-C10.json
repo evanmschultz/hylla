@@ -1,0 +1,67 @@
+{
+  "id": "RM-C10",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "cas_precheck persona: the between-cascade gate that can return WEDGED",
+  "objective": "Author .claude/agents/cas_precheck.md, a persona dispatched BEFORE a cascade group starts whose verdict can be RESULT: WEDGED, meaning do not create a new cascade root. It runs the health sweep first and reads its numbers against the rulings, HANDOFF section 0-START and graphify staleness measured as an mtime comparison. It holds Read, Grep, Glob, Bash and Write, and NEVER Edit - a gate that can edit what it grades launders its own verdict, matching the cas_audit asymmetry. It carries NO graphify MCP tool, deliberately: its job includes deciding whether the graph is STALE, and a persona that queries a stale graph to answer that question has the wrong instrument. It is left out of the gate unconfined-agents list so it inherits the docs/cascades write confinement by default.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-C9"
+  ],
+  "paths": [
+    ".claude/agents/cas_precheck.md",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "The persona frontmatter tools line names Read, Grep, Glob, Bash and Write, does not name Edit, and names no tool beginning with mcp double-underscore graphify.",
+    "A shell write by an agent typed cas_precheck to a path outside docs/cascades is REFUSED by the gate, and a write under docs/cascades is allowed, because the type appears in neither the confined nor the unconfined list and confinement is the default for the cas prefix.",
+    "The persona body states that its blocking conditions are the eight decidable-from-record-bytes checks and that stranded share is advisory, so the unratified threshold cannot become a stop by persona judgement.",
+    "The persona body instructs it to report BLOCKED with the exact refusal text rather than route around a denial, and forbids it writing into the tree it is grading.",
+    "The first command the persona is told to run is the health sweep at its pinned exempt spelling, and that command executes for a write-confined persona rather than being refused.",
+    "FALSIFIER, run and observed RED: add cas_precheck to the gate unconfined-agents set. The outside-docs-cascades write is then ALLOWED and the confinement clause goes RED."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/agents/cas_audit.md",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "doc",
+      "label": "the Write-without-Edit asymmetry and the do-not-write-into-the-tree-you-grade wording to mirror"
+    },
+    {
+      "ref": ".claude/hooks/subagent_gate.py",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the confined and unconfined agent sets that decide this persona write scope by default"
+    },
+    {
+      "ref": ".claude/agents/cas_precheck.md",
+      "anchor_state": "new",
+      "importance": "primary",
+      "kind": "doc",
+      "label": "the persona file this droplet creates"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 55,
+    "test_loc": 25,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py - the narrowest command covering this droplet, run from the repo root"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

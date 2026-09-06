@@ -1,0 +1,67 @@
+{
+  "id": "RM-E4",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-E",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "collapse the two PdfGateCaps structs behind one checked conversion",
+  "objective": "Six caps are declared twice - hylla-config pdf_gate.rs as Resolved u64 with provenance, hylla-doc gate.rs as plain usize and u64 - and the config module states outright that its numbers MUST stay in lockstep with the hylla-doc MAX_ constants, an obligation held by nothing but that sentence. hylla-doc already depends on hylla-config, so no cycle blocks the collapse. Add the conversion in hylla-doc, fallible and typed so a cap wider than usize is a loud named error rather than a silent clamp, and replace the prose lockstep with a test that ranges over all six fields. hylla-config keeps the provenance-bearing struct - diagnostics need it - and hylla-doc keeps the plain one the gate hot path uses.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs",
+    "crates/hylla-doc/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "Converting a hylla-config PdfGateCaps whose six values are six DISTINCT sentinels produces a hylla-doc PdfGateCaps carrying those same six values in the same six fields - distinct sentinels because equal ones cannot catch a transposed pair, and all six asserted from one table so a seventh cap cannot be added uncovered.",
+    "The shipped PDF_GATE_DEFAULTS_TOML, resolved and converted, equals PdfGateCaps::default() field for field - the prose lockstep obligation becomes a check that fails when either side moves alone.",
+    "A cap value exceeding usize::MAX converts to a typed error NAMING the offending field, never a truncated or clamped cap; the conversion has no lossy arm at all.",
+    "FALSIFIER, run and observed RED: swap max_object_count and max_pages in the conversion body. The distinct-sentinel test goes RED naming both fields."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-doc/src/gate.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "PdfGateCaps near line 74, its Default impl near line 89, and the six MAX_ constants above them"
+    },
+    {
+      "ref": "crates/hylla-config/src/pdf_gate.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the config-side PdfGateCaps near line 58, PDF_GATE_DEFAULTS_TOML near line 41, and the module doc stating the manual lockstep obligation this droplet replaces"
+    },
+    {
+      "ref": "crates/hylla-doc/Cargo.toml",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "the existing hylla-config dependency that makes the conversion legal with no new dep"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 35,
+    "test_loc": 75,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-doc -E 'test(caps)' - the narrowest command covering this droplet; the conversion and its lockstep both live in hylla-doc gate.rs unit tests."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

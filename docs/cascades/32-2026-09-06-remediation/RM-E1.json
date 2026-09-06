@@ -1,0 +1,82 @@
+{
+  "id": "RM-E1",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-E",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "make every seeded default harness profile spawnable",
+  "objective": "The three profiles hylla-settings default_profiles() seeds into settings.db all carry mcp_seed None. hylla-runtime routes.rs to_harness_profile lowers None through unwrap_or_default() into serde_json Value::Null, and hylla-harness adapters/mod.rs turns Value::Null into AdapterError MissingMcpSeed. Every shipped default is therefore unspawnable, and the in-tree proof is hylla-runtime/src/lib.rs, whose test reads the seeded omp row and then patches mcp_seed by hand before it can spawn. Populate mcp_seed on all three seeded defaults with the empty-server-set seed the hylla-harness defaults already declare. Do NOT touch argv, timeouts or output_mode here - that is RM-E1b.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-runtime/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-settings",
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "Seeding a real on-disk settings.db through seed_default_harness_profiles and reading every row back through harness_list, then lowering each row with hylla_runtime::routes::to_harness_profile and handing each lowered tuple to the real adapter config-seed materialisation, produces Ok for EVERY seeded row - the assertion ranges over the full list harness_list returns, never a named subset, so a fourth shipped default cannot be added without being covered.",
+    "The same test run against a row whose mcp_seed is forced back to None fails with AdapterError MissingMcpSeed, so the oracle is proven to fire rather than passing vacuously.",
+    "The existing hylla-runtime test that patches row.mcp_seed by hand no longer needs the patch: the hand-written Some(json) assignment is deleted and that test still passes against the row as seeded."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-settings/src/harness.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "default_profiles() near line 715 - the three seeded rows carrying mcp_seed None"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/routes.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "to_harness_profile lowers mcp_seed None to Value::Null and its docstring names the MissingMcpSeed consequence"
+    },
+    {
+      "ref": "crates/hylla-harness/src/adapters/mod.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the Value::Null arm that hard-fails MissingMcpSeed"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/lib.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "the test that patches mcp_seed by hand - the in-tree proof the seed is unspawnable"
+    },
+    {
+      "ref": "crates/hylla-harness/src/defaults.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "the never-seeded duplicate whose mcp_seed value is the one to adopt"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 8,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-runtime -E 'test(seeded_default)' - the narrowest command covering this droplet; hylla-settings needs no separate run because the settings-side change has no observable outside the cross-crate lowering.",
+    "FALSIFIER, RUN and observed RED before the droplet is called done: set mcp_seed back to None on the codex row alone. The enumeration test must go RED naming codex and MissingMcpSeed - a run that stays green proves the oracle samples rather than ranges."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

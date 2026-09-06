@@ -1,0 +1,78 @@
+{
+  "id": "RM-A10",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-A",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "convert HANDOFF section 4 live defects into anchored build records",
+  "objective": "Sub-plan: mint one build record per LIVE defect in HANDOFF section 4, each carrying its citation as context_blocks ref plus anchor_text - which the cascade checker byte-verifies - and its falsifier as acceptance. MEASURED AT HEAD, re-derive before minting: section 4 begins at docs/HANDOFF.md:3173 and ends at the 4b heading; its items are numbered 1 to 17 with 15 ABSENT, so SIXTEEN items exist, not seventeen; items 1 and 5 open with RESOLVED and are pure history to delete rather than convert; item 7 carries FIX DIRECTION NEEDS A DEVELOPER RULING and must become a human-verify node, not a build droplet; item 13 is UNEXPLAINED and not chased and should become a probe. So roughly fourteen live entries mapping to about eleven build droplets plus one human-verify plus one probe. WHY RECORDS AND NOT PROSE: a prose citation is checked by nothing, while an anchor_text is compared against the bytes at the cited lines and fails loud when a sibling edit moves them - the mechanism that made the plus-four drift invisible in prose is exactly the one records already close. The sub-planner re-derives every item number and every citation at real bytes; the numbers here are hints.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "docs/cascades/32-2026-09-06-remediation"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Every live section 4 item has exactly one record whose context_blocks carry the item citation with anchor_state existing and an anchor_text that resolves, and the cascade checker reports GREEN over this cascade directory.",
+    "No live item is dropped in conversion: the set of item numbers converted plus the set explicitly classified RESOLVED or ruling-owed or probe-owed equals the full set of item numbers present in section 4."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/HANDOFF.md:3173",
+      "anchor_state": "existing",
+      "anchor_text": "## 4. VERIFIED LIVE DEFECTS",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the source section"
+    },
+    {
+      "ref": "docs/HANDOFF.md:3292",
+      "anchor_state": "existing",
+      "anchor_text": "## 4b. CONFORMANCE DEFECTS AGAINST",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the lower boundary - section 4b is NOT in scope here"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:1124",
+      "anchor_state": "existing",
+      "anchor_text": "def rule_existing_anchor_resolves(nid",
+      "importance": "high",
+      "kind": "code",
+      "label": "the byte-verification the minted records inherit"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/32-2026-09-06-remediation",
+    "FALSIFIER, run and observed RED: alter one minted anchor_text by a single character; the checker must fail naming that record and printing what the cited lines actually say. An anchor nothing compares is prose with extra syntax."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T18:10:00Z",
+      "by": "planner",
+      "basis": "Basis: a planning node ships no production code by construction. Its output is roughly eleven build droplets plus one human-verify plus one probe, sized by the sub-planner against the defects they target; the defects live in eight crates and range from a one-line provenance stamp to a re-ingest-blocking prompt-key mapping, so no aggregate can be honestly stated here.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 0
+      },
+      "drift": {}
+    }
+  ]
+}

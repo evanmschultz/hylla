@@ -1,0 +1,82 @@
+{
+  "id": "RM-E2",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-E",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "attach audit.db in serve so the three advertised audit tools stop always failing",
+  "objective": "hylla-cli serve.rs build_server wires weights, trust, settings and commit identity onto HyllaServer and never calls with_audit, so the audit field stays None and audit_db() returns AuditQueryToolError AuditNotConfigured. The three tools hylla_audit_query_workflow, hylla_audit_query_agent and hylla_audit_query_run are ADVERTISED by the registry today and every one of them therefore ALWAYS fails. Resolve DataDirs audit_db() through the cascade build_server already builds, open the AuditDb, and attach it. hylla-mcp needs one narrow addition so the attach is observable from outside the crate: a pub accessor returning Option of the handle, with the existing pub(crate) audit_db() delegating to it so the local AuditQueryToolError stays local. No new enum variant anywhere.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/serve.rs",
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-cli",
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "With HYLLA_DATA_DIR pointed at a fresh temp root, a run row is written directly into the file at DataDirs audit_db() BEFORE build_server is called; the server build_server returns then answers a query for that exact run id through its own audit handle. One observable settles three things at once - the handle is attached, it is Ok rather than AuditNotConfigured, and it is bound to the config-resolved audit.db rather than some other file.",
+    "The control: a HyllaServer built without the attach returns None from the new accessor, so the oracle is proven to fire and cannot pass on an inert change.",
+    "audit.db is created under DataDirs root and is NOT the corpus db and NOT settings.db - all three resolved paths differ in the same test run, so the third-database invariant is checked rather than assumed."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-cli/src/cmd/serve.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "build_server near line 115 - the builder chain ending in with_settings that omits with_audit"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "with_audit near line 552 and pub(crate) audit_db near line 560 returning AuditNotConfigured"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/audit.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the three registered tools and the AuditNotConfigured error they all raise today"
+    },
+    {
+      "ref": "crates/hylla-config/src/data_dir.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "DataDirs audit_db near line 115 - the sole path authority for the third database"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/capability.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "the one existing production AuditDb::open call, the pattern to follow"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 22,
+    "test_loc": 75,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-cli -E 'test(serve)' - the narrowest command covering this droplet; build_server is the documented testable seam and serve.rs already carries a test module driving it.",
+    "FALSIFIER, RUN and observed RED: delete the with_audit call from build_server while leaving the AuditDb open call in place. The query-for-a-pre-inserted-run test must go RED - proving the oracle observes the ATTACH and not merely that a file was created."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

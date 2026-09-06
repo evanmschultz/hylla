@@ -1,0 +1,61 @@
+{
+  "id": "RM-C9",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "subagent-gate exemption for the health sweep and its suite",
+  "objective": "Add cascade_health.py to the pinned interpreter exemption in .claude/hooks/subagent_gate.py alongside check_nodes.py, and its suite to the exempt-suites tuple. Without this a write-confined persona cannot run the sweep at all - the gate refuses python3 unless the single .py operand is one of the pinned paths - so the cas_precheck gate would be unable to execute the script that produces its numbers, and no QA lens could run the sweep suite either. RISKY: this widens the one place the gate grants arbitrary execution, and the narrowing that makes it safe is exact-string equality against two spellings with no filesystem resolution. The new entry qualifies only because the sweep reads and prints and never writes. THIS EDIT NEEDS A QUIESCED WINDOW: the hook runs on every tool call of every subagent in flight.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "RM-C1",
+    "RM-B7"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A command that is python3 -B followed by the pinned relative path of the health sweep and a directory operand is ALLOWED when the payload cwd is the repo root, and the same command is ALLOWED under the physical absolute spelling from any cwd.",
+    "That same command is REFUSED when the operand carries an interior dot-slash, any dot-dot, a doubled or trailing separator, or names a copy or a link, so the widening inherits the existing string-equality narrowing rather than a new one.",
+    "A python3 command naming any other .py path is still REFUSED with the existing message, and a command carrying two .py operands is REFUSED even when one of them is the newly pinned path.",
+    "The refusal message printed to a confined persona lists the health sweep and its suite among the exempt spellings, so a persona that needs it is not left guessing.",
+    "The sweep entry is added to the read-and-print validator group and its suite to the write-capable suite group, matching how check_nodes and its own suite are separated today.",
+    "FALSIFIER, run and observed RED: match the operand by basename instead of the whole string. A planted docs/cascades path ending in the same basename is then ALLOWED and the refusal clause goes RED."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/hooks/subagent_gate.py",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the VALIDATOR pin the EXEMPT_SUITES tuple and the whole-operand string match this droplet extends"
+    },
+    {
+      "ref": ".claude/skills/cascade/cascade_health.py",
+      "anchor_state": "new",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the read-and-print sweep whose pinned path is added"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 10,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py - the narrowest command covering this droplet, run from the repo root"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

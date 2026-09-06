@@ -1,0 +1,78 @@
+{
+  "id": "RM-E1c",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-E",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "delete the losing default-profile constructor set - NEEDS ORCHESTRATOR APPROVAL",
+  "objective": "DELETION - DO NOT DISPATCH WITHOUT EXPLICIT ORCHESTRATOR APPROVAL. Once RM-E1 and RM-E1b have moved the load-bearing content into the seeded set, hylla-harness/src/defaults.rs is the losing half of a two-source-of-truth pair: default_claude, default_codex, default_omp and default_ingestion have ZERO production callers, every reference being hylla-harness own tests, settings_boundary tests and one doctest. Delete the module and its lib.rs re-export, and rewire the four call sites - settings_boundary doctest and tests, tests/isolation_live.rs, tests/workflow_spawner_live_binary.rs - to construct the profile they need locally. ALSO IN SCOPE, same false-source-of-truth: settings_boundary to_settings_json and from_settings_json claim in their own module docs to be THE persist path hylla-settings writes, which is byte-false - hylla-settings persists v11 COLUMNS through harness_upsert, not this Value - and both have zero production callers.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-E1b"
+  ],
+  "paths": [
+    "crates/hylla-harness/src/defaults.rs",
+    "crates/hylla-harness/src/lib.rs",
+    "crates/hylla-harness/src/settings_boundary.rs",
+    "crates/hylla-harness/tests/isolation_live.rs",
+    "crates/hylla-harness/tests/workflow_spawner_live_binary.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "The names default_claude, default_codex, default_omp, default_ingestion, to_settings_json and from_settings_json are ABSENT from crates and app - an rg over both trees returns zero hits for each - and clippy over hylla-harness with all targets and all features is clean under -D warnings, so nothing was left behind under an allow.",
+    "hylla-harness carries exactly ONE compiled declaration of what a shipped default is, and that declaration is reachable only through the settings seed: an rg for the four profile-shaped literals inside crates/hylla-harness/src returns nothing.",
+    "The two live-binary integration tests still express the same profile they expressed before, constructed inline, and still pass in whatever tier they already run in - including their ignore attributes, which are preserved verbatim rather than converted into a silent skip."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-harness/src/defaults.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the module to delete - 326 lines, four constructors, zero production callers"
+    },
+    {
+      "ref": "crates/hylla-harness/src/lib.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the pub use re-export near line 36 and the settings_boundary re-export near line 53"
+    },
+    {
+      "ref": "crates/hylla-harness/src/settings_boundary.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "doctest at the module head plus four test call sites; its own module doc falsely claims to be the persist path"
+    },
+    {
+      "ref": "crates/hylla-settings/src/harness.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "harness_upsert writes v11 COLUMNS - the real persist path, which is what refutes the settings_boundary claim"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 6,
+    "prod_loc": 200,
+    "test_loc": 90,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-harness - the whole crate, because the deletion reaches its integration tests as well as its unit modules.",
+    "cargo test --doc -p hylla-harness - the settings_boundary doctest is invisible to nextest and is one of the four call sites being rewired.",
+    "FALSIFIER for a deletion is the ABSENCE check itself, which an inert change fails by construction: re-add a one-line pub fn default_claude stub and confirm the per-name rg assertion goes RED. RUN it - a deletion droplet whose absence check cannot fail is checking nothing."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

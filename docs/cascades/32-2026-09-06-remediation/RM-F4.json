@@ -1,0 +1,84 @@
+{
+  "id": "RM-F4",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "no bare 1000000 in libsql production bytes: derive every band literal from Snapshot::SCALE",
+  "objective": "The GDD band predicate is v >= SCALE AND v mod SCALE != 0. Snapshot::SCALE itself is clean, one definition at crates/hylla-model/src/snapshot.rs:50, and the Rust predicate has one owner at crates/hylla-storage-libsql/src/apply.rs:662. SQL cannot call it, and MOST SQL binds SCALE as a parameter, which tracks a change. Three production sites do NOT: crates/hylla-storage-libsql/src/schema.rs:193 and :199 bake mod 1000000 = 0 into on-disk CHECK constraint DDL, and crates/hylla-storage-libsql/src/advance.rs:1661 hardcodes it in a COUNT FILTER. Those three cannot track a SCALE change at all. The fix is to interpolate Snapshot::SCALE where the literal is typed today. The emitted DDL text must stay byte-identical, because a CHECK constraint's text is persisted and a changed string is a schema migration this droplet does not want and does not plan.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/schema.rs",
+    "crates/hylla-storage-libsql/src/advance.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "A test that RANGES over every production source byte under crates/hylla-storage-libsql/src, excluding test modules, finds zero occurrences of the bare literal 1000000 or 1_000_000; it names any file and line that still carries one. The test is red against the pre-change tree at schema.rs:193, schema.rs:199 and advance.rs:1661.",
+    "The DDL string the schema module emits for the ingest_checkpoints CHECK constraints is byte-identical to the pre-change string, asserted against the literal expected text, so an existing database needs no migration."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:193",
+      "anchor_state": "existing",
+      "anchor_text": "AND candidate_snapshot % 1000000 = 0",
+      "importance": "critical",
+      "kind": "code",
+      "label": "on-disk CHECK constraint literal one"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:199",
+      "anchor_state": "existing",
+      "anchor_text": "AND base_snapshot % 1000000 = 0",
+      "importance": "critical",
+      "kind": "code",
+      "label": "on-disk CHECK constraint literal two"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/advance.rs:1661",
+      "anchor_state": "existing",
+      "anchor_text": "COUNT(*) FILTER (WHERE version_start % 1000000 != 0)",
+      "importance": "critical",
+      "kind": "code",
+      "label": "production query literal"
+    },
+    {
+      "ref": "crates/hylla-model/src/snapshot.rs:50",
+      "anchor_state": "existing",
+      "anchor_text": "pub const SCALE: i64 = 1_000_000;",
+      "importance": "high",
+      "kind": "code",
+      "label": "the one owner"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:662",
+      "anchor_state": "existing",
+      "anchor_text": "pub(crate) fn is_gdd_working_band(s: Snapshot) -> bool {",
+      "importance": "high",
+      "kind": "code",
+      "label": "the Rust predicate owner"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 30,
+    "test_loc": 70,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-storage-libsql -E 'test(scale_literal)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,86 @@
+{
+  "id": "RM-D4",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-D",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "M2a: allow_dirty on the FE ingest contract, routed to the no-mapping pipeline entry",
+  "objective": "The FE ingest path today cannot ingest an actively-worked repo: IngestRequest in crates/hylla-fe-api/src/dto.rs carries exactly repo, artifact and version, and LiveFeApi::ingest_start_inner always calls Pipeline::ingest_with_publication, which passes allow_dirty false. Executed 2026-09-06, ingesting this worktree from the app returned 500 with the typed dirty-tree refusal. Add allow_dirty to the request and route it. The pipeline already offers the correct entry point: ingest_allow_dirty passes publication_mapping None, which is exactly what F11 requires - a dirty tree matches no commit so NO snapshot-to-version mapping row may be recorded. No hylla-ingest change is needed.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "RM-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/dto.rs",
+    "crates/hylla-fe-api/src/api.rs",
+    "app/src/lib/hylla/types.ts"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "IngestRequest gains allow_dirty: bool with serde default, so an absent key means false - the ratified default-reject - and every existing caller including the devserver seed keeps compiling. The TS mirror in app/src/lib/hylla/types.ts gains allow_dirty as an OPTIONAL field so the existing GraphPage call site is untouched by this droplet.",
+    "ONE oracle, an accept-vs-control pair in crates/hylla-fe-api/src/api.rs against a real on-disk libsql store and a real dirty git work tree: the SAME request with allow_dirty false is refused with the typed dirty-tree error and writes zero nodes, and with allow_dirty true it returns an IngestSummary with nodes_written above zero. Deleting the routing branch so both arms call ingest_with_publication turns the accept arm RED.",
+    "GUARD on that same oracle, reading the same store: after the allow_dirty true arm succeeds, the artifact has NO snapshot-to-version mapping row for the ingested snapshot. Routing allow_dirty true through ingest_with_publication with the mapping still attached would record one and turns this clause RED. This is F11 and it is why ingest_allow_dirty, not a new pipeline entry point, is the correct call.",
+    "The refusal reaching an FE caller still names allow_dirty as the remedy, unchanged - the existing message text is the product surface a user reads and this droplet does not reword it.",
+    "cargo nextest run -p hylla-fe-api --all-features -E 'test(allow_dirty)' passes, and because the devserver bin is the only exhaustive consumer of these types, cargo check --workspace --all-targets --all-features is clean."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/dto.rs:351-370",
+      "anchor_state": "existing",
+      "anchor_text": "pub struct IngestRequest",
+      "importance": "high",
+      "label": "the three-field request to extend"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:383-447",
+      "anchor_state": "existing",
+      "anchor_text": "ingest_start_inner",
+      "importance": "high",
+      "label": "where the pipeline entry point is chosen; the call is ingest_with_publication"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:556-592",
+      "anchor_state": "existing",
+      "anchor_text": "pub async fn ingest_allow_dirty",
+      "importance": "high",
+      "label": "the no-mapping entry point to route to; its docstring states F11"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:2272-2310",
+      "anchor_state": "existing",
+      "anchor_text": "dirty_git_tree_without_allow_dirty_is_rejected_before_any_write",
+      "importance": "medium",
+      "label": "existing pipeline-level proof of the gate"
+    },
+    {
+      "ref": "app/src/lib/hylla/types.ts:287-296",
+      "anchor_state": "existing",
+      "anchor_text": "export interface IngestRequest",
+      "importance": "high",
+      "label": "TS mirror of the wire shape"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 95,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-fe-api --all-features -E 'test(allow_dirty)'",
+    "cargo check --workspace --all-targets --all-features",
+    "FALSIFIER A, run and observed RED: in ingest_start_inner route BOTH arms through ingest_with_publication, ignoring allow_dirty; the accept arm must FAIL with the dirty-tree refusal. Restore, GREEN.",
+    "FALSIFIER B, run and observed RED: route the allow_dirty true arm through ingest_with_publication carrying the mapping; the F11 guard clause asserting no snapshot-to-version row must FAIL. Restore, GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

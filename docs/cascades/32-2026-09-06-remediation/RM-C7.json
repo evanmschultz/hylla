@@ -1,0 +1,53 @@
+{
+  "id": "RM-C7",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "health delta against the git-tracked ledger",
+  "objective": "Read a ledger file, default docs/cascades/HEALTH.md, take the most recent recorded totals block and print one HEALTH_DELTA line per counter showing the signed change since it. The delta is the whole mechanism: 119 dead blockers was true for weeks and got normalised, and a plus 14 since the last commit cannot be. The script only READS the ledger - it stays read-only so its subagent-gate exemption remains the validator class, and the orchestrator writes the new block, which makes git log -p over that file the trend line at zero extra cost.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-C6"
+  ],
+  "paths": [
+    ".claude/skills/cascade/cascade_health.py",
+    ".claude/skills/cascade/cascade_health_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Given a ledger whose most recent block records a dead-blocker total of 119 and a run measuring 133, the output carries a line reading HEALTH_DELTA dead_blockers +14.",
+    "A counter that fell prints a minus sign and a counter that did not move prints +0, so every counter in the current run appears in the delta section whether or not it changed.",
+    "With no ledger file at the given path the run prints one BASELINE line, prints no HEALTH_DELTA line, and the exit code and verdict token are unchanged from the same run with a matching ledger.",
+    "A ledger whose most recent block is unparseable is reported by name and the run continues to its verdict token rather than dying, and the delta section is replaced by the same BASELINE line.",
+    "The run opens the ledger for reading only: a read-only ledger file produces the same output and the same exit code as a writable one.",
+    "FALSIFIER, run and observed RED: read the FIRST totals block in the ledger instead of the most recent. A two-block ledger fixture then reports the wrong delta and the plus-14 clause goes RED."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/cascades/HEALTH.md",
+      "anchor_state": "new",
+      "importance": "primary",
+      "kind": "doc",
+      "label": "the git-tracked ledger this droplet defines the read format for and RM-C11 seeds"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/cascade_health_test.py - the narrowest command covering this droplet, run from the repo root"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

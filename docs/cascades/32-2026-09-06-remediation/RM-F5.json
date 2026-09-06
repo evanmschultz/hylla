@@ -1,0 +1,84 @@
+{
+  "id": "RM-F5",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-F",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "one owner for the band SQL fragment; convert reconcile.rs, the file that already shipped two bugs",
+  "objective": "The band predicate and its complement are hand-restated as SQL text across seven files in crates/hylla-storage-libsql/src. reconcile.rs alone carries 28 restatements, verified at bytes: the working form X >= ?N AND X mod ?N != 0 at :270, :275, :281, :287, :371, :384, :510, :519, and the committed-or-legacy complement (X mod ?N = 0 OR X < ?N) at :99, :100, :106, :107, :108, :122, :123, :129, :130, :131, :145, :146, :153, :154, :155, :169, :170, :177, :178, :179. This is divergence with a track record: reconcile.rs:74-77 and :337 record that a mod-SCALE-equals-zero-only predicate left a window closed and LOST a committed HEAD, because some arms got the legacy carve-out and others did not. Introduce one owner module emitting the two fragments for a given column expression and parameter index, and convert reconcile.rs to it, so an arm can no longer disagree with its siblings by being typed differently.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-F4"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/band_sql.rs",
+    "crates/hylla-storage-libsql/src/reconcile.rs",
+    "crates/hylla-storage-libsql/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "A test that RANGES over reconcile.rs production bytes, excluding its test module, finds zero hand-typed band predicate: no occurrence of the working form nor of the committed-or-legacy complement outside a call to the owner. It names any surviving fragment by line. The test is red against the pre-change file at 28 sites.",
+    "The owner emits, for the same column and parameter index, SQL text byte-identical to what reconcile.rs typed before the change, asserted fragment by fragment against the pre-change strings, so the conversion provably changes no query."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/reconcile.rs:99",
+      "anchor_state": "existing",
+      "anchor_text": "AND (c.version_start % ?4 = 0 OR c.version_start < ?4)",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the complement form"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reconcile.rs:270",
+      "anchor_state": "existing",
+      "anchor_text": "AND version_start >= ?1 AND version_start % ?1 != 0",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the working form"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:662",
+      "anchor_state": "existing",
+      "anchor_text": "pub(crate) fn is_gdd_working_band(s: Snapshot) -> bool {",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the Rust owner the SQL must agree with"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/band_sql.rs",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the new fragment owner"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reconcile.rs:74",
+      "anchor_state": "existing",
+      "anchor_text": "(`% SCALE = 0 OR < SCALE`, START and END)",
+      "importance": "high",
+      "kind": "code",
+      "label": "the recorded lost-HEAD incident"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 130,
+    "test_loc": 100,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-storage-libsql -E 'test(reconcile)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

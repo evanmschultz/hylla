@@ -1,0 +1,31 @@
+{
+  "id": "RM-A-plan-qa-proof",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof on RM-A",
+  "objective": "Verify the RM-A decomposition is supported. Re-derive every cited coordinate at real bytes; treat every line number in the records as a hint. Confirm each of the 11 children names ONE seam with ONE oracle, that lane 1 is genuinely serial because every node runs the same xtask command rather than by choice, and that the ORCH-ONLY marking on A3, A4, A6, A9 and A11 is correct because those edit HYLLA.md or HANDOFF.md, which are orchestrator-written. Confirm the 907 prod LOC sizing by independent re-derivation, and grade the five SIZE-SMELL nodes against their stated single-oracle argument rather than against the number.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "RM-A",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,73 @@
+{
+  "id": "RM-B6",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "unwedge_plan.py: emit the ordered repair command sequence the orchestrator runs",
+  "objective": "A classification is a diagnosis. The repair is 119 dead edges over 63 distinct nodes plus 10 absent-twin edges plus 3 dangling ids plus one ten-node cycle, and hand-typing that as block and unblock pairs is exactly the manual record surgery that produced the wedge. Turn each class into the exact writer invocation that discharges it - a rerun where a lens can be superseded, a repoint where the rerun verb refuses, an unblock where the id resolves nowhere - emitted in an order that respects the edges being moved, so the sequence can be pasted and run. It EMITS ONLY: it must never execute the writer itself, because record surgery and git are the orchestrator's. A cross-cascade edge emits NOTHING, because it is correct. Same file and same suite as RM-B5, so it is blocked on it. PATHS ARE OWED - see the comment on this node.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-B5"
+  ],
+  "paths": [
+    ".claude/skills/cascade/unwedge_plan.py",
+    ".claude/skills/cascade/unwedge_plan_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Applying the emitted sequence in the order emitted to a fixture tree that carries one instance of each repairable class leaves each fixture directory's checker problem set equal to the IRREDUCIBLE set - the cross-cascade edges alone - and every command in the sequence succeeds, so a command that cannot run and a class that is not discharged are both red."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/skills/cascade/unwedge_plan.py",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the emitter half, added to the classifier RM-B5 ships"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:555",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the verb emitted for a supersedable lens",
+      "anchor_text": "def cmd_rerun"
+    },
+    {
+      "ref": "docs/cascades/09-2026-08-25-toolgate/TG-C2.json:65",
+      "anchor_state": "existing",
+      "kind": "data",
+      "label": "ten blocker ids naming twins minted nowhere in the tree",
+      "anchor_text": "TG-F33-build-qa-falsification"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 90,
+    "test_loc": 110,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "the same suite as RM-B5, .claude/skills/cascade/unwedge_plan_test.py, run under the exempt bare-interpreter spelling, never cargo and never the workspace",
+    "FALSIFIER, must be RUN and observed RED: emit the sequence in file-name order rather than in an order that respects the edges being moved - applying it must leave at least one directory with a problem the irreducible set does not contain, and the apply test must go RED. Second mutation: emit a command for a cross-cascade edge - the irreducible-set comparison must go RED because a correct edge was destroyed."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T00:00:05Z",
+      "author": "cascade-planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT - paths. Orchestrator, run the writer replace verb with --id RM-B6 --field paths --value .claude/skills/cascade/unwedge_plan.py --value .claude/skills/cascade/unwedge_plan_test.py . Same file and same suite as RM-B5, which is why the blocker is there rather than a note. The exempt-suite unknown recorded on RM-B5 applies here identically."
+    },
+    {
+      "ts": "2026-09-06T20:04:28Z",
+      "author": "orchestrator",
+      "body": "OWED EDIT APPLIED by the orchestrator: the paths array named in the preceding comment is now written to this record and is visible to the file-collision rule. Verified by reading the field back. The planner could not write it because the subagent gate refuses any python3 command carrying more than one token ending in .py, which is a real restriction and not the phantom one that stalled cascade 19."
+    }
+  ],
+  "outcome": null
+}

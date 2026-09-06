@@ -1,0 +1,94 @@
+{
+  "id": "RM-A7",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "xtask prose-state: the slot rule that makes new state in prose loud",
+  "objective": "New task cargo xtask prose-state, new module xtask/src/prose_state.rs. In a governed markdown file an implementation-status assertion may appear only inside a designated machine-findable slot; anywhere else it is an error. This copies SPEC.md ratified discipline, and the evidence that it works is in-repo and is a controlled experiment: SPEC.md has a structural slot rule and sits at 4.5 percent inline-status drift, HANDOFF has none and sits at 66 percent STATE, same repo same authors same period. The governed set starts as the files RM-A3 RM-A4 and RM-A6 already cleaned, because pointing it at the uncleaned corpus makes it permanently red and a permanently red gate is ignored. HONEST LIMIT, recorded because it must not be discovered later: this is a shape detector, so it sees a status sentence carrying a number a citation or a status verb, and it is blind to a declarative state sentence carrying none of the three. Measured, that blindness is about four to one - a regex scan flagged 16 percent of lines where full reading found 66 percent - and it cannot reach absence claims at all.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-A6"
+  ],
+  "paths": [
+    "xtask/src/prose_state.rs",
+    "xtask/src/main.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "A fixture markdown file carrying a status sentence inside a normative paragraph fails, naming the file the line and the token that made it status-shaped.",
+    "The SAME sentence moved inside the sanctioned slot passes, so the rule constrains WHERE state lives and never whether a given sentence is allowed to exist.",
+    "The task reports the count of governed lines it examined, so a governed set that silently shrank to nothing is visible instead of reading as a pass."
+  ],
+  "context_blocks": [
+    {
+      "ref": "SPEC.md:1",
+      "anchor_state": "existing",
+      "anchor_text": "SPEC",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the in-repo control that proves the slot rule works - status lines are confined to a sanctioned slot here"
+    },
+    {
+      "ref": "xtask/src/env_guard.rs:1",
+      "anchor_state": "existing",
+      "anchor_text": "Gate",
+      "importance": "medium",
+      "kind": "code",
+      "label": "the existing deny-a-shape-outside-its-home gate to copy in structure"
+    },
+    {
+      "ref": "xtask/src/prose_state.rs",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "code",
+      "label": "the new module"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 5,
+    "prod_loc": 140,
+    "test_loc": 160,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p xtask -E 'test(prose_state)'",
+    "FALSIFIER, run and observed RED: paste one of the measured real violations - a dated re-verified-by-execution status sentence - into a governed file outside the slot and re-run the task. It must go red. A detector tuned only to a synthetic fixture proves nothing about the corpus it governs."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T18:15:00Z",
+      "author": "planner-opus",
+      "body": "SINGLE ORACLE. THE ORACLE IS: one and the same status sentence fails outside the sanctioned slot and passes inside it. That is a single discrimination and it is the whole rule - the lint constrains WHERE state may live, never WHETHER a sentence is true. The examined-line count clause is the positive control on the instrument itself: if the governed set silently empties, the pass and the discrimination both become vacuous, so the count is part of the same observable rather than a second claim."
+    },
+    {
+      "ts": "2026-09-06T18:20:00Z",
+      "author": "planner-opus",
+      "body": "OWED NON-WRITABLE FIELD EDIT - node.py exposes no writer for unknowns. Orchestrator: set unknowns to exactly these three elements. (1) BLIND SPOT, measured, and the record must not be read as claiming otherwise: this is a shape detector, so a declarative state sentence carrying no number, no citation and no status verb is invisible to it. A regex scan of the corpus flagged 16 percent of lines where full reading found 66 percent - about four to one under-report - and that gap is the honest ceiling on this instrument. (2) ABSENCE CLAIMS ARE UNREACHABLE by this and by every other mechanism in RM-A. Zero production callers, is UNBUILT, no assembly site - these carry no citation to anchor and no count to generate, they are the highest-value claims in the corpus, and HYLLA.md section 12 already requires a probe plus a second lens that nothing enforces. The partial answer is the generated dependent set from RM-A1, which converts SOME absence claims into computed ones; it does not close the class. (3) The sanctioned slot vocabulary is not yet chosen. SPEC.md uses a trailing S line on a DES block; whether that spelling suits HYLLA.md and the reference files is a design call the builder surfaces rather than invents."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T18:10:00Z",
+      "by": "planner",
+      "basis": "Basis: xtask/src/env_guard.rs is the shipped deny-a-shape-outside-its-home gate in this crate and runs 634 lines total; its detection core is far smaller than that and the bulk is its allowlist. prose-state needs a slot parser, a status-token detector and a governed-set walk, about 140 lines. Test load carries the in-slot versus out-of-slot discrimination plus the real-violation case.",
+      "derived": {
+        "prod_symbols": 5,
+        "prod_loc": 140,
+        "test_loc": 160,
+        "prod_files": 2
+      },
+      "drift": {}
+    }
+  ]
+}

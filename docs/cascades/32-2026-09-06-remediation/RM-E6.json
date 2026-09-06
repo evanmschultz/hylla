@@ -1,0 +1,94 @@
+{
+  "id": "RM-E6",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-E",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "make doc.pdf_gate config actually gate a PDF ingest",
+  "objective": "hylla-doc loader.rs hands PdfGateCaps::default() to screen_then_parse on the one production load path, so resolve_pdf_gate_caps has no production caller and an operator editing doc.pdf_gate changes nothing. Give PdfiumDocLoader the caps it enforces, keep bind_at on the compiled defaults for callers that have no cascade, and add the caps-carrying constructor the two production resolvers use - hylla-cli cmd/ingest.rs resolve_doc_loader and hylla-mcp tools/ingest.rs resolve_doc_loader, each resolving through the cascade its RM-E5 sibling made resolvable. RISKY: this is the hostile-input path going live, and a value an operator set months ago and Hylla has been ignoring becomes load-bearing the moment it lands - including a zero, which resolve_cap refuses as a hard InvalidCap at startup rather than a silently disabled ceiling.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "RM-E3",
+    "RM-E4",
+    "RM-E5"
+  ],
+  "paths": [
+    "crates/hylla-doc/src/loader.rs",
+    "crates/hylla-cli/src/cmd/ingest.rs",
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-doc",
+    "hylla-cli",
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "A PDF fixture that loads cleanly under the shipped caps is REJECTED with the gate error naming the cap and the observed value when the SAME loader is built from a cascade declaring a tighter doc.pdf_gate ceiling - one observable carrying its own control, so neither always-reject nor always-accept passes.",
+    "Both production resolvers reach the cascade: with a cascade declaring a tighter ceiling, the loader each resolver returns enforces that ceiling rather than the compiled default, asserted for hylla-cli and hylla-mcp separately because they build DIFFERENT cascades with different failure modes.",
+    "A declared cap of zero fails LOUD at resolver time with InvalidCap naming the key, before any loader is bound and before any byte is read - the no-silent-caps rule survives the wiring rather than being introduced by it.",
+    "FALSIFIER, run and observed RED: revert the loader body to PdfGateCaps::default() while leaving the resolvers resolving. The tighter-ceiling rejection goes RED because the fixture loads cleanly."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-doc/src/loader.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the screen_then_parse call near line 185 passing PdfGateCaps::default(), and bind_at near line 155"
+    },
+    {
+      "ref": "crates/hylla-doc/src/screened.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "screen_then_parse - gates BEFORE the parse closure runs, which is why a cap rejection needs no pdfium parse"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "resolve_doc_loader near line 568 building the cascade and binding pdfium"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "resolve_doc_loader near line 702 - the env-only cascade sibling"
+    },
+    {
+      "ref": "crates/hylla-ingest/tests/builder_doc.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "the existing ignored real-pdfium tier and its HYLLA_PDFIUM_LIB_DIR convention, explicitly never a silent skip counted as PASS"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 85,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-doc -E 'test(caps)' - the loader half, including the ignored real-pdfium tier which MUST be run explicitly, not reported as a skip: cargo nextest run -p hylla-doc --run-ignored ignored-only -E 'test(caps)' with HYLLA_PDFIUM_LIB_DIR set. If the native pdfium library is unavailable on the machine, report BLOCKED rather than landing an oracle that only ever skips.",
+    "cargo nextest run -p hylla-cli -E 'test(doc_loader)' - the cli resolver half.",
+    "cargo nextest run -p hylla-mcp -E 'test(doc_loader)' - the mcp resolver half."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T12:00:00Z",
+      "author": "planner-RM-E",
+      "body": "OWED NON-WRITABLE FIELD EDIT - node.py cannot write unknowns. Set RM-E6.unknowns to exactly this one string: The real-pdfium tier is ignore-gated and needs the native library on disk plus HYLLA_PDFIUM_LIB_DIR, per crates/hylla-ingest/tests/builder_doc.rs. Re-derived at bytes: no pdfium library is vendored in this tree. If the builder cannot run the ignored tier, it reports BLOCKED rather than landing an oracle that only ever skips - a reported skip is not a pass. Confirm availability before dispatch."
+    }
+  ],
+  "outcome": null
+}
