@@ -11,7 +11,9 @@
   "risky": false,
   "blocked_by": [
     "RM-E5",
-    "RM-E6"
+    "RM-E6",
+    "RM-E2",
+    "RM-E7"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs"

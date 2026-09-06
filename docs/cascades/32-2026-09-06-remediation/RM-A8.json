@@ -83,6 +83,11 @@
       "ts": "2026-09-06T22:33:00Z",
       "author": "planner-opus-r2",
       "body": "ROUND-2 CORRECTION to the DEPS NEEDED sentence in this objective, closing falsification MINOR-14 - the objective said serde_json is flagged to the orchestrator and NOT for the builder, while paths names xtask/Cargo.toml, which is builder scope. THE BUILDER ADDS IT. DL-259 governs: the orchestrator-only dependency rule is about ACQUIRING an external dep, and serde_json is already a workspace pin at Cargo.toml:25 verified at version 1.0.150 with preserve_order, so a serde_json.workspace = true line in xtask/Cargo.toml adds no version, no registry, no licence question and no ledger row - there is nothing for the policy to grip on. The manifest edit is still a build-ORDERING event, which is why xtask/Cargo.toml stays in paths and why this droplet is blocked_by RM-A14. OWED NON-WRITABLE FIELD EDIT: node.py set does not expose objective sub-edits, so the orchestrator replaces the final objective sentence with exactly - DEPS: the builder adds serde_json.workspace = true to xtask/Cargo.toml, reusing the existing workspace pin at Cargo.toml:25 per DL-259; no new external dependency, no ledger row. Blocked_by moved from RM-A7 to RM-A14 to keep the xtask test command serial."
+    },
+    {
+      "ts": "2026-09-06T22:46:00Z",
+      "author": "planner-opus-r2",
+      "body": "APPLIED, no field edit remains owed on this node. The preceding comment routed the serde_json ownership correction to the orchestrator as unwritable; that was wrong - node.py set exposes objective, so the planner applied it directly and the objective now reads DEPS: THE BUILDER ADDS serde_json.workspace = true. The checker advisory raised against this node fires on the phrase in the earlier comment, which node.py cannot delete. Nothing is outstanding here."
     }
   ],
   "outcome": null,

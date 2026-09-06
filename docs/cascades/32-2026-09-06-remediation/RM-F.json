@@ -6,7 +6,7 @@
   "kind": "plan",
   "lens": null,
   "title": "the three architecture debts worth doing now",
-  "objective": "Close the class-level defects while they are cheap. A blanket Storage impl for Arc of T, about 15 lines, closes the whole forwarding class: a partial wrapper today inherits defaults that FABRICATE success rather than refusing, and three defaulted methods return plausible successes rather than Unsupported. A ContributionShare newtype, about 30 lines, lands before assembly arms the three-site fraction-versus-percent divergence whose own comment calls it a 100x error. A single named constant for the GDD band predicate, hand-retyped across roughly 60 to 80 SQL fragments with 3 hardcoding the literal 1000000, which has already shipped two bugs including one that lost a committed HEAD.",
+  "objective": "Close the class-level defects while they are cheap, re-cut in round 2 against bytes. (1) THE FORWARDING CLASS. crates/hylla-mcp/src/tools/ingest.rs:148-301 hand-forwards EXACTLY 24 of the Storage port 38 methods and silently inherits 14 defaults, TWO of which fabricate success rather than refusing - crates/hylla-storage/src/traits.rs:2194 reconcile_working_band returns Ok of an empty report and :2244 working_band_state returns Ok of None. crates/hylla-ingest/src/pipeline.rs:862 calls the first, so on this route the stranded-working-row sweep always reports clean, exactly when a GDD band exists, i.e. exactly when we dogfood. NO BLANKET IMPL IS PLANNED and the roughly-15-lines figure the brief carried is refuted: crates/hylla-ingest/src/pipeline.rs:472-485 is already generic over S: Storage + ?Sized and :509 already exposes from_shared taking an Arc of S, so RM-F1 DELETES about 155 lines and adds none, and RM-F2 closes the class with a ranging xtask gate instead. (2) THE UNIT CONFUSION. One concept, three declarations, two units, two OVERLAPPING range validators, and a comment at crates/hylla-workflow/src/fusion/mod.rs:66 that calls a verbatim insert a 100x error. RM-F3 lands a shared unit-carrying value type in hylla-model - developer-ruled, additive-only - before assembly arms it. (3) THE BAND PREDICATE. Re-derived closure: EXACTLY SEVEN files in crates/hylla-storage-libsql/src hand-type a parameterised modulo band predicate - reconcile.rs 28 sites, reads.rs 13, search.rs 5, advance.rs 5, promote.rs 6, artifact_mutation.rs 9, ingest_checkpoint.rs 4, seventy in all - plus schema.rs:193 and :199 which bake the bare literal 1000000 into persisted CHECK-constraint DDL. The crate spells the same predicate BOTH != 0 and <> 0 and writes the complement in BOTH operand orders, which is why RM-F5 owner takes a placeholder TOKEN and why RM-F6 and RM-F7 use executed row-set equivalence rather than byte-identity. This has already shipped two bugs, one of which lost a committed HEAD.",
   "status": "in_progress",
   "risky": false,
   "blocked_by": [],
@@ -43,5 +43,36 @@
       "body": "FINDINGS RECORDED, NOT PLANNED. (1) The research's live bug D1 - run_gdd_commit skipping guard_fresh_or_adopted_band - is REFUTED as an omission and is a DESIGN FORK instead. Byte-verified: the guard is called at exactly 8 sites in crates/hylla-mcp/src/tools/gdd.rs (2420, 2580, 2722, 2849, 3017, 3150, 3288, 3416) and its own docstring at gdd.rs:2053-2057 states the exclusion DELIBERATELY - NOT by commit/abandon/resume, the band-RESOLVING ops, which are exactly the remedies a stale band needs. The research read the docstring as naming only resume and abandon as remedies; the bytes name commit too. The residual hazard is real and is a POLICY question, not a missed call: abandon resolves by discarding and resume by adopting, while commit resolves by PROMOTING, so after a crash a fresh process calling hylla_gdd_commit on a stranded band it never opened git-commits and promotes a dead session's half-finished edits, while a single edit_region against that same band is refused StaleWorkingBand. Whether commit should keep that authority is the developer's call. Recommend a probe before any droplet. (2) The gdd classify move - file_node_kind gdd.rs:5795, grammar_class :5827, file_node_name :5837 - was NOT minted. Those three are pure, but their file-neighbours whole_file_locator_from :5848, map_working_set_err :5876 and whole_file_output :5900 return GddToolError and GraphEditOutput and cannot leave hylla-mcp, so the move is not the clean cut the research described. Worse, the correct destination is hylla-ingest, whose builder already mints kinds - and the research's own section 5.7 reports the two sides use DIFFERENT conventions, snake_case from bage grammar names versus PascalCase minted literally. A move droplet would either paper over that divergence or inherit it as a second oracle. It needs its own investigation first. (3) NOT planned, per the brief: splitting crates/hylla-storage-libsql/src/apply.rs. (4) NOT planned, deliberately: splitting the Storage trait into four capability traits (IngestCheckpointing, ExternalFacts, Activation, WorkingBand) behind Option-returning capability probes mirroring Storage::vector. It is the structural close of the same class RM-F1 and RM-F2 close behaviourally, but it touches every adapter and the shared contract suite and belongs after dogfooding, not before it. (5) NOT planned: the tools/skill.rs 4.4x inversion, the StorageError to LibsqlError 30-variant mirror behind its fail-open catch-all at crates/hylla-storage-libsql/src/lib.rs:913, the hand-written 625-line TypeScript mirror at app/src/lib/hylla/types.ts, and the two-casing hylla_error wire tag surface. All four are real; none is in this segment's three-item scope."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T18:45:00Z",
+      "by": "cascade-planner-opus",
+      "basis": "Round-2 aggregate, summed from the nine child records after repair: prod_symbols 2+2+2+1+2+0+0+2+14, prod_loc 12+170+110+20+130+95+115+20+560, test_loc 70+130+160+80+100+140+150+130+240, prod_files 1+2+11+1+3+2+4+1+5. Moves from 25/1147/950/27: RM-F3 grew by four production files and fifteen lines once the five out-of-paths break sites were found, RM-F4 shrank by one file once advance.rs was struck as test code, RM-F9 grew by eighty lines for an error seam neither round-1 lens raised, and test_loc rose across F6 F7 F8 because three oracles changed from string comparison to executed behaviour.",
+      "derived": {
+        "prod_symbols": 25,
+        "prod_loc": 1232,
+        "test_loc": 1200,
+        "prod_files": 30
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 25
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 1232
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 1200
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 30
+        }
+      }
+    }
+  ]
 }

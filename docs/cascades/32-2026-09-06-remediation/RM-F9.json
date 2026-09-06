@@ -8,7 +8,7 @@
   "title": "move the git plumbing down into hylla-gdd; gix stops being a hylla-mcp dependency",
   "objective": "The wire layer carries its domain's logic. crates/hylla-mcp/src/tools/gdd.rs is 5798 production lines over a 2620-line hylla-gdd, a 2.2x inversion, and the largest single block of that is git plumbing that is not wire-shape conversion at all. Verified at bytes, all of it FREE functions with no HyllaServer coupling: canonicalize_for_trust :5075, relativize_to_workdir :5128, HeadMappingCtx :5163, git_commit_session :5219, abandon_live_matches_head :5593, git_restore_session :5604, restore_exec_bit :5692 and :5706, restore_index_best_effort :5741, disk_entry_kind :5760 and :5771. verify_abandon_undisturbed at :4716 carries an ampersand-self signature and uses no self, so it demotes to a free function and moves with them. gix is declared at crates/hylla-mcp/Cargo.toml:32 and not in hylla-gdd's manifest. Move the block into hylla-gdd, which has a transitive rebuild closure of 2, and move the gix declaration with it. Do NOT move anything into hylla-model, whose closure is 20 of 26 crates.",
   "status": "pending",
-  "risky": false,
+  "risky": true,
   "blocked_by": [
     "RM-F8"
   ],
@@ -24,8 +24,10 @@
     "hylla-gdd"
   ],
   "acceptance": [
-    "crates/hylla-mcp/Cargo.toml declares no gix dependency, and a scan of every production source byte under crates/hylla-mcp/src, excluding test modules, finds zero gix path or type reference. Both halves are asserted; the manifest half alone would be satisfied by a re-export.",
-    "The moved functions are reachable from hylla-gdd's public surface and gdd.rs calls them through it, and the git commit and restore legs still complete end to end against a real disposable git fixture."
+    "ORACLE. The git commit and restore legs still complete end to end against a real disposable git fixture with the plumbing living in hylla-gdd and reached through its public surface: a session commit produces the same commit hash the pre-change code produces for the same fixture bytes and the same explicit signature, and an abandon restores the same working tree - same paths, same contents, same exec bits. An inert change fails it because the fixture exercises the moved functions through the new crate boundary.",
+    "GUARD: crates/hylla-mcp/Cargo.toml declares no gix dependency, and a scan of production source bytes under crates/hylla-mcp/src, excluding test modules AND excluding comment and string-literal bytes, finds zero gix path or type reference. Both halves are asserted; the manifest half alone would be satisfied by a re-export. The byte-scan EXCLUDES comments and string literals deliberately and this is not a loophole - the only two surviving mentions are PROSE that stays TRUE after the move: crates/hylla-mcp/src/lib.rs:250 names gix::Repository::commit in a docstring precisely to say it is NEVER used, and crates/hylla-mcp/src/registry.rs:379 says gix-commits inside the hylla_gdd_commit tool summary a user reads, which still describes what the tool does. Neither file is edited by this droplet.",
+    "GUARD: the error seam is preserved exactly. The moved functions return crates/hylla-mcp/src/tools/gdd.rs:635 GddToolError, which is pub(crate) to hylla-mcp and cannot cross the boundary, so the move mints a hylla-gdd error type and hylla-mcp converts it. Every MCP error variant and message the git legs could produce before the move is still producible after it, asserted by an EXHAUSTIVE match over the new error type in the conversion so a future variant fails to COMPILE rather than collapsing into a catch-all.",
+    "STATED SCOPE: verify_abandon_undisturbed at crates/hylla-mcp/src/tools/gdd.rs:4716 carries an ampersand-self signature and uses no self, so it demotes to a free function and moves with the block. That is a claim about ITS body only - it is not a claim that no other function in the file could move."
   ],
   "context_blocks": [
     {
@@ -75,6 +77,39 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-06T18:41:00Z",
+      "author": "cascade-planner-opus",
+      "body": "ROUND-2 REPAIR. THE SINGLE ORACLE, named as the size-smell requires: the git commit and restore legs produce the SAME commit hash and the SAME restored working tree - paths, contents, exec bits - against a real disposable git fixture after the plumbing moves. Clauses 2, 3 and 4 are GUARDS. The 560 prod LOC is a MOVE plus one error seam, not 560 lines of new logic; a split would sever a function from the error type it returns, and neither half would compile alone, which the DL-241 build-and-lint-clean-alone bar forbids. MAJOR CLOSED: clause 1 previously required ZERO gix reference in production bytes under crates/hylla-mcp/src, which is unsatisfiable inside this droplet paths - crates/hylla-mcp/src/lib.rs:250 names gix::Repository::commit in a docstring and crates/hylla-mcp/src/registry.rs:379 says gix-commits in the hylla_gdd_commit tool summary string, and neither file is edited here. Re-derived at bytes: those are the only two non-gdd.rs mentions in the crate. The scan now excludes comment and string-literal bytes and NAMES both survivors with the reason each stays true after the move, so the exclusion is a stated scope rather than a hole. NEW FINDING THIS ROUND, and it is the reason sizing moved: GddToolError at crates/hylla-mcp/src/tools/gdd.rs:635 is pub(crate), and every moved free function returns it, so the block cannot simply relocate - hylla-gdd must mint its own error and hylla-mcp must convert. Neither round-1 lens raised it. The conversion is required to be an EXHAUSTIVE match so a future variant fails to compile rather than collapsing into a catch-all; a catch-all here would silently change an MCP error code on a leg that has already lost a committed HEAD once. RISKY SET TRUE for the same reason: 560 lines of git commit and restore plumbing crossing a crate boundary with a new error seam earns an executed probe and a cross-family lens. RATIO CLAIM SOFTENED: the 5798-over-2620 line figure in the objective is SUSPECTED, not measured - gdd.rs totals 14582 lines and hylla-gdd/src totals 3549, consistent with an inversion, but neither lens subtracted each test module. Do not cite it as a measurement."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T18:40:00Z",
+      "by": "cascade-planner-opus",
+      "basis": "Round 2 found an error seam the record did not plan. crates/hylla-mcp/src/tools/gdd.rs:635 GddToolError is pub(crate) to hylla-mcp, and every moved function returns it, so the move MINTS a hylla-gdd error type plus an exhaustive conversion in hylla-mcp. prod_symbols 12 to 14 for those two; prod_loc 480 to 560 for the conversion and the re-typed signatures. test_loc 210 to 240 for the exhaustive-match lock. prod_files unchanged at 5. Also re-derived: all twelve moved-symbol coordinates hold at bytes this session.",
+      "derived": {
+        "prod_symbols": 14,
+        "prod_loc": 560,
+        "test_loc": 240,
+        "prod_files": 5
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 12,
+          "measured": 14
+        },
+        "prod_loc": {
+          "recorded": 480,
+          "measured": 560
+        },
+        "test_loc": {
+          "recorded": 210,
+          "measured": 240
+        }
+      }
+    }
+  ]
 }
