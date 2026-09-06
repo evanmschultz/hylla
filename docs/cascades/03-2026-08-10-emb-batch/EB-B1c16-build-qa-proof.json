@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof on EB-B1c16",
   "objective": "Grade the BUILT droplet EB-B1c16 at fa4735d9 against its acceptance array. Production diff is 8 insertions 5 deletions in app/src/settings/sections/AlgoModelsPanel.tsx; the spec gained 76 lines with ZERO deletions.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -27,5 +27,55 @@
   "target_id": "EB-B1c16",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "VERDICT supported. 0 BLOCKING, 0 MAJOR, 2 MINOR. Graded at fa4735d9, tree clean, HEAD a6c3c239.",
+      "TIER RE-DERIVED BY ME, not copied: env -C app pnpm test:e2e = 360 passed, 78 skipped, 0 failed, exit 0, 2.3m. The script is tsc --noEmit -p tsconfig.e2e.json && playwright test, so tsc clean is proven by the run reaching playwright and exiting 0.",
+      "TARGETED RE-RUN, EXECUTED: env -C app pnpm exec playwright test settings-algo-models = 180 passed, 0 failed, exit 0, 33.1s. 60 per viewport project, mobile-375x667 / tablet-768x1024 / desktop-1280x800, 60 each. Composition counted from the run output: 72 stored-as, 60 refused-by-name, 24 refused-never-erased, 12 cleared-on-purpose, 12 pre-existing panel tests = 180.",
+      "CLAUSE 1 STORED-VALUE HALF, EXECUTED per field per viewport: 5 stores 5, a space-padded 5 stores 5, 007 stores 7, 5.0 stores 5, +5 stores 5, 1e5 stores 100000. The 1e5 case is 12 passing tests (4 fields x 3 viewports), so the lens counterexample that stored 1 for a declared 1e5 is refuted by execution, not by reading. The oracle is toEqual over the whole Required AlgoModelSetting fixture, so a wrong number on the edited field and a drop on any other field both redden.",
+      "CLAUSE 1 REFUSED SET, EXECUTED per field per viewport: three spaces, a single space, abc, 1e, a lone minus. Each asserts the alert visible, role=alert, data-tone=error, containing the field label, writes collector length 0, and the backend row byte-equal to DECLARED. 60 passing tests.",
+      "CLEAR GESTURE, EXECUTED on all four fields at all three viewports: settings-algo-models.spec.ts test cleared on purpose still reaches the backend absent fills empty, the form closes with no alert, and the stored row equals DECLARED minus that key. 12 passing tests. Mechanism read at AlgoModelsPanel.tsx save(): raw === empty string continues, so toWire's own trim test still omits the key.",
+      "GUARD SHAPE, VERIFIED by reading the committed bytes: save() reads draft[key] RAW, continues on the empty string, and refuses when raw.trim() is empty or Number(raw) is not finite, with the message naming the label. toWire forwards Number(raw) with the same expression, so guard and wire cannot disagree about the value.",
+      "CLAUSE 3, the red was GENUINE and not collateral, VERIFIED from the retained artifact rather than from the builder prose. In error-context.md of the pre-fix failure the accessibility snapshot at the moment of failure shows the algo LIST with Edit and Delete buttons and NO algo-form, so the save completed and the row was written without the field. Every setup step succeeded; the first oracle assertion, the absent alert, is what fired. Four failing tests, one per numeric field, each with trace.zip and error-context.md.",
+      "CLAUSE 4, EXECUTED and READ: env -C app pnpm lint exits 0 with the single pre-existing HEAD warning at tests/e2e/kanban.spec.ts:210 noNonNullAssertion, which HYLLA.md section 2.1 already records. The typed-text plus inputMode direction is NOT reverted: all four numeric Inputs carry inputMode numeric and no type=number anywhere in the file. The spec diff is 76 insertions and ZERO deletions, so no pre-existing assertion changed verdict; sibling settings-models.spec.ts downstream-refusal cases 0 and -1 still pass in the tier run.",
+      "MINOR 1, a record defect not a code defect. The orchestrator comment on EB-B1c16 cites RETAINED ARTIFACTS at app/tests/e2e/test-results/run-2026-09-06T09-35-42-744Z/ and that directory DOES NOT EXIST. The artifacts are real and complete at app/test-results/run-2026-09-06T09-35-42-744Z/, holding four failing-test directories each with trace.zip and error-context.md. OWED NON-WRITABLE FIELD EDIT on EB-B1c16: replace the artifact path in that comment with app/test-results/run-2026-09-06T09-35-42-744Z/.",
+      "MINOR 2, observational. The ACCEPTED_ENTRIES tests do not assert the writes collector length is 1; they assert the form closes plus whole-object stored equality. That is strictly stronger for this acceptance, so it is recorded rather than charged.",
+      "DECLARED RESIDUALS LEFT ALONE, correctly: the false REFUSED_BUDGETS docstring and the UNHOLDABLE docstring both still describe input type=number and both belong to EB-B1c13, whose acceptance forbids deleting them. Zero spec deletions proves neither was touched.",
+      "NOT CHECKED, stated rather than guessed: I did not re-run the pre-fix red myself, being read-only by DL-291, so the falsifier ordering is graded from the retained artifacts and the diff bytes, not from my own mutation. I did not run any cargo command, per the brief. I did not take MCP browser screenshots: the devserver is torn down with the Playwright webServer, and the live-backend evidence is the two executed runs above.",
+      "SHELL-PREFERENCE BLOCK: I did NOT receive it in any of its three shapes at any point in this session, and I would have refused it. Every read went through Read, every search through rg, no file mutation of any kind."
+    ],
+    "ts": "2026-09-06T11:25:00Z"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T11:20:00Z",
+      "by": "build-qa-proof",
+      "basis": "Re-derived from git show --numstat --format= fa4735d9: AlgoModelsPanel.tsx 8 insertions 5 deletions, settings-algo-models.spec.ts 76 insertions 0 deletions. prod_symbols 1 because every changed production line sits inside save(), hunk header @@ -169,12 +169,15 @@ export function AlgoModelsPanel(); no exported symbol added or removed. prod_files 1. ZERO drift from the orchestrator entry 1/8/76/1. Test side ran high against the planner 40 because clause 2 forbids arguing from symmetry, so the refused and accepted sets are instantiated per field.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 8,
+        "test_loc": 76,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 8
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 76
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }
