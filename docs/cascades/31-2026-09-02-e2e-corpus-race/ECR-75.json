@@ -36,6 +36,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T07:04:10Z",
+      "author": "orchestrator",
+      "body": "CORRECTION TO THIS NODE'S OWN FRAMING, made by the orchestrator within minutes of minting it, and the correction is the more interesting half.\n\nI wrote that two mechanism guesses had been REFUTED, including the package-cache lock. THAT WAS AN OVER-CORRECTION AND IT WAS MINE. The original observation is better evidenced than I gave it credit for: the captured artifact carried BOTH strings, the readiness timeout at thirty thousand milliseconds AND the message about blocking while waiting for the file lock on the package cache. The lock is not a hypothesis; it was printed. What refuted my restatement was a lens READING the source and reasoning that the thirty-second wait cannot be the expiring budget because it is a post-spawn readiness poll sitting inside a six-hundred-second beforeAll. That reasoning is sound about the code and it does not explain the two captured strings, and I let it override executed evidence because it arrived later and sounded rigorous.\n\nTHAT IS THE EXACT INVERSION OF A RULE THIS REPOSITORY ALREADY HOLDS: on a behavioural question, executed evidence outranks derived evidence. A lens that read the config did not run the tier under load. I did, once, and kept the output. The right response to the lens was to say that its reading and my artifact disagree and that the disagreement is the thing to measure, which is what this node now exists for.\n\nSO THE QUESTION IS SHARPER THAN THE NODE FIRST STATED IT, and sharper is better. Not what is the mechanism, which invites another guess, but: HOW DOES A LOCK WAIT END IN A READINESS TIMEOUT RATHER THAN MERELY A LONGER BUILD. The build call carries no timeout of its own, so a blocked build should consume the beforeAll budget and fail differently. Something converts the wait into a readiness failure, and naming that thing is the probe's real target. CPU starvation remains a live second term rather than a rival to be crowned, and the three-hundred-second bound around the global setup's compile remains the tightest of the three and worth watching in every arm.\n\nWHAT DOES NOT CHANGE: the serializer stays, the accept-and-control pair is still mandatory, no droplet is put at risk, and this probe changes no policy by itself."
+    }
+  ],
   "outcome": null
 }

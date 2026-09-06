@@ -62,20 +62,20 @@
 >   settling whether the number input sanitizes before the value ever reaches the draft — §12 blocks
 >   the claim in either direction until it does.
 >   **TWO SERIALIZERS GOVERN THAT FE LANE.** One Playwright agent at a time, because the tier shares
->   one port and one corpus. AND NO CARGO-RUNNING AGENT AT ALL while the tier runs. **WHAT IS
->   MEASURED is the EFFECT, not the mechanism: co-scheduling a cargo agent with the tier produced
->   failures at one viewport at zero milliseconds that read exactly like a frontend defect, and a
->   quiet re-run was green.** Two mechanism guesses have been written here and BOTH were wrong at the
->   bytes — that the spec's own 30 s wait expires (it is a post-spawn readiness poll, and its
->   `beforeAll` allows 600 s for build plus readiness), and that a held package-cache lock is the
->   cause (the FE tier builds against the workspace `target/` while a Rust lane uses the gate dir, so
->   the two share no `.cargo-lock`). **State the effect and stop guessing.** What IS re-derived: the
->   tier has THREE cargo surfaces with different bounds — `global-setup.ts` at 300 s, the
->   `settings-models.spec.ts` per-worker build inside a 600 s `beforeAll`, and
->   `playwright.config.ts`'s devserver `webServer` at 900 s, with the Vite `webServer` at 30 s
->   alongside it. The 300 s is the tightest, which makes CPU starvation the better hypothesis than
->   lock contention. **UNSETTLED and owed an executed probe; do not lift the serializer on either
->   guess.** Re-run on a quiet tree before believing any red of that shape.
+>   one port and one corpus. AND NO CARGO-RUNNING AGENT AT ALL while the tier runs.
+>   **THE CAPTURED EVIDENCE, which outranks any reading of the source:** the red carried
+>   `backend readiness timed out after 30000ms`, and the same captured build output carried
+>   `Blocking waiting for file lock on package cache`. Three failures, one viewport, all at 0 ms; the
+>   identical tier on a quiet tree was 189 passed, exit 0. **Both strings were in the artifact — the
+>   lock is not a guess.** A later static reading argued the 30 s cannot be the expiring budget,
+>   since it is a post-spawn readiness poll and the enclosing `beforeAll` allows 600 s; that reading
+>   does not explain the two strings and does not outrank them. What is genuinely open is HOW a lock
+>   wait ends in a readiness timeout rather than a longer build, and whether CPU starvation is the
+>   larger term — the tier has THREE cargo surfaces (`global-setup.ts` at 300 s, the
+>   `settings-models.spec.ts` per-worker build inside the 600 s `beforeAll`, and the devserver
+>   `webServer` at 900 s beside a Vite `webServer` at 30 s). **`ECR-75` settles it by an
+>   accept-and-control pair. The serializer STAYS until it does.** Re-run on a quiet tree before
+>   believing any red of that shape.
 >   RISKY, ALREADY BUILT, graded by an OPUS FALLBACK falsification lens and so owed a cross-family
 >   Sol re-pass: `ECR-58`, `ECR-70`, `EB-B4h`, `EB-B4o`, `EB-B4t`.
 >   RISKY and UNBUILT, `risky: true` and `pending`, so Sol is REQUIRED at build time and nothing is
