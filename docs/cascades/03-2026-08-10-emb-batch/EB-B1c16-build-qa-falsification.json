@@ -1,0 +1,31 @@
+{
+  "id": "EB-B1c16-build-qa-falsification",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB-B1",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification on EB-B1c16",
+  "objective": "Grade the BUILT droplet EB-B1c16 at fa4735d9 against its acceptance array. Production diff is 8 insertions 5 deletions in app/src/settings/sections/AlgoModelsPanel.tsx; the spec gained 76 lines with ZERO deletions.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1c16",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
