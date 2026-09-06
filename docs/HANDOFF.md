@@ -30,6 +30,15 @@
 >   `CW-N29r` sits behind every other `node.py` droplet — `CW-N13`, `CW-N15`, `CW-N16`, `CW-N1E`
 >   and `CW-N6`, all pending and none of them created by this wave — and needs the cascade write
 >   path quiesced, because every planner and every QA landing EXECUTES that file.
+>   **`check_nodes.py` IS NOT USABLE AS A HEALTH SIGNAL TODAY and two droplets own why.** It reports
+>   RED on 30 of the 32 cascade directories, at a scale that buries any newly introduced defect among
+>   thousands of standing ones — re-derive the counts yourself from its own `problems=` line, never
+>   from a piped `rg` dump, which `rtk` silently caps at 200 results per invocation. `CW-N45`: the
+>   pairwise collision check ignores the `complete` status, so most flagged pairs cannot dispatch
+>   concurrently at all. `CW-N46`: two further rule families rest on a "a twin is a WRITER" premise
+>   that DL-291 voids, carried in THREE distinct wordings and covered by no suite row, so removing
+>   them deletes untested code and the falsifier must show a real builder-versus-builder collision
+>   survives. Both edit a file every planner and every QA landing EXECUTES.
 >   RUST LANES: `MD-27p5` on a lexer branch nothing distinguishes from its own absence, which is the
 >   mechanism one of that scan's declared limits rests on; `EB-B1c10`, which binds a hand-written
 >   TypeScript mirror to the Rust type its own docstring claims it mirrors. **ONE DIRECTION ONLY,
