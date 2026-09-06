@@ -17,7 +17,12 @@
     "app/tests/e2e/settings-algo-models.spec.ts"
   ],
   "crates": [],
-  "acceptance": [],
+  "acceptance": [
+    "ONE ORACLE, an OBSERVABLE SET pinning the STORED VALUE and not merely the accept-or-refuse partition, because a partition alone lets a fix pass while storing a number nobody typed \u2014 which is the entire defect. THE LINE IS RADIX, NOT GRAMMAR STRICTNESS: 0x10 reads ten-ish and stores 16, while 1e5 reads one-hundred-thousand and stores 100000, so the first is a silent reinterpretation and the second is a legitimate spelling. MUST BE REFUSED, asserted PER FIELD, with the refusal naming the field through the panel own alert surface and NO write leaving the panel: 0x10, 0b101, 0o17. MUST BE ACCEPTED AND STORED AS EXACTLY THIS VALUE: 5 stores 5; a 5 padded with one space each side stores 5; 007 stores 7; 5.0 stores 5; +5 stores 5; 1e5 stores 100000. 1e5 IS THE CONTENTIOUS ONE and it is pinned deliberately: any digits-only pattern refuses it, and the same pattern takes +5 and 5.0 down with it, which is the shape that fails a CORRECT fix. FALSIFIER, RUN AND OBSERVED RED then restored with Edit \u2014 this clause addresses the BUILDER: type 0x10 into each of the four fields at HEAD, save, and observe 16 stored with no alert. PASTE THE RED VERBATIM IN YOUR PROSE REPORT \u2014 do NOT write it into this record or anywhere under docs, which your persona forbids; the orchestrator lands it as durable evidence before any BUILD-QA twin grades. REFUTING OBSERVATION: any refused literal that still reaches a write; any accepted string the panel now rejects; any accepted string STORED AS A DIFFERENT NUMBER than the pair above; or a silent rewrite of the field text in place of a refusal.",
+    "GUARD, may only say NO, and it is the FIRST thing to check: OBSERVE THE RED AT HEAD BEFORE WRITING ANYTHING. EB-B1c14 lands EARLIER in this chain and its blessed round-trip comparison of the typed text against the stringified parse REFUSES every radix literal AS A SIDE EFFECT. If it applied that shape across the numeric loop rather than to the budget field alone, this droplet is INERT ON ARRIVAL: STOP and report BLOCKED-INERT naming EB-B1c14. That is a high-value return, not a failure. REFUTING OBSERVATION: a pinning assertion written over behaviour this droplet did not change.",
+    "GUARD, may only say NO: the four fields behave IDENTICALLY as a set, and every assertion is made PER FIELD rather than once with an argument from symmetry, because this panel has already shipped one defect visible on only a subset. REFUTING OBSERVATION: a claim about all four resting on a measurement of one.",
+    "GUARD, may only say NO: this droplet does NOT reopen the inputMode decision, which a build-QA lens graded net neutral-to-positive with its costs disclosed, and does NOT touch the e2e docstring that EB-B1c13 owns and forbids deleting. DECLARED RESIDUALS, each already owned: whitespace-only erasure is EB-B1c16; drift past 2 to the 53rd is EB-B1c14; the accessible-name join is EB-B1c12. AND A CORRECTION CARRIED FORWARD: negatives are NOT covered by this panel \u2014 a negative is finite so it passes the guard, only max-batch-tokens carries a positivity check, and the other three are refused downstream in hylla-config where the keypath appears in the Display text rather than as a typed field. No clause here may claim the panel covers sign. Every existing assertion keeps its verdict; the e2e tier re-derives green with the count RE-DERIVED and not copied across all three viewport projects against a live devserver; tsc and biome clean. WHY only, HYLLA.md section 8."
+  ],
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 0,
@@ -25,7 +30,9 @@
     "test_loc": 0,
     "prod_files": 0
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "env -C app pnpm test:e2e \u2014 count RE-DERIVED from the run, never copied. Then env -C app node_modules/.bin/tsc --noEmit -p tsconfig.e2e.json and env -C app node_modules/.bin/biome lint ./src ./tests. NO CARGO COMMAND: the spec self-builds a devserver per worker and a concurrent cargo run takes the package-cache lock, surfacing as a 30s backend-readiness timeout that reads exactly like an FE defect. FIRST ACTION IS THE RED AT HEAD: type 0x10 into each numeric field, save, observe 16 stored with no alert. If it is already refused, report BLOCKED-INERT naming EB-B1c14 and write nothing. Paste the red VERBATIM IN THE PROSE REPORT; writing under docs is forbidden to your persona."
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
