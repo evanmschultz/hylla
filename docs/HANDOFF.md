@@ -23,6 +23,10 @@
 >   THE `hylla-log` CHAIN (`e909973a`…`8e5c668e`) AND `EV-3s/3t/3u` (`6fc5d1d5`, `fa53133b`,
 >   `a3266745`).** Re-derive HEAD and the push state with `git log --oneline -1` and
 >   `git status -sb`; this bullet records what LANDED, not whether it is pushed.
+>   **WAVE CLOSED AND PROVEN 2026-09-06.** `GATE_RESULT: PASS` on a quiet tree — every §2.1 step
+>   including both blind surfaces, with ONE named skip (`slim sidecar (≤22 MiB)`, pending the Q4
+>   feature matrix). Pushed `2f67970d..d6765ac3`; hosted CI pinned to that exact SHA is green on all
+>   three jobs. Re-derive anything past that point from git; do not read this line as current state.
 >   **PENDING WORK THIS BULLET LEAVES OWED — read this index, not the prose.**
 >   Statuses are from the records; re-derive with `check_nodes.py`, never from this list.
 >   HOOK LANE, one at a time with NO other agent alive, in this order: `CW-N29s`, `CW-N29o`,
