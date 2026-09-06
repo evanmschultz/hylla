@@ -1,0 +1,40 @@
+{
+  "id": "CW-N47",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a superseded subdirectory stops hiding records from every structural check",
+  "objective": "MEASURED 2026-09-06 by a read-only methodology audit, recorded in docs/evidence/METHODOLOGY_INVENTORY_2026-09-06.md. RE-DERIVE every coordinate. THE DEFECT: check_nodes.py collects records with a NON-RECURSIVE glob over the cascade directory, so any record moved into a subdirectory disappears from every structural check at once \u2014 the seal count, the split-verdict rule, the file-overlap rule, the blocker-resolution rules, all of it. TWO DIRECTORIES HAVE ALREADY TAKEN THAT EXIT. Both report RESULT EMPTY, meaning no node records, while one holds eight live records under a superseded subdirectory and the other holds one. WHY THIS IS WORSE THAN A MISSED CHECK AND NOT MERELY A GAP: across the whole corpus every populated directory reports RED, so moving records into a subdirectory is currently THE ONLY MECHANISM IN USE THAT MOVES A DIRECTORY OUT OF RED, and it does so by CONCEALING rather than by fixing. The methodology sanctions no such subdirectory; it describes one file per node and no shared index, and says nothing about nesting. So an orchestrator tidying a superseded planning round would do exactly this, in good faith, and never learn it had converted RED into EMPTY. THE PROPERTY: a record that exists on disk under a cascade directory is SEEN, or its exclusion is REPORTED. NAME THE PROPERTY, NOT THE MECHANISM. Recursing is one answer and it is not obviously the right one, because superseded records may legitimately hold stale blockers and duplicate ids that would then produce noise on nodes nobody intends to act on. A LOUD REPORT of what was found and skipped may serve better than silent inclusion. Choose, and say in the docstring exactly which files the checker sees and which it does not, so the next reader learns the boundary from the tool rather than from a surprise. DECLARED RESIDUAL, NOT to be fixed here: whether a superseded subdirectory should exist at all is a METHODOLOGY question and is owed a separate node; this droplet makes the tool honest about what it reads, whatever the answer turns out to be. WHO EXECUTES THIS FILE MATTERS: every planner, every QA landing and the orchestrator's own calls run check_nodes.py, so this droplet must not be dispatched while another agent is mid-run against it. WHY only, HYLLA.md section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE: a record file sitting under a cascade directory but not at its top level is either SEEN by the checker or REPORTED as skipped, and never silently absent. FALSIFIER, RUN AND OBSERVED RED then restored with Edit \u2014 this clause addresses the BUILDER, since DL-291 and CASCADE_METHODOLOGY section 6.3 make QA read-only: in a THROWAWAY fixture tree under the session scratchpad, place a record in a subdirectory whose defect the checker would otherwise catch, and show the checker's behaviour BEFORE and AFTER. Before, the directory reports EMPTY or the defect is missing; after, the record is either checked or its skip is named in the output. Paste both. Do NOT mutate any real cascade record to run this. REFUTING OBSERVATION: a nested record that still vanishes without a word; or a change that reports the skip only when the directory is otherwise empty, since the two real cases are empty today by accident and a populated directory must behave the same.",
+    "GUARD, may only say NO: the TOP-LEVEL behaviour is unchanged. Every currently reported problem in a real cascade directory is still reported, and no new class appears for records that were already being read. FALSIFIER: run the checker over at least three real directories before and after and compare the problem counts, pasting both. REFUTING OBSERVATION: a count that moves for a directory holding no nested records.",
+    "GUARD, may only say NO, prose truth conditions with NO wording dictated: the docstring states exactly WHICH files the checker reads and which it does not, so the boundary is learned from the tool rather than from a surprise. If the choice is to report rather than to include, the docstring says that nested records are NOT structurally checked and why. REFUTING OBSERVATION: a docstring that leaves a reader unable to predict whether a nested record is checked.",
+    "GUARD, may only say NO: the suite passes in full with the row count RE-DERIVED and not copied, and the new behaviour is locked by rows in check_nodes_test.py rather than by a manual run, since an unlocked narrowing is indistinguishable from its own absence. DECLARED RESIDUAL, NOT to be fixed here and owed its own node: whether a superseded subdirectory should exist at all is a METHODOLOGY question, and this droplet only makes the tool honest about what it reads. WHY only, HYLLA.md section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py with its own exit status pasted and the row count RE-DERIVED, not copied. Then run python3 -B .claude/skills/cascade/check_nodes.py over at least three real cascade directories INCLUDING the two that report EMPTY today, and paste each directory's own problems= summary line before and after. FALSIFIER in a throwaway fixture tree under the session scratchpad ONLY: a nested record carrying a defect the checker would catch at top level, shown missing before and seen-or-reported after. Do NOT mutate any real cascade record. Count nothing from a piped rg dump, which rtk silently caps at 200 results per invocation; use the checker's own summary line or rg -c. NOTE WHO EXECUTES THIS FILE: every planner and every QA landing runs check_nodes.py, so confirm with the orchestrator that the lane is quiet before editing it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
