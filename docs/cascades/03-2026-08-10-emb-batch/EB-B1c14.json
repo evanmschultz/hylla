@@ -1,0 +1,44 @@
+{
+  "id": "EB-B1c14",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "an integer past the safe range is not silently rounded on its way to storage",
+  "objective": "SPLIT OUT OF EB-B1c9 BY ITS ROUND-TWO PLAN-QA, which proved that oracle unsatisfiable inside those paths. RE-DERIVE every coordinate. THE DEFECT, EXECUTED and already on the record at EB-B1c8: a budget typed as the integer nine thousand seven trillion one hundred ninety-nine billion two hundred fifty-four million seven hundred forty thousand nine hundred and ninety-THREE is stored as the same number ending in ninety-TWO. Two hundred and four, no alert, no refusal. The operator's declaration is silently altered on its way to storage, which is the same family as the erasure EB-B1c9 owns and a fail-loud violation no compiler sees. WHY IT NEEDS ITS OWN NODE AND ITS OWN PATHS: the precision is destroyed by the TYPE. The hand-written TypeScript mirror declares the field as a JavaScript number, so by the time any guard runs the value has already been rounded, and the guard's own integrality test therefore inspects the ROUNDED value, finds it whole and positive, and passes it through. NOTHING INSIDE THE PANEL CAN OBSERVE THE ORIGINAL \u2014 this is why the sibling's oracle was unreachable and why the mirror file is named in this droplet's paths. THE FORK THIS DROPLET MUST SETTLE RATHER THAN ASSUME, and it is a real one: the backend accepts an i64, so values above the JavaScript safe range are LEGITIMATE declarations and refusing them outright would deny a value the operator may correctly want. The candidate answers are to carry the typed text as TEXT to the boundary so nothing rounds it, or to refuse only where the round trip through a number is LOSSY, which is detectable by comparing the typed string against the string form of its parsed number, or to accept the limit and DECLARE it loudly at the point of entry. Choose one, say why, and say what it costs. DO NOT silently pick refusal: the sibling's acceptance forbade exactly that and the prohibition was right. DECLARED RESIDUAL, NOT to be fixed here: the blank-then-omit erasure, which EB-B1c9 owns. WHY only, HYLLA.md section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c9"
+  ],
+  "paths": [
+    "app/src/settings/sections/AlgoModelsPanel.tsx",
+    "app/tests/e2e/settings-algo-models.spec.ts",
+    "app/src/lib/hylla/types.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE, and it is RED AT HEAD: an integer the operator typed is never stored as a DIFFERENT integer without a refusal. FALSIFIER, RUN AND OBSERVED RED then restored with Edit \u2014 this clause addresses the BUILDER, since QA is read-only by ratified design. Type an integer one past the JavaScript safe range into the budget, save, and read the stored row back through the backend; paste the typed value and the stored value side by side. They differ today. Write the pinning assertion FIRST, observe it RED, then repair and paste green. REFUTING OBSERVATION: a pinning assertion green before the repair; or a stored value that still differs from the typed one with no refusal shown to the operator.",
+    "GUARD, may only say NO, and this is the clause that keeps the repair honest: a value the BACKEND would accept is not refused merely because JavaScript cannot hold it. The backend takes an i64, so integers above the safe range are legitimate declarations. If the chosen answer IS a refusal, the record must say plainly that Hylla now rejects a value its own storage would have taken, and why that trade is right. REFUTING OBSERVATION: a silent narrowing of the accepted domain, or a refusal presented as a fix without naming what it costs.",
+    "GUARD, may only say NO, prose truth conditions with NO wording dictated: whatever limit survives is DECLARED where an operator or a reader meets it, not left implicit in a type. If the answer is to accept the limit, the limit is stated at the point of entry; if the answer is to carry text to the boundary, the docstring says what still rounds and what no longer does. REFUTING OBSERVATION: a surviving silent rounding that no sentence anywhere names.",
+    "GUARD, may only say NO: every existing assertion keeps its verdict; the full end-to-end tier exits ZERO ON A QUIET TREE with its own status pasted at all three viewport projects, because the tier itself runs cargo in two places and a co-scheduled cargo agent has produced a false red; the type check and the linter each report their own exit status. The TypeScript mirror is in scope for this droplet ONLY because the rounding is a property of its declared type \u2014 any edit to it is disclosed and justified against the property, and EB-B1c10 separately owns binding that mirror to its Rust counterpart. DECLARED RESIDUAL, NOT to be fixed here: the blank-then-omit erasure, owned by EB-B1c9. WHY only, HYLLA.md section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 20,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "env -C app pnpm test:e2e with its own exit status pasted, which runs the type check then the whole tier at three viewport projects; plus env -C app pnpm lint with its own status. THE RED COMES FIRST AND IT IS THE STARTING STATE: write the pinning assertion before the repair, run it, paste the failure showing typed against stored, then repair and paste green. A pinning assertion never observed red proves nothing about the defect it claims to pin. NO CARGO COMMAND and ONE PLAYWRIGHT AGENT AT A TIME: the tier's webServer and its global-setup both invoke cargo, and a co-scheduled cargo agent has produced a red that reads exactly like a frontend defect."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

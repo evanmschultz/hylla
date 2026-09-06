@@ -1,0 +1,45 @@
+{
+  "id": "EB-B1c9-plan-qa-falsification-r2",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification twin for EB-B1c9",
+  "objective": "Can this RE-CUT plan be false, before a builder acts on it. Round one refuted the record with three BLOCKING; it has been re-cut in the fields. ATTACK THE REPAIR, not the original. THE HAZARD THAT MATTERS MOST, because it is the named recurring defect that produced round one: a re-cut that fixes the sentence and leaves the clause, or fixes the clause and leaves the SIZING or the VALIDATION PLAN. Check EVERY field, not only the two that were quoted in round one. THEN, in order. Is the new ONE ORACLE actually red at HEAD, or does some existing assertion already cover it \u2014 round one died on exactly that, so read the current spec rather than trusting the record's claim about itself. Is the drift instance even FIXABLE as specified, given the precision is destroyed before any comparison in JavaScript can run, and does the record admit that honestly rather than ordering an impossible repair. Does the erasure arm's constraint, that deliberate clearing must keep working, make the two arms a SECOND ORACLE rather than one seam under DL-241. Does any guard smuggle in a demand the builder cannot observe. And is the residual genuinely a residual, or is it the seam in disguise. Re-derive every coordinate and read the record's comments as well as its fields.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1c9",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "LENS DECLARATION: OPUS FALLBACK falsification lens (Sol usage-limited, DL-140 qa-falsification-FALLBACK). SAME FAMILY as the record author (orchestrator/Opus) \u2014 the lens was NOT cross-family. Node risky=false. No cargo, no Playwright, no mutation: a full pre-push gate was running. Static plan attack over real bytes at HEAD. Shell-I/O/heredoc system-reminder block: NEVER SEEN this session (consistent with the toolset gate \u2014 this persona holds neither Edit nor Write).",
+      "REPAIRED, verified. (a) Round-1 BLOCKING-2 counterfactual is STRUCK IN THE OBJECTIVE (\"THE REFUTED MECHANISM, struck: a non-finite value does NOT serialize to null\"), not annotated beside. (b) Round-1 BLOCKING-1 inert-satisfiability is GONE \u2014 no assertion at HEAD types a value past two-to-the-53rd; settings-algo-models.spec.ts:38 seeds max_batch_tokens: 300_000 and :237-240 asserts whole-object equality, so a new typed-versus-stored assertion at 9007199254740993 IS red today. (c) Round-1 MAJOR-3 already-answered probe clause is REMOVED. (d) Round-1 MAJOR-2 empty-string ambiguity is now OWNED by acceptance[1].",
+      "BLOCKING-1 ONE ORACLE IS UNSATISFIABLE AS SPECIFIED \u2014 the store-as-typed arm is unreachable inside paths, and the only reachable arm is the one the clause itself declares refuting. acceptance[0]: \"a value the operator typed is stored AS TYPED, or refused with a field-labelled reason\", REFUTING OBSERVATION \"...or a repair that refuses a value the operator CAN legitimately declare\". Re-derived: app/src/lib/hylla/types.ts:412 declares max_batch_tokens?: number \u2014 a JS double \u2014 and that file is NOT in paths (paths = AlgoModelsPanel.tsx + settings-algo-models.spec.ts). AlgoModelsPanel.tsx:99 does setting.max_batch_tokens = Number(d.max_batch_tokens), and the Tauri/JSON leg serializes a double, so 9007199254740993 cannot cross the wire exactly under ANY edit confined to paths. The residual repair is a client REFUSAL above MAX_SAFE_INTEGER \u2014 but the backend i64 domain legitimately admits that value, so the refusal refuses a value the operator CAN legitimately declare and is refuted by acceptance[0] verbatim. A builder cannot determine which reading governs; DL-242 STOP (acceptance no single observable serves).",
+      "BLOCKING-2 TWO ORACLES SURVIVE AS A RELABEL \u2014 round-1 BLOCKING-3 was renamed, not decomposed. acceptance[1] opens \"SECOND OBSERVATION OWED ON THE SAME ORACLE\", then carries its OWN red-before-fix assertion (\"pin it with an assertion that is RED before the fix\") AND its OWN falsifier (\"REFUTING OBSERVATION: a fix that makes an intentional clear impossible, or one that cannot tell the two apart and guesses\"). HYLLA.md section 5 DL-152: a clause carrying its own falsifier is a second oracle, so it splits; and a planner may not LABEL its way past decomposition. The arms also demand DIFFERENT repairs in different mechanisms \u2014 arm 0 is float precision at AlgoModelsPanel.tsx:99, arm 1 is empty-string provenance at :98/:162 \u2014 under contradictory constraints.",
+      "BLOCKING-3 blocked_by WAS NOT RE-CUT AND IS NOW A DEAD BLOCKER WITH AN UNSERIALIZED FILE COLLISION \u2014 exactly the check-every-field hazard. EB-B1c9.json:12-14 still holds blocked_by EB-B1c8. EB-B1c8.json:10 is status failed, outcome verdict REFUTED, naming successor EB-B1c13. EB-B1c13.json:10 is status pending with byte-identical paths (:15-18 = app/tests/e2e/settings-algo-models.spec.ts + app/src/settings/sections/AlgoModelsPanel.tsx) and NO blocked_by edge to or from EB-B1c9. Two pending droplets touching BOTH files with nothing serializing them \u2014 CLAUDE.md names two-droplets-touching-the-same-file as a legitimate serializer that must be NAMED. Worse, they are semantically incompatible: EB-B1c13 exists to repair the docstring at settings-algo-models.spec.ts:190-196 (A non-finite value is not a third case \u2014 input type=number blanks anything that does not parse to a finite double), and the one repair answering BOTH EB-B1c9 arms is abandoning type=number at AlgoModelsPanel.tsx:349/:357/:365/:381, which deletes EB-B1c13 whole deliverable.",
+      "MAJOR-1 acceptance[2] IS A GUARD THAT SAYS YES. Labelled GUARD, may only say NO, but its body is a DUTY: state which of the numeric fields each instance actually reaches, per field, from OBSERVATION. A builder satisfies it by writing sentences; a guard may only refuse. It also carries its own REFUTING OBSERVATION, so by DL-152 it is a third oracle on the same record.",
+      "MAJOR-2 acceptance[1] IS UNSATISFIABLE BY CONSTRUCTION AND THE CLAUSE SAYS SO ITSELF. It states the control has already blanked the value before any of our code runs, so an empty string is indistinguishable from a field the operator deliberately cleared \u2014 then refutes any repair that cannot tell the two apart and guesses AND any repair that makes an intentional clear impossible. Inside paths, AlgoModelsPanel.tsx:98 sees only d.max_batch_tokens.trim(); the two states are byte-identical, so every repair lands in one of the two refuted buckets or is inert (no red-to-green). The single escape (stop using type=number) is not named by the clause and collides with EB-B1c13 per BLOCKING-3.",
+      "MAJOR-3 validation_plan DROPPED THE SIBLING EXECUTED LESSON. EB-B1c9 validation_plan[0] says NO CARGO COMMAND: the tier builds its own devserver and global-setup runs cargo. ONE PLAYWRIGHT AGENT AT A TIME. That constrains only the builder own commands. EB-B1c8.json:34 carried the measured constraint it replaced: on a QUIET TREE with no cargo agent running, because that spec family self-builds a devserver and a held package-cache lock produces a false one-viewport red. Re-derived: app/playwright.config.ts:229 runs cargo run -p hylla-fe-api --features devserver --bin devserver. A concurrent cargo agent still hands this builder a false one-viewport red that reads as an FE defect. The quiet-tree clause must come back.",
+      "MINOR-1 title unrepaired and now misdescribes the record own ONE ORACLE: three sibling numeric settings take the same silent-erasure path, while acceptance[0] instance is DRIFT on max_batch_tokens itself, not erasure on a sibling. Re-derived numeric fields in toWire: AlgoModelsPanel.tsx:97 max_input_tokens, :99 max_batch_tokens, :100 embedding_dim, :103 margin = FOUR. MINOR-2 validation_plan attributes cargo to global-setup; playwright.config.ts:189 sets globalSetup to ./tests/global-setup.ts and the cargo invocation is in webServer at :229. MINOR-3 sizing (prod_loc 8, prod_files 1) with types.ts excluded from paths is consistent ONLY with the refusal-only repair, so the sizing field silently pre-commits to the arm acceptance[0] may forbid \u2014 the round-1 sizing MAJOR is repaired in prose and re-created by omission."
+    ],
+    "ts": "2026-09-06T09:05:00Z"
+  }
+}
