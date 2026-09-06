@@ -30,6 +30,13 @@ use hylla_model::{Edge, NodeId, Scope, SnapshotPredicate};
 /// their own result set fully (no adapter-internal cap): the ONLY
 /// truncation this module recognizes is the caller's `bound`, reported via
 /// [`GraphGroup::truncated`].
+///
+/// STORAGE OWNS THE BAND RULE for BOTH reads below, and an implementation MUST
+/// NOT re-apply it in Rust: a committed `At` pin already excludes the scaled
+/// in-flight overlay in SQL while KEEPING legacy band-0 raw rows, and a working
+/// pin resolves the overlay deliberately. A Rust-side band test cannot reproduce
+/// that asymmetry — `Snapshot::is_working` is true for a legacy raw value too —
+/// so it can only make an answer disagree with the read it is derived from.
 pub trait GraphSource: Send + Sync {
     /// The typed error this source's reads can fail with.
     type Error: std::error::Error + Send + Sync + 'static;
@@ -43,12 +50,7 @@ pub trait GraphSource: Send + Sync {
     /// reads HEAD (the current open windows) — the unbounded/manual path a CLI
     /// skill takes.
     ///
-    /// STORAGE OWNS THE BAND RULE, and an implementation MUST NOT re-apply it in
-    /// Rust: a committed `At` pin already excludes the scaled in-flight overlay
-    /// in SQL while KEEPING legacy band-0 raw rows, and a working pin resolves
-    /// the overlay deliberately. A Rust-side band test cannot reproduce that
-    /// asymmetry — `Snapshot::is_working` is true for a legacy raw value too — so
-    /// it can only make this answer disagree with the read it is derived from.
+    /// Subject to [`GraphSource`]'s band-rule MUST-NOT.
     fn outgoing_edges(
         &self,
         scope: &Scope,
@@ -70,12 +72,7 @@ pub trait GraphSource: Send + Sync {
     /// `at` threads straight into the storage read's snapshot predicate exactly
     /// like [`outgoing_edges`]; `None` reads HEAD (current open windows).
     ///
-    /// STORAGE OWNS THE BAND RULE, and an implementation MUST NOT re-apply it in
-    /// Rust: a committed `At` pin already excludes the scaled in-flight overlay
-    /// in SQL while KEEPING legacy band-0 raw rows, and a working pin resolves
-    /// the overlay deliberately. A Rust-side band test cannot reproduce that
-    /// asymmetry — `Snapshot::is_working` is true for a legacy raw value too — so
-    /// it can only make this answer disagree with the read it is derived from.
+    /// Subject to [`GraphSource`]'s band-rule MUST-NOT.
     fn node_exists_at(
         &self,
         scope: &Scope,

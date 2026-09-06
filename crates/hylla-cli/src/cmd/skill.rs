@@ -150,7 +150,7 @@ impl GraphSource for StorageSource<'_> {
         // edge's window is still open. Storage owns the band rule, so existence
         // is exactly presence in this read at this pin — a Rust-side band test
         // would only make the answer disagree with the read it derives from
-        // (`GraphSource::node_exists_at`'s MUST-NOT).
+        // (`GraphSource`'s band-rule MUST-NOT).
         let limit = NonZeroU32::new(EDGE_DRAIN_PAGE_SIZE).expect("page size constant is non-zero");
         let mut after = None;
         loop {
@@ -488,6 +488,19 @@ mod tests {
             .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen { node: w.clone() })])
             .await
             .expect("advance working set");
+
+        // The doc argument above is only true while the STORED overlay start is
+        // below the pin; a reordering that mints it above would let the negative
+        // arm pass on the window bound instead of the band clause.
+        let stored = storage
+            .get_node(&scope, &w.core.id)
+            .await
+            .expect("stored overlay read");
+        assert!(
+            stored.version.version_start.value() < Snapshot::committed(2).unwrap().value(),
+            "the stored overlay must start BELOW the committed(2) pin, or the band clause is not the sole exclusion: {:?}",
+            stored.version.version_start
+        );
 
         // Band 2 lands AFTER the overlay opened: `advance_working_set` binds a
         // session to the CURRENT committed band, so this is the only order that
