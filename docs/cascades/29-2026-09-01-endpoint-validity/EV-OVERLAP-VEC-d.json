@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the migration route compares a real pair and the overlap doc claims only what its tests do",
   "objective": "SUCCESSOR OF EV-OVERLAP-VEC-c (FAILED, work KEPT at 8d6a77f8). In crates/hylla-storage-libsql/tests/embedding_window_overlap.rs: (1) the migration test seeds two distinct identities so its pairwise comparison is empty, while two sentences (the fixture comment near the migrated-head test and its compared-count assert message) claim the migration route compares a real pair. Either give the migration test itself a same-identity pair (migrate, then on that database ingest the identity at a later snapshot and re-embed, then hand it to the oracle and assert compared at least one) or delete both claims and label the migrated-head route truthfully; the record dictates no wording. (2) Order the malformed assert before the overlap assert so a malformed row reports its own property. (3) The sentence naming the migrated head as THE ONE state that reaches the minting arm quantifies over production; a leaked embedding under all-closed node windows followed by a re-ingest reopening the identity later also reaches it; widen or delete. (4) Scope the sentence that any identity a route touches is covered (an identity with no row is covered only by the row count). Test-only; vector.rs untouched. WHY only; section 8. RE-DERIVE coordinates.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-OVERLAP-VEC"

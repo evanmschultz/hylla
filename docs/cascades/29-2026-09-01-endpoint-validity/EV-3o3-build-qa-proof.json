@@ -1,0 +1,35 @@
+{
+  "id": "EV-3o3-build-qa-proof",
+  "cascade": "EV",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "EV-3o3 build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF EV-3o2 (FAILED, work KEPT at ed030dee; the overlay-start assertion itself is good and both lenses verified it reads stored state through the port rather than restating the fixture). THE DEFECT IS THE RECORD I WROTE AND THE COMMENT THAT INHERITED IT. EV-3o2 prescribed a one-part falsifier, moving the later committed apply above the working-set open, and claimed it would silently mint the overlay above the pin. Storage REFUSES that: advance_working_set compares the open band against the artifact head band and returns a loud SessionBandMismatch, and its own docstring names that exact case, so the mutation dies at SETUP above the graded assertion and can never red it. The fixture comment now asserts that impossible hazard as fact. THE WORK: correct the comment to say what a bare reorder actually does and that the CONSTRUCTIBLE two-part mutation, the reorder plus re-minting the overlay at the band it is then bound to, is what the assertion catches; say that the sole-exclusion sufficiency rests on the assertion together with the pre-existing head positive control, since a start below the pin does not by itself exclude a window-end, scope, branch or artifact exclusion; and re-run the two-part mutation as the recorded evidence. RE-DERIVE every coordinate. WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3o3"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "[\"ONE ORACLE, executed and pasted, with a CONSTRUCTIBLE mutation this time: the two-part mutation (move the later committed apply above the working-set open AND re-mint the overlay at the band that reorder binds it to) reds the overlay-start assertion in the command-line band fixture, and the report pastes the red line; restored. The record does NOT prescribe a one-part reorder, because the adapter refuses a band mismatch at setup and that death is collateral rather than detection. REFUTING OBSERVATION: a mutation that dies before the graded assertion being offered as the falsifier; or the two-part mutation leaving the suite green.\", \"GUARD, may only say NO, truth conditions with no wording dictated: the fixture comment no longer asserts that a bare reorder would silently mint the overlay above the pin, because the adapter refuses it loudly; it says what a bare reorder actually does and what the assertion actually catches. REFUTING OBSERVATION: a sentence in the fixture describing a hazard the code structurally forbids.\", \"GUARD, may only say NO: the comment states that the sole-exclusion claim rests on the assertion TOGETHER WITH the pre-existing head positive control, since a start below the pin does not by itself exclude a window-end, scope, branch or artifact exclusion. REFUTING OBSERVATION: the sufficiency claimed for the start assertion alone.\", \"GUARD, may only say NO: the assertion keeps reading the stored value through the port rather than restating the fixture literal; every existing assertion is kept; hylla-cli 145 with one skipped and hylla-skill 32 re-derived; clippy and fmt on both; WHY only, section 8; universal sweep over touched prose reported even when empty.\"]"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3o3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

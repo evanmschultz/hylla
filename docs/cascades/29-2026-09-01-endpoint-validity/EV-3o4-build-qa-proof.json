@@ -1,0 +1,36 @@
+{
+  "id": "EV-3o4-build-qa-proof",
+  "cascade": "EV",
+  "parent": "EV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "EV-3o4 build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: FOUND INDEPENDENTLY BY BOTH EV-3o2 LENSES, a different crate and therefore its own node rather than a successor. crates/hylla-mcp/src/tools/skill.rs carries a band_fixture structurally identical to the command-line one EV-3o2 repaired: the same overlay open followed by a later committed apply, the same premise that the band clause is the sole exclusion at a committed pin, and NO assertion that the stored overlay starts below that pin. The same silent degradation applies: a reorder plus a re-mint at the later band would put the overlay above the pin, the negative arm would then pass on the window bound instead of the band clause, and the suite would stay green. THE SEAM: read the stored overlay back through the port after the working-set open and assert its start lies below the pin, exactly as the command-line fixture now does, and say in the comment that the sufficiency rests on that assertion together with the fixtures own head positive control if one exists, or add one if it does not. FALSIFIER: the constructible two-part mutation, reorder plus re-mint at the later band, observed RED on the new assertion and restored; a mutation that dies at setup on a band mismatch is COLLATERAL and does not count. SERIALIZER: hylla-mcp is downstream of storage and libsql, so no builder may mutate those while this runs. WHY only; section 8. RE-DERIVE every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EV-3o4"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ORACLE, executed: the mcp band fixture asserts the stored overlay start lies below the committed pin, read back through the port rather than restated from the fixture literal; the CONSTRUCTIBLE two-part mutation reds exactly that assertion, pasted, restored. REFUTING OBSERVATION: a setup-death mutation offered as the falsifier; the two-part mutation leaving the suite green.",
+    "GUARD, may only say NO: every existing assertion kept; the comment claims no hazard the code structurally forbids; hylla-mcp suite green with the count re-derived; clippy and fmt on the crate; WHY only, section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EV-3o4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -191,7 +191,20 @@
 >   leaves every suite green. Two backends agree by hand with nothing holding them together.
 >   `MD-27p2` joins them through the contract case and repairs three prose defects, including a
 >   docstring claiming no reader holds the port to a spelling while the MCP enrichment suite asserts
->   that remedy sentence verbatim end to end). `CW-N29i` itself then failed-kept on its NINTH prose round (an example printed unquoted
+>   that remedy sentence verbatim end to end). · `ed030dee` (`EV-3o2` failed-kept: the command-line
+>   band fixture now READS the stored overlay back through the port and asserts its start lies below
+>   the committed pin, so the band clause being the sole exclusion is proven rather than argued, and
+>   the duplicated trait MUST-NOT is stated once, comment-only. **Refuted on a PLANNER defect that is
+>   mine:** the record prescribed a one-part falsifier and claimed a bare reorder would silently mint
+>   the overlay above the pin. `advance_working_set` REFUSES that with a loud `SessionBandMismatch`
+>   whose docstring names the case, so the mutation dies at setup above the graded assertion and the
+>   clause was unsatisfiable as written; the builder found the constructible two-part mutation,
+>   called the setup death collateral rather than detection, and reported all three stages.
+>   `EV-3o3` corrects the comment and re-runs the real falsifier; `EV-3o4` closes the structurally
+>   identical `hylla-mcp` sibling fixture that BOTH lenses found unasserted).
+>   **The transferable rule, now costed twice: verify a lens's "this WOULD happen" as hard as its
+>   "this CANNOT happen", and never prescribe a mutation without checking it REACHES the assertion
+>   it must red — name the property instead and let the builder find the mutation.** `CW-N29i` itself then failed-kept on its NINTH prose round (an example printed unquoted
 >   where only the quoted spelling is unseen): the medium is wrong, so `CW-N29k` binds every docstring
 >   example to a locked suite row through a reconciliation case rather than writing another sentence.
 >   `EV-3n` COMPLETE at `015900b1` (the CLI GraphSource forwards storage's band rule; direct
