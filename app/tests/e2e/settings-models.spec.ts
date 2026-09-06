@@ -427,23 +427,27 @@ class RealBackend {
 let backend: RealBackend;
 
 /**
- * One editable control of the algo form, keyed by the setting field it writes.
- * `algo_id` keys the ROW rather than the setting, so it carries no setting key.
+ * One editable control of the algo form, keyed by what that control writes.
+ *
+ * `key` names an IDENTITY, never a category: `"algo_id"` writes the ROW key,
+ * which {@link AlgoModelSetting} deliberately does not declare, and any other
+ * value must be a field it does. So a future row-level control cannot land on
+ * the row-key leg by accident — it fails the type check until it declares its
+ * own identity and {@link fillSetting} gives it its own branch.
  *
  * ONE declaration, two consumers: {@link fillSetting} ranges over it, and the
- * accessibility test holds it set-equal to the labelled controls
+ * accessibility test holds it set-equal to the named controls
  * {@link renderedFormFields} reads off the live form — so a control added to the
- * panel reddens this spec with no edit here, and a non-null `key` that
- * {@link AlgoModelSetting} does not declare fails the type check.
+ * panel reddens this spec with no edit here.
  */
 interface AlgoField {
   label: string;
   kind: "text" | "number" | "token";
-  key: keyof AlgoModelSetting | null;
+  key: keyof AlgoModelSetting | "algo_id";
 }
 
 const ALGO_FIELDS: readonly AlgoField[] = [
-  { label: "Algo id", kind: "text", key: null },
+  { label: "Algo id", kind: "text", key: "algo_id" },
   { label: "Model", kind: "text", key: "model" },
   { label: "Reasoning effort", kind: "token", key: "reasoning_effort" },
   { label: "Fallback policy", kind: "token", key: "fallback_policy" },
@@ -639,7 +643,7 @@ async function fillSetting(
   includeAlgoId: boolean,
 ): Promise<void> {
   for (const field of ALGO_FIELDS) {
-    if (field.key === null) {
+    if (field.key === "algo_id") {
       if (includeAlgoId) {
         await page.getByLabel(field.label, { exact: true }).fill(algoId);
       }
@@ -654,21 +658,65 @@ async function fillSetting(
   }
 }
 
+/** Editable controls only: a plain button is named by its own content, not by a label. */
+const EDITABLE_CONTROLS = [
+  'input:not([type="hidden"])',
+  "select",
+  "textarea",
+  '[contenteditable="true"]',
+  '[role="combobox"]',
+  '[role="listbox"]',
+  '[role="textbox"]',
+  '[role="spinbutton"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+  '[role="switch"]',
+  '[role="slider"]',
+].join(", ");
+
 /**
- * The labelled controls the panel actually renders, read off the live form.
+ * The named controls the panel actually renders, read off the live form.
  *
- * Ranges over `label[for]` inside `[data-testid="algo-form"]` whose target id
- * resolves, so a control the panel gains appears here with no spec edit. It
- * reads each label's text and whether that `for` target resolves, and nothing
- * else — so it is blind to a control rendered with no bound label, to a control
- * outside that form, and to a control's kind, id, order and round-trip.
+ * Resolves each control's accessible name from the same sources this spec's own
+ * `getByLabel` assertions do — `aria-labelledby`, `aria-label`, a `label` bound
+ * by `for`, a wrapping `label` — so a control every sibling assertion can
+ * already reach is covered here too rather than silently missing from the
+ * equality that is supposed to catch it.
+ *
+ * It reads NAMES of EDITABLE controls INSIDE `[data-testid="algo-form"]` that
+ * are in the accessibility tree, and nothing else. So it is blind to a control
+ * rendered outside that form; to one the tree hides (`aria-hidden`, which is how
+ * Radix's shadow `select` stays out); to one carrying no name from those four
+ * sources, including one named only by `title`, `placeholder` or its own content
+ * — buttons are asserted by role and name separately for that reason; and to
+ * every property other than the name, so kind, id, order, value and round-trip
+ * stay uncovered.
  */
 async function renderedFormFields(page: Page): Promise<string[]> {
-  return page.getByTestId("algo-form").evaluate((form) =>
-    Array.from(form.querySelectorAll<HTMLLabelElement>("label[for]"))
-      .filter((label) => form.ownerDocument.getElementById(label.htmlFor) !== null)
-      .map((label) => (label.textContent ?? "").trim()),
-  );
+  return page.getByTestId("algo-form").evaluate((form, selector) => {
+    const doc = form.ownerDocument;
+    const accessibleName = (el: Element): string => {
+      const ids = el.getAttribute("aria-labelledby");
+      if (ids) {
+        const referenced = ids
+          .split(/\s+/)
+          .map((id) => doc.getElementById(id)?.textContent ?? "")
+          .join(" ")
+          .trim();
+        if (referenced) return referenced;
+      }
+      const aria = el.getAttribute("aria-label")?.trim();
+      if (aria) return aria;
+      const bound = el.id
+        ? doc.querySelector(`label[for="${CSS.escape(el.id)}"]`)
+        : null;
+      return ((bound ?? el.closest("label"))?.textContent ?? "").trim();
+    };
+    return Array.from(form.querySelectorAll(selector))
+      .filter((el) => el.closest('[aria-hidden="true"]') === null)
+      .map(accessibleName)
+      .filter((name) => name !== "");
+  }, EDITABLE_CONTROLS);
 }
 
 /** Rows that survived an interrupted assertion, cleaned after the test. */
