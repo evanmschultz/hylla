@@ -39,5 +39,41 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T18:40:00Z",
+      "by": "EB-B1c10-plan-qa-proof",
+      "basis": "Re-derived against the in-crate precedent crates/hylla-config/src/providers.rs:949-1035, which is the same instrument class: repo_root() from CARGO_MANIFEST_DIR with a loud marker assert, a recursive source scanner, and a per-root vacuity guard. That ONE-SIDED scanner plus its single guard test measures about 110 lines. This droplet needs TWO extractors (the TS interface block and the Rust struct block including serde rename attributes), a set comparison naming both directions, vacuity guards on BOTH inputs, and a clause-4 docstring stating what the check does and does not see. 45 test LOC is not reachable for that shape; 120 is the estimate. SUSPECTED: nothing was built or executed.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 120,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 45,
+          "measured": 120
+        }
+      }
+    },
+    {
+      "ts": "2026-09-06T00:06:00Z",
+      "by": "plan-qa-falsification-r2",
+      "basis": "reported telemetry only, DL-241, never a veto. A conformant check needs a duplicated repo_root walk with a loud marker assert (about 12 lines, providers.rs:957-969 is private to that files mod tests), a TypeScript interface locator anchored on the export interface line with a loud not-found and a loud empty guard (about 22), a serde-emit derivation that must read rename and rename_all rather than identifiers (about 25), set compare naming both directions (about 10), and the four-part docstring clause 4 mandates (about 12). 45 under-derives by roughly half.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 90,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 45,
+          "measured": 90
+        }
+      }
+    }
+  ]
 }

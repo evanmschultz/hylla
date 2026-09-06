@@ -32,5 +32,57 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T09:06:00Z",
+      "by": "EB-B1c15-plan-qa-proof",
+      "basis": "Estimated from the shape the objective forces. The refusal must land inside the loop that already exists over NUMERIC_FIELDS at AlgoModelsPanel.tsx save(), which today binds the trimmed typed text and tests only Number.isFinite. Closing the radix-prefix hole is one added predicate plus a labelled message on the existing setFormError arm, so no new exported symbol and one production file; the spec file is a test file and is counted in test-loc only. Test side reuses the existing ranged loop over the four fields by adding one literal array beside UNHOLDABLE, so the cost is the array plus one nested test block rather than four tests. Telemetry under DL-241 and DL-242, never a veto. The count is CONDITIONAL: if EB-B1c14 lands a canonical round-trip comparison over all four fields, this droplet is inert and its true size is zero.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 5,
+        "test_loc": 10,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 5
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 10
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    },
+    {
+      "ts": "2026-09-06T09:07:00Z",
+      "by": "EB-B1c15-plan-qa-falsification",
+      "basis": "Estimated from the bytes at HEAD, and it is CONDITIONAL on EB-B1c14 which runs first in this chain. TEST SIDE IS TINY BECAUSE THE HARNESS ALREADY EXISTS: settings-algo-models.spec.ts:220 declares UNHOLDABLE as a two-element list and :325-349 already ranges it over all four NUMERIC_FIELDS with the full alert-plus-no-write-plus-row-untouched body, so the refusal half is adding literals to that list, roughly 1 to 3 lines, plus an accept-side control of about 1 line to prove the domain was not over-narrowed. PROD SIDE IS 0 TO 3 AND MAY BE ZERO: EB-B1c14 clause 3 steers its builder to compare the typed text against the string form of its parsed number, and that comparison already refuses 0x10, 0b101 and 0o17 because String of Number of each is 16, 5 and 15 and none equals the typed text. If EB-B1c14 lands that shape, EB-B1c15 has no production line left to write and becomes a pinning-assertion-only droplet. The 3 recorded here is the arm where EB-B1c14 takes the lossless route its own clause 2 invites, leaving the literal set open. Telemetry under DL-241 and DL-242, never a veto.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 3,
+        "test_loc": 4,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 3
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 4
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

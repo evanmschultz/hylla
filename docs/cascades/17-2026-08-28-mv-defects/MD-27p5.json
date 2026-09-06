@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "the scan lexer escape branch is locked, and the limits name the marker-side evasions",
-  "objective": "SUCCESSOR OF MD-27p4 (COMPLETE at 71d6cdfe, both build-QA twins SUPPORTED), carrying its two MINOR findings plus one the proof lens named. RE-DERIVE EVERY COORDINATE; this file has moved under three consecutive droplets. THE SEAM, and it is one: the source scan clobber_details_take_their_bound_label_from_the_port in crates/hylla-test-support/tests/self_test.rs has a lexer whose string arm carries an ESCAPE branch that is UNLOCKED HARDENING no test distinguishes from its own absence, the same class MD-27p4 closed for the raw-string, character-literal and block-comment branches, one branch on. Deleting it changes no verdict today, and it is not cosmetic: that branch is the mechanism that makes one of the scan's own DECLARED LIMITS true, since the docstring tells a reader an escape-encoded label evades recognition while nothing proves the lexer handles an escape at all, and a lexer that mishandled one would desynchronise and silently change what every later literal in that file looks like. THE SECOND FINDING is PROSE truth conditions, not code: the declared limits enumerate only LABEL-side evasions, all four shapes being about the label, while the scan's RANGE is defined by the MARKER, so applying the same mechanisms to the MARKER removes a renderer from the range WHOLESALE rather than merely failing its bound check, which is strictly worse because an out-of-range literal is invisible where a failing one is caught. It is reachable rather than theoretical, being exactly the mutation MD-27p4's own acceptance prescribed as its falsifier: a renderer that binds the marker to a local and interpolates it carries no anchor, is never bound-checked, and the adapter floor stays at two. THE THIRD FINDING belongs in that same limits paragraph: PARTIAL invisibility is unnamed, since the per-backend floor closes only the whole-backend case while one of a backend's several renderers can go unrecognised with another holding that group's floor above zero, the same defect shape one level down. NOT OWED HERE, recorded so nobody re-opens it: the double group's separation from the scanner is by LINE rather than by FILE, already disclosed by the reference-shape-filter sentence, so no correction is owed; and the standing RESIDUAL that the marker is a convention no new renderer is forced to adopt stays owed its own node. WHY only, HYLLA.md section 8.",
+  "objective": "SUCCESSOR OF MD-27p4 (COMPLETE at 71d6cdfe, both build-QA twins SUPPORTED). RE-DERIVE EVERY COORDINATE; this file has moved under three consecutive droplets and every line number here is a HINT. THE SEAM, and it is one: the hand-rolled lexer inside clobber_details_take_their_bound_label_from_the_port in crates/hylla-test-support/tests/self_test.rs handles BACKSLASH ESCAPES in two separate arms, and NEITHER is locked by any fixture. The string arm skips an escaped character so a literal containing an escaped quote reconstructs whole; the character arm has its own escape sub-branch, distinct from the plain three-char arm that MD-27p4 fixture actually exercises. MD-27p4 closed the raw-string, character-literal and block-comment branches of this same UNLOCKED HARDENING class and left the escape handling in both arms untouched. Deleting either changes no verdict today, and neither is cosmetic: a lexer that mishandles an escape DESYNCHRONISES and silently changes what every later literal in the file looks like, so the failure is not a missed match but a corrupted scan, and the scan is what the whole test rests on. THE SECOND FINDING is PROSE, and it is NARROWER than the previous cut claimed. A plan-QA lens refuted the wide version at the bytes and it was right: the per-backend assertion at the tail of the test already catches the WHOLESALE marker evasion, because a backend whose renderers all go unrecognised contributes zero details and that assertion names the backend and the file count. What it does NOT catch is the PARTIAL case: ONE of a backend renderers going unrecognised while a sibling keeps that group count above zero, which is the same invisibility defect one level down and is invisible to both the per-literal check and the per-backend floor. That, and only that, is what the limits paragraph is missing. Also byte-checked and NOT owed here: the marker-side range consequence is ALREADY stated as the residual at the end of that docstring, so the limits paragraph must not duplicate it and this droplet must not fence it off; and the per-backend assertions carry NO numeric value, both being a bare greater-than-zero, so no droplet may promise to preserve values that do not exist. NOT OWED HERE, recorded so nobody re-opens it: the double group separation from the scanner is by LINE rather than by FILE, already disclosed by the reference-shape-filter sentence; and the standing residual that the marker is a convention no new renderer is forced to adopt stays owed its own node. WHY only, HYLLA.md section 8.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -19,9 +19,9 @@
     "hylla-test-support"
   ],
   "acceptance": [
-    "ONE ORACLE: the lexer's string-arm ESCAPE branch is LOCKED by a fixture that reddens when that branch is deleted. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: delete the escape branch so the lexer stops skipping the escaped character, and the new fixture goes red. Paste the red. The fixture must discriminate through the lexer's BEHAVIOUR, not through a count that any edit would move: an escaped quote inside a marker-bearing literal, so that losing the branch desynchronises the lexer and the literal reconstructs wrongly or the FOLLOWING literal is lost. REFUTING OBSERVATION: the branch deleted and every test still green; or a fixture that reddens on the deletion only because some unrelated total shifted, which proves responsiveness and not derivation.",
-    "GUARD, may only say NO, prose truth conditions with NO wording dictated: the declared limits name the MARKER-side counterparts of the evasion mechanisms they already list for the label, and say plainly that a marker-side evasion removes the renderer from the scan's RANGE rather than merely failing its bound check, which is strictly worse because an out-of-range literal is invisible where a failing one is caught. The same paragraph names PARTIAL invisibility: one of a backend's renderers going unrecognised while another holds that group's floor above zero, which the per-backend floor does not close. REFUTING OBSERVATION: a limits paragraph still describing only label-side shapes; a reader able to conclude from it that the per-backend floor closes the invisibility family.",
-    "GUARD, may only say NO: every existing test keeps its verdict and the two per-backend floors keep their present values, so this droplet adds a lock and changes no claim. The crate suite re-derives green with the count RE-DERIVED and not copied; formatting and lint clean; every cited symbol RESOLVES, verified by search before writing. DECLARED RESIDUAL, NOT to be fixed here and still owed its own node: the marker is a convention nothing forces a new clobber renderer to adopt. WHY only, HYLLA.md section 8 \u2014 no history, no dates, no DL numbers as narrative, no description of what a prior version of this file said."
+    "ONE ORACLE, stated as a RANGE and not an enumeration: EVERY escape-handling branch in this lexer is locked, so deleting any one of them reddens a fixture. Two exist today, in the string arm and in the character arm, and the clause is about the property rather than the pair, so a third found while building is covered by the same clause and must also be locked. FALSIFIER, RUN AND OBSERVED RED then restored with Edit \u2014 this clause addresses the BUILDER, since QA is read-only by ratified design: delete each escape branch IN TURN and paste the red for EACH. The fixture must discriminate through the lexer BEHAVIOUR, not through a count any edit would move, so it feeds a marker-bearing literal containing an escaped quote and asserts on WHAT WAS RECONSTRUCTED and on the FOLLOWING literal surviving, because desynchronisation is the real failure and it shows up downstream. REFUTING OBSERVATION: a branch deleted and every test still green; a fixture that reddens only because an unrelated total shifted, which proves responsiveness and not derivation; or a fixture whose red is a panic at setup rather than the assertion firing.",
+    "GUARD, may only say NO, prose truth conditions with NO wording dictated: the declared limits name PARTIAL invisibility \u2014 one of a backend renderers going unrecognised while a sibling keeps that group count above zero \u2014 and say plainly that the per-backend assertion closes the WHOLE-backend case and not this one. It must NOT claim the wholesale case is uncaught, which is byte-false, and must NOT restate the marker-side range consequence, which the residual at the end of the same docstring already carries. REFUTING OBSERVATION: a limits paragraph asserting the per-backend assertion misses a wholesale evasion; a duplicate of the existing residual; or a reader able to conclude that the per-backend assertion closes the invisibility family.",
+    "GUARD, may only say NO: every existing test keeps its verdict, and BOTH per-backend assertions stay a bare greater-than-zero on the matched-detail count \u2014 they carry no numeric value and this droplet introduces none. The existing residual sentence is LEFT STANDING and is not fenced off from the limits paragraph. The crate suite re-derives green with the count RE-DERIVED and not copied; formatting and lint clean; every cited symbol RESOLVES, verified by search before writing. DECLARED RESIDUAL, NOT to be fixed here and still owed its own node: the marker is a convention nothing forces a new clobber renderer to adopt. WHY only, HYLLA.md section 8 \u2014 no history, no dates, no DL numbers as narrative, no description of what a prior version of this file said."
   ],
   "context_blocks": [],
   "sizing": {
@@ -31,7 +31,7 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "env CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-test-support --no-fail-fast, count RE-DERIVED not copied; then cargo fmt --all -- --check and env CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-test-support --all-targets --all-features -- -D warnings. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: delete the string arm's escape branch and paste the red. The nextest filter bar is literal: a bar inside test() selects ZERO, so use test(a) + test(b) if you filter at all."
+    "env CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-test-support --no-fail-fast, count RE-DERIVED not copied; then cargo fmt --all -- --check and env CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-test-support --all-targets --all-features -- -D warnings. FALSIFIER, RUN AND OBSERVED RED then restored with Edit, ONCE PER BRANCH: delete the string arm escape branch and paste the red, restore, then delete the character arm escape sub-branch and paste that red, restore. Close with git diff --exit-code on the file. The nextest filter bar is literal: a bar inside test() selects ZERO, so use test(a) + test(b) if you filter at all."
   ],
   "unknowns": [],
   "seams": [],
@@ -39,5 +39,58 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "raised from 30 after a plan-QA lens found a SECOND unlocked escape branch in the character arm; two fixtures plus the limits prose rather than one fixture",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 55,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 30,
+          "measured": 55
+        }
+      }
+    },
+    {
+      "ts": "2026-09-06T12:00:00Z",
+      "by": "MD-27p5-plan-qa-proof",
+      "basis": "plan-QA proof re-derivation. Two new fixtures modelled byte-for-byte on the three siblings already in this file (self_test.rs:3053-3072, :3074-3093, :3095-3114), each exactly 20 lines including its doc comment, attribute, signature and body = 40; plus a PARTIAL-invisibility sentence of roughly 6 lines inside the WHAT IT DOES NOT SEE paragraph at self_test.rs:2941-2959. Zero production LOC: the only path is a tests/ file and hylla-test-support declares no features, so no src symbol moves.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 46,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 30,
+          "measured": 46
+        }
+      }
+    },
+    {
+      "ts": "2026-09-06T00:00:00Z",
+      "by": "plan-qa-falsification-r2",
+      "basis": "re-derived from the nearest analogue: the MD-27p4 char fixture at self_test.rs:3095-3114 is 20 lines including its docstring, and the two branches here need one fixture each of that exact shape - a string-arm fixture feeding a marker-bearing literal with an escaped quote, and a char-arm fixture feeding a source-level escaped-doublequote char literal, which is the ONLY input that makes the char branch observable. 40 lines of fixture plus about 5 lines of limits prose in the scan docstring. No production change, so the three other counts stay 0.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 45,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 30,
+          "measured": 45
+        }
+      }
+    }
+  ]
 }

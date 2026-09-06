@@ -1,0 +1,49 @@
+{
+  "id": "MD-27p5-plan-qa-falsification-r2",
+  "cascade": "17-2026-08-28-mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification twin for MD-27p5",
+  "objective": "ROUND 2. Round 1 REFUTED the record with 4 MAJOR and every one held at the bytes: the per-backend assertion already catches the WHOLESALE marker evasion so the objective reachability claim was byte-false; the marker-side range consequence is already stated as the docstring residual, which one guard demanded and another fenced off; a FOURTH unlocked branch of the same class survives in the character arm escape sub-branch; and the guard promised to preserve numeric per-backend floors that do not exist, both being a bare greater-than-zero. The record has been RE-CUT against all four. Grade the RE-CUT text, not the findings: attack the new ONE ORACLE as a range over escape branches, the narrowed limits prose, and whether the two guards still conflict. DL-237 caps plan-QA at two rounds, so this is the last one.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-27p5",
+  "qa_phase": "plan",
+  "comments": [
+    {
+      "ts": "2026-09-06T07:46:00Z",
+      "author": "plan-qa-falsification-r2",
+      "body": "OUTCOME EVIDENCE CONTINUED - the outcome field is write-once and landed with only the header and BLOCKING-1; the remaining findings are here and are part of the same verdict. MAJOR-2 the objective states a byte-false property of the very branch it locks, and the oracle names that property as its assertion target. Objective: the string arm skips an escaped character so a literal containing an escaped quote RECONSTRUCTS WHOLE. self_test.rs:2870-2873 is if c index j equals backslash then j plus-equals 2 continue - NEITHER char is pushed to lit, so an escaped quote reconstructs as NOTHING. The branch preserves SYNCHRONISATION, not content. acceptance[0] then demands the fixture assert on WHAT WAS RECONSTRUCTED; a builder taking the objective at its word asserts the quote survives and gets a RED AT HEAD that reads as a lexer defect. SUSPECTED. MAJOR-3 the prescribed branch-2 mutation does not COMPILE. validation_plan says delete the character arm escape sub-branch and paste that red; :2854-2859 is the if arm of a chain whose next line :2860 opens with close-brace else if, so a pure deletion leaves a dangling close-brace else if and the crate fails to build. The builder must also rebase the else-if into an if, a shape the record never states, and a compile error is not a fixture red - acceptance[0] itself bars a red that is not the assertion firing. Branch 1 at :2870-2873 IS standalone and deletes cleanly; that asymmetry is unnamed. VERIFIED by reading :2851-2864, not compiled. MAJOR-4 guard 2 mandates a sentence the same docstring already contradicts. Guard 2 requires saying plainly that the per-backend assertion closes the WHOLE-backend case; :2956-2959 already says the reference-shape filter is narrow, an assertion spelling the marker with extra prose around it still counts toward the floor, so the floor is a weaker claim than the per-literal check. A prose-wrapped marker assertion in a backend root keeps details above zero even when every renderer in that backend evades, so the whole-backend case is closed only CONTINGENTLY on tree contents. It holds today only because the three bare-marker literals at apply.rs:6490, :8182, :8235 are exactly To proceed: and are dropped by the bare arm at :2902. HYLLA.md section 8: a docstring contradicting the code is MAJOR. MINOR-5 guard 3 says BOTH per-backend assertions; there is ONE assertion at :2999-3005 inside the two-iteration loop at :2981. MINOR-6 guard 2 third refuting observation is a reader state of mind, not an observable. MINOR-7 escape-handling branch has no membership predicate; under a loose reading the raw-string arm at :2828-2850 qualifies and is already locked by :3078-3093. Reported, not blocking, per DL-241."
+    },
+    {
+      "ts": "2026-09-06T07:47:00Z",
+      "author": "plan-qa-falsification-r2",
+      "body": "WHAT SURVIVED, all re-derived, and WHAT I COULD NOT CHECK. (a) THE COUNT IS RIGHT. Every arm of string_literals at self_test.rs:2802-2884 enumerated: line comment :2808, block comment :2813, raw string :2828, char :2851, string :2866, catch-all :2880. Exactly TWO test a backslash - the char escape sub-branch :2854-2859 and the string escape branch :2870-2873. No third; the range is not padding. Byte and raw-byte strings fall through the catch-all into those same two arms. (b) BOTH BRANCHES ARE GENUINELY UNLOCKED, so neither fixture would be inert. The four MD-27p4 fixtures at :3021, :3056, :3078, :3099 feed synthetic sources containing NO backslash, so neither deletion moves them. Real-tree scan: backslash-quote occurs 4 times in self_test.rs, 8 in fixtures.rs, 1 in advance.rs, 1 in search.rs and ZERO in apply.rs, so deleting the string branch cannot desync either adapter renderer at apply.rs:703/:730; fixtures.rs, advance.rs and search.rs carry no marker text; and in self_test.rs desync starts at :3013, after the only marker-bearing literal at :1594, and cannot span from the last REMEDY_MARKER identifier at :3101 to the only later version_start text at :3190 because quotes at :3104 and :3111 terminate it. For the char branch, the only escaped-doublequote char literal in the three scanned roots is at self_test.rs:3104 and it sits INSIDE a string literal, so the char arm never sees it; every other escaped char literal in the lexer own source falls through to a harmless plus-one. SUSPECTED - rg plus hand-trace, nothing executed. (c) GUARD 2 AND GUARD 3 NO LONGER CONFLICT; round 1 MAJOR-2 is resolved. Constructed a paragraph satisfying both: state that the per-backend floor names a backend whose renderers ALL go unrecognised and not the case one level down where one renderer goes unrecognised while a sibling holds that group above zero. It says nothing marker-side and leaves :2961-2962 untouched. (d) THE PARTIAL CASE IS NOT ALREADY NAMED - :2941-2943 names the same mechanism one level UP at backend granularity and :2956-2959 names a different cause; neither names one renderer of a backend. The guard buys something. (e) Paths and crates adequate. (f) The oracle IS satisfiable, with two fixtures rather than the one prescribed shape. SIZING re-derived and landed on MD-27p5: test_loc 30 to 45, DRIFT printed; the 55 in sizing_rederived is high by roughly one fixture. NOT CHECKED: nothing executed - no cargo build, test, fmt or clippy - so every red and green claim is a hand-trace; I did not verify the two new fixtures format and lint clean, nor that WindowBound Display renders version_start and version_end, which I inferred from :2732-2736 and hand_written_bound at :2909-2913. NO shell-I/O or auto-mode block was delivered to this agent in any of the three shapes; nothing to refuse. Graphify-first performed: graph_stats plus query_graph; graph coordinates treated as hints and every line re-derived with Read and rg."
+    }
+  ],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "OPUS FALLBACK LENS, same family as the record author. Sol not obtained; node is risky:false so no DL-140 violation, but independence is reduced. ROUND 2 of a two-round cap. READ-ONLY, NO cargo command executed (FE/cargo lane held elsewhere). Every code conclusion is byte-traced by hand and labelled SUSPECTED. REFUTED: 1 BLOCKING, 3 MAJOR, 3 MINOR. Round 1 findings NOT re-reported.",
+      "BLOCKING-1 the ONE ORACLE ranges over TWO branches but prescribes ONE instrument that can only serve ONE of them. acceptance[0] mandates the fixture shape: it feeds a marker-bearing literal containing an escaped quote and asserts on WHAT WAS RECONSTRUCTED and on the FOLLOWING literal surviving. That input is a STRING literal and never enters the char arm at self_test.rs:2851. Hand-traced: source text of the form let s = doublequote x REMEDY_MARKER backslash-doublequote (version_start 7) doublequote contains no apostrophe at all, so the apostrophe match arm is never reached and deleting the char escape sub-branch at :2854-2859 leaves the output BYTE-IDENTICAL. The char branch is observable ONLY through a CHAR literal whose escaped char is a doublequote, written as source, which is a different fixture shape the clause does not license and which has NO marker-bearing literal to reconstruct - its only observable is the FOLLOWING literal. A builder following the clause as written gets a GREEN on the branch-2 deletion and must STOP under DL-242 (acceptance no single observable serves). SUSPECTED, hand-trace not executed."
+    ],
+    "ts": "2026-09-06T07:40:00Z"
+  }
+}

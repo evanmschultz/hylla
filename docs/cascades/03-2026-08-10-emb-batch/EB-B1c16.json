@@ -1,0 +1,34 @@
+{
+  "id": "EB-B1c16",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB-B1",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": "fe",
+  "title": "a numeric field the operator can see is never dropped silently",
+  "objective": "SUCCESSOR OF EB-B1c9, which is FAILED with its work KEPT at 84336db3. EB-B1c9 was right to move the four numeric inputs to text with inputMode numeric and to add a save-time finite-number guard; that direction stands and is NOT to be reverted. It closed a silent erasure and INTRODUCED A SECOND INSTANCE OF THE SAME CLASS, which is why it failed against its own objective rather than against any clause. THE DEFECT, byte-verified in app/src/settings/sections/AlgoModelsPanel.tsx at HEAD: whitespace now SURVIVES into the draft and is DISPLAYED, because the control is text. The save guard reads the field trimmed and tests THAT for truthiness, so a whitespace-only field is falsy and the guard is SKIPPED instead of refusing. The wire builder then tests the same trimmed value and OMITS THE KEY. The operator sees a field containing three spaces, saves, gets a 204, and the declared budget is gone with no alert. Under the pre-droplet number control those spaces never entered the DOM, so the field RENDERED EMPTY \u2014 equally silent, but the display AGREED with what was stored. This droplet made the display CONTRADICT it, which is strictly worse and is exactly the invisibility EB-B1c9 existed to remove. THE SEAM IS THE CONFLATION, not the whitespace: one trimmed-empty test is being asked to mean two different things \u2014 the operator DELIBERATELY CLEARING a field, which must keep omitting the key, and the operator having typed CONTENT THAT IS NOT A NUMBER, which must be refused by name. A genuinely empty field and a field holding three spaces are different operator acts and currently produce identical behaviour. Separate them; the natural line is that a field whose RAW value is empty is a clear, and a field whose raw value is non-empty is CONTENT and must either parse as a finite number or be refused with the field named. SECOND DELIVERABLE, prose, and it is in scope because it is the completeness argument for the guard beside it: the docstring in app/tests/e2e/settings-algo-models.spec.ts states in the PRESENT TENSE that a non-finite value never reaches the draft to be guarded because the number input blanks it. The panel renders NO number input at HEAD and those tests pass precisely because the value DOES reach the draft. A reader trusting that sentence stops looking for the gap above, which is the false-guarantee-docstring class this chain has now produced four times. NOT OWED HERE: non-decimal radix literals are EB-B1c15, drift past 2 to the 53rd is EB-B1c14, and the accessible-name join is EB-B1c12. THE FALSIFIER RED MUST LAND AS DURABLE EVIDENCE IN THIS RECORD BEFORE ANY TWIN GRADES IT \u2014 EB-B1c9 was accepted on a clause whose red no artifact anywhere can confirm. WHY only, HYLLA.md section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "app/src/settings/sections/AlgoModelsPanel.tsx",
+    "app/tests/e2e/settings-algo-models.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

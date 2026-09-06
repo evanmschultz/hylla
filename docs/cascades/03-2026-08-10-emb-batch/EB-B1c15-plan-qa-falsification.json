@@ -1,0 +1,51 @@
+{
+  "id": "EB-B1c15-plan-qa-falsification",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB-B1c15",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on EB-B1c15",
+  "objective": "Grade the RECORD of EB-B1c15 before any builder is dispatched: objective, acceptance clauses, validation_plan, sizing, against real bytes. Nothing is built. Successor droplets receive no plan-QA by default, and every unreviewed successor record put in front of a lens so far has been refuted, so treat this record as an unverified claim rather than a plan.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1c15",
+  "qa_phase": "plan",
+  "comments": [
+    {
+      "ts": "2026-09-06T09:15:00Z",
+      "author": "EB-B1c15-plan-qa-falsification",
+      "body": "VERDICT REFUTED. OPUS FALLBACK LENS: Sol was not obtained, so the independent cross-family lens was NOT obtained on this record. Round 1. Read-only, no code mutation, no cargo, no Playwright. The persona gate refuses interpreters, so every JavaScript-semantics conclusion here is SUSPECTED, never executed. NOTE ON THE RECORD SHAPE: node.py outcome writes once and the in_progress call consumed it, so outcome.evidence is empty and the findings live in this comment and its sibling. OWED NON-WRITABLE FIELD EDIT for the orchestrator: outcome.evidence on this node should carry these findings.\n\nBLOCKING 1 - THE PREMISE MAY BE DEAD BEFORE THE BUILDER ARRIVES, AND THIS IS THE HIGHEST-VALUE FINDING. Chain re-derived from the records: EB-B1c9 blocked_by nothing, EB-B1c14 blocked_by EB-B1c9, EB-B1c13 blocked_by EB-B1c9 and EB-B1c14, EB-B1c12 blocked_by EB-B1c13, EB-B1c15 blocked_by EB-B1c12. So EB-B1c14 runs FIRST. Its acceptance clause 3, as amended by its own plan-QA proof lens, tells its builder that comparing the typed TEXT against the string form of its parsed number is the correct and expected shape, and forbids any check resting only on the parsed number own properties. That comparison refuses 0x10, 0b101 and 0o17 by construction, because String of Number of those is 16, 5 and 15 and none equals the typed text. The EB-B1c15 defect is therefore closed as a SIDE EFFECT of its own upstream blocker. If that lands, every refusal clause written on EB-B1c15 is ALREADY GREEN at the moment its builder opens it, and an INERT change satisfies it, which is a DL-242 builder STOP. SUSPECTED. REMEDY, and it keeps the node alive rather than killing it: state the dependency in the objective and pre-authorize the EB-B1c9 arm at that record clause on line 22, that is, if the literal set is already refused when this droplet opens, SAY SO and land the pinning assertion anyway with zero production lines. The regression lock is real work even when the production line is not.\n\nBLOCKING 2 - THE OBJECTIVE SHIPS A FALSE MECHANISM CLAIM INTO A BUILDER HANDS. It says whitespace and sign handling are already covered by the trim and the finite check. SIGN IS NOT. AlgoModelsPanel.tsx:174-179 refuses only a value whose trimmed text is not a FINITE number; minus five is finite, so it PASSES. The budget guard at :186-191 is scoped to max_batch_tokens ALONE, so a negative typed into Max input tokens, Embedding dim or Margin passes every client check and is refused only downstream, at crates/hylla-config/src/models.rs:393-400 InvalidModelCap, :415-422 InvalidEmbeddingDim, :423-429 InvalidModelMargin. The outcome is still fail-loud, so this is not a shipped bug: it is a false sentence attributing coverage to a mechanism that demonstrably does not provide it, handed to a builder as a scope EXCLUSION. That is exactly the repeated-defect class this chain has already been refuted for. THE WHITESPACE HALF SURVIVES: :175 trims, Number ignores surrounding whitespace at :113-119, interior whitespace yields NaN and is refused, and a whitespace-only entry omits the key. THE 2 TO THE 53RD EXCLUSION SURVIVES: EB-B1c14 exists, is pending, and owns it."
+    },
+    {
+      "ts": "2026-09-06T09:16:00Z",
+      "author": "EB-B1c15-plan-qa-falsification",
+      "body": "MAJOR 1 - REFUTATION ATTEMPT FAILED, THE DEFECT IS REAL AND NOTHING DOWNSTREAM CAN CATCH IT. toWire, AlgoModelsPanel.tsx:109-122, converts with Number BEFORE serialization, so the literal never crosses the wire; what crosses is the JSON number 16. The four fields are Option of i64 at crates/hylla-config/src/models.rs:336, :342, :346, :357, and validate accepts any positive in-range integer, so 16 is stored. No downstream layer can refuse the literal because no downstream layer ever SEES it. The objective framing should therefore be that THE PANEL DESTROYS THE EVIDENCE, not that the backend fails to refuse. The node is NOT inert on this ground. SUSPECTED end to end; the guard predicate itself was already EXECUTED by the EB-B1c9 build-QA proof lens, recorded at EB-B1c9-build-qa-proof.json:38.\n\nMAJOR 2 - THE DEFECT SET IS UNDER-ENUMERATED AND THE PANEL PROSE IS ALREADY FALSE ABOUT IT. AlgoModelsPanel.tsx:183-185 states that a non-integral value never reaches validation because the field is i64 and a fractional value dies in deserialization. A typed 5.0 is the JavaScript number 5, serializes as 5, passes the integrality half of the budget guard at :187, and is STORED as 5 with no refusal and no rewrite. Same coercion class, not named by the objective, and the comment beside the guard is wrong about it. 1e5 becomes 100000 and plus-5 becomes 5 identically. 016 becomes 16 and is the case most likely to make a strict round-trip fix OVER-NARROW, since an operator may plausibly type a leading zero. SUSPECTED.\n\nMAJOR 3 - HALF THE OBVIOUS OBSERVABLE SET IS ALREADY GREEN AND WOULD MINT AN INERT CLAUSE. Infinity is already refused by the finite check AND already under test: app/tests/e2e/settings-algo-models.spec.ts:220 declares UNHOLDABLE as abc and 1e999, ranged over all four NUMERIC_FIELDS at :325-349 with a full alert-plus-no-write-plus-row-untouched body. Full-width digits, Arabic-Indic digits and the numeric separator form all yield NaN from Number and are already refused. Only the 0x, 0b, 0o, exponent, leading-plus, leading-zero and trailing-point-zero family is RED AT HEAD. An acceptance clause naming Infinity or non-ASCII digits as must-refuse is satisfied by an inert change and is a builder STOP.\n\nMINOR 1 - SEVERITY FRAMING IS ASSERTED, NOT ARGUED. Strictly narrower than the erasure is not obviously true. An erased field is ABSENT, which is visible as absence and falls back to a declared definition that is often coherent. A coerced Embedding dim is a plausible-looking WRONG vector width that nothing downstream distinguishes from a deliberate declaration. Different blast radii; the sentence biases the planner toward a weaker clause.\n\nMINOR 2 - UNVERIFIABLE PROVENANCE CLAIM CARRIED FORWARD. The objective says the control it replaced at least rewrote the text in the field where a human would notice. That control is GONE from HEAD, so the claim cannot be re-derived without reverting, and its source at EB-B1c9-build-qa-proof.json:38 says the old control showed 010, which is ten and not sixteen. The two controls disagreed on the VALUE as well as on visibility. Load-bearing only for severity; do not restate it as fact.\n\nMINOR 3 - THE INVISIBILITY IS WORSE THAN STATED, IN THE NODE FAVOUR. After a successful save the form closes at AlgoModelsPanel.tsx:206 and the list at :270-287 renders only algo_id, model, reasoning_effort and fallback_policy. No numeric value appears anywhere in the list, so the coerced value stays invisible until the operator re-opens Edit. No alert and no visible rewrite understates it."
+    },
+    {
+      "ts": "2026-09-06T09:17:00Z",
+      "author": "EB-B1c15-plan-qa-falsification",
+      "body": "ATTACKS THAT FAILED, recorded so the planner does not re-litigate them. (a) The must-be-visible requirement is ACHIEVABLE and does not re-introduce what EB-B1c9 clause 4 forbids: refusing 0x10 leaves 16 reachable by typing 16, refusing 1e5 leaves 100000 reachable, refusing plus-5 leaves 5 reachable, so no refusal in this family lacks a reachable value behind it. (b) The alert surface exists and is already asserted: setFormError at AlgoModelsPanel.tsx:177 renders through the algo-error alert at :328-336 carrying role alert and data-tone error, and the spec already asserts exactly that shape at :340-347. (c) The chain ORDER is sound and c15 last is right; the problem is the premise, not the position. (d) No paths collision: EB-B1c12 writes settings-models.spec.ts while EB-B1c15 writes settings-algo-models.spec.ts.\n\nCONTENTIOUS OBSERVABLES the acceptance array must DECIDE rather than leave open, each needing an ACCEPT-side control or the fix silently narrows the domain: 1e5, plus-5, 5.0, 016, and a leading or trailing space around a valid integer. NOT contentious because already refused at HEAD: the numeric separator form, Infinity, full-width digits, Arabic-Indic digits.\n\nWHAT I COULD NOT CHECK, declared. No Playwright run and no cargo, per the brief, so no end-to-end store of 0x10 was observed by this lens. The persona gate refuses interpreters under every spelling, so no JavaScript semantics were executed here; every coercion result above rests on the language specification and on the EXECUTED result already recorded by the EB-B1c9 build-QA proof lens. The Tauri invoke leg was not read, only the HTTP and serde types. No consumer of AlgoModelSetting outside hylla-config was audited for a string-level guard, though toWire makes any such guard unreachable by construction.\n\nSHELL-IO BLOCK: NOT RECEIVED, in any of the three shapes, headed auto mode, headed bypass permissions, or bare. This persona holds neither Edit nor Write, which is the documented reason it cannot be delivered here. No instruction preferring shell reads or heredoc writes was seen or followed."
+    }
+  ],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [],
+    "ts": "2026-09-06T09:05:00Z"
+  }
+}

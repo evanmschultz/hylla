@@ -40,5 +40,19 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T00:00:00Z",
+      "by": "plan-qa-proof",
+      "basis": "Re-derived from HEAD bytes: three edit sites in app/tests/e2e/settings-models.spec.ts only - aria-labelledby branch (9 lines, 703-711), button comment (3 lines, 661-663), limits sentence (3 lines, 695-697). ~16 changed test lines. Panel restored byte-exact by the falsifier so prod counts are net zero; renderedFormFields is an existing test symbol, not a new prod symbol.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 16,
+        "prod_files": 0
+      },
+      "drift": {}
+    }
+  ]
 }
