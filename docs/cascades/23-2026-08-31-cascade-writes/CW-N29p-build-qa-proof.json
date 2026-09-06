@@ -1,0 +1,35 @@
+{
+  "id": "CW-N29p-build-qa-proof",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "CW-N29p build proof",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SUCCESSOR OF CW-N29n (FAILED, work KEPT at 9e41c2b8, which deleted the single-payload extractor and closed the piped-script family except one spelling). BLOCKING, byte-traced by the falsifier and NOT yet executed: the closed-script predicate in .claude/hooks/subagent_gate.py is gated on the collected payload list being EMPTY, so a positional word after the stdin flag or a bare dash is collected as a payload and the catch-all never fires. Bash documents that flag as reading the script from STDIN with the following word becoming the first positional, so the script is genuinely absent from the string and the gate says yes: cat f.sh followed by a pipe into a shell with the stdin flag and one extra word ALLOWS on the mechanism arm, while the same command WITHOUT that word denies. THE SEAM: the predicate must track whether stdin was SATISFIED BY A READABLE OPERAND rather than whether any payload was collected, so a here-string keeps the shell open and judged while a positional does not. ALSO OWED: the helper docstring and the user-facing deny text both enumerate a shell left to read stdin among the closed cases, which is the false half; a segment that is ONLY a redirection now yields no command word, which flipped a bare redirection from DENY to ALLOW on the confined arm with no row covering it, so pin BOTH arms with rows and make the docstring state the chosen verdict, keeping a cascade record file refused; and the history narrative the previous round introduced into a comment and several row labels comes out. EXECUTE every shape first against the unchanged hook and paste the verdicts, using a non-existent source and a docs/cascades destination. Hook lane: builds ALONE. WHY only; section 8. RE-DERIVE every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N29p"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "[\"ONE ORACLE, in .claude/hooks/subagent_gate_test.py, cause-pinned, EXECUTED first against the unchanged hook with the verdicts PASTED: on the mechanism arm every one of these is DENY-CLOSED-SCRIPT, and each differs from an existing green row by exactly one positional word: cat f.sh | bash -s x \u00b7 cat f.sh | bash - x \u00b7 bash -s x \u00b7 sh -s x \u00b7 and the git twin cat f.sh | bash -s x reported with whatever cause the rule yields. The FALSIFIER re-gates the predicate on the payload list being empty (the shipped spelling) and shows exactly these rows red, restored. REFUTING OBSERVATION: any of them still ALLOW on the mechanism arm.\", \"GUARD, may only say NO: a shell whose stdin is SATISFIED BY A READABLE OPERAND stays open and is judged, so bash -s <<< \\\"rg -c x HYLLA.md\\\" and bash -s <<< \\\"cp a HYLLA.md\\\" keep their current verdicts (ALLOW and DENY-MECHANISM respectively), and bash -c \\\"rg -c x HYLLA.md\\\" is untouched; the fix distinguishes stdin SATISFIED from a payload merely COLLECTED rather than counting operands. REFUTING OBSERVATION: a readable here-string shell newly refused; an existing row flipping.\", \"GUARD, may only say NO: a segment that is ONLY a redirection has a row on BOTH arms pinning its verdict, and whichever verdict is chosen is the one the docstring states; the record band stays refused on the confined arm (a bare redirection writing a cascade .json is DENIED) and that too has a row. REFUTING OBSERVATION: a bare-redirection segment with no row; a cascade .json writable through a bare redirection on either arm.\", \"GUARD, may only say NO, prose: the helper docstring and the user-facing closed-script deny text no longer claim a case they do not close, and every remaining enumeration in them is true of the code; the history narrative added by the previous round is removed from the comment and from the row labels (say what the rule IS, not what a prior version did); section 8, WHY only. REFUTING OBSERVATION: a surviving enumeration the code does not hold; a past-tense description of a prior implementation.\", \"GUARD, may only say NO: python3 -B .claude/hooks/subagent_gate_test.py green with the new rows counted (744 plus, re-derive) and python3 -B .claude/hooks/agent_audit_test.py 21/21, each run alone; the hook stays importable after every Edit; the confined arm is re-probed on every shape and reported unchanged except where a row deliberately pins a new verdict.\"]"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N29p",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

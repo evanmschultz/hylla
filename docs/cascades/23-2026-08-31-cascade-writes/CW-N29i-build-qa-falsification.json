@@ -30,7 +30,13 @@
   "require_children_complete": false,
   "target_id": "CW-N29i",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-05T23:57:19Z",
+      "author": "orchestrator",
+      "body": "CORRECTION, measured by the orchestrator 2026-09-05. This verdict routed the bash function substitution gap as an UNKNOWN and dismissed it as unreachable, reasoning that macOS ships bash 3.2. The bash on this PATH is 5.3.15 and function substitution executes, verified by an inert probe that printed funsub-supported, so the dismissal is false for the bash any agent invokes. The Bash tool runs commands in zsh, which has no funsub, so the bare form is not reachable; the reachable vector is a funsub inside a bash or sh carrier payload. The trace in this verdict stands; only its reachability conclusion is withdrawn. Owned by CW-N29o."
+    }
+  ],
   "outcome": {
     "verdict": "REFUTED",
     "evidence": [

@@ -150,8 +150,23 @@
 >   ONE PAYLOAD — DL-288's warning, measured.** `CW-N29n` removes the primitive: every operand of a
 >   shell or eval command word is judged and any deny wins, the command word resolves past leading
 >   redirections, and a script the gate cannot see (file operand, `<` from a file, process
->   substitution, piped stdin) FAILS CLOSED on the mechanism arm with a remedy-naming reason. It runs
->   alone on the hook lane before the next push. `8d6a77f8` (`EV-OVERLAP-VEC-c`: the Embedded arm IS reachable in
+>   substitution, piped stdin) FAILS CLOSED on the mechanism arm with a remedy-naming reason —
+>   landed at `9e41c2b8`: `_carrier_payload` and `_here_string` are DELETED, the reproduction found a
+>   THIRTEENTH spelling of its own (`bash -c -- -- "cp a HYLLA.md"`, one word past the old extractor's
+>   reach), 21 rows added, two separate falsifier reverts each reddened a distinct row set, 744/744,
+>   and ZERO pre-existing rows removed or re-expected.
+>   **A named cost, deliberate:** bare `bash` and `bash --version` are now `DENY-CLOSED-SCRIPT`,
+>   because a shell with no readable script reads stdin and the set of flags that exit first is open;
+>   the reason names the remedy so an agent acts rather than routes around.
+>   **`CW-N29n` IS FAILED-KEPT AND THE GRAMMAR IS NOT CLOSED — do not read this lane as finished.**
+>   Its falsifier found a BLOCKING remainder: the closed-script predicate is gated on the collected
+>   payload list being EMPTY, so a positional word after `-s` or `-` is collected and the catch-all
+>   never fires. `cat f.sh | bash -s x` ALLOWS on the mechanism arm while `cat f.sh | bash -s`
+>   denies; one word defeats the rule. The commit STANDS because that is a NARROWER spelling of a
+>   hole that was wholly open before it, so reverting reopens strictly more; `CW-N29p` closes it by
+>   tracking whether stdin was SATISFIED BY A READABLE OPERAND rather than counting operands, and
+>   also pins the bare-redirection segment whose confined-arm verdict this diff flipped unnoticed.
+>   `8d6a77f8` (`EV-OVERLAP-VEC-c`: the Embedded arm IS reachable in
 >   production — a backfilled pre-WG6 head with no bounding node row, then a first node row at a later
 >   snapshot, then the re-embed — and only the new test reddens under the close-bound mutation, which
 >   is the executed proof of the previous falsifier's MAJOR-2; the negative-end sentence is now true of
