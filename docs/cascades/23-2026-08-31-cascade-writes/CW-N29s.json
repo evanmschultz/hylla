@@ -1,0 +1,43 @@
+{
+  "id": "CW-N29s",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the descriptor test decides from the digit run, not from two spellings",
+  "objective": "SUCCESSOR OF CW-N29q (FAILED, work KEPT at 0d2fdd22, which closed the reachable non-zero-descriptor hole and was proven by an executed reproduction). THE REFUTATION, found by the falsification lens and then MEASURED BY THE ORCHESTRATOR because the lens correctly could not execute a shell: the new condition compares the stripped descriptor prefix against the two literal spellings, an empty prefix and a single zero. The prefix is a DIGIT RUN, and the shell converts that run to a NUMBER, so a doubled or tripled zero also opens the descriptor the shell reads its script from. Executed on this host, bash 5.3.15: a here-string written on a doubled-zero prefix DID feed standard input, the payload was read back, while a three prefix did not. So an fd-zero spelling that the previous code permitted is now REFUSED. The direction is FAIL-CLOSED, which is why the predecessor kept its work: it over-refuses an obscure spelling and cannot let a closed script through. It is still an ENUMERATION where the code should decide from the run. The prose carries the same defect: a docstring says a bare operator and an explicit zero ARE the fd-zero spellings, which is a false universal about the shell rather than about the code. THE SEAM: decide from the digit run itself, so every all-zero prefix satisfies and every other prefix does not, and pin the newly permitted spelling with a row. The lens named a one-token correction; treat that as a claim and re-derive it. ALSO CARRIED, cosmetic: the deny-text rewrite left an orphaned short wrap line, whose rendered string is correct. DECLARED RESIDUALS, still open and NOT to be fixed here: a redirection target spelled through a parameter expansion or a glob is judged as a literal, and the shell vocabulary omits the two dot-sourcing builtins. Hook lane: builds ALONE. RE-DERIVE every coordinate. WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N29q"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE, in the gate suite, cause-pinned: a here-string written on an ALL-ZERO descriptor prefix of more than one digit feeds standard input and is ALLOWED, beside the existing single-zero and bare rows which stay ALLOWED and the non-zero rows which stay DENY-CLOSED-SCRIPT. EXECUTE the shell semantics first and paste the measurement rather than citing a document. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: put the two-spelling enumeration back, and exactly the new all-zero row reddens while every other row keeps its verdict. REFUTING OBSERVATION: the new row passing against the enumeration; or a non-zero prefix becoming allowed.",
+    "GUARD, may only say NO: the condition decides from the digit run rather than listing spellings, so no further all-zero width needs its own row; every existing row keeps its verdict; payload collection, the closed flag, the source, the input-redirection arm and the confined arm are unchanged. REFUTING OBSERVATION: an existing row flipping; a spelling-by-spelling list surviving in the condition.",
+    "GUARD, may only say NO, prose truth conditions with no wording dictated: the docstring no longer claims a bare operator and an explicit single zero ARE the fd-zero spellings, since that is a false universal about the shell; and the orphaned wrap line left by the previous deny-text rewrite is tidied without changing the rendered string. REFUTING OBSERVATION: any sentence in the touched prose false against the shell as MEASURED, not as assumed.",
+    "GUARD, may only say NO: python3 -B .claude/hooks/subagent_gate_test.py green with the row count RE-DERIVED, and python3 -B .claude/hooks/agent_audit_test.py green, each run as a command of its own; the hook stays importable after every Edit. The two declared residuals, the expansion-or-glob redirection target and the missing dot-sourcing builtins, stay OPEN and are not to be touched. WHY only, section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 3,
+    "test_loc": 10,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py and python3 -B .claude/hooks/agent_audit_test.py, each alone with its own exit status, the row count RE-DERIVED. MEASURE the shell first with an inert probe and paste it: a here-string on a doubled-zero prefix feeds standard input while a non-zero prefix does not. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: restore the two-spelling enumeration; exactly the new all-zero row reddens."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

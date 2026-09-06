@@ -37,10 +37,14 @@
 >   Sol re-pass: `ECR-58`, `ECR-70`, `EB-B4h`, `EB-B4o`, `EB-B4t`.
 >   RISKY and UNBUILT, `risky: true` and `pending`, so Sol is REQUIRED at build time and nothing is
 >   owed a re-pass yet: `EV-3m`, `MD-21`, `TG-EXPAND-P`, `TG-F26`.
->   **PUSHED AND HOSTED-CI GREEN TWICE: `247703e0` (gate at `1b6c1649`, run `33967294722`) and
->   `5729c28a` (gate at `9e391338`: `GATE_RESULT: PASS`, e2e 180/0; run `33969850514`, all three
->   jobs green — which covers ONLY the six Rust commands and the frontend static tier, HYLLA.md
->   §2.1).** **WORK LANDED AFTER THAT SECOND PUSH IS UNPUSHED and owed ONE more full §2.1 gate.**
+>   **PUSHED AND HOSTED-CI GREEN THREE TIMES: `247703e0` (run `33967294722`), `5729c28a` (run
+>   `33969850514`), and `2f67970d` (run `34006744551`, all three jobs green).** The third rode a full
+>   §2.1 gate on a quiet tree: `GATE_RESULT: PASS`, 3,362 workspace tests, 365 Tauri tests, e2e 189
+>   passed with 78 skipped, and ONE named skip, the slim sidecar size measurement pending the Q4
+>   feature matrix. **A green hosted run covers ONLY the six Rust commands and the frontend static
+>   tier (HYLLA.md §2.1); doctests, coverage, size, both Tauri steps and the whole e2e tier are
+>   invisible to it, so the local `GATE_RESULT: PASS` is the only thing that covers them.**
+>   **WORK LANDED AFTER THAT THIRD PUSH IS UNPUSHED and owed ONE more full §2.1 gate.**
 >   **Do NOT take a boundary sha from this file — a sha written here goes stale the moment anything
 >   lands, and one written here already had, naming a commit that was in fact already pushed.**
 >   Re-derive with `git log --oneline origin/main..HEAD` after a fetch. **The per-commit detail is

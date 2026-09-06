@@ -1,0 +1,33 @@
+{
+  "id": "CW-N29s-build-qa-falsification",
+  "cascade": "23-2026-08-31-cascade-writes",
+  "parent": "CW",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for CW-N29s",
+  "objective": "Can the claim be false. Attack the built work of CW-N29s to REFUTE it: an enumeration where the code should decide from a run, a fabricated symbol, a control credited with more than it proves, prose false against a MEASURED shell rather than an assumed one. Re-derive every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CW-N29s"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CW-N29s",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
