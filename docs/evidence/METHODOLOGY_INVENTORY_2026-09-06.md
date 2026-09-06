@@ -38,13 +38,27 @@ neither is sufficient alone. Sharpest instance: `26-tool-doc-parity` holds FOUR 
 `METHODOLOGY:452` *"Exactly one per cascade"*, `check_nodes.py:515-519` DOES emit the violation, and
 the cascade shipped anyway. **Enforcement exists and is not read.**
 
-**3. `superseded/` is an undocumented exit from RED that works by HIDING records.**
-`check_nodes.py:87` globs `*.json` non-recursively. `02-demo-flag` and `04-doc-consol` report
-`RESULT: EMPTY` while `02/superseded/` holds 8 live records and `04/superseded/` holds one. The
-methodology sanctions no such subdirectory (`:1332-1335` says one file per node, no shared index).
-**A reasonable orchestrator tidying a superseded round would do this and never learn it turned RED
-into EMPTY** — exempting those nodes from the seal count, the split-verdict check and the
-file-overlap check. Two directories have already taken that exit.
+**3. `superseded/` is a DOCUMENTED, MANDATED mechanism whose two rules nothing enforces.**
+`check_nodes.py:87` is `for f in sorted(d.glob("*.json")):` — non-recursive, so a subdirectory
+removes a record from validation. **That is deliberate and specified**: `docs/cascades/FORMAT.md:43-45`
+instructs *"When a record stops being live, **move it to `<cascade>/superseded/`**"*, names the
+non-recursive glob as the mechanism, and extends it to `deferred/`. `FORMAT.md:47-57` then discloses
+the hazard in its own words — *"THIS IS A BYPASS OF EVERY STRUCTURAL RULE AND IT IS BOUNDED BY
+DISCIPLINE ALONE"* — and binds the mover to two rules: move only a record a RULING retired, **never
+one that is merely RED**, with a withdrawn-and-unreplaced record staying in place (R55-a); and treat
+a move as a NODE operation, repointing every `blocked_by` first or reporting DANGLING.
+
+Re-measured 2026-09-06: **11 nested directories under 11 distinct cascades holding 93 records**
+outside all validation, under two names — `superseded` (9) and `deferred` (2). Largest is
+`04-doc-consol/superseded` at 24, including that cascade's ROOT and its SEAL.
+
+**What is actually open is narrower than a concealment story, and sharper.** Nothing COUNTS what is
+down there and nothing enforces either rule, so the discipline is unaudited by construction. And the
+obvious fix is not safe as stated: **4 ids exist BOTH nested and live at top level** — `CW-N8`,
+`GF-B3`, `TG-build-qa-proof`, `TG-build-qa-falsification`. `check_nodes.py:113-115` appends
+`DUPLICATE id` and **then still executes `nodes[nid] = n`**, so under a recursive glob the nested
+copy OVERWRITES the live record and wins every downstream rule. Making the glob recursive without
+resolving that would silently grade four retired records in place of the live ones.
 
 **4. THE SECTION NUMBERING IS BROKEN, and it is how §6.3 was missed.** Re-derived headings: `## 2.1`
 at `:97`, `## 2.3` at `:128`, `## 2.2` at `:153` — out of order. `### 5.3b` at `:830` and `### 5.4`
