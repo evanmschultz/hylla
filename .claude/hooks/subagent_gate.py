@@ -512,6 +512,11 @@ def _shell_payloads(args):
     fd 0, and the word after them is `$0` for a script still coming from a pipe
     or a terminal. Counting operands reads that word as the script and answers
     yes to a string that holds none of it.
+
+    Which DESCRIPTOR the here-string opens decides that: `3<<<` opens fd 3 and
+    leaves fd 0 to the pipe, so its body is still handed to the recursion as an
+    operand while the script itself arrives from outside the string. A bare
+    operator and an explicit `0` are the fd-0 spellings and do satisfy it.
     """
     payloads, source, closed, satisfied = [], None, False, False
     k, n, terminated = 0, len(args), False
@@ -520,20 +525,21 @@ def _shell_payloads(args):
         span = None if terminated else _redirection_span(args, k)
         if span is not None:
             op = a.lstrip("0123456789")
+            feeds_script = a[:len(a) - len(op)] in ("", "0")
             if op.startswith("<<<"):
                 if op[3:]:
                     payloads.append(op[3:])
-                    satisfied = True
+                    satisfied = satisfied or feeds_script
                 elif k + 1 < n and args[k + 1] == "(":
                     body = _paren_body(args, k + 1)
                     if body:
                         payloads.append(body)
-                    satisfied = True
+                    satisfied = satisfied or feeds_script
                     k = _paren_span(args, k + 1)
                     continue
                 elif k + 1 < n:
                     payloads.append(args[k + 1])
-                    satisfied = True
+                    satisfied = satisfied or feeds_script
             elif op.startswith("<"):
                 closed = True
             k = span
@@ -623,8 +629,9 @@ def _carrier_payloads(tokens):
 CLOSED_SCRIPT_DENY = (
     "a shell running a script the gate cannot see is denied: the bytes stand "
     "outside this command — a file operand, an input redirection, a "
-    "substitution, or an stdin no here-string filled — so they are never opened "
-    "here and can change between this verdict and the run. Spell the command "
+    "substitution, or an fd 0 no here-string on that descriptor filled — so "
+    "they are never opened here and can change between this verdict and the "
+    "run. Spell the command "
     "inline (`bash -c '<command>'`) so it is judged, or make the edit with the "
     "Edit or Write tool. Report BLOCKED to the orchestrator if neither can "
     "express what you need."
@@ -1437,7 +1444,9 @@ def write_segment_verdict(tokens, segment: str, root: str = WRITE_ROOT,
     # ask about — and a command word never decided a redirection's verdict
     # anyway. The mechanism arm refuses any repo target; the confined arm
     # refuses a node record and anything outside the write root, and allows an
-    # ordinary in-scope file, which is what it allows with a command word too.
+    # ordinary in-scope file. That is the TARGET half of the confined rule
+    # alone: a segment carrying a command word must clear its allowlist as
+    # well, so the two verdicts are not equal and this one is weaker.
     for kind, target in _redirections(segment):
         if kind in ("FD-DUP", "FD-CLOSE", "DEVICE"):
             continue  # no repo file is written

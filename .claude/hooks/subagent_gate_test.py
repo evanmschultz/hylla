@@ -1005,6 +1005,31 @@ CASES = [
      'bash -s x <<< "cp a HYLLA.md"', BUILD, "DENY-MECHANISM"),
     ("a positional after the command flag is `$0`, not a closed script",
      'bash -c "rg -c x HYLLA.md" arg0', BUILD, "ALLOW"),
+    # --- A HERE-STRING SATISFIES THE DESCRIPTOR IT OPENS. `3<<<` opens fd 3 and
+    # leaves fd 0 to the pipe, so the shell reads its script from bytes this
+    # string does not hold while the body rides along as an operand. Reading the
+    # operator past its fd prefix takes the body for the script and answers yes.
+    ("a here-string on fd 3, script still piped",
+     'cat f.sh | bash -s 3<<< "rg -c x HYLLA.md"', BUILD,
+     "DENY-CLOSED-SCRIPT"),
+    ("a here-string on fd 4 with no pipe at all",
+     'bash -s 4<<< "rg -c x HYLLA.md"', BUILD, "DENY-CLOSED-SCRIPT"),
+    # The body is still HANDED to the recursion, so a readable cause outranks
+    # the catch-all and names the act rather than the shape.
+    ("its git twin keeps the git cause",
+     'cat f.sh | bash -s 3<<< "git push"', BUILD, "DENY-GIT"),
+    ("its writing twin keeps the mechanism cause",
+     'cat f.sh | bash -s 3<<< "cp a HYLLA.md"', BUILD, "DENY-MECHANISM"),
+    # The guards, which may only say NO: fd 0 IS standard input, spelled either
+    # way, so the shell has its script and stays open and judged. These
+    # DISCRIMINATE — a rule that ignored the prefix allows the two
+    # closed-script rows above while these three stay put, so the pair splits.
+    ("an explicit fd 0 here-string past a pipe — GREEN/GREEN control",
+     'cat f.sh | bash -s 0<<< "rg -c x HYLLA.md"', BUILD, "ALLOW"),
+    ("an explicit fd 0 here-string with no pipe — GREEN/GREEN control",
+     'bash -s 0<<< "rg -c x HYLLA.md"', BUILD, "ALLOW"),
+    ("a bare here-string past a pipe — GREEN/GREEN control",
+     'cat f.sh | bash -s <<< "rg -c x HYLLA.md"', BUILD, "ALLOW"),
     # The scope guards, which may only say NO: the closed-script rule belongs to
     # a SHELL command word. On any other word a file operand is data and a pipe
     # is a pipe, and refusing those would deny the ordinary reads this gate
