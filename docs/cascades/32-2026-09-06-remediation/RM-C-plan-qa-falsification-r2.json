@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification on RM-C",
   "objective": "Attack RM-C to REFUTE. RM-C9 is RISKY: it widens the ONE exemption granting arbitrary execution. Attack whether its acceptance can pass while a traversal, a symlink, or a second .py token slips through - the repo has a MEASURED exempt-path-plus-symlink bypass, so a widening without a symlink control is unproven. Attack the declared residual that the round parser now exists TWICE: construct an input where the two disagree. Attack whether RM-C10's persona can truly not write outside docs/cascades, and whether denying Edit actually prevents a gate from laundering its own verdict.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [],
   "paths": [],
