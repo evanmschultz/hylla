@@ -1,0 +1,43 @@
+{
+  "id": "EB-B1c8",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the guard comment describes both rules it enforces",
+  "objective": "SUCCESSOR OF EB-B1c6 (FAILED, work KEPT at 6d9408c3, whose positive control on the request collector is sound and STAYS). NOTE FOR THE GRADER: EB-B1c6 received only its FALSIFICATION lens. Its proof lens was never dispatched and could not be rerun, because the verb refuses a rerun blocked by a failed target. That gap is REAL and is not papered over; this successor carries BOTH lenses. FIRST REFUTATION, and it mirrors the very defect the predecessor was ordered to fix: the replacement guard comment justifies the whole guard by a mechanism true of HALF of it. The condition enforces positivity AND integrality; only positivity has a backend counterpart, and the validation function contains NO integrality check at all, because the type does that work and a fractional value returns a different error entirely. The terminal clause claiming the guard rescues no value from a silent loss is a FALSE UNIVERSAL: a non-finite number serializes to null, reads back as absent, and the row is rebuilt WITHOUT the budget, which is a silent erasure the backend accepts, and the integrality half is the only thing standing in front of it. Whether that branch is reachable through the live control is SUSPECTED rather than byte-traced, so SETTLE IT BY PROBE rather than by argument, and say which way it went. SECOND REFUTATION: a surviving unscoped universal in the same file, in the same words the predecessor had just scoped elsewhere. The suite title still says every declared field while the oracle docstring was rewritten to say a field the MIRROR declares, and that ambiguity is the whole clause the predecessor was written against. CARRIED MINOR: the positive control and the zero live on different page instances, so what is proven is that the FUNCTION attaches and filters correctly rather than that a given instance did; the docstring should claim that and not more. THE GUARD ITSELF IS KEPT and may only say NO. DECLARED RESIDUAL, routed to its own node and NOT to be fixed here: three sibling numeric fields take the identical silent-erasure path with no integrality guard. RE-DERIVE every coordinate. WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c6"
+  ],
+  "paths": [
+    "app/tests/e2e/settings-algo-models.spec.ts",
+    "app/src/settings/sections/AlgoModelsPanel.tsx"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE, executed: SETTLE BY PROBE whether a non-finite budget can reach the wire through the live control, and record which way it went with the observation pasted. If it CAN, the integrality half of the guard is load-bearing and a test pins it. If it CANNOT, say what blocks it and where, so the claim rests on a named mechanism rather than on absence. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: whichever way the probe lands, remove the half of the guard your prose credits and show the pinned behaviour change. REFUTING OBSERVATION: a capability-absence claim with no accept-and-control probe behind it, which section 12 blocks outright.",
+    "GUARD, may only say NO, prose truth conditions with no wording dictated: the guard comment describes BOTH rules it enforces and credits each to what actually backs it, and it no longer claims the guard rescues no value from a silent loss. REFUTING OBSERVATION: a comment justifying the whole condition by a mechanism true of part of it.",
+    "GUARD, may only say NO: the suite title and the oracle docstring agree on what declared means, and neither carries an unscoped universal. The positive control docstring claims what the control proves, that the function attaches and filters, and not that a particular instance did. REFUTING OBSERVATION: two sentences in one file resolving the same ambiguity differently.",
+    "GUARD, may only say NO: the guard is KEPT and still only refuses; no production behaviour changes; every existing assertion keeps its verdict; the full end-to-end tier exits ZERO ON A QUIET TREE with its own status pasted, and the type check and linter each report their own status. WHY only, section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 6,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "env -C app pnpm test:e2e with its own exit status pasted, on a QUIET TREE with no cargo agent running, because that spec family self-builds a devserver and a held package-cache lock produces a false one-viewport red; plus env -C app pnpm lint. FALSIFIER, RUN AND OBSERVED RED then restored with Edit, chosen by where the probe lands."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,43 @@
+{
+  "id": "EB-B1c9",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "three sibling numeric settings take the same silent-erasure path",
+  "objective": "A REAL PRODUCT FINDING, routed out of EB-B1c6 rather than folded into a prose repair, and it is the SAME SHAPE the whole EB-B1c chain was minted to close. The settings panel guards three inputs. Three SIBLING numeric fields take the identical path with no integrality guard: a non-finite value serializes to null, reads back as absent through a defaulted optional, and the row is rebuilt WITHOUT that field, which the backend accepts. That is a silent erasure of an operator declaration, which is a fail-loud violation no compiler sees, exactly like the budget field the chain already fixed, on three neighbours. FIRST, SETTLE WHETHER IT IS REACHABLE, because a capability claim in either direction needs a probe and section 12 blocks an absence claim without one: the number input may sanitize before the value reaches the draft. Probe each field through the LIVE control, not through the helper, and paste what you observed. IF IT IS REACHABLE, close it the way the chain closed the budget: refuse in the client with a field-labelled reason that only says NO, and pin it with an end-to-end assertion that the declared value survives an edit-and-save. IF IT IS NOT REACHABLE, say what blocks it and where, add the pinning assertion anyway if it is cheap, and state plainly that the guard is unnecessary rather than adding one for symmetry. DO NOT ADD A GUARD ON SYMMETRY ALONE; an unnecessary client rule duplicates a backend domain and is the drift the panel prose already had to be corrected for. RE-DERIVE every coordinate. WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c8"
+  ],
+  "paths": [
+    "app/src/settings/sections/AlgoModelsPanel.tsx",
+    "app/tests/e2e/settings-algo-models.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE, executed: an end-to-end assertion that a declared value in each of the three sibling numeric fields SURVIVES an edit-and-save, read back from the backend rather than from the interface. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: drop one of those fields from the wire conversion and the assertion reddens naming it. REFUTING OBSERVATION: an assertion that passes with the field dropped; or one that reads the value back from the form rather than from the backend.",
+    "ONE PROBE, and its result decides the rest: whether a non-finite value can reach the wire through the LIVE control for each field. Paste the observation. REFUTING OBSERVATION: a reachability claim in either direction with no probe behind it.",
+    "GUARD, may only say NO: a client refusal is added ONLY where the probe showed it is needed. Where it is not needed, the record says so and adds none. No guard may coerce, clamp or default; each may only refuse with a field-labelled reason. REFUTING OBSERVATION: a guard added on symmetry alone; a guard that changes a value rather than refusing it.",
+    "GUARD, may only say NO: every existing assertion keeps its verdict; the full end-to-end tier exits ZERO on a QUIET TREE with its own status pasted; the type check and linter report their own statuses. WHY only, section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 8,
+    "test_loc": 20,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "env -C app pnpm test:e2e with its own exit status pasted, on a QUIET TREE with no cargo agent running, because that spec family self-builds a devserver; plus env -C app pnpm lint. PROBE each field through the live control and paste the observation. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: drop one field from the wire conversion."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,33 @@
+{
+  "id": "EB-B1c9-build-qa-falsification",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for EB-B1c9",
+  "objective": "Can the claim be false. Attack the built work of EB-B1c9 to REFUTE it: a comment justifying a whole condition by a mechanism true of part of it, an unscoped universal, a capability-absence claim with no probe, a guard that coerces rather than refuses. Re-derive every coordinate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c9"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1c9",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
