@@ -25,32 +25,43 @@
 >   `git status -sb`; this bullet records what LANDED, not whether it is pushed.
 >   **PENDING WORK THIS BULLET LEAVES OWED — read this index, not the prose.**
 >   Statuses are from the records; re-derive with `check_nodes.py`, never from this list.
->   HOOK LANE, one at a time with NO other agent alive: `CW-N29q` (the satisfied flag ignores a
->   file-descriptor prefix) then `CW-N29o` (a function-substitution body inside a carrier payload is
->   unmasked; this host's bash RUNS funsub) then `CW-N29k` (bind every docstring example to a locked
->   suite row). RUST LANES: `MD-27p2` in flight; `EV-OVERLAP-VEC-d` BUILT at `8a9c71b7` with both
->   build-QA twins still `pending`, so it is NOT accepted; `EV-3o3` and `EV-3o4`; `MD-36` alone.
->   FE LANE alone: `EB-B1c2`. RISKY, ALREADY BUILT, graded by an OPUS FALLBACK falsification lens
->   and so owed a cross-family Sol re-pass: `ECR-58`, `ECR-70`, `EB-B4h`, `EB-B4o`, `EB-B4t`.
+>   HOOK LANE, one at a time with NO other agent alive, in this order: `CW-N29q`, `CW-N29o`,
+>   `CW-N29k`. Their WHY is below under the hook lane's open remainder; it is not repeated here.
+>   RUST LANES: `MD-27p3`, which owns a one-source claim the contract case cannot actually make;
+>   `EV-OVERLAP-VEC-e`, which gives the malformed-endpoint guard the positive control it never had;
+>   `EV-3o3` and `EV-3o4` on the two band fixtures; `MD-36` alone. FE LANE, one Playwright agent at a
+>   time: `EB-B1c2` and `EB-B1c3` — the first closes a budget declared through MCP being SILENTLY
+>   ERASED by a frontend edit-and-save, which is the only silent data-loss defect in this wave and
+>   should be read as the priority it is; the second repairs the tab-order lock that gained a field.
+>   RISKY, ALREADY BUILT, graded by an OPUS FALLBACK falsification lens and so owed a cross-family
+>   Sol re-pass: `ECR-58`, `ECR-70`, `EB-B4h`, `EB-B4o`, `EB-B4t`.
 >   RISKY and UNBUILT, `risky: true` and `pending`, so Sol is REQUIRED at build time and nothing is
->   owed a re-pass yet: `EV-3m`, `MD-21`, `TG-EXPAND-P`, `TG-F26` — and `EV-3m` and `TG-EXPAND-P`
->   have NO twin records at all.
+>   owed a re-pass yet: `EV-3m`, `MD-21`, `TG-EXPAND-P`, `TG-F26`.
 >   **PUSHED AND HOSTED-CI GREEN TWICE: `247703e0` (gate at `1b6c1649`, run `33967294722`) and
 >   `5729c28a` (gate at `9e391338`: `GATE_RESULT: PASS`, e2e 180/0; run `33969850514`, all three
 >   jobs green — which covers ONLY the six Rust commands and the frontend static tier, HYLLA.md
->   §2.1).** **EVERYTHING FROM `2c5d39f3` TO HEAD IS UNPUSHED and owed ONE more full §2.1 gate.**
->   Every commit in that range is twin-graded. **The per-commit detail is NOT repeated here — it is
->   in `git log` and on the node records, losslessly, and duplicating it in this file is the DL-203
->   violation this block kept committing.** What follows is only what git log does NOT hold: the
->   obligations that outlive the commits.
->   **THE HOOK LANE, and its cost.** Thirteen spellings of one shell grammar were closed one at a
->   time before `CW-N29n` replaced the payload extractor with an operand UNION — DL-288's warning,
->   measured, and the reason a grammar is never closed spelling by spelling. A NAMED, DELIBERATE COST
->   on the MECHANISM arm only: bare `bash` and `bash --version` are `DENY-CLOSED-SCRIPT`, because a
->   shell with no readable script reads standard input and the set of flags that exit first is open;
->   the deny reason names the remedy so an agent acts rather than routes around. The restricted arm
->   refuses a shell by allowlist non-membership BEFORE that rule is reachable, and the orchestrator's
->   own `bash <script>` gate recipe still runs — probe-verified.
+>   §2.1).** **WORK LANDED AFTER THAT SECOND PUSH IS UNPUSHED and owed ONE more full §2.1 gate.**
+>   **Do NOT take a boundary sha from this file — a sha written here goes stale the moment anything
+>   lands, and one written here already had, naming a commit that was in fact already pushed.**
+>   Re-derive with `git log --oneline origin/main..HEAD` after a fetch. **The per-commit detail is
+>   NOT repeated here — it is in `git log` and on the node records, losslessly, and duplicating it in
+>   this file is the DL-203 violation this block kept committing.** What follows is only what git log
+>   does NOT hold: the obligations that outlive the commits.
+>   **THE HOOK LANE, and its cost.** TWELVE spellings of one shell grammar were closed one at a time,
+>   and then `CW-N29n` replaced the payload extractor with an operand UNION and its own reproduction
+>   found a THIRTEENTH that nobody had named. **That ordering is the lesson: the thirteenth was found
+>   BY removing the primitive, not by another round of spelling-hunting** — DL-288's warning,
+>   measured. A NAMED, DELIBERATE COST on the MECHANISM arm only: bare `bash` and `bash --version`
+>   are DENIED as a closed script, because a shell with no readable script reads standard input and
+>   the set of flags that exit first is open; the deny reason names the remedy so an agent acts
+>   rather than routes around. **That deny carries no verdict TOKEN — the reason is prose, so
+>   grepping for one finds nothing; the constant is `CLOSED_SCRIPT_DENY` in the hook.** The
+>   restricted arm refuses a shell by allowlist non-membership BEFORE that rule is reachable, and the
+>   orchestrator's own `bash <script>` gate recipe still runs, probe-verified, because the
+>   orchestrator is not on the mechanism arm. **THE COROLLARY THAT BITES: a SUBAGENT can no longer be
+>   dispatched to run that gate script.** `bash <file>` and a piped script are both denied on the
+>   mechanism arm, so a QA or probe persona told to run the §2.1 recipe will be refused. The gate is
+>   the orchestrator's to run.
 >   **THREE DEVELOPER-FACING SECURITY NOTES** live on the `CW-N29b`..`CW-N29e` records: the
 >   realpath-exemption-plus-symlink class, lexical-before-physical normalisation, and the
 >   within-string race a PreToolUse gate cannot win by resolving paths.
@@ -68,139 +79,7 @@
 >   one, at `crates/hylla-config/src/layers.rs`, so do not say "the projection helpers" — while the
 >   DTO-parity docstring is false because the write DTO cannot project `max_batch_items` though
 >   `ModelEntry` reads it.
->   **DELETED CHANGELOG, kept only as an index of where to look:**
->   `ab37255d` (`ECR-72`/`73` failed-kept, `ECR-74` COMPLETE: NotADirectory and InvalidFilename
->   join the 400 arm, FilesystemLoop and an interior-NUL InvalidInput stay 500 by name because
->   `io_error_more` is unstable on the pinned stable toolchain; the boundary-log test counts
->   WARN-or-ERROR lines and asserts the branch as a token; InvalidFilename is locked by a 300-byte
->   component test) · `f3c78ea5` (`EV-3v` COMPLETE: `god_nodes` decides endpoint presence through
->   `endpoint::open_node_labels`; `EV-3b` failed-kept: its scan is committed and green but the
->   recogniser keys on a one-char `:` lookahead, walks one level, exempts `mod.rs` by name, and
->   its test-module blanking breaks on a second attribute — `EV-3w` in flight repairs all four
->   and records the executed trial table) · `60eb4bea` (`D25-SPECCITE` failed-kept: 41 numeric
->   SPEC cites → stable `INV`/`DES` ids in 19 files; the record's oracle was workspace-wide while
->   its paths were 19 files, so 50 survivor files and five wrong-target cites are
->   `D25-SPECCITE2`; the single-digit `SPEC §n.n` class, 567 sites, is a declared residual) ·
->   `769f7373` (`TDP-RES`..`RES4` all failed-kept: `hylla_gdd_abandon` carries the parity marker
->   and the set test pins `{hylla_ingest, hylla_gdd_abandon}`, but five successive prose-truth
->   refutations on one docstring ended with the orchestrator folding the last sentence into
->   `TDP-MARK` — AND every TDP seal is a failed record, so `TDP-MARK` may not build until a seal
->   rerun passes or the developer rules; see the `TDP` root comments) · `1fce3c32` (`EV-3g`
->   COMPLETE: `Storage::node_ids` is a defaulted id projection, libsql overrides it with a
->   `SELECT node_id` under the row read's own predicates, the shared contract suite asserts the
->   two reads agree at HEAD and both pins, `open_node_ids` allocates no payload) ·
->   `78d1b00a` (`EV-3x` COMPLETE: a `cfg(test)` statement recorder proves the libsql override is
->   what dispatches through the trait; deleting the override reds only that test) · `4870edad`
->   + `ca059506` (`EV-3w`/`EV-3z` failed-kept, scan green: two-colon helper detection, recursive
->   walk, `mod.rs` scanned, attributed and visibility-qualified test modules blanked, twenty-nine
->   executed trial rows on the records) · `76bb8626` (`EV-3z2` COMPLETE: six unit tests over
->   string inputs lock the blanker, so deleting its call site reds; declared residuals on the
->   scan record) · `7f50c310` + `b6b9df9d` (`EV-3y` failed-kept, `EV-3y2` COMPLETE:
->   `CommittedOnlyReads`' guard derives the inherited set from an `include_str!` scan of the trait
->   and the impl block, so a new defaulted method reds it; the view prose claims only what that
->   guard checks) · `ec60c2aa` + `a41b06b4` (`D25-SPECCITE2` failed-kept, `D25-SPECCITE3`
->   failed-kept: the oracle over `crates`, `app/src-tauri/src` and `xtask` is at ZERO survivors,
->   69 files re-cited across the three sweeps; three sentences the lens contradicted from the cited bytes are
->   `D25-SPECCITE4`, comment-only, next code wave; four `SPEC §14.3` cites in `app/src`
->   TypeScript and the single-digit `SPEC §n.n` class are declared residuals) ·
->   `1315553f` (`TG-F7` failed-kept, `MD-32` closed by reference: `subagent_gate.py` denies an
->   undecodable, unparseable or non-object payload through the decision JSON instead of passing it
->   as the main session; the outer handler's pre-identity arm and empty stdin still allow, so
->   `TG-F7b` closes those with an executed deep-nesting fixture; hook lane, builds alone) ·
->   `bbadfdfb` (`CW-N29` premise corrected: the audit digest that arrives with an async `Agent`
->   launch is rendered over an EMPTY transcript, so its totals are 0 by construction and are not
->   evidence; the post-completion `.toon` is) · `91a6fc6e` (`TG-F7b` COMPLETE: every
->   pre-identity gate failure, including any exception class and empty stdin, denies through the
->   decision JSON, executed deep-nesting fixture; residuals on the record) · `88b396d7` (`CW-N29`
->   failed-kept: the audit digest's `git_mut` flag breaks on shell metacharacters so both executed
->   bypass spellings flag, and a zero-call digest names itself a launch-time snapshot; the quoting
->   residual, the absolute test path and the gate's exempt set are `CW-N29b`, hook lane) ·
->   `7c2c39ec` (`D25-SPECCITE4` failed-kept, fourth prose-truth round: the ordering guarantee
->   "sorts below live hits" is false below the declared veracity weight; `D25-SPECCITE5` deletes
->   rather than rewords) · `6f081434` (`EB-B4k` failed-kept: the env-lock scan sees the crate's
->   four indirect readers and drops line-leading commented locks; quoted and trailing lock
->   mentions, `cfg(all(test, ..))` regions and the guard mutators are `EB-B4k2`) · `5ff5e05c`
->   (`MD-27v` failed-kept: a working-stamped enrichment submit refuses as a tagged, retryable
->   `CasDrift` carrying the remedy; the in-memory double, the port trait rustdoc and the mcp
->   docstring still describe `WorkingBandApply` on that route and no contract case covers it, so
->   `MD-27v2` moves the clobber-remedy vocabulary into hylla-storage and adds the contract case on
->   both backends) · `8159e9b7` (`D25-SPECCITE5` COMPLETE, the cite chain's fifth and final round:
->   both guarantees deleted rather than reworded, both lenses SUPPORTED; residuals on the record) ·
->   `33717450` (`MD-27v2` COMPLETE: `REMEDY_MARKER` and `ClobberRemedy` live in hylla-storage as
->   the only definitions, libsql and mcp consume them with byte-identical wire text, the in-memory
->   double raises the same `CasDrift`, one contract case runs on both backends; residuals routed to
->   `MD-27p`) · `ea4bd5c2` (`EB-B4k3` COMPLETE, the env-lock scan's fourth and final round: a
->   per-line lexer in the shape of `xtask/src/env_guard.rs` with eleven shape tests, so a helper
->   revert reds a named test; the open-body residual is named first in the module doc) ·
->   `68f6d512` (`CW-N29b`..`CW-N29e`, hook lane, all failed-kept and landed together once safe:
->   the audit suite is an exempt script a QA persona can run; four rounds of falsification
->   composed filesystem resolution with a persona-controlled component (leaf link, lexical `..`
->   collapse, missing component EXECUTED, repointed directory link), so the exemption now pins by
->   EXACT STRING with no resolution of the operand and survived an executed escalation hunt;
->   THREE DEVELOPER-FACING SECURITY NOTES are on those records: the realpath-exemption-plus-symlink
->   class, lexical-before-physical normalisation, and the within-string race a PreToolUse gate
->   cannot win by resolving paths) · `294917ba` (`CW-N29f` failed-kept: the sibling-mutation guard
->   word-breaks on every paren and ranges over substitution bodies, the operand compare is
->   verbatim, the audit suite's child exit needs two keys; falsification found no escalation, only
->   two over-claiming docstrings and the sentinel's unlocked env half, owned by `CW-N29g`; the same
->   commit lands `EV-CASDRIFT` FAILED as a DEVELOPER-FACING FORK — the builder's 73-site survey shows
->   the clobber refusal is reached from plain `apply`, the contract suite and the mcp "retryable"
->   arm sit outside its paths, and `advance.rs`/`apply.rs` record DL-70 ruling 5 as having chosen
->   `CasDrift` deliberately, so widening the port error space needs a new dated ruling naming what
->   it supersedes BEFORE the four-droplet re-cut on that record is planned) · `CW-N29g` COMPLETE
->   (both twins SUPPORTED: the two guard docstrings state only their real reach and the audit
->   suite's child exit is locked on BOTH keys, falsifier observed red 20/21; two residual
->   sentences with the lens's exact text are owned by `CW-N29h`, comment-only, hook lane alone) ·
->   `CW-N29h` failed-kept (the falsifier refuted a sentence the RECORD had dictated from the previous
->   lens's replacement text — a lens's replacement is a claim like any other; `CW-N29i` states truth
->   conditions only and requires a pasted trace per sentence) · `40001504` (`EV-OVERLAP-VEC-b`
->   failed-kept: a 625-line route-ranging module drives migration, candidate apply, abandon,
->   promotion, error rollback and two-handle interleaving into one pairwise-disjointness oracle,
->   the schema-constraint option rejected on two byte-verified grounds; both lenses converge on a
->   module-doc sentence transposing the node-window negative-end convention onto this table, and the
->   falsifier found the miss list silent on the one arm that MINTS an abutting pair, which no test
->   reaches; `EV-OVERLAP-VEC-c` owns that arm, the doc truth conditions and the inverted-end
->   hardening) · `5e14f2b8` (`CW-N29i`: both paren-guard docstrings rewritten under one pasted
->   trace per sentence, four false universals DELETED, the builder's sweep reported empty) —
->   **and that trace EXECUTED a fourth hook-gate bypass, developer-facing:** on the MECHANISM arm
->   (builder, audit, closeout personas) the gate ALLOWS `bash -c "(cp a HYLLA.md)"`, `sh -c` and
->   `eval` of the same shape while the paren-free spelling is denied, because the carrier payload
->   extractor truncates at a leading paren; `CW-N29j` owns the executable fix and runs alone on the
->   hook lane ahead of every other dispatch — landed at `92a119f1` (`_paren_body`, 11 cause-pinned
->   cases, 27-shape executed hunt with every ALLOW inert or read-only; proof SUPPORTED, falsification
->   REFUTED on the generalized claim: two further carrier shapes are SUSPECTED by bytes to escape the
->   mechanism arm — an eval word list with a NON-leading paren, and a `-c` payload behind the `--`
->   option terminator on the shell branch — plus an undocumented here-string residual; `CW-N29l`
->   executes both first and closes them, hook lane alone, ahead of `CW-N29k`) · `775f6951`
->   (`CW-N29l`: BOTH suspected escapes REPRODUCED on the unchanged hook and closed — the eval word
->   list reads a paren body at any position, the shell branch skips one `--` (measured: bash consumes
->   exactly one); a `DENY-GIT` cause token pins the git twins; 715/715 — and its executed hunt found
->   the here-string carrier `bash <<< "cp a HYLLA.md"` / `bash <<< "git commit -m x"` OPEN on the
->   mechanism arm, because the extractor keys on a flag and a here-string carries none; `CW-N29m`
->   closes it, hook lane alone — landed at `411ddab7`, 723/723, then FAILED-KEPT: the falsifier
->   byte-traced a SECOND here-string that bash applies last while the reader returns at the first,
->   a here-string BEFORE the command word that becomes the command word, `bash < f.sh` and
->   `bash <(...)` unnamed, and the `CW-N29l` proof lens found eval words AFTER a paren body dropped
->   by a break). **TWELVE SPELLINGS ON ONE GRAMMAR SINCE `CW-N29j`, EVERY FIX AN EXTRACTOR PICKING
->   ONE PAYLOAD — DL-288's warning, measured.** `CW-N29n` removes the primitive: every operand of a
->   shell or eval command word is judged and any deny wins, the command word resolves past leading
->   redirections, and a script the gate cannot see (file operand, `<` from a file, process
->   substitution, piped stdin) FAILS CLOSED on the mechanism arm with a remedy-naming reason —
->   landed at `9e41c2b8`: `_carrier_payload` and `_here_string` are DELETED, the reproduction found a
->   THIRTEENTH spelling of its own (`bash -c -- -- "cp a HYLLA.md"`, one word past the old extractor's
->   reach), 21 rows added, two separate falsifier reverts each reddened a distinct row set, 744/744,
->   and ZERO pre-existing rows removed or re-expected.
->   **A named cost, deliberate, and MECHANISM-ARM ONLY:** bare `bash` and `bash --version` are
->   `DENY-CLOSED-SCRIPT` there, because a shell with no readable script reads stdin and the set of
->   flags that exit first is open; the reason names the remedy so an agent acts rather than routes
->   around. The restricted arm refuses a shell by allowlist non-membership BEFORE that rule is
->   reachable, and the orchestrator's own `bash <script>` gate recipe still runs — probe-verified.
->   **`CW-N29n`'s BLOCKING remainder is CLOSED at `b5d942b9` (`CW-N29p`).** The closing predicate no
->   longer asks whether any payload was collected; it asks whether standard input was SATISFIED by a
->   readable operand, so `cat f.sh | bash -s x` and its three siblings are denied and test-locked.
->   Suite 760/760, audit 21/21. That commit also pins the bare-redirection segment on BOTH arms,
->   whose restricted-arm verdict `CW-N29n` had flipped with nothing covering it.
->   **What is STILL open on this lane, each owed exactly one droplet, then the lane CLOSES:**
+>   **THE HOOK LANE'S OPEN REMAINDER, each owed exactly one droplet, then the lane CLOSES.**
 >   `CW-N29q` — a here-string on a NON-ZERO file descriptor still marks standard input satisfied,
 >   because the scanner strips the digit run and sets the flag unconditionally, so the shell reads
 >   its script from the pipe unseen. `CW-N29o` — a function substitution body inside a `bash`/`sh`
@@ -215,74 +94,30 @@
 >   redirection target spelled through a parameter expansion or a glob is judged as a literal, so the
 >   record band can be walked past; and the shell vocabulary omits the two dot-sourcing builtins, so
 >   a payload that sources a file has its script never asked about.
->   `8d6a77f8` (`EV-OVERLAP-VEC-c`: the Embedded arm IS reachable in
->   production — a backfilled pre-WG6 head with no bounding node row, then a first node row at a later
->   snapshot, then the re-embed — and only the new test reddens under the close-bound mutation, which
->   is the executed proof of the previous falsifier's MAJOR-2; the negative-end sentence is now true of
->   this table; the oracle flags inverted ends) · `0fc96ac7` (`EB-B1c`: the batch budget
->   rides the model setting from declaration to read-back with the declaring layer's provenance,
->   every exhaustive use on both blind surfaces updated, falsifier red on the read-back; then
->   FAILED-KEPT: the falsifier found a FIFTH exhaustive use no compiler sees — the FE's hand-written
->   TypeScript mirror lacks the field and the settings panel rebuilds the row from its draft on save,
->   so a budget declared through MCP is SILENTLY ERASED by an FE edit-and-save; `EB-B1c2` (FE lane,
->   Playwright) closes it; carried residuals, stated exactly: `AlgoModelSetting::to_layer_pairs` has
->   NO production caller, so the round-trip is proven only in a test helper (DL-89) — note
->   `Layer::from_typed_pairs` DOES have one, at `crates/hylla-config/src/layers.rs`, so do not say
->   "the projection helpers"; and the DTO-parity docstring is false because the write DTO cannot
->   project `max_batch_items` while `ModelEntry` reads it). `EV-OVERLAP-VEC-c` likewise failed-kept on a guard met in intent and missed in
->   letter (the migration test still compares zero pairs while two sentences say otherwise);
->   `EV-OVERLAP-VEC-d` owns it, test-only. · `42dc38db` (`MD-27p` failed-kept: the working-band
->   clobber refusal now names the bound that COLLIDED, through a typed adapter enum rather than a
->   free-form label, with all ten start-passing call sites checked by both lenses and the pair
->   bidirectionally locked so the bound cannot be a constant in either direction; the port gained a
->   pinned-bytes test; the PROOF sweep over added lines was empty, the first such result on that axis
->   in this cascade, while the FALSIFIER found one false universal in the added prose. Refuted on the
->   UNLOCKED-HARDENING class: the bound label is not port
->   vocabulary at all, since the adapter enum is private and the double renders the same two labels as
->   hand-written literals that the shared contract case never asserts, so changing the double's label
->   leaves every suite green. Two backends agree by hand with nothing holding them together.
->   `MD-27p2` joins them through the contract case and repairs three prose defects, including a
->   docstring claiming no reader holds the port to a spelling while the MCP enrichment suite asserts
->   that remedy sentence verbatim end to end). · `ed030dee` (`EV-3o2` failed-kept: the command-line
->   band fixture now READS the stored overlay back through the port and asserts its start lies below
->   the committed pin, so the band clause being the sole exclusion is proven rather than argued, and
->   the duplicated trait MUST-NOT is stated once, comment-only. **Refuted on a PLANNER defect that is
->   mine:** the record prescribed a one-part falsifier and claimed a bare reorder would silently mint
->   the overlay above the pin. `advance_working_set` REFUSES that with a loud `SessionBandMismatch`
->   whose docstring names the case, so the mutation dies at setup above the graded assertion and the
->   clause was unsatisfiable as written; the builder found the constructible two-part mutation,
->   called the setup death collateral rather than detection, and reported all three stages.
->   `EV-3o3` corrects the comment and re-runs the real falsifier; `EV-3o4` closes the structurally
->   identical `hylla-mcp` sibling fixture that BOTH lenses found unasserted).
->   The transferable rule is `docs/CASCADE_METHODOLOGY.md` §3.1 shape 5. `CW-N29i` itself then failed-kept on its NINTH prose round (an example printed unquoted
->   where only the quoted spelling is unseen): the medium is wrong, so `CW-N29k` binds every docstring
->   example to a locked suite row through a reconciliation case rather than writing another sentence.
->   `EV-3n` COMPLETE at `015900b1` (the CLI GraphSource forwards storage's band rule; direct
->   node_exists_at oracle at a committed pin, band-clause discrimination verified through the read
->   path; residuals to `EV-3o2`: assert the overlay start below the pin, carry the MUST-NOT once).
->   `CW-N29o` (PENDING, hook lane, alone) owns the function-substitution gap: a funsub body inside a
->   `bash`/`sh` carrier payload is unmasked. **This host's bash is 5.3.15 and RUNS funsub — measured
->   by inert probe — so the earlier "unreachable on bash 3.2" dismissal is FALSE.** The Bash tool's
->   own shell is zsh, which has no funsub, so the bare spelling is not the vector; the carrier is.
->   **Shipped, all twin-graded — five of the seven settings/e2e units landed `failed`-with-work-kept
->   under the refuting-twin rule (`ECR-58`, `ECR-60`, `ECR-61`, `ECR-62`, `ECR-63`), each refutation
->   owned by a successor:** `crates/hylla-log` is the ONE process-wide log seam
->   (`LogBridge {Capture, Leave}`, `LogSink {Stdout, Stderr}`, typed `LogInitError`, fail-loud on an
->   invalid `RUST_LOG`), installed by three hosts — desktop (refusal to `log-refusal.txt` beside
->   settings.db, locked by `app/src-tauri/tests/log_refusal.rs`), devserver, and `hylla-cli` on
->   STDERR because `hylla serve` speaks MCP on stdout; HYLLA.md §10 row `hylla-log` is the current
->   truth. `hylla-mcp/src/tools/skill.rs` recovers `StorageError::ReadOnlyView` by TYPE through the
->   `CheckRunError` boxes and answers `invalid_params` `{hylla_error: read-only-view, refused_method}`.
->   `hylla-settings` LIST reads now ride the shared busy/locked retry budget — `util::list_drained`
->   (both arms, statement issue plus FIRST step inside the budget, drain outside) and
->   `event_log::events_after`, exhausting to `LockRetryExhausted` (devserver 503 + `Retry-After`);
->   the event page's inlined limit probe gained the `PREALLOC_CAP` clamp it lacked — the unit seam
->   aborted with `capacity overflow` under `usize::MAX` (executed), and the unvalidated `limit` on
->   `GET /workflow_events` reaches it (analytic, never executed through the route). The e2e tier: the
->   settled-summary LEDGER declares graph-scale's `rendererReady || !observed.ready` read (a
->   deterministic red since `daf461f2`), and the settings-harness Tauri mock's LIST arm now rejects a
->   non-2xx like its siblings — the `rows.map is not a function` red was an honest backend 500
->   (`database is locked` on the READ side, the hole `HS-4` left after fixing writes) hidden by that arm.
+>   **THE DEFECT CLASS THIS WAVE KEPT PAYING FOR, and the rule it produced.** A droplet lands a
+>   real narrowing and then FAILS on a SENTENCE — nine consecutive prose rounds on one docstring,
+>   five on another. The medium is wrong. The two droplets named above are the response: one stops
+>   writing sentences and binds each docstring example to a locked suite row; the other replaces a
+>   false one-source claim with a check that RANGES over both renderers. Point at a machine-checked
+>   artifact instead of asserting
+>   the property in prose. The methodology home is `docs/CASCADE_METHODOLOGY.md` §3.1 and §6.4.
+>   **This host's PATH bash is 5.3.15 and RUNS function substitution**, measured by inert probe, so
+>   the earlier dismissal of that gap as unreachable on bash 3.2 was false in its bash half; its zsh
+>   half held, and the Bash tool's own shell is zsh, so the bare spelling is not the vector and the
+>   carrier is.
+>   **Shipped, all twin-graded — five of the seven settings and e2e units landed
+>   `failed`-with-work-kept under the refuting-twin rule (`ECR-58`, `ECR-60`, `ECR-61`, `ECR-62`,
+>   `ECR-63`), each refutation owned by a named successor on its record.** What that work ESTABLISHED
+>   and other code may now rely on: `crates/hylla-log` is the ONE process-wide log seam, installed by
+>   three hosts, and HYLLA.md §10's `hylla-log` row is the current truth for its shape; the skill MCP
+>   surface recovers a read-only-view refusal BY TYPE rather than by string and answers with a tagged
+>   `invalid_params`; `hylla-settings` LIST reads ride the shared busy-and-locked retry budget and
+>   exhaust to a typed error the devserver renders as 503 with `Retry-After`. **THE HAZARD THAT
+>   OUTLIVES IT, and it is the reason a green FE suite is not evidence:** the settings-harness Tauri
+>   mock's LIST arm had been ACCEPTING a non-2xx, so an honest backend 500 — a locked database on the
+>   READ side, the hole left after the WRITE side was fixed — surfaced as a JavaScript type error and
+>   was read as a frontend defect. A mock arm that does not refuse what the real backend refuses
+>   converts a backend fault into a frontend mystery.
 >   **MEASURED AND NOT CLOSED:** one full e2e run at `ac225008` lost the Vite HMR socket for five
 >   mobile-project tests at one instant ~33 s after the workers started (each reloaded mid-test);
 >   whether every client dropped or only a subset is the OPEN discriminator. That run directory has
@@ -306,9 +141,11 @@
 >   not bound a fault that produced five drops in one run; the next experiment is N ≥ 5 `--trace on`
 >   repeats reading per-project coincidence of any hit. Same run, newly OBSERVED: two tablet
 >   `trust-gate` tests drive a real `POST /ingest` at a never-created path, get 500 on every run, and
->   pass because they assert dialog state only (`ECR-68`, probing); 22 forwarded client
+>   pass because they assert dialog state only (`ECR-68`, FAILED with its finding kept); 22 forwarded client
 >   `TypeError: Cannot read properties of undefined (reading 'metadata')` lines from `FileExplorer`
->   under a green suite (`ECR-69`, pending). Trigger of the drop still unknown.
+>   under a green suite (`ECR-69`, FAILED with its finding kept; both twins REFUTED it on
+>   ATTRIBUTION, so the count and its cause are on that record and are not what this sentence once
+>   said). Trigger of the drop still unknown.
 >   **LANDED AFTER THE PUSH (unpushed):** `bcd6604b`/`8436092f` (`ECR-64` failed-kept → `ECR-67`
 >   complete, `ECR-65` complete: both saturating-limit tests seed `PREALLOC_CAP + 2`, which reddens a
 >   LIMIT clamp on either side of its `saturating_add`; a seed of cap + 1 did not) · `1701dc08`/
@@ -316,11 +153,12 @@
 >   name the three writer-visible targets, `FOREIGN_TARGET` is `rmcp::service`, the sibling-denial
 >   guard ranges all five levels). Four comment rounds on ONE test: two of the four refutations were
 >   the orchestrator's own brief wording (recorded on the nodes).
->   **OWED:** `ECR-68`/`ECR-69` probes; the `truncated == false` direction on the explicit-limit arms
->   (declared on the `ECR` root); nine bare single-row `settings.db` gets still answer `Backend` under
->   a rival lock (successor set on the `ECR` root); Sol passes on `ECR-58`, `EB-B4h`, `EB-B4o`,
->   `EB-B4t` (Sol usage-limited until 2026-09-06 20:35 PT, every falsification this wave was an Opus
->   fallback and says so); one-word `which` at `hylla-log` `lib.rs:851` (declared on `EB-B4`).
+>   **OWED:** the successors `ECR-68` and `ECR-69` carry, both having FAILED with their findings kept
+>   after both twins refuted them on attribution; the `truncated == false` direction on the
+>   explicit-limit arms (declared on the `ECR` root); nine bare single-row `settings.db` gets still
+>   answer `Backend` under a rival lock (successor set on the `ECR` root); the Sol re-passes listed in
+>   the index at the head of this bullet, which is their one home; one-word `which` at `hylla-log`
+>   `lib.rs:851` (declared on `EB-B4`).
 >   **READ THESE TWO EVIDENCE SETS BEFORE PLANNING:** `docs/evidence/state-audit-2026-09-05/` (seven
 >   parallel audits of THIS file, HYLLA.md, the records and the hooks — §0-START measured 49% true,
 >   18% false, 22% stale, HYLLA.md 16 false claims, 105 of 162 enforced hook rules undocumented; the

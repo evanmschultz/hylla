@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the band fixture comment says what a reorder actually does",
   "objective": "SUCCESSOR OF EV-3o2 (FAILED, work KEPT at ed030dee; the overlay-start assertion itself is good and both lenses verified it reads stored state through the port rather than restating the fixture). THE DEFECT IS THE RECORD I WROTE AND THE COMMENT THAT INHERITED IT. EV-3o2 prescribed a one-part falsifier, moving the later committed apply above the working-set open, and claimed it would silently mint the overlay above the pin. Storage REFUSES that: advance_working_set compares the open band against the artifact head band and returns a loud SessionBandMismatch, and its own docstring names that exact case, so the mutation dies at SETUP above the graded assertion and can never red it. The fixture comment now asserts that impossible hazard as fact. THE WORK: correct the comment to say what a bare reorder actually does and that the CONSTRUCTIBLE two-part mutation, the reorder plus re-minting the overlay at the band it is then bound to, is what the assertion catches; say that the sole-exclusion sufficiency rests on the assertion together with the pre-existing head positive control, since a start below the pin does not by itself exclude a window-end, scope, branch or artifact exclusion; and re-run the two-part mutation as the recorded evidence. RE-DERIVE every coordinate. WHY only; section 8.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "EV-3o2"

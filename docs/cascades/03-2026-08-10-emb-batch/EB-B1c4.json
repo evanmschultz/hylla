@@ -1,0 +1,42 @@
+{
+  "id": "EB-B1c4",
+  "cascade": "03-2026-08-10-emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the new spec gets its settled-summary disposition",
+  "objective": "COLLATERAL OF EB-B1c2, found by its proof twin by EXECUTION rather than by reading: the tier-wide settled-summary guard requires EVERY spec file under the end-to-end directory to carry a disposition in its LEDGER, and EB-B1c2 added a new spec file. The guard now fails at all three viewport projects naming that file, so the whole tier exits non-zero and the section 2.1 e2e step is RED on this tree. The LEDGER lives in a spec that was NOT in EB-B1c2 paths, so its builder could not close it in scope, which is a PLANNER path-scope defect of mine rather than a builder failure. THE SEAM: the new spec carries the disposition that is TRUE of it, chosen by reading what the dispositions mean rather than by copying a neighbour, and the tier goes green. NAME THE PROPERTY, NOT THE MUTATION: the guard must still fail for a spec that has no disposition, so do not weaken it, widen it, or add a default arm; a carve-out that makes the guard say YES more often is a bypass. Test-only, one file. RE-DERIVE every coordinate. WHY only; section 8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c2"
+  ],
+  "paths": [
+    "app/tests/e2e/settled-summary.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE ORACLE: the full end-to-end tier exits ZERO, with the settled-summary coverage test green at all three viewport projects, and its own exit status pasted. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: remove the new disposition entry; exactly that coverage test reddens naming the file, at three projects. REFUTING OBSERVATION: the coverage test green with the entry removed, which would mean the guard was weakened rather than satisfied.",
+    "GUARD, may only say NO: the guard itself is UNCHANGED in strength. No default arm, no wildcard, no directory exemption, no widening of what counts as covered. A spec file with no disposition must still fail. REFUTING OBSERVATION: any edit that makes the guard accept a case it previously refused.",
+    "GUARD, may only say NO, prose truth conditions with no wording dictated: the disposition chosen is the one that is TRUE of the new spec, and if the LEDGER carries a reason field or comment it says why in terms of what that spec actually asserts. REFUTING OBSERVATION: a disposition copied from a neighbour whose situation differs.",
+    "GUARD, may only say NO: test-only, one file, no production line changed, every other test in the tier keeps its verdict, and the type check and the linter both report their own exit status. WHY only, section 8."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 3,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "env -C app pnpm test:e2e with its own exit status pasted, which runs the type check and then the whole tier; the settled-summary coverage test green at all three viewport projects. FALSIFIER, RUN AND OBSERVED RED then restored with Edit: remove the new disposition entry and observe exactly that test red at three projects."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
