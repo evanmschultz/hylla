@@ -665,6 +665,16 @@ BANNED[1]: "NEVER haiku or luna. Fable retired 2026-08-05. No sonnet carve-out r
   "pass" is not authoritative: parent verifies real bytes, diffs, named test/probe output;
   missing required edits/tests = did not happen → re-dispatch. Zero graphify-first calls =
   process violation. Builders return plain text; do NOT give them output schemas (K5).
+- **QA PERSONAS ARE READ-ONLY BY DESIGN (DL-291).** All four hold `Read, Grep, Glob, Bash` and NO
+  `Edit`/`Write`; a twin grades by READING and by RUNNING WHAT ALREADY EXISTS, never by mutating.
+  **A "FALSIFIER, RUN AND OBSERVED RED" clause therefore addresses the BUILDER**, which holds `Edit`.
+  The twin verifies the red from the builder's pasted evidence; the ORCHESTRATOR closes it by
+  reconciling the tool-call stream and confirming any restore with `git diff --exit-code` — never
+  from the stream alone, which truncates each cell at 77 chars, so grep the DIRECTORY PREFIX and not
+  the basename. An EXECUTED adversarial mutation wanted from a LENS rather than a builder goes to Sol
+  via headless `codex exec`, outside the persona gate. **A brief asking an Opus twin to mutate is a
+  defect in the brief, not a failure by the twin.** The rival "a twin is a WRITER" doctrine in
+  `check_nodes.py` was NEVER ratified and is VOID; `CW-N46` owns striking it.
 - **ORCHESTRATOR DOC OUTPUT GETS THE SAME ADVERSARIAL QA AS A BUILDER DIFF (HARD, 2026-08-03).**
   Orchestrator's own writing to `docs/HANDOFF.md` §0-START, `HYLLA.md`, `CLAUDE.md`,
   `docs/MVP_DECISIONS_LOG.md` is NOT self-certifying. Before a handoff or governance edit is
