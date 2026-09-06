@@ -1,0 +1,58 @@
+{
+  "id": "RM-C13",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "ranging admission test for the exempt-suite group: a member writes nothing into the repository",
+  "objective": "The gate exempt-suite tuple grants STRICTLY MORE authority than the validator pin - those scripts WRITE - and the ONLY justification recorded for membership is that each builds its fixtures under its own mkdtemp root and creates nothing in the repo. Nothing enforces that justification today, and this repo has a MEASURED exempt-path-plus-symlink bypass, so a member writing through a link into the tree satisfies every existing test. Add ONE test to the gate suite that RANGES over the tuple rather than enumerating it: for every member, take a content-hashed inventory of the repository, execute the member, and require the inventory to be unchanged. A later addition to the tuple is then admitted by this test automatically or fails it, which is what turns the RM-C9 widening from asserted into proven. Test-only: it adds no production line and grants no authority.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-SEAL"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "The test iterates the exempt-suite tuple itself rather than a literal list of names: adding a member to the tuple adds a case with no edit to the test, and the number of cases the run reports equals the length of the tuple.",
+    "For each member the repository inventory taken before execution and after execution is identical, where an inventory entry pairs a path with a content hash, so a write through a planted symlink changes an entry and fails that case.",
+    "The inventory walks the repository excluding only version-control internals and the build-output roots named in a single constant in the test, so dot-directories such as .claude and every other tracked and untracked file are covered rather than skipped case by case.",
+    "A member that exits non-zero fails its case with the member named and its output shown, so a suite that could not run is never read as a suite that wrote nothing.",
+    "FALSIFIER, run and observed RED: add a temporary member to the tuple that creates one file under docs/cascades. That case reports the new path as an added inventory entry and goes RED while every existing member stays green."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/hooks/subagent_gate.py",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "the exempt-suite tuple this test ranges over and the mkdtemp justification it turns into an enforced property"
+    },
+    {
+      "ref": ".claude/hooks/subagent_gate_test.py",
+      "anchor_state": "existing",
+      "kind": "code",
+      "importance": "primary",
+      "label": "the gate suite this test is added to"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 70,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -17,8 +17,8 @@
   ],
   "crates": [],
   "acceptance": [
-    "Every node id named in the deleted block appears in the output of cargo xtask work-index under the same status class, checked as set equality in both directions - so the block was a faithful cache and the replacement loses nothing, or the mismatch is reported and is itself the finding.",
-    "HANDOFF section 0-START contains no list of node ids and no per-node status word after the edit."
+    "Every node id named in the deleted HANDOFF block appears in the output of cargo xtask work-index, checked as ONE-DIRECTION containment that prints by name any id which does not - so the block was a faithful cache and the replacement loses no id. Set equality is explicitly NOT required and would be wrong: work-index computes over every cascade directory while the deleted block covers the active chain only, so a CORRECT work-index emits ids the block never named and reverse containment can never hold. That was the round-1 clause a correct fix would have failed.",
+    "GUARD: HANDOFF section 0-START contains no list of node ids and no per-node status word after the edit."
   ],
   "context_blocks": [
     {
@@ -46,7 +46,8 @@
   },
   "validation_plan": [
     "cargo xtask work-index",
-    "FALSIFIER, run and observed RED: run the set-equality comparison against the block as it stands BEFORE the edit. If it reports zero mismatches the cache was accurate and the deletion is safe; if it reports mismatches those are pre-existing false statuses and must be recorded rather than deleted silently. Either outcome is a result; a comparison that is never run is not."
+    "CONTAINMENT, run before the edit is committed so HEAD is the pre-edit tree: comm -23 <(git show HEAD:docs/HANDOFF.md | rg -oN '[A-Z]{2,3}-[A-Za-z0-9]+' | sort -u) <(cargo xtask work-index | rg -oN '[A-Z]{2,3}-[A-Za-z0-9]+' | sort -u) must print NOTHING. Anything it prints is an id the deleted block named that the derived view does not carry, named.",
+    "FALSIFIER, run and observed RED: delete one id from the derived view before comparing; the containment command must print that id. The round-1 falsifier could not go red because it called BOTH outcomes a result - zero mismatches meant safe, mismatches meant pre-existing false statuses - so nothing was ever falsified. This one has exactly one passing outcome."
   ],
   "unknowns": [],
   "seams": [],

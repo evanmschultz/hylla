@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "RM-E2",
-    "RM-E5"
+    "RM-E5",
+    "RM-E3g"
   ],
   "paths": [
     "crates/hylla-config/src/audit_retention.rs",
@@ -86,6 +87,11 @@
       "ts": "2026-09-06T12:00:00Z",
       "author": "planner-RM-E",
       "body": "OWED NON-WRITABLE FIELD EDIT - node.py cannot write unknowns. Set RM-E3.unknowns to exactly these two strings. [1] DESIGN FORK, NOT SILENTLY PICKED - orchestrator must rule. This droplet plans a startup prune inside build_server because it is the smallest deterministic design and the only shape whose claim is testable without a timer. A long-lived serve session then never prunes mid-run. The alternative is a bounded periodic task on the server. Rule before dispatch. [2] The declared key NAME and SHAPE are unchosen. Retention Forever must stay expressible, and a bare integer cannot carry it - a sentinel integer would be a silent cap, so the declaration shape needs a ruling alongside the key name."
+    },
+    {
+      "ts": "2026-09-06T18:14:00Z",
+      "author": "planner-RM-E-r2",
+      "body": "ROUND-2, closing MAJOR-10. The two forks are now a real node - RM-E3g kind human-verify - and this droplet is blocked_by it, so the stop is structural rather than documentary and a builder cannot be dispatched against an unruled key. The OWED unknowns text in the prior comment stands unchanged; RM-E3g restates both forks in its own objective. Acceptance clause 3 still names a key that does not yet exist and that is DELIBERATE - it becomes evaluable only once RM-E3g rules the name and shape, which is exactly the gate."
     }
   ],
   "outcome": null

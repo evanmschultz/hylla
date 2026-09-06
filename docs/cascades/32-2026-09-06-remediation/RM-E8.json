@@ -1,0 +1,113 @@
+{
+  "id": "RM-E8",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-E",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "wire the declared character budget through the MCP search result, elision reported",
+  "objective": "DEVELOPER RULING, round 2: apply_token_budget is WIRED, not deleted. crates/hylla-search/src/rank.rs near line 272 is the named enforcer of the NO SILENT CAPS invariant - its own module doc near line 18 and HYLLA.md section 10 both say so - and it has ZERO production callers, so the docstring is a false guarantee on a shipped public API item and the invariant it names is unenforced on the one surface that needs it. The MCP search result is that surface: an agent hands the hit list straight into a context window, and today the only reported bound is the row-count truncated flag from the storage page. Resolve a DECLARED character budget from the cascade, in the shape hylla-config already uses for weights - a defaults layer plus a resolver, folded into hylla-cli build_cascade and injected at serve time exactly as with_weights is - and cut the ranked hits with apply_token_budget before the tool result is built, surfacing the elided count as its own reported field distinct from truncated. The budget is ALWAYS ON and positive, refused loud on zero or negative the way resolve_cap refuses a zero PDF-gate cap; a zero budget elides every hit, which is the silent kill the invariant forbids.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "RM-E7"
+  ],
+  "paths": [
+    "crates/hylla-config/src/search_budget.rs",
+    "crates/hylla-config/src/lib.rs",
+    "crates/hylla-cli/src/cmd/common.rs",
+    "crates/hylla-cli/src/cmd/serve.rs",
+    "crates/hylla-mcp/src/lib.rs",
+    "crates/hylla-mcp/src/tools/search.rs"
+  ],
+  "crates": [
+    "hylla-config",
+    "hylla-cli",
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "A search whose ranked hits exceed the declared character budget returns a SHORTER item list carrying a NON-ZERO elided count naming how many hits were cut, and the SAME query against the SAME corpus under a larger declared budget returns every hit with elided zero - one observable carrying its own control, so a cut that reports nothing and a report that never cuts both go RED.",
+    "The budget comes from the DECLARATION and not from code: an operator TOML raising the budget wins over the shipped defaults layer with file provenance, and removing the defaults layer makes it a loud ConfigError MissingKey rather than a silent compiled fallback.",
+    "The cut reaches BOTH MCP search modes, keyword and vector, asserted separately - the two modes take different paths through crates/hylla-mcp/src/tools/search.rs near lines 509 and 546 and only one of them enters the weighted blend, so a budget applied inside the blend would silently miss vector results.",
+    "The reported elision is DISTINCT from the row-count truncation already on the result: a response can carry truncated false with a non-zero elided count, and the two fields are asserted independently in the same run so neither is read as the other.",
+    "A declared budget of zero or a negative is refused LOUD at resolver time with the typed config error naming the key, before any search runs - a zero budget elides every hit, which is the silent cap the invariant this droplet wires exists to forbid.",
+    "FALSIFIER, RUN and observed RED: drop the apply_token_budget call and pass the ranked hits through unchanged while leaving the resolver and the elided field in place. The over-budget assertion goes RED because every hit is returned and elided stays zero."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-search/src/rank.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "apply_token_budget near line 272 and Budgeted near line 256 - the enforcer to wire; its module doc near line 18 carries the false guarantee this droplet retires"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/search.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the two modes near lines 509 and 546 and the result assembly near line 594 carrying truncated and next_cursor - where the cut lands and where elided is reported"
+    },
+    {
+      "ref": "crates/hylla-config/src/weights.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "WEIGHTS_DEFAULTS_TOML and resolve_weights_config - the shipped defaults-layer-plus-resolver pattern this droplet mirrors exactly"
+    },
+    {
+      "ref": "crates/hylla-config/src/pdf_gate.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "resolve_cap near line 91 - the in-tree precedent for refusing a zero cap loud with InvalidCap rather than reading it as unlimited"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/serve.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "build_server and its with_weights injection near line 176 - the exact seam the budget follows"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/common.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "build_cascade near line 69 folding three defaults layers - the fold site for the new one"
+    },
+    {
+      "ref": "crates/hylla-config/src/search_budget.rs",
+      "anchor_state": "new",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the new declaration module this droplet adds"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 4,
+    "prod_loc": 80,
+    "test_loc": 115,
+    "prod_files": 6
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -E test(search_budget) - the cut and its two-mode coverage against the real tool surface, the narrowest command covering the observable.",
+    "cargo nextest run -p hylla-config -E test(search_budget) - the resolver its defaults layer and the zero refusal alone, a separate crate suite from the wiring half.",
+    "cargo nextest run -p hylla-cli -E test(serve) - the serve-time injection, the same seam RM-E2 uses for the audit attach.",
+    "cargo check --workspace --all-targets --all-features - the result struct gains a field on a surface the devserver consumes and that bin builds only under all-features.",
+    "FALSIFIER, RUN and observed RED: drop the apply_token_budget call while leaving the resolver and the elided field in place; the over-budget assertion must go RED with every hit returned and elided zero."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T18:34:00Z",
+      "author": "planner-RM-E-r2",
+      "body": "MINTED IN ROUND 2 as the owner the developer ruling requires: apply_token_budget is wired, not deleted, and the carried MINOR - a false-guarantee docstring naming an unenforced invariant on a shipped public API item - now has a node instead of evaporating when this segment closes. THE SINGLE ORACLE: a search whose ranked hits exceed the declared budget returns fewer hits AND reports how many it cut. Every other clause is a guard on that one observable. DESIGN DECISIONS TAKEN, with the rejected arms stated so plan-QA can attack them rather than guess. (1) The budget is ALWAYS ON and positive, refused loud on zero or negative, mirroring resolve_cap in pdf_gate.rs. Rejected: an optional or unbounded budget, because a sentinel meaning unlimited is the silent cap SPEC section 1.1.22 forbids, and because apply_token_budget of zero already elides every hit, so an unvalidated declaration turns a typo into a total blackout that reports itself as a legitimate elision. If the orchestrator wants an expressible unbounded budget, that is a ruling and this droplet is re-cut, not a choice for the builder. (2) Scope is the MCP search result only. Rejected: the fe-api leg, which serves a human viewport and not a context window, and the storage boundary, which has no notion of an agent budget. (3) elided is a NEW reported field beside truncated rather than a reuse of it - a character budget and a row-count page are different bounds and collapsing them would make each unreadable. ORDERING: blocked_by RM-E7 because this mutates hylla-config hylla-cli and hylla-mcp, and every earlier RM-E droplet either runs a hylla-cli suite - which builds hylla-config and hylla-search - or is being run against by one. It is the tail of the chain by dependency, not by preference. NO AUTO-MODE SHELL-IO BLOCK was received at any point in this session."
+    }
+  ],
+  "outcome": null
+}

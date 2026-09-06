@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "RM-C7",
-    "RM-C10"
+    "RM-C10",
+    "RM-C14"
   ],
   "paths": [
     ".claude/skills/cascade/SKILL.md",
@@ -49,7 +50,8 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "python3 -B .claude/skills/cascade/cascade_health_test.py - the suite that must stay green, run from the repo root"
+    "python3 -B .claude/skills/cascade/cascade_health_test.py",
+    "python3 -B .claude/skills/cascade/cascade_health.py docs/cascades"
   ],
   "unknowns": [],
   "seams": [],

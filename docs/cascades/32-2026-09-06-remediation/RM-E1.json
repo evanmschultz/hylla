@@ -5,8 +5,8 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "make every seeded default harness profile spawnable",
-  "objective": "The three profiles hylla-settings default_profiles() seeds into settings.db all carry mcp_seed None. hylla-runtime routes.rs to_harness_profile lowers None through unwrap_or_default() into serde_json Value::Null, and hylla-harness adapters/mod.rs turns Value::Null into AdapterError MissingMcpSeed. Every shipped default is therefore unspawnable, and the in-tree proof is hylla-runtime/src/lib.rs, whose test reads the seeded omp row and then patches mcp_seed by hand before it can spawn. Populate mcp_seed on all three seeded defaults with the empty-server-set seed the hylla-harness defaults already declare. Do NOT touch argv, timeouts or output_mode here - that is RM-E1b.",
+  "title": "make every seeded default harness profile config-seed materialisable",
+  "objective": "TWO sites carry the defect and BOTH must change. (1) crates/hylla-settings/src/harness.rs seed_default_harness_profiles binds a HARDCODED Value::Null into the mcp_seed column near line 370 and NEVER reads profile.mcp_seed - re-derive the line. (2) default_profiles near line 715 declares mcp_seed None on all three rows. Editing either alone leaves every seeded row NULL. hylla-runtime routes.rs to_harness_profile lowers None through unwrap_or_default into serde_json Value::Null and hylla-harness adapters/mod.rs turns Value::Null into AdapterError MissingMcpSeed, so every shipped default fails config-seed materialisation; the in-tree proof is the hylla-runtime test that patches mcp_seed by hand before it can spawn. Populate mcp_seed on all three seeded rows with the empty-server-set seed and bind the profile value at the seed site. THE CLAIM IS NARROW ON PURPOSE: this droplet proves config-seed materialisation returns Ok and nothing more. It does NOT make a default spawnable - the claude row declares OutputMode Json against an argv of claude -p that produces no JSON, which is RM-E1b. Do NOT touch argv timeouts or output_mode here.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -21,8 +21,9 @@
     "hylla-runtime"
   ],
   "acceptance": [
-    "Seeding a real on-disk settings.db through seed_default_harness_profiles and reading every row back through harness_list, then lowering each row with hylla_runtime::routes::to_harness_profile and handing each lowered tuple to the real adapter config-seed materialisation, produces Ok for EVERY seeded row - the assertion ranges over the full list harness_list returns, never a named subset, so a fourth shipped default cannot be added without being covered.",
+    "Seeding a real on-disk settings.db through seed_default_harness_profiles and reading every row back through harness_list with NO limit - harness_list takes an Option limit and passing Some would silently cap a fourth shipped default out of the range - then lowering each row with hylla_runtime routes to_harness_profile and handing each lowered tuple to the real adapter config-seed materialisation, produces Ok for EVERY row the listing returns, the assertion ranging over that list and never over a named subset.",
     "The same test run against a row whose mcp_seed is forced back to None fails with AdapterError MissingMcpSeed, so the oracle is proven to fire rather than passing vacuously.",
+    "The seeded ROW carries the seed, not merely the constructor: reading the mcp_seed column back out of the file for every seeded row yields a non-null value, which is what distinguishes fixing default_profiles alone from fixing the hardcoded Value::Null bind at the seed site as well.",
     "The existing hylla-runtime test that patches row.mcp_seed by hand no longer needs the patch: the hand-written Some(json) assignment is deleted and that test still passes against the row as seeded."
   ],
   "context_blocks": [
@@ -31,7 +32,7 @@
       "anchor_state": "existing",
       "importance": "primary",
       "kind": "code",
-      "label": "default_profiles() near line 715 - the three seeded rows carrying mcp_seed None"
+      "label": "BOTH sites - seed_default_harness_profiles binds a hardcoded Value::Null for mcp_seed near line 370 and default_profiles near line 715 declares mcp_seed None on all three rows; re-derive both lines"
     },
     {
       "ref": "crates/hylla-runtime/src/routes.rs",
@@ -46,6 +47,13 @@
       "importance": "primary",
       "kind": "code",
       "label": "the Value::Null arm that hard-fails MissingMcpSeed"
+    },
+    {
+      "ref": "crates/hylla-settings/src/harness.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "harness_list takes an Option limit near line 335 - the range clause must pass None"
     },
     {
       "ref": "crates/hylla-runtime/src/lib.rs",
@@ -78,5 +86,32 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T18:10:00Z",
+      "by": "planner-RM-E-r2",
+      "basis": "re-derived at bytes: TWO production sites change, seed_default_harness_profiles near harness.rs:370 plus the three mcp_seed declarations in default_profiles near :741 :757 :773, one file; test_loc rises for the added column-readback clause",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 10,
+        "test_loc": 85,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 8,
+          "measured": 10
+        },
+        "test_loc": {
+          "recorded": 70,
+          "measured": 85
+        }
+      }
+    }
+  ]
 }

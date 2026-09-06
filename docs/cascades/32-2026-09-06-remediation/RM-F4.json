@@ -6,22 +6,22 @@
   "kind": "build",
   "lens": null,
   "title": "no bare 1000000 in libsql production bytes: derive every band literal from Snapshot::SCALE",
-  "objective": "The GDD band predicate is v >= SCALE AND v mod SCALE != 0. Snapshot::SCALE itself is clean, one definition at crates/hylla-model/src/snapshot.rs:50, and the Rust predicate has one owner at crates/hylla-storage-libsql/src/apply.rs:662. SQL cannot call it, and MOST SQL binds SCALE as a parameter, which tracks a change. Three production sites do NOT: crates/hylla-storage-libsql/src/schema.rs:193 and :199 bake mod 1000000 = 0 into on-disk CHECK constraint DDL, and crates/hylla-storage-libsql/src/advance.rs:1661 hardcodes it in a COUNT FILTER. Those three cannot track a SCALE change at all. The fix is to interpolate Snapshot::SCALE where the literal is typed today. The emitted DDL text must stay byte-identical, because a CHECK constraint's text is persisted and a changed string is a schema migration this droplet does not want and does not plan.",
+  "objective": "The GDD band predicate is v >= SCALE AND v mod SCALE != 0. Snapshot::SCALE has one owner at crates/hylla-model/src/snapshot.rs:50 and the Rust predicate has one owner at crates/hylla-storage-libsql/src/apply.rs:662. SQL cannot call either, and MOST SQL binds SCALE as a parameter, which tracks a change. TWO production sites do not: crates/hylla-storage-libsql/src/schema.rs:193 and :199 bake mod 1000000 = 0 into on-disk CHECK constraint DDL, so they cannot track a SCALE change at all. Re-derived round 2: the previously named third site, advance.rs:1661, is TEST code - it is inside the helper row_counts at advance.rs:1653, below the cfg(test) at advance.rs:1475 - and has been struck from paths, from the red set and from context. The fix is to interpolate Snapshot::SCALE where the literal is typed today. The emitted DDL text must stay byte-identical, because a CHECK constraint text is persisted and a changed string is a schema migration this droplet does not want and does not plan.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
     "RM-SEAL"
   ],
   "paths": [
-    "crates/hylla-storage-libsql/src/schema.rs",
-    "crates/hylla-storage-libsql/src/advance.rs"
+    "crates/hylla-storage-libsql/src/schema.rs"
   ],
   "crates": [
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "A test that RANGES over every production source byte under crates/hylla-storage-libsql/src, excluding test modules, finds zero occurrences of the bare literal 1000000 or 1_000_000; it names any file and line that still carries one. The test is red against the pre-change tree at schema.rs:193, schema.rs:199 and advance.rs:1661.",
-    "The DDL string the schema module emits for the ingest_checkpoints CHECK constraints is byte-identical to the pre-change string, asserted against the literal expected text, so an existing database needs no migration."
+    "A test that RANGES over every production source byte under crates/hylla-storage-libsql/src, excluding test modules and excluding comment bytes, finds zero occurrence of the decimal literal 1000000 or 1_000_000; it names any file and line that still carries one. The test is red against the pre-change tree at EXACTLY crates/hylla-storage-libsql/src/schema.rs:193 and crates/hylla-storage-libsql/src/schema.rs:199, and at no other line. Every other occurrence in that tree sits below its file cfg(test) boundary - mapping.rs:891 below :346, ingest_checkpoint.rs:1486 below :1336, schema.rs:726 onward below :622, advance.rs:1661 below :1475 - and is therefore out of scope by construction rather than by exception.",
+    "The DDL string the schema module emits for the ingest_checkpoints CHECK constraints is byte-identical to the pre-change string, asserted against the literal expected text pinned verbatim in the test, so an existing database needs no migration.",
+    "STATED COVERAGE LIMIT, so the guard is not read as more than it is: the scan matches the two DECIMAL spellings only. It does NOT catch a hexadecimal or exponent spelling of the same value, a value computed at runtime, or a multiple such as the 2000000 that appears in test rows today. Widening it to arbitrary multiples is deliberately out of scope because every current multiple is test-only; a future production multiple is therefore an accepted residual and must be named as such rather than assumed covered."
   ],
   "context_blocks": [
     {
@@ -41,12 +41,12 @@
       "label": "on-disk CHECK constraint literal two"
     },
     {
-      "ref": "crates/hylla-storage-libsql/src/advance.rs:1661",
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:622",
       "anchor_state": "existing",
-      "anchor_text": "COUNT(*) FILTER (WHERE version_start % 1000000 != 0)",
-      "importance": "critical",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "high",
       "kind": "code",
-      "label": "production query literal"
+      "label": "the test boundary the scan must respect"
     },
     {
       "ref": "crates/hylla-model/src/snapshot.rs:50",
@@ -79,6 +79,43 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-06T18:06:00Z",
+      "author": "cascade-planner-opus",
+      "body": "ROUND-2 REPAIR. BLOCKING-2 and proof-lens MAJOR CLOSED. advance.rs:1661 re-derived at bytes this session: rg for the literal shows it at COUNT(*) FILTER (WHERE version_start % 1000000 != 0) on line 1661, inside async fn row_counts declared at 1653, and the file cfg(test) is at 1475 - so it is test bytes. The old acceptance excluded test modules AND asserted red at that line, which no correct fix could satisfy. Struck from paths, from context_blocks and from the red set; prod_files 2 to 1. Full production inventory of the bare literal under crates/hylla-storage-libsql/src, re-derived: schema.rs:193 and schema.rs:199, and NOTHING else - mapping.rs:891, ingest_checkpoint.rs:1486, schema.rs:726/733/741/749/757/765/773/810 and advance.rs:1661 all sit below their file cfg(test) boundary (346, 1336, 622, 1475 respectively). ORACLE RANGES rather than enumerates: it walks every production byte of the crate src, not a file list, so a NEW file baking the literal goes red. Acceptance clause 3 STATES what it does not cover - hex/exponent spellings, runtime-computed values, and multiples such as 2000000 - rather than leaving the guard to be read as total."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T18:05:00Z",
+      "by": "cascade-planner-opus",
+      "basis": "Re-derived round 2. advance.rs:1661 struck: it sits in test helper row_counts at advance.rs:1653, below the cfg(test) at advance.rs:1475, so it is TEST bytes and the droplet must not touch it. prod_files falls 2 to 1 and the crate rebuild is unchanged. prod_symbols falls 2 to 1 - only the schema DDL emitter changes. prod_loc 20 covers turning the two const DDL fragments into SCALE-interpolated text. test_loc rises 70 to 80 for the added coverage-limit assertions.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 20,
+        "test_loc": 80,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 20
+        },
+        "test_loc": {
+          "recorded": 70,
+          "measured": 80
+        },
+        "prod_files": {
+          "recorded": 2,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

@@ -6,11 +6,11 @@
   "kind": "build",
   "lens": null,
   "title": "ORCHESTRATOR-ONLY: move section 11 gotchas to docs/reference/GOTCHAS.md",
-  "objective": "Move HYLLA.md section 11 - 173 lines, about 3966 tokens, 14 percent of the always-loaded file - into docs/reference/GOTCHAS.md, leaving section 11 as a pointer naming when to read it. Section 11 is durable environment procedure plus dated measurement narrative; the procedure moves verbatim, the dated narrative is history that git and the decisions log already hold losslessly. HYLLA.md is orchestrator-written per HYLLA.md section 5 so a builder must not make this edit; the record specifies it and the orchestrator executes it. This buys blast radius and cost, not correctness - it catches nothing by itself, and the record says so.",
+  "objective": "Move HYLLA.md section 11 VERBATIM into docs/reference/GOTCHAS.md, leaving section 11 as a pointer naming when to read it. VERBATIM IS THE ROUND-2 CHANGE: the earlier cut moved the durable procedure and dropped the dated measurement narrative, which makes a correct move byte-indistinguishable from a lossy one and was the clause a correct fix would have failed. Editorial trimming of the dated narrative is a different seam with a different oracle and is deliberately not done here. The byte-count threshold is also GONE: round-1 falsification showed sub-80000 is unreachable once RM-A12 preserves the authored judgement, so the old clause contradicted its own sibling. docs/HANDOFF.md and HYLLA.md are orchestrator-written per HYLLA.md section 5 so a builder must not make this edit; this record carries no Rust and no code path at all. This buys blast radius and read-first cost, not correctness - it catches nothing by itself, and the record says so. Re-derived at HEAD: section 11 spans HYLLA.md:889 to :1061, carries 15 top-level bullet lines out of 76 in the whole file, and HYLLA.md is 1103 lines and 113076 bytes.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "RM-A3"
+    "RM-A12"
   ],
   "paths": [
     "HYLLA.md",
@@ -18,8 +18,8 @@
   ],
   "crates": [],
   "acceptance": [
-    "Every bolded gotcha lead-in present in section 11 before the edit appears in docs/reference/GOTCHAS.md, so the move loses no procedure - checked as set containment over that list, not by reading for sense.",
-    "HYLLA.md section 11 body is a pointer paragraph only, and the file byte count falls below 80000 from a measured 113076."
+    "MOVED, not copied and not trimmed: every line that left HYLLA.md arrived in docs/reference/GOTCHAS.md, and no line of GOTCHAS.md survives anywhere in HYLLA.md. Set equality between the departed set and the arrived set, named line by line when it fails - so a dropped procedure bullet is reported BY NAME rather than by a count that a drop-one-add-one edit passes.",
+    "GUARD: HYLLA.md section 11 body after the edit is a pointer paragraph naming when to read docs/reference/GOTCHAS.md and carries no top-level bullet, where section 11 is measured at HEAD as HYLLA.md:889 to :1061 carrying 15 top-level bullets."
   ],
   "context_blocks": [
     {
@@ -53,15 +53,22 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "rg -c \"^- \\*\\*\" docs/reference/GOTCHAS.md compared against the same count taken from HYLLA.md section 11 at the parent commit via git show",
-    "FALSIFIER, run and observed RED: drop one gotcha lead-in from the destination file; the containment comparison must report the missing lead-in by name."
+    "NOTHING DEPARTED IS LOST, run before the edit is committed so HEAD is the pre-edit tree: comm -23 <(git show HEAD:HYLLA.md | sort -u) <(sort -u HYLLA.md) | comm -23 - <(sort -u docs/reference/GOTCHAS.md) must print NOTHING. Every line it prints left HYLLA.md and never arrived, and is printed BY NAME - which is the set containment the clause asks for and which the old rg -c count could not produce, both because rg -c yields a number and because rg takes no line range so the section-11-scoped count it named was not producible by the command it named.",
+    "NOTHING ARRIVED SURVIVES IN PLACE: rg -F -f <(sort -u docs/reference/GOTCHAS.md | rg -v '^[[:space:]]*$') HYLLA.md must print NOTHING.",
+    "FALSIFIER, run and observed RED: drop one gotcha bullet from docs/reference/GOTCHAS.md; command 1 must print that bullet line verbatim. A comparison that answers with a number cannot name it."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T22:17:00Z",
+      "author": "planner-opus-r2",
+      "body": "SINGLE ORACLE. THE ORACLE IS: the section 11 text exists in exactly ONE place after the edit, and that place is docs/reference/GOTCHAS.md. Clause 2 is a guard and can only refuse. ROUND-2 CHANGES, each closing a named round-1 finding: (a) the instrument is now set containment printing the missing line BY NAME, not rg -c, closing proof MAJOR-4 and falsification MAJOR-9 - and MAJOR-9's second half, that rg takes no line range so the section-11-scoped count was not producible at all, is closed by comparing HYLLA.md against ITSELF at the parent commit, which needs no range; (b) the sub-80000 byte clause is DELETED, closing falsification BLOCKING-4, which showed it unreachable once the authored judgement is preserved; (c) the move is VERBATIM, closing the trap where a correct fix that dropped dated narrative failed the containment clause. This droplet catches nothing by itself and the objective says so."
+    }
+  ],
   "outcome": null,
   "sizing_rederived": [
     {

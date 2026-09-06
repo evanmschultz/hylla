@@ -46,6 +46,11 @@
       "ts": "2026-09-06T20:04:28Z",
       "author": "orchestrator",
       "body": "OWED EDIT APPLIED by the orchestrator across RM-C1 through RM-C12: every paths array named in the preceding comment is written and read back. RM-C11 is deliberately empty - it is a probe and writes no production file. The file-collision rule can now see all twelve, and it immediately found two real cross-segment collisions that were invisible while the arrays were empty."
+    },
+    {
+      "ts": "2026-09-06T22:36:12Z",
+      "author": "orchestrator",
+      "body": "TWO FINDINGS ROUTED FROM WITHDRAWN CASCADE 33, flagged by its round-2 planner and NOT picked by it, because both belong to the prevention segment rather than to a writer change. FINDING A: no rule anywhere reports a FAILED TARGET WHOSE WORK WAS KEPT. A jq sweep returns 407 such records corpus-wide. failed is terminal, so that work can never be resumed under its own id and nothing surfaces it; the split-verdict rule touches only an arbitrary subset of them. This is a live blind spot in cascade health and is exactly the class cascade_health.py exists to cover - consider it for RM-C1 through RM-C7 rather than assuming the split rule already covers it. FINDING B, A DESIGN FORK NOT A DEFECT: SEALING_VERDICTS is BOUND TWICE in check_nodes.py, at :432 with four members and at :1578 with six, and the two are not the same set. Unifying UP means hypothesis verdicts start sealing; unifying DOWN means the split rule refuses more. Both directions change what the checker reports over the whole corpus, so this needs a developer ruling before either is implemented, and it must not be resolved silently inside an unrelated droplet. ALSO SETTLED AND USABLE, re-derived twice by independent lenses: check_nodes.py is NOT IMPORTABLE - it reads sys.argv at module level and calls sys.exit(2) with no main guard, and its own suite drives it as a subprocess. Any droplet whose oracle assumes importing it is unbuildable as written."
     }
   ],
   "outcome": null,
@@ -76,6 +81,35 @@
         "prod_files": {
           "recorded": 0,
           "measured": 12
+        }
+      }
+    },
+    {
+      "ts": "2026-09-06T21:13:00Z",
+      "by": "cas_rs_plan",
+      "basis": "round-2 total: the proof lens 16/403/675/12 plus the repairs - C1 outside-repo guard, C5 and C8 declared baseline, C10 gate membership entry - plus two new children, C13 the ranging exempt-suite admission test and C14 the seeded round-cap baseline",
+      "derived": {
+        "prod_symbols": 18,
+        "prod_loc": 569,
+        "test_loc": 880,
+        "prod_files": 14
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 18
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 569
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 880
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 14
         }
       }
     }

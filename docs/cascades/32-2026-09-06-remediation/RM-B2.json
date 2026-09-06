@@ -18,8 +18,9 @@
   ],
   "crates": [],
   "acceptance": [
-    "Iterating the writer's OWN published status set, every non-terminal status accepts a transition to withdrawn and no status at all is accepted as a transition out of withdrawn, so a status added later is covered without editing the test and no member is enumerated by hand.",
-    "A refused transition writes no byte: the record on disk is unchanged after the refusal and the process exits non-zero."
+    "Iterating the writer OWN published status set, every non-terminal status accepts a transition to withdrawn, and the ONLY value the writer accepts out of withdrawn is withdrawn itself - the writer already permits a no-op self-transition for every terminal status at the set verb and at the outcome verb, so the closure claim is about MOVEMENT and a test iterating the set literally must carve that no-op out or it reds on a shape that is correct today. A status added to the set later is covered without editing the test and no member is enumerated by hand.",
+    "A refused transition writes no byte: the record on disk is byte-identical after the refusal and the process exits non-zero.",
+    "The two write paths agree: the set verb and the outcome verb reach the SAME transition table, so a withdrawn destination legal under one is legal under the other and a mutation to the table alone moves both."
   ],
   "context_blocks": [
     {
@@ -86,6 +87,11 @@
       "ts": "2026-09-06T21:00:39Z",
       "author": "orchestrator",
       "body": "BLOCKING AND STRUCTURAL, raised from repairing cascade 32 itself. A SPLIT VERDICT is UNRESOLVABLE with the verbs that exist, and it now blocks this cascade from ever sealing. check_split_verdicts fires when a target has any refuting lens AND any sealing lens whose status is not failed. The supporting lens lands its own outcome as complete with verdict supported. LEGAL_NEXT makes complete terminal with an empty successor set, so it can never become failed. outcome is write-once so the verdict cannot be amended. rerun refuses any node that is not failed. Therefore five targets in cascade 32 - RM-C, RM-D, RM-E, RM-F and RM-A10 - are permanently RED and the seal can never pass, no matter how well the plans are repaired. Minting a round-2 proof lens does NOT clear it, because the rule keys on the round-1 sealer still standing. STRONG SUSPICION worth measuring before building: this may be a contributor to 29 of 30 cascade roots never reaching complete. Candidate fixes for the builder to weigh: a supersede verb that mints a successor and repoints holders regardless of terminal status, marking the superseded record non-sealing; or allowing rerun on a complete QA lens whose target carries a refuting sibling verdict. Do NOT fix it by making complete non-terminal, which would let any node be silently reopened, and do NOT fix it by deleting the round-1 record, which destroys the audit trail the method depends on."
+    },
+    {
+      "ts": "2026-09-06T23:10:00Z",
+      "author": "cascade-planner",
+      "body": "ROUND-2 PLANNER RULING on the TWO WRITER GAPS routed here, and NEITHER stays on this droplet. Both are separate seams with their own falsifiers, so folding them here would give this droplet three oracles. GAP ONE, the missing pending-to-complete edge forcing a QA twin into two outcome calls: RULED - the OUTCOME verb walks the legal path itself in ONE call, so LEGAL_NEXT stays the single authority, complete stays terminal, and outcome stays write-once. Widening LEGAL_NEXT with a pending-to-complete edge is REFUSED: it would also legalise a bare set jumping a node straight to complete with no in_progress ever recorded, which is the ordering evidence the DL-212 barrier reads. New droplet RM-B8 owns it. GAP TWO, a SPLIT VERDICT with no discharge verb once the sealer landed complete: RULED - a new one-way WITHDRAW verb moves a TERMINAL record to withdrawn, recording why, and RM-B1 site 1614 then stops counting it as a standing sealer because withdrawn is DEAD there. That satisfies both prohibitions the orchestrator named: complete does not become non-terminal, and no record is deleted - the round-1 verdict stays on disk and stays readable. New droplet RM-B9 owns it. MEASURED CONTEXT the orchestrator supplied and I did not re-derive: 356 split verdicts exist, 355 have a failed refuter so the rerun verb already works on them today, and exactly one - the endpoint-validity EV-1-FIX target - does not. So RM-B9 is the verb for that one plus for every future sealer-already-complete case, not a bulk repair. The delegated-decision sentence that stood in this comment is WITHDRAWN: a planner may not hand a builder the choice."
     }
   ],
   "outcome": null

@@ -1,0 +1,82 @@
+{
+  "id": "RM-A12",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-AR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "ORCHESTRATOR-ONLY: move the section 10 inventory and judgement out of HYLLA.md",
+  "objective": "Replace HYLLA.md section 10 with a pointer at docs/reference/CRATES.md for the generated inventory and docs/reference/CRATE_NOTES.md for the authored judgement, and move the per-crate judgement cells VERBATIM into CRATE_NOTES.md with every implementation-status assertion placed inside a per-crate STATUS slot. HYLLA.md is orchestrator-written per HYLLA.md section 5 so a builder must not make this edit; RM-A3 already landed the Rust half and this record carries no Rust at all - that split is the round-2 repair of a record HYLLA.md section 5 made unassignable to anyone. WHY THE JUDGEMENT MOVES RATHER THAN STAYING: round-1 falsification established that the five generated facts appear in NO section 10 column, so generation alone gates nothing that was ever wrong. What section 10 actually carries is authored status prose, and the mechanisms that reach THAT are the slot rule and prose-anchors - so the prose has to land somewhere those govern, which HYLLA.md itself cannot be without going permanently red. Re-derived at HEAD: HYLLA.md is 1103 lines and 113076 bytes; section 10 spans line 850 to 888; section 11 opens at 889.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-A3"
+  ],
+  "paths": [
+    "HYLLA.md",
+    "docs/reference/CRATE_NOTES.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "MOVED, not copied and not reformatted: every line that left HYLLA.md arrived in docs/reference/CRATE_NOTES.md, and no line of CRATE_NOTES.md survives anywhere in HYLLA.md. A reformat of the same prose in place yields an empty departed set against a populated destination and FAILS the first half; a copy leaves the text in both files and FAILS the second. Round-1 falsification found the old clause satisfied by exactly that reformat.",
+    "For EVERY crate name docs/reference/CRATES.md lists, CRATE_NOTES.md carries a heading for that name and every implementation-status assertion under it sits inside that crate STATUS slot - iterated over the full CRATES.md key set, never a sample, so a file that slotted three crates and left twenty-five loose is RED.",
+    "GUARD: HYLLA.md contains no crates[N] toon header and no per-crate row after the edit."
+  ],
+  "context_blocks": [
+    {
+      "ref": "HYLLA.md:850",
+      "anchor_state": "existing",
+      "anchor_text": "## 10. Architecture map (per-crate; invariants inline)",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the section being replaced by a pointer"
+    },
+    {
+      "ref": "HYLLA.md:889",
+      "anchor_state": "existing",
+      "anchor_text": "## 11. Known gotchas",
+      "importance": "medium",
+      "kind": "doc",
+      "label": "lower boundary of the span - section 11 belongs to RM-A4"
+    },
+    {
+      "ref": "docs/reference/CRATE_NOTES.md",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the slotted destination for the authored judgement"
+    },
+    {
+      "ref": "docs/reference/CRATES.md",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "doc",
+      "label": "RM-A2 generates this; its key set is what the slot-coverage clause iterates"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "NOTHING DEPARTED IS LOST, run before the edit is committed so HEAD is the pre-edit tree: comm -23 <(git show HEAD:HYLLA.md | sort -u) <(sort -u HYLLA.md) | comm -23 - <(sort -u docs/reference/CRATE_NOTES.md) must print NOTHING; anything it prints is a line that left HYLLA.md and never arrived, named.",
+    "NOTHING ARRIVED SURVIVES IN PLACE: rg -F -f <(sort -u docs/reference/CRATE_NOTES.md | rg -v '^[[:space:]]*$') HYLLA.md must print NOTHING. This is the command a reformat-in-place and a copy-not-move both fail.",
+    "SLOT COVERAGE RANGES OVER THE KEY SET: for every crate name in docs/reference/CRATES.md, rg -F that name docs/reference/CRATE_NOTES.md must hit, checked by iterating the CRATES.md rows rather than spot-checking.",
+    "FALSIFIER, run and observed RED, BOTH directions: (a) delete one departed judgement line from CRATE_NOTES.md - command 1 must print that line; (b) paste one CRATE_NOTES.md judgement line back into HYLLA.md unchanged - command 2 must print it. A pair of commands where neither can print is the inert reformat passing, which is what round-1 falsification demonstrated against the old clause."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T22:15:00Z",
+      "author": "planner-opus-r2",
+      "body": "SINGLE ORACLE, named because this record carries three clauses. THE ORACLE IS: the section 10 judgement text exists in exactly ONE place after the edit, and that place is the slotted reference file. Clause 1 is that observable in both directions - nothing lost, nothing left behind. Clause 2 is the same move seen from the destination: relocation WITH SHAPE, because a move into an unslotted file cannot be governed and would leave the prose exactly as unreachable as it is today. Clause 3 is a guard and can only refuse. There is no second falsifier here: this record runs no code, builds no instrument and asserts nothing about whether any judgement sentence is TRUE."
+    }
+  ],
+  "outcome": null
+}

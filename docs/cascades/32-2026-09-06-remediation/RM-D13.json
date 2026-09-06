@@ -11,18 +11,19 @@
   "risky": false,
   "blocked_by": [
     "RM-D12",
-    "RM-D3"
+    "RM-D3",
+    "RM-D15"
   ],
   "paths": [
     "app/src/features/graph/GddPanel.tsx"
   ],
   "crates": [],
   "acceptance": [
-    "On a scratch trusted repository on a dedicated branch, an MCP GDD edit opens a working band and the panel in the desktop app shows it with a row count matching what the edit wrote.",
-    "Pressing Commit in the panel with a message produces a real git commit on that branch and promotes the band: git log shows the commit, git status is clean, and the panel returns to reporting no open session.",
+    "On a scratch trusted repository on a dedicated branch, an MCP GDD edit opens a working band and the panel in the desktop app shows it, with the band index, the highest consumed sequence and the exact working row count matching what the edit wrote, verbatim from the wire and never rounded or capped. This is the BAND-BEARING rendering: no FE-reachable path creates a working band, so RM-D12 cannot prove it and this node is where it is observed.",
+    "Pressing Commit in the panel with a repository path and a message produces a real git commit on that branch and promotes the band: git log shows the commit, git status is clean, and the panel returns to reporting no open session.",
     "Abandon on a second scratch session restores the touched worktree paths and clears the band, and the panel reflects it.",
     "The two refusals a user will actually hit are legible in the panel rather than only in a log: an unset commit identity, and an untrusted repo path.",
-    "GDD is never pointed at this repository's main branch during this verification. The gix path enforces the expected branch and errors on a mismatch; that is the control being relied on."
+    "GDD is never pointed at this repository main branch during this verification. The gix path enforces the expected branch and errors on a mismatch; that is the control being relied on. SAFETY SCOPE: packaging/lagom/gdd-editor.toml declares itself NON-OPERATIONAL legacy inventory, so an unprofiled hylla serve exposes all 36 tools to the editing agent. That is adequate for this ATTENDED verification on a scratch branch and is NOT adequate for unattended agent editing; M4, a real operational lagom GDD profile, is unplanned and escalated."
   ],
   "context_blocks": [
     {

@@ -6,11 +6,12 @@
   "kind": "build",
   "lens": null,
   "title": "M2b: per-run allow_dirty opt-in in the ingest launcher, never sticky",
-  "objective": "Surface RM-D4's flag in IngestLauncher as an explicit per-run checkbox that resets to unchecked after EVERY submit, success or failure. Hylla's dirty-tree refusal is the last line before an agent ingests a half-finished tree; a checkbox that stays on turns a deliberate one-off into a standing default nobody re-consents to. The oracle is the request body plus the control state - the backend behaviour is RM-D4's, not this droplet's.",
+  "objective": "Surface RM-D4's flag in IngestLauncher as an explicit per-run checkbox and prove the flag reaches the wire. Hylla's dirty-tree refusal is the last line before an agent ingests a half-finished tree, so the consent must be explicit and per run. THIS droplet owns ONE claim: the control exists, is accessible, and its state is what the POST /ingest body carries. The NON-STICKINESS property - that the consent cannot survive a reload - is a SEPARATE falsifiable claim and lives in RM-D14. Ordered AFTER RM-D6 so the launcher already has editable artifact id, branch and version fields: this spec really submits against the shared mutable corpus and must therefore pin a LITERAL artifact id, a genuinely unique version and a target smaller than the seeded fixture, none of which is possible while the launcher derives the id from basename.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "RM-D4"
+    "RM-D4",
+    "RM-D6"
   ],
   "paths": [
     "app/src/features/graph/GraphPage.tsx",
@@ -18,10 +19,11 @@
   ],
   "crates": [],
   "acceptance": [
-    "IngestLauncher renders a labelled checkbox, unchecked on mount, keyboard reachable and focus-visible, with an accessible name naming the dirty-tree consequence. Its state is component state only - nothing writes it to the settings store or to localStorage, so a reload cannot restore it.",
-    "ONE oracle in app/tests/e2e/ingest-dirty.spec.ts against the LIVE devserver on port 4952: the spec intercepts POST /ingest and reads the request body. Submitting with the box unchecked sends allow_dirty false or absent; checking it and submitting sends allow_dirty true; and after that request settles the checkbox reads unchecked again. Making the checkbox sticky - persisting it or omitting the reset - turns the third assertion RED.",
-    "The spec runs at 375x667, 768x1024 and 1280x800 and the checkbox is present, labelled and operable at all three, with zero console errors collected at each.",
-    "A submit that the backend refuses still surfaces in the existing [role=alert] with data-tone=error, and the checkbox is unchecked afterwards - a failed run must not leave consent latched on.",
+    "IngestLauncher renders a labelled checkbox, unchecked on mount, keyboard reachable and focus-visible. Its accessible description names BOTH consequences a user is consenting to: that a half-finished tree will be ingested, and that a dirty-tree ingest records NO release version even though the version field is filled in - RM-D4 routes that arm through the no-mapping pipeline entry, so the typed value is deliberately not recorded and the surface says so rather than dropping it silently.",
+    "ONE oracle in app/tests/e2e/ingest-dirty.spec.ts against the LIVE devserver on port 4952: the spec registers a route handler on POST /ingest that reads the request body and then calls route.continue(), so the request REACHES the real backend, and it asserts on the real response as well as the body. Submitting with the box unchecked sends allow_dirty false or absent; checking it and submitting sends allow_dirty true. A handler that FULFILS instead of continuing satisfies the body assertions with zero bytes reaching the backend, which is the binding-less false-PASS shape, so the response assertion is what forbids it. Removing the checkbox-to-request wiring, so the body always carries false, turns this RED.",
+    "PRECONDITION the spec must perform, not assume: the launcher submit runs through guardTrust, so an untrusted path raises TrustDialog and NO POST /ingest is ever sent. The spec grants trust for its target path first, following the existing app/tests/e2e/trust-gate.spec.ts pattern, and asserts the grant took effect before the ingest assertions run.",
+    "SHARED-CORPUS RULES, all three, because this spec really writes: it ingests a target measurably SMALLER than the seeded fixture so it cannot capture the largest-artifact default; under a LITERAL artifact id unique to this spec so that no other spec reads it is searchable; at a version genuinely unique rather than Date.now modulo 100000, which repeats every 100 seconds and re-maps a snapshot. It pins its starting scope with artifact_id and branch query parameters on GRAPH_URL.",
+    "The spec runs at 375x667, 768x1024 and 1280x800 and the checkbox is present, labelled and operable at all three, with zero console errors collected at each. A submit the backend refuses still surfaces in the existing [role=alert] with data-tone=error.",
     "pnpm -C app exec playwright test tests/e2e/ingest-dirty.spec.ts passes, and pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json is clean."
   ],
   "context_blocks": [
@@ -37,13 +39,26 @@
       "anchor_state": "existing",
       "anchor_text": "client.ingestStart",
       "importance": "high",
-      "label": "the exact call site to extend"
+      "label": "the exact call site to extend; RM-D6 has already replaced the basename and hardcoded literals here"
+    },
+    {
+      "ref": "app/src/features/graph/GraphPage.tsx:43-77",
+      "anchor_state": "existing",
+      "anchor_text": "guardTrust",
+      "importance": "high",
+      "label": "why the spec MUST grant trust first - an untrusted path raises TrustDialog and no POST ingest is sent"
     },
     {
       "ref": "app/tests/e2e/trust-gate.spec.ts",
       "anchor_state": "existing",
+      "importance": "high",
+      "label": "the existing grant-then-ingest pattern this spec follows"
+    },
+    {
+      "ref": "app/tests/e2e/README.md",
+      "anchor_state": "existing",
       "importance": "medium",
-      "label": "an existing spec that drives this same launcher through the trust gate"
+      "label": "the shared-mutable-corpus rules and why a second artifact must be provisioned"
     },
     {
       "ref": "app/tests/e2e/ingest-dirty.spec.ts",
@@ -61,7 +76,8 @@
   "validation_plan": [
     "pnpm -C app exec playwright test tests/e2e/ingest-dirty.spec.ts",
     "pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json",
-    "FALSIFIER, run and observed RED: remove the post-submit reset so the checkbox retains its state, and re-run the spec; the non-sticky assertion must FAIL while the two body assertions stay GREEN, proving the third clause is the one that catches stickiness. Restore, GREEN."
+    "FALSIFIER, run and observed RED: in GraphPage.tsx hardcode allow_dirty false on the ingestStart call so the checkbox no longer reaches the wire; the checked-arm body assertion must FAIL. Restore, GREEN.",
+    "FALSIFIER B, run and observed RED: change the spec's own route handler from route.continue() to route.fulfill() with a synthesized 200; the response assertion must FAIL, proving the oracle really requires the live backend and is not satisfiable by an interception alone. Restore, GREEN."
   ],
   "unknowns": [],
   "seams": [],
@@ -69,5 +85,28 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T14:00:00Z",
+      "by": "fe-planner-r2",
+      "basis": "re-derived round 2: the reset logic moved out to RM-D14, the trust-grant and route.continue legs moved in",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 30,
+        "test_loc": 105,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 35,
+          "measured": 30
+        },
+        "test_loc": {
+          "recorded": 95,
+          "measured": 105
+        }
+      }
+    }
+  ]
 }

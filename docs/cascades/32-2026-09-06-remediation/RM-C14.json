@@ -1,0 +1,68 @@
+{
+  "id": "RM-C14",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "ORCHESTRATOR-EXECUTED: seed the round-cap baseline so the cap lands green and shrinks",
+  "objective": "NO BUILDER MAY BE DISPATCHED HERE - a waiver is a policy declaration, so it is orchestrator-written governance under HYLLA.md section 5 and subject to the adversarial doc-QA rule there. Turning the DL-237 cap on reds the tree on day one: re-derived this session, 416 plan-QA records at round three or higher, across 16 cascade directories, whose rounds cannot be un-run. A permanent red is the exact failure this segment exists to prevent, because a permanent red gets normalised - 119 dead blockers was true for weeks. So the cap ships with a DECLARED baseline rather than a compiled exception: docs/cascades/ROUND_CAP_BASELINE.md names every family that is already over the cap, both tools read it, a named family is advisory and a family absent from it blocks. That is enforce-the-declaration rather than hardcodes-nothing violated, the file is the un-ignorable worklist, and every line deleted from it is a real unwedging.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-C5",
+    "RM-C8",
+    "RM-C7"
+  ],
+  "paths": [
+    "docs/cascades/ROUND_CAP_BASELINE.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "docs/cascades/ROUND_CAP_BASELINE.md holds one entry per plan-QA family already over the cap, each entry naming the cascade directory and the family base id, and the entry count equals the number of over-cap families the sweep reported on the run made before the file existed.",
+    "With the file in place a sweep of the real docs/cascades root reports zero blocking over-cap findings and exits 0, and those same families are counted on an advisory waived line.",
+    "With the file in place the validator run over every cascade directory that the new rule reddened before seeding prints its RESULT line with no failure from the cap rule.",
+    "The rule is still live: a plan-QA family taken to round three in any directory, and therefore absent from the file, is reported as blocking by both tools with the file in place, so the baseline grandfathers the measured backlog rather than disabling the cap.",
+    "FALSIFIER, run and observed RED: delete one entry from the seeded file. The sweep reports that family as blocking, exits WEDGED, and the zero-blocking clause goes RED - which is what shows the file is doing the waiving rather than the rule having been switched off."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/cascades/ROUND_CAP_BASELINE.md",
+      "anchor_state": "new",
+      "kind": "doc",
+      "importance": "primary",
+      "label": "the declared waiver both tools read; every line is a debt and deleting one is a real unwedging"
+    },
+    {
+      "ref": ".claude/skills/cascade/cascade_health.py",
+      "anchor_state": "new",
+      "kind": "code",
+      "importance": "primary",
+      "label": "the sweep whose waived and stale counters this file feeds"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "importance": "primary",
+      "label": "DL-237 part 2 caps plan-QA at two rounds; the baseline grandfathers what predates enforcement and never repeals the cap"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 110,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/cascade_health.py docs/cascades",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/19-2026-08-30-embed-split"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

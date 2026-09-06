@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "RM-C1",
-    "RM-B7"
+    "RM-B7",
+    "RM-C13"
   ],
   "paths": [
     ".claude/hooks/subagent_gate.py",
@@ -21,9 +22,10 @@
   "acceptance": [
     "A command that is python3 -B followed by the pinned relative path of the health sweep and a directory operand is ALLOWED when the payload cwd is the repo root, and the same command is ALLOWED under the physical absolute spelling from any cwd.",
     "That same command is REFUSED when the operand carries an interior dot-slash, any dot-dot, a doubled or trailing separator, or names a copy or a link, so the widening inherits the existing string-equality narrowing rather than a new one.",
-    "A python3 command naming any other .py path is still REFUSED with the existing message, and a command carrying two .py operands is REFUSED even when one of them is the newly pinned path.",
+    "A python3 command naming any other .py path is still REFUSED with the existing message, and a command carrying two script operands is REFUSED even when one of them is the newly pinned path.",
     "The refusal message printed to a confined persona lists the health sweep and its suite among the exempt spellings, so a persona that needs it is not left guessing.",
-    "The sweep entry is added to the read-and-print validator group and its suite to the write-capable suite group, matching how check_nodes and its own suite are separated today.",
+    "The sweep entry is added to the read-and-print validator group and its suite to the write-capable suite group, matching how the validator and its own suite are separated today.",
+    "ADMISSION TO THE WRITE-CAPABLE GROUP IS PROVEN, NOT ASSERTED: the pre-existing admission test that ranges over EVERY member of the exempt-suite tuple passes unmodified with the new entry included, so the property justifying membership - that a member creates nothing inside the repository, directly or through a link - is tested for the new member by the same code that tests it for the old ones.",
     "FALSIFIER, run and observed RED: match the operand by basename instead of the whole string. A planted docs/cascades path ending in the same basename is then ALLOWED and the refusal clause goes RED."
   ],
   "context_blocks": [
@@ -49,7 +51,7 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "python3 -B .claude/hooks/subagent_gate_test.py - the narrowest command covering this droplet, run from the repo root"
+    "python3 -B .claude/hooks/subagent_gate_test.py"
   ],
   "unknowns": [],
   "seams": [],

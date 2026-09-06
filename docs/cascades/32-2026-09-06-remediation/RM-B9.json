@@ -1,0 +1,68 @@
+{
+  "id": "RM-B9",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "node.py withdraw: discharge a standing sealer without reopening it or deleting it",
+  "objective": "A SPLIT VERDICT is unresolvable with the verbs that exist. The split rule fires when a target has any refuting lens AND any sealing lens whose status is not the refutation status. A supporting lens lands its own outcome as complete, complete is terminal with an empty successor row so it can never become failed, outcome is write-once so the verdict cannot be amended, and the rerun verb refuses any node that is not failed. The target is then permanently red and its cascade can never seal. MEASURED, supplied by the orchestrator and not re-derived here: 356 split verdicts exist in the corpus, 355 of them have a refuter carrying the refutation status so the rerun verb already discharges them today, and exactly ONE - the EV-1-FIX target in the endpoint-validity cascade - does not. FIX: a one-way WITHDRAW verb moving a record from a TERMINAL status to withdrawn, requiring a stated reason, refusing every non-terminal source because a live record is amended in place. Once RM-B1 has landed, the sealer test treats withdrawn as DEAD, so a withdrawn round-1 sealer stops standing and the split discharges. This satisfies both prohibitions: complete does NOT become non-terminal, and NO record is deleted - the round-1 verdict, its evidence and its timestamp stay on disk and stay readable, which is the audit trail the method rests on. EDITS THE ONE WRITE PATH: QUIESCED WINDOW, alone. PATHS ARE OWED - see the comment on this node.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "RM-B8"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "For every status in the writer own published set, a withdraw call is accepted if and only if that status has an EMPTY outgoing row in the transition table - the sources are derived by reading the table rather than enumerated in the test, so a status whose terminality changes later moves the covered set without editing the test - and an accepted call leaves the record at withdrawn with the stated reason recorded and every other field of the record byte-identical, outcome included.",
+    "A withdraw of a sealing QA lens whose target also carries a refuting lens clears that target SPLIT VERDICT problem from the checker, and the checker run over the same directory reports no NEW problem introduced by the withdrawal, so the discharge is proven by the red it removes rather than by the field it writes.",
+    "A withdraw call carrying no stated reason is refused with no byte written, and a withdraw of a record already withdrawn is refused, so the verb is one-way and never silently re-stamps."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:1614",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "SEALING_VERDICTS",
+      "label": "the sealer test that must read withdrawn as DEAD for this verb to discharge anything"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:34",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "complete",
+      "label": "the empty terminal rows that make this the only route out"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:555",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "def cmd_rerun",
+      "label": "the verb that already discharges the other 355 splits and refuses this one"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 38,
+    "test_loc": 80,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "the suite .claude/skills/cascade/node_test beside its module, run under the exempt bare-interpreter spelling, never cargo and never the workspace. The split-verdict clause runs the checker over a MINTED fixture directory carrying one split target, never the real corpus",
+    "FALSIFIER, must be RUN and observed RED. ONE: allow withdraw from a non-terminal status - clause 1 must go RED for every non-terminal source, and it must name them from the table rather than from a hardcoded list. TWO: have withdraw clear the record outcome while it moves the status - clause 1 byte-identity half must go RED, because destroying the verdict is exactly the repair the orchestrator forbade. THREE: leave the sealer test comparing the bare refutation literal, which is the pre-RM-B1 state - clause 2 must go RED because the withdrawn sealer still stands and the split problem does not clear, which is what makes the RM-B1 blocker real rather than conventional."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T23:30:30Z",
+      "author": "cascade-planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT - paths. Orchestrator, run the writer replace verb on this dir with --id RM-B9 --field paths and two values: the cascade writer module under .claude/skills/cascade named node, and its suite in the same directory named node_test, both with the script suffix. QUIESCED WINDOW REQUIRED. WHY THE BLOCKER ON RM-B1 IS SEMANTIC AND NOT JUST FILE ORDER: this verb discharges a split verdict only because the checker sealer test at line 1614 stops counting a withdrawn sealer, and that site is one of the fourteen RM-B1 routes through the DEAD predicate. Falsifier mutation THREE reverts that site specifically, so the dependency is proven by a red rather than asserted. The chain reaches RM-B1 transitively through RM-B8, RM-B4, RM-B3 and RM-B2. SCOPE NOTE the builder must not exceed: this verb does NOT bulk-repair the corpus. 355 of the 356 measured split verdicts already discharge through the existing rerun verb because their refuter carries the refutation status. This verb exists for the one that does not, the EV-1-FIX target in the endpoint-validity cascade, and for every future case where the sealer landed complete before the refutation arrived."
+    }
+  ],
+  "outcome": null
+}

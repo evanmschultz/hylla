@@ -18,7 +18,8 @@
   ],
   "crates": [],
   "acceptance": [
-    "Applying the emitted sequence in the order emitted to a fixture tree that carries one instance of each repairable class leaves each fixture directory's checker problem set equal to the IRREDUCIBLE set - the cross-cascade edges alone - and every command in the sequence succeeds, so a command that cannot run and a class that is not discharged are both red."
+    "Applying the emitted sequence in the order emitted to a fixture tree carrying one instance of each repairable class leaves each fixture directory checker problem set equal to the IRREDUCIBLE set and every command in the sequence succeeds, so a command that cannot run and a class that is not discharged are both red. The IRREDUCIBLE set is stated exactly and is NOT empty: it is the DANGLING blocked_by problems the single-directory checker necessarily emits for the CROSS-CASCADE edges, because that checker cannot see the other directory - it is a known false positive of the instrument, not a defect in the tree, and the emitter must leave those edges untouched.",
+    "A repoint command the emitter produces names a source whose holder set may span directories, and the emitted command is accepted by the tree-wide repoint verb without the emitter having to say where the holders live - so the emitter never hands the verb a source it will only half-move, and the run reports every directory the applied sequence wrote into."
   ],
   "context_blocks": [
     {
@@ -67,6 +68,11 @@
       "ts": "2026-09-06T20:04:28Z",
       "author": "orchestrator",
       "body": "OWED EDIT APPLIED by the orchestrator: the paths array named in the preceding comment is now written to this record and is visible to the file-collision rule. Verified by reading the field back. The planner could not write it because the subagent gate refuses any python3 command carrying more than one token ending in .py, which is a real restriction and not the phantom one that stalled cascade 19."
+    },
+    {
+      "ts": "2026-09-06T23:22:00Z",
+      "author": "cascade-planner",
+      "body": "ROUND-2. TWO closures. ONE, the contract conflict: cross-cascade blocked_by is RULED LEGAL and the exact FORMAT.md replacement text is recorded on RM-B5 as an ORCHESTRATOR-OWNED owed edit. This droplet emitting NOTHING for a cross-cascade edge is therefore correct, and clause 1 now says so in the checker own terms - the irreducible set is the DANGLING problems the single-directory checker unavoidably emits for those edges, which is an artefact of the instrument and not a defect in the tree. Stating it as a NON-EMPTY named set is the repair: the previous wording left a reader to infer the set was empty, and an empty-set comparison would have passed for the wrong reason. TWO, the aggravator: the emitter can hand the repoint verb a source whose holders span directories. Closed at the OTHER end - RM-B4 now discovers holders tree-wide and names every directory it wrote into, so the emitter no longer needs to know where holders live and the silent half-move is gone. Clause 2 pins that the emitted command actually works against the widened verb, which is the only place the two halves meet. RESIDUAL, not a defect and stated so a reader does not re-find it: this droplet oracle runs the single-directory checker per fixture directory, which cannot see a cross-directory edge. That is exactly why the irreducible set is named as the checker false positive rather than as zero. The tree-wide classifier RM-B5 ships is the instrument that CAN see it, and clause 1 of RM-B5 is where that coverage lives."
     }
   ],
   "outcome": null

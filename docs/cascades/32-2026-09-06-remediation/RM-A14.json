@@ -1,0 +1,86 @@
+{
+  "id": "RM-A14",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-AR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "pin prose-state to a real governed file and wire it into ci",
+  "objective": "Add docs/reference/CRATE_NOTES.md to the prose-state governed set and wire cargo xtask prose-state into the ci step list. THIS RECORD EXISTS BECAUSE ROUND-1 FALSIFICATION FOUND RM-A7 PINNED BY NO ACCEPTANCE ANYWHERE - a lint whose governed set is fixtures only ships green while governing nothing, which is the eight-prose-sweep failure rebuilt in Rust. CRATE_NOTES.md is the chosen target because RM-A12 places every implementation-status assertion in it inside a per-crate STATUS slot, so the file is dense in exactly the shape this lint detects and a pass over it is a real result. HYLLA.md is deliberately NOT governed here and this record does not defer that, it declines it: round-1 measured that HYLLA.md surviving judgement is status prose outside any slot, so governing it would make the gate permanently red. docs/reference/GOTCHAS.md is likewise out - RM-A4 moves section 11 verbatim including its dated measurement narrative, which is status-shaped by construction. Widening the governed set past CRATE_NOTES.md is a later seam with its own oracle. Re-derived at HEAD: xtask/src/main.rs:74 fn ci, :79 the doc-counts step, :63 the usage string.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-A7",
+    "RM-A12"
+  ],
+  "paths": [
+    "xtask/src/prose_state.rs",
+    "xtask/src/main.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "cargo xtask prose-state reports a NON-ZERO examined-line count for docs/reference/CRATE_NOTES.md and exits zero - so the lint is pointed at a real file whose content it can see. A governed set that is empty, or that silently shrank to fixtures, reports zero examined lines and FAILS on the count rather than passing, which is the exact way round-1 found the instrument shipping green over nothing.",
+    "Moving any ONE implementation-status sentence in docs/reference/CRATE_NOTES.md out of its STATUS slot turns cargo xtask ci non-zero at the prose-state step, naming the file and the line, and moving that same sentence back turns ci green - the same sentence, so the rule is shown to constrain WHERE state lives and never whether the sentence may exist.",
+    "GUARD: cargo xtask ci exits non-zero when prose-state does, so the lint reaches the merge gate rather than being a task nobody invokes."
+  ],
+  "context_blocks": [
+    {
+      "ref": "xtask/src/main.rs:74",
+      "anchor_state": "existing",
+      "anchor_text": "fn ci() -> Result<()> {",
+      "importance": "high",
+      "kind": "code",
+      "label": "the gate step list prose-state must join"
+    },
+    {
+      "ref": "xtask/src/main.rs:79",
+      "anchor_state": "existing",
+      "anchor_text": "doc_counts::check(&workspace_root())",
+      "importance": "medium",
+      "kind": "code",
+      "label": "the ci step idiom to copy"
+    },
+    {
+      "ref": "xtask/src/prose_state.rs",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "code",
+      "label": "RM-A7 builds the instrument; this droplet gives it a real governed file"
+    },
+    {
+      "ref": "docs/reference/CRATE_NOTES.md",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "doc",
+      "label": "RM-A12 creates it with per-crate STATUS slots; it is the governed target"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 15,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo xtask prose-state",
+    "cargo nextest run -p xtask -E 'test(prose_state)'",
+    "cargo xtask ci",
+    "FALSIFIER, run and observed RED: reduce the governed set back to fixtures only and re-run. The non-zero examined-line assertion for docs/reference/CRATE_NOTES.md must FAIL. Zero examined lines passing is the inert instrument this droplet exists to make impossible.",
+    "FALSIFIER, run and observed RED: move one real STATUS sentence out of its slot in docs/reference/CRATE_NOTES.md and run cargo xtask ci. It must go red at the prose-state step. A detector tuned only to a synthetic fixture proves nothing about the corpus it governs."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T22:31:00Z",
+      "author": "planner-opus-r2",
+      "body": "SINGLE ORACLE. THE ORACLE IS: one and the same status sentence fails outside its slot and passes inside it, IN A REAL GOVERNED FILE. RM-A7 owns that discrimination against fixtures; this record owns it against docs/reference/CRATE_NOTES.md, which is the difference between an instrument and a gate. Clause 1 is the positive control on the governed set - a lint examining zero lines passes every discrimination vacuously - and clause 3 is a guard that can only refuse. WHY THIS IS A SEPARATE DROPLET AND NOT A CLAUSE ON RM-A7: RM-A7 lands before RM-A12 creates the file, so RM-A7 has nothing real to point at; and RM-A14 blocks on RM-A12 for exactly that reason. HONEST LIMIT: governing one file is governing one file. The four-to-one shape-detector blindness RM-A7 records applies here unchanged, and nothing in this record claims coverage of the corpus."
+    }
+  ],
+  "outcome": null
+}

@@ -5,16 +5,14 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "ORCHESTRATOR-ONLY: govern HYLLA.md under prose-anchors",
-  "objective": "Add HYLLA.md and docs/reference/ to the prose-anchors governed set, and give every citation that survives in HYLLA.md after RM-A3 and RM-A4 an anchor. Wire the task into the ci step list so a drifted citation turns the merge gate red. HYLLA.md is orchestrator-written per HYLLA.md section 5 so a builder must not make the markdown edit; the record specifies it and the orchestrator executes it, together with the one-line governed-set and ci change. Without this droplet RM-A5 governs nothing: a checker with an empty governed set is inert, and an inert checker reads as a passing one.",
+  "title": "govern HYLLA.md and docs/reference under prose-anchors and wire it into ci",
+  "objective": "RUST ONLY, and that is the repair. Add HYLLA.md and docs/reference/ to the prose-anchors governed set and wire cargo xtask prose-anchors into the ci step list, so a drifted citation turns the merge gate red. NO MARKDOWN EDIT HAPPENS HERE: giving the surviving HYLLA.md citations their anchors is prose, HYLLA.md is orchestrator-written per HYLLA.md section 5, and that half is now RM-A13. As one record this was unassignable - the builder was forbidden the markdown and the orchestrator was forbidden the Rust. The order is wiring FIRST, anchoring second, and it is safe in that order precisely because RM-A5 makes an unanchored citation a COUNT and not an error: a governed file whose citations are not yet anchored reports coverage, not failure, so the gate is never permanently red. Without this droplet RM-A5 governs nothing, and an inert checker reads exactly like a passing one. Re-derived at HEAD: xtask/src/main.rs:74 fn ci, :79 the doc-counts step, :63 the usage string.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "RM-A4",
     "RM-A5"
   ],
   "paths": [
-    "HYLLA.md",
     "xtask/src/prose_anchors.rs",
     "xtask/src/main.rs"
   ],
@@ -22,18 +20,11 @@
     "xtask"
   ],
   "acceptance": [
-    "cargo xtask prose-anchors exits zero on the post-edit tree and reports zero UNANCHORED citations for HYLLA.md, so coverage is total for that file rather than partial and unstated.",
-    "Editing any cited source file so the anchored text moves turns cargo xtask ci red at the prose-anchors step, and the message names the HYLLA.md line the stale citation lives on."
+    "cargo xtask prose-anchors on the real tree reports HYLLA.md and every file under docs/reference/ among the files it EXAMINED, with a non-zero examined-file count and a non-zero citations-found count - an inert governed set reports zero on both and FAILS, which is the only thing separating a checker that governs the corpus from one that governs nothing.",
+    "cargo xtask ci runs the prose-anchors step and exits non-zero when prose-anchors does, so a drifted citation reaches the merge gate rather than a task nobody invokes.",
+    "GUARD: an unanchored citation in a governed file is counted and reported, never an error, so bringing a not-yet-anchored file under governance does not make the gate permanently red."
   ],
   "context_blocks": [
-    {
-      "ref": "HYLLA.md:1",
-      "anchor_state": "existing",
-      "anchor_text": "# HYLLA.md \u2014 the constitution",
-      "importance": "high",
-      "kind": "doc",
-      "label": "the always-loaded file being brought under the anchor rule"
-    },
     {
       "ref": "xtask/src/main.rs:74",
       "anchor_state": "existing",
@@ -41,6 +32,29 @@
       "importance": "high",
       "kind": "code",
       "label": "the gate step list a new check must join"
+    },
+    {
+      "ref": "xtask/src/main.rs:79",
+      "anchor_state": "existing",
+      "anchor_text": "doc_counts::check(&workspace_root())",
+      "importance": "high",
+      "kind": "code",
+      "label": "the ci step idiom to copy"
+    },
+    {
+      "ref": "xtask/src/main.rs:63",
+      "anchor_state": "existing",
+      "anchor_text": "usage: cargo xtask",
+      "importance": "medium",
+      "kind": "code",
+      "label": "the usage string the new task name must appear in"
+    },
+    {
+      "ref": "xtask/src/prose_anchors.rs",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "code",
+      "label": "RM-A5 builds the instrument; this droplet gives it a governed set"
     }
   ],
   "sizing": {
@@ -52,7 +66,9 @@
   "validation_plan": [
     "cargo xtask prose-anchors",
     "cargo nextest run -p xtask -E 'test(prose_anchor)'",
-    "FALSIFIER, run and observed RED: insert four blank lines above a cited symbol in a source file HYLLA.md cites - the exact plus-four shift measured in the research - and re-run cargo xtask prose-anchors. It must go red. This is the one mutation the whole mechanism exists to catch."
+    "cargo xtask ci",
+    "FALSIFIER, run and observed RED: empty the governed set back to nothing and re-run. The non-zero examined-file and citations-found assertions must FAIL. Green on an empty governed set is an inert gate reading as a passing one, which is the eight-sweep failure rebuilt in Rust.",
+    "FALSIFIER, run and observed RED: remove the prose-anchors step from ci and make prose-anchors fail; cargo xtask ci must still go red. Green there means the step is not wired and only clause 1 was ever true."
   ],
   "unknowns": [],
   "seams": [],
@@ -73,6 +89,23 @@
         "prod_files": 3
       },
       "drift": {}
+    },
+    {
+      "ts": "2026-09-06T22:22:00Z",
+      "by": "planner-r2",
+      "basis": "Re-cut to the Rust half only - the HYLLA.md anchoring moved to RM-A13. One governed-set constant plus one ci step line across xtask/src/prose_anchors.rs and xtask/src/main.rs. prod_files down from 3 to 2 because HYLLA.md left the path list.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 12,
+        "test_loc": 15,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_files": {
+          "recorded": 3,
+          "measured": 2
+        }
+      }
     }
   ]
 }

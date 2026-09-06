@@ -5,33 +5,25 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "ORCHESTRATOR-ONLY: retire the hand-written section 10 table",
-  "objective": "Repoint the existing crate key-set assertion from HYLLA.md section 10 to docs/reference/CRATES.md, and replace section 10 body in HYLLA.md with a one-paragraph pointer plus the authored judgement sentences that cannot be generated. HYLLA.md is orchestrator-written per HYLLA.md section 5, so A BUILDER MUST NOT MAKE THE MARKDOWN EDIT - the record specifies it and the orchestrator executes both halves in one commit. They must land together: doc_counts today hard-fails when the section 10 header is absent, so deleting the table before the repoint turns the gate red for a reason that is not drift. Measured cost of the block being removed: 39 lines carrying 22809 bytes, about 5702 tokens, 20 percent of the always-loaded constitution.",
+  "title": "repoint the crate key-set gate at the generated artifact",
+  "objective": "RUST ONLY, and that is the repair. Change doc_counts so parse_table reads docs/reference/CRATES.md instead of HYLLA.md section 10. NO MARKDOWN EDIT HAPPENS HERE and the droplet must leave HYLLA.md byte-identical: HYLLA.md is orchestrator-written per HYLLA.md section 5, which forbids a builder the prose half, while the same section forbids the orchestrator the Rust half - as one record it was unassignable to anyone. The prose half is now RM-A12. Splitting it this way is not merely legal, it is what makes the repoint OBSERVABLE at all: with the section 10 table still present and still correct, mutating the generated artifact and watching the gate go red proves which file the gate reads, and no test can show that while both files agree. Re-derived at HEAD: xtask/src/doc_counts.rs:89 fn parse_table, :131 fn expected_keys, :21 const HEADER_PREFIX, and the module docstring at :1 still names HYLLA.md as the gated file.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
     "RM-A2"
   ],
   "paths": [
-    "xtask/src/doc_counts.rs",
-    "HYLLA.md"
+    "xtask/src/doc_counts.rs"
   ],
   "crates": [
     "xtask"
   ],
   "acceptance": [
-    "After the pair lands, adding a new directory under crates/ turns cargo xtask doc-counts red naming that crate, and regenerating the artifact turns it green - so the drift gate survived the move rather than being deleted with the table.",
-    "HYLLA.md contains no crates[N] toon header and no per-crate row, and the gate is green in that state."
+    "With HYLLA.md section 10 present and unmodified, deleting one row from docs/reference/CRATES.md turns cargo xtask doc-counts non-zero naming that crate, and restoring the row turns it green - so the gate reads the generated artifact.",
+    "With docs/reference/CRATES.md correct, deleting a row from the HYLLA.md section 10 table leaves cargo xtask doc-counts GREEN - so the gate no longer reads HYLLA.md. This is the control half: reformatting the same prose, which is the inert change round-1 falsification found satisfying the old clause, moves neither result.",
+    "GUARD: git diff reports HYLLA.md unchanged by this droplet. A builder that edits it has done work HYLLA.md section 5 assigns elsewhere."
   ],
   "context_blocks": [
-    {
-      "ref": "HYLLA.md:850",
-      "anchor_state": "existing",
-      "anchor_text": "## 10. Architecture map (per-crate; invariants inline)",
-      "importance": "high",
-      "kind": "doc",
-      "label": "the section being replaced by a pointer"
-    },
     {
       "ref": "xtask/src/doc_counts.rs:89",
       "anchor_state": "existing",
@@ -44,9 +36,24 @@
       "ref": "xtask/src/doc_counts.rs:21",
       "anchor_state": "existing",
       "anchor_text": "const HEADER_PREFIX",
-      "importance": "medium",
+      "importance": "high",
       "kind": "code",
-      "label": "the toon header the generated artifact must also carry"
+      "label": "the toon header the generated artifact also carries"
+    },
+    {
+      "ref": "xtask/src/doc_counts.rs:1",
+      "anchor_state": "existing",
+      "anchor_text": "Gate: HYLLA.md",
+      "importance": "high",
+      "kind": "code",
+      "label": "module docstring naming the OLD gated file - it changes with the read target"
+    },
+    {
+      "ref": "docs/reference/CRATES.md",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the artifact RM-A2 generates and this gate now reads"
     }
   ],
   "sizing": {
@@ -58,7 +65,7 @@
   "validation_plan": [
     "cargo nextest run -p xtask -E 'test(doc_counts)'",
     "cargo xtask doc-counts",
-    "FALSIFIER, run and observed RED: create an empty directory under crates/ and re-run cargo xtask doc-counts; it must go red naming that directory. Green there proves the gate was deleted with the table rather than moved."
+    "FALSIFIER, run and observed RED: leave the read target pointed at HYLLA.md. The artifact-mutation test in clause 1 must fail. Green there means the repoint never happened and the gate still reads the prose, which is the state this droplet exists to leave behind."
   ],
   "unknowns": [],
   "seams": [],
@@ -79,6 +86,31 @@
         "prod_files": 2
       },
       "drift": {}
+    },
+    {
+      "ts": "2026-09-06T22:12:00Z",
+      "by": "planner-r2",
+      "basis": "Re-cut to the Rust half only. The markdown half moved to RM-A12, so xtask/src/doc_counts.rs is the sole file: one read-target constant, the parse_table caller, and the module docstring. Down from 2/35/40/2.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 20,
+        "test_loc": 40,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 35,
+          "measured": 20
+        },
+        "prod_files": {
+          "recorded": 2,
+          "measured": 1
+        }
+      }
     }
   ]
 }

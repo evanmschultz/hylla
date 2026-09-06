@@ -10,21 +10,28 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "RM-SEAL"
+    "RM-SEAL",
+    "RM-F9"
   ],
   "paths": [
     "crates/hylla-model/src/contribution.rs",
     "crates/hylla-model/src/lib.rs",
     "crates/hylla-audit/src/model.rs",
+    "crates/hylla-audit/src/lib.rs",
+    "crates/hylla-audit/src/error.rs",
     "crates/hylla-audit/Cargo.toml",
     "crates/hylla-workflow/src/fusion/mod.rs",
+    "crates/hylla-workflow/src/fusion/naive.rs",
+    "crates/hylla-workflow/src/fusion/bage.rs",
     "crates/hylla-workflow/src/audit_agent.rs",
-    "crates/hylla-workflow/Cargo.toml"
+    "crates/hylla-workflow/Cargo.toml",
+    "crates/hylla-mcp/src/tools/audit.rs"
   ],
   "crates": [
     "hylla-model",
     "hylla-audit",
-    "hylla-workflow"
+    "hylla-workflow",
+    "hylla-mcp"
   ],
   "acceptance": [
     "A value constructed from a percent reading and a value constructed from the numerically equal fraction reading are NOT equal, and the audit insert boundary receives the fraction in both cases; the pre-change code accepts the percent reading verbatim and stores it 100x high.",
@@ -89,7 +96,8 @@
   "validation_plan": [
     "cargo nextest run -p hylla-model -E 'test(contribution)'",
     "cargo nextest run -p hylla-audit",
-    "cargo nextest run -p hylla-workflow -E 'test(contribution)'"
+    "cargo nextest run -p hylla-workflow",
+    "cargo nextest run -p hylla-mcp -E 'test(audit)'"
   ],
   "unknowns": [],
   "seams": [],

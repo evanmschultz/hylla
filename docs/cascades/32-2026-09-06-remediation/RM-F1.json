@@ -20,8 +20,9 @@
     "hylla-mcp"
   ],
   "acceptance": [
-    "An ingest issued through the hylla_ingest MCP tool against an artifact carrying stranded GDD working rows returns a reconcile report whose working_rows_removed is non-zero and whose is_clean is false, over real in-process embedded libsql; the same ingest today returns an empty report.",
-    "No production type in crates/hylla-mcp/src/tools/ingest.rs implements hylla_storage::Storage, and the pipeline is constructed via IngestPipeline::from_shared over the server storage Arc."
+    "An ingest issued through the hylla_ingest MCP tool against an artifact carrying stranded GDD working rows returns a reconcile report whose is_clean is false and which names the stranded rows, over real in-process embedded libsql; the same ingest today returns the empty default report because the newtype inherits it. The clause asserts the fail-loud REPORT only and asserts nothing about deletion, because DL-234 (docs/MVP_DECISIONS_LOG.md:8050, RULED 1) repealed auto-clean and only the report half survives.",
+    "No production type in crates/hylla-mcp/src/tools/ingest.rs implements hylla_storage::Storage, and the pipeline is constructed via IngestPipeline::from_shared over the server storage Arc.",
+    "GUARD: the module docstring at crates/hylla-mcp/src/tools/ingest.rs:16-24, which states that IngestPipeline is generic over an OWNED S and stores the value directly rather than behind a dyn, is gone. That sentence is FALSE at bytes (crates/hylla-ingest/src/pipeline.rs:472-485 declares S: Storage + ?Sized with field storage: Arc<S>) and it is the false WHY that motivated the newtype; leaving it would re-motivate the deletion this droplet performs."
   ],
   "context_blocks": [
     {
@@ -87,6 +88,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T18:00:00Z",
+      "author": "cascade-planner-opus",
+      "body": "ROUND-2 REPAIR. BLOCKING-5 CLOSED: acceptance[0] no longer demands working_rows_removed be NON-ZERO. DL-234 (docs/MVP_DECISIONS_LOG.md:8050-8070, dev-ruled 2026-08-23) supersedes DL-232 in full and RULED 1 reads: reconcile REFUSES, it does not delete GDD working rows. The old clause would have minted a regression lock against a repealed behaviour. The surviving half is the fail-loud REPORT and that is now the whole oracle: is_clean false, stranded rows named. Clause 3 added as a GUARD (proof-lens MINOR): the module docstring at ingest.rs:16-24 is a FALSE WHY and is in paths already. THE FORWARDING CLAIM IS VERIFIED AT BYTES this session and RM-F1 rests on it soundly: crates/hylla-mcp/src/tools/ingest.rs:148-301 is one impl block, 154 lines, forwarding EXACTLY 24 methods, enumerated - ensure_schema, upsert_artifact, get_artifact, delete_artifact, list_artifacts, ingest_checkpoint, artifact_mutation_epoch, apply_ingest_candidate, finalize_ingest_candidate, abandon_ingest_candidate, advance_artifact_latest_version, record_snapshot_version, snapshot_versions, apply, apply_cas, get_node, nodes, nodes_page, edges, edges_page, dep_drift, search, graph_head, vector. reconcile_working_band is NOT among them, so this route inherits the default at crates/hylla-storage/src/traits.rs:2194-2202 which returns Ok(ReconcileReport::empty()); crates/hylla-ingest/src/pipeline.rs:862 is the call that default intercepts, and crates/hylla-mcp/src/tools/ingest.rs:639 is the single construction site. Storage trait spans traits.rs:1412-2334; my raw count over that span read 40 because the VectorIndex trait at :2379 shares the four-space indentation, and the two lenses that enumerated item by item both measured 38 - I did not re-enumerate all 38 by hand, so 38 is corroborated twice and not measured a third time by me. sizing UNCHANGED at 2/12/70/1; the 154-line deletion is stated here rather than in prod_loc because prod_loc counts written lines."
+    }
+  ],
   "outcome": null
 }

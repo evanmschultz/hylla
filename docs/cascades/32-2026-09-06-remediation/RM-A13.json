@@ -1,0 +1,84 @@
+{
+  "id": "RM-A13",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-AR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "ORCHESTRATOR-ONLY: anchor every surviving citation in the governed prose",
+  "objective": "Give every citation that survives in HYLLA.md after RM-A12 and RM-A4, and every citation in docs/reference/CRATE_NOTES.md and docs/reference/GOTCHAS.md, an inline anchor that prose-anchors resolves against the bytes at the cited lines. These files are orchestrator-written per HYLLA.md section 5 so a builder must not make this edit; RM-A6 already landed the governed-set and ci wiring and this record carries no Rust at all. That split is the round-2 repair of RM-A6, which as one record was unassignable to anyone. The measured motivation, re-derived at HEAD: HYLLA.md carries 31 lines bearing at least one path-colon-line citation, and round-1 research found four citations into one file all drifted by exactly plus-four when four lines were inserted above them with nothing reporting it. The plus-four mutation is the one thing this whole mechanism exists to catch and it is the falsifier here.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-A6",
+    "RM-A4"
+  ],
+  "paths": [
+    "HYLLA.md",
+    "docs/reference/CRATE_NOTES.md",
+    "docs/reference/GOTCHAS.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "cargo xtask prose-anchors reports ZERO UNANCHORED for HYLLA.md, and the citation total it reports for HYLLA.md is not less than the count of path-colon-line bearing lines an independent rg pass finds in the same file - measured at HEAD as 31, to be re-derived before landing. The second half is what makes the first mean something: without it, a recognizer that under-reports satisfies zero-unanchored by construction, which round-1 falsification named as the open hole.",
+    "Inserting four blank lines above any cited symbol in a source file HYLLA.md cites turns cargo xtask ci non-zero at the prose-anchors step, and the message names the HYLLA.md line the now-stale citation lives on and prints what the cited lines actually say. Removing the blank lines turns ci green.",
+    "GUARD: the same two properties hold for docs/reference/CRATE_NOTES.md and docs/reference/GOTCHAS.md, so the anchoring covers the governed set rather than the one file that was measured."
+  ],
+  "context_blocks": [
+    {
+      "ref": "HYLLA.md:1",
+      "anchor_state": "existing",
+      "anchor_text": "HYLLA.md \u2014 the constitution",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the always-loaded file whose citations are being anchored"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:1124",
+      "anchor_state": "existing",
+      "anchor_text": "def rule_existing_anchor_resolves(nid",
+      "importance": "high",
+      "kind": "code",
+      "label": "the proven byte-comparison this anchoring inherits"
+    },
+    {
+      "ref": "docs/reference/CRATE_NOTES.md",
+      "anchor_state": "new",
+      "importance": "medium",
+      "kind": "doc",
+      "label": "RM-A12 creates it; its citations are anchored here"
+    },
+    {
+      "ref": "docs/reference/GOTCHAS.md",
+      "anchor_state": "new",
+      "importance": "medium",
+      "kind": "doc",
+      "label": "RM-A4 creates it; its citations are anchored here"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "cargo xtask prose-anchors",
+    "INDEPENDENT RECALL CROSS-CHECK: rg -c '[A-Za-z0-9_./-]+[.](rs|toml|md|ts|tsx|py|json|yml):[0-9]+' HYLLA.md gives a lower bound on citations - 31 at HEAD - and the prose-anchors reported total for HYLLA.md must not be below it. A second instrument is used on purpose: a recall figure the same scanner produces cannot refute that scanner.",
+    "cargo xtask ci",
+    "FALSIFIER, run and observed RED: insert four blank lines above a cited symbol in a source file HYLLA.md cites - the exact plus-four shift measured in round-1 research - and re-run cargo xtask prose-anchors. It MUST go red naming the HYLLA.md line. Green there means the anchors resolve to nothing and the whole mechanism is decorative."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T22:25:00Z",
+      "author": "planner-opus-r2",
+      "body": "SINGLE ORACLE. THE ORACLE IS: a citation in governed prose either still points at bytes containing its anchor, or the gate says so and prints what those bytes actually are. Clause 1 is the coverage position of that observable, clause 2 is the drift position, clause 3 extends the same two positions across the governed set rather than one measured file. HONEST LIMIT, stated because it must not be discovered later: this reaches only citations that CARRY an anchor and only claims that HAVE a line to anchor to. It cannot touch an absence claim, which has no citation, nor a count or size assertion, which needs RM-A1 generation instead - and no child of RM-AR claims otherwise."
+    }
+  ],
+  "outcome": null
+}

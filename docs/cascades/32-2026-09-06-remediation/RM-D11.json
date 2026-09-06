@@ -5,8 +5,8 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "M6c: host wiring of GDD commit and abandon into the devserver and the desktop shell",
-  "objective": "Join RM-D10's public surface to the two hosts the FE can reach. This mirrors the trust seam exactly: trust never went onto the FeApi trait either - it lives host-side in crates/hylla-fe-api/src/bin/devserver.rs and app/src-tauri/src/trust.rs over the settings handle - which keeps the contract crate light enough that cargo check -p hylla-fe-api with no features links no adapter. GDD follows the same shape, so hylla-mcp is added as a workspace path dependency of the devserver feature and of app/src-tauri, and NOT of the hylla-fe-api lib. Larger than its siblings; its single oracle is that the one HyllaServer implementation is what answers the route and that its typed refusal reaches the wire unchanged.",
+  "title": "M6c: the devserver host for GDD commit and abandon",
+  "objective": "Join RM-D10's public surface to the ONE host a Playwright spec can reach. Round 1 wired the devserver AND app/src-tauri in a single droplet whose stated oracle lived in the devserver tests only, leaving the Tauri half validated by a bare suite command rather than a named assertion; the Tauri host is now RM-D15. This mirrors the trust seam exactly: trust never went onto the FeApi trait either - it lives host-side in crates/hylla-fe-api/src/bin/devserver.rs over the settings handle - which keeps the contract crate light enough that cargo check -p hylla-fe-api with no features links no adapter. So hylla-mcp becomes a dependency of the devserver FEATURE and NOT of the hylla-fe-api lib. ONE oracle: for the same inputs, the route's typed error discriminant is the SAME one the MCP tool path produces, compared in one test that drives both surfaces.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -17,9 +17,6 @@
     "crates/hylla-fe-api/Cargo.toml",
     "crates/hylla-fe-api/src/dto.rs",
     "crates/hylla-fe-api/src/bin/devserver.rs",
-    "app/src-tauri/Cargo.toml",
-    "app/src-tauri/src/gdd.rs",
-    "app/src-tauri/src/lib.rs",
     "app/src/lib/hylla/client.ts",
     "app/src/lib/hylla/types.ts"
   ],
@@ -27,32 +24,34 @@
     "hylla-fe-api"
   ],
   "acceptance": [
-    "hylla-mcp is added as a workspace-internal path dependency of the hylla-fe-api devserver FEATURE and of app/src-tauri. It is NOT added to the hylla-fe-api lib dependency set, and cargo check -p hylla-fe-api with no features still links no MCP crate.",
-    "Both hosts construct a HyllaServer over the SAME storage Arc they already hold, with the GDD wal dir, trust gate and commit identity resolved through hylla-config exactly as hylla serve resolves them, and route POST /gdd_commit and POST /gdd_abandon - and the matching hylla_gdd_commit and hylla_gdd_abandon Tauri commands - straight at RM-D10's pub methods. Neither host re-implements a gate, and neither constructs a second Storage handle.",
-    "ONE oracle in the devserver tests: POST /gdd_commit against an artifact with no open working band answers a non-2xx whose body carries the TYPED nothing-to-commit refusal, naming it as the MCP surface names it, not a generic 500 string; and against a real fixture repo with a real working band the same route promotes and returns the commit hash. Replacing the delegation with a storage-level promote turns the refusal arm RED because that path cannot produce the typed error.",
-    "GUARD: an unset or blank commit identity, and an untrusted repo path, are still refused by the route with the SAME typed errors the MCP path returns, and the refusal reaches the wire rather than being flattened. The host adds no bypass; the boundary is unchanged.",
-    "cargo nextest run -p hylla-fe-api --all-features -E 'test(gdd_route)' passes; cargo check --workspace --all-targets --all-features, cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets and cargo nextest run --manifest-path app/src-tauri/Cargo.toml are clean."
+    "hylla-mcp is added as a workspace-internal path dependency of the hylla-fe-api devserver FEATURE only. It is NOT added to the hylla-fe-api lib dependency set, and cargo check -p hylla-fe-api with no features still links no MCP crate.",
+    "The wire request types carry repo_path EXPLICITLY. GddCommitParams and the abandon params make repo_path mandatory and document it as the trust anchor and commit root, and NOTHING in the corpus read surface maps an artifact id to a repository path - the graph store holds a Scope, which is an artifact id and a branch, never a path. So repo_path is a first-class field on the FE request DTO, passed to RM-D10's pub methods VERBATIM. The host does not derive it, default it, infer it from the artifact id, or fall back to its own cwd; a missing or blank repo_path is refused by the route before any HyllaServer call.",
+    "The devserver constructs a HyllaServer over the SAME storage Arc it already holds, with the GDD wal dir, trust gate and commit identity resolved through hylla-config exactly as hylla serve resolves them, and routes POST /gdd_commit and POST /gdd_abandon straight at RM-D10's pub methods. It re-implements no gate and constructs no second Storage handle.",
+    "ONE oracle in the devserver tests, a SAME-INPUT PARITY comparison that RANGES over the refusal set instead of enumerating it: one test drives the MCP tool path and the HTTP route with identical params over the same fixture server, and asserts the typed error discriminant reaching the HTTP wire EQUALS the one the MCP path returns, for every input the test supplies. Because the assertion compares the two surfaces rather than a literal string, a route that flattens everything to a generic 500, or hardcodes one refusal, or bypasses a gate so a DIFFERENT error arrives, all turn it RED - and a refusal variant added later is covered without editing the assertion. Replacing the delegation with a storage-level promote turns it RED because that path cannot produce the typed errors at all.",
+    "GUARD: the handler takes the devserver write_lock for the whole commit and abandon call. promote_working is a BEGIN IMMEDIATE writer and the devserver holds ONE libsql connection per store, so a writer that skips the mutex reintroduces the cannot-start-a-transaction-within-a-transaction failure the mutex exists for. Falsifiable by a test issuing a GDD commit concurrently with an /ingest and asserting neither returns that error.",
+    "cargo nextest run -p hylla-fe-api --all-features -E 'test(gdd_route)' passes; cargo check --workspace --all-targets --all-features is clean."
   ],
   "context_blocks": [
     {
-      "ref": "app/src-tauri/src/trust.rs",
-      "anchor_state": "existing",
-      "importance": "high",
-      "label": "the host-side seam pattern this mirrors - trust is NOT on the FeApi trait"
-    },
-    {
-      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:558-566",
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:874-900",
       "anchor_state": "existing",
       "anchor_text": "trust_set",
       "importance": "high",
-      "label": "the host-side trust routes and how they reach past FeApi"
+      "label": "the host-side trust route and how it reaches past FeApi - the seam pattern this mirrors"
     },
     {
-      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:235-245",
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:234-246",
       "anchor_state": "existing",
-      "anchor_text": "serializes every writer",
+      "anchor_text": "write_lock",
       "importance": "high",
-      "label": "the devserver writer mutex; a GDD commit is a writer and must take it or explain why not"
+      "label": "the writer mutex the GDD handlers must take; its comment names the exact failure it prevents"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:248-262",
+      "anchor_state": "existing",
+      "anchor_text": "dev_cors",
+      "importance": "high",
+      "label": "the dev-only permissive CORS posture this route inherits - see the residual recorded in the RM-D comments"
     },
     {
       "ref": "crates/hylla-fe-api/Cargo.toml:36-50",
@@ -62,17 +61,25 @@
       "label": "the feature that already gates the adapter and settings deps"
     },
     {
-      "ref": "crates/hylla-mcp/src/lib.rs:445-560",
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:1522-1538",
+      "anchor_state": "existing",
+      "anchor_text": "pub struct GddCommitParams",
+      "importance": "high",
+      "label": "repo_path is mandatory here and documented as the trust anchor and commit root"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs:530-560",
       "anchor_state": "existing",
       "anchor_text": "with_commit_identity",
       "importance": "high",
       "label": "the builders a host must call to arm the identity and trust gates"
     },
     {
-      "ref": "app/src-tauri/src/gdd.rs",
-      "anchor_state": "new",
+      "ref": "app/src/features/graph/store.ts:19-46",
+      "anchor_state": "existing",
+      "anchor_text": "scope",
       "importance": "high",
-      "label": "new command module beside hylla.rs and trust.rs"
+      "label": "the store carries an artifact id and a branch and NEVER a path - the reason repo_path must be an explicit field"
     }
   ],
   "sizing": {
@@ -84,9 +91,9 @@
   "validation_plan": [
     "cargo nextest run -p hylla-fe-api --all-features -E 'test(gdd_route)'",
     "cargo check --workspace --all-targets --all-features",
-    "cargo nextest run --manifest-path app/src-tauri/Cargo.toml",
-    "FALSIFIER, run and observed RED: replace the POST /gdd_commit delegation with a direct Storage promote_working call; the typed nothing-to-commit assertion must FAIL because that path cannot produce the error. Restore, GREEN.",
-    "FALSIFIER B, run and observed RED: construct the HyllaServer without with_commit_identity in the devserver host; the identity-refusal guard clause must FAIL by returning a different error than the MCP path returns. Restore, GREEN."
+    "FALSIFIER, run and observed RED: replace the POST /gdd_commit delegation with a direct Storage promote_working call; the same-input parity assertion must FAIL because that path produces no typed GddToolError at all. Restore, GREEN.",
+    "FALSIFIER B, run and observed RED: construct the HyllaServer without with_commit_identity in the devserver host; the parity assertion must FAIL because the route now returns CommitIdentityUnset where the MCP path does not, or vice versa. Restore, GREEN.",
+    "FALSIFIER C, run and observed RED: drop the write_lock acquisition from the GDD handlers and re-run the concurrent ingest test; the guard must FAIL. Restore, GREEN."
   ],
   "unknowns": [],
   "seams": [],
@@ -94,5 +101,36 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T14:00:00Z",
+      "by": "fe-planner-r2",
+      "basis": "re-derived round 2 after the Tauri host split out to RM-D15; the repo_path DTO field and the write_lock acquisition are added here",
+      "derived": {
+        "prod_symbols": 4,
+        "prod_loc": 120,
+        "test_loc": 130,
+        "prod_files": 5
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 6,
+          "measured": 4
+        },
+        "prod_loc": {
+          "recorded": 180,
+          "measured": 120
+        },
+        "test_loc": {
+          "recorded": 140,
+          "measured": 130
+        },
+        "prod_files": {
+          "recorded": 8,
+          "measured": 5
+        }
+      }
+    }
+  ]
 }

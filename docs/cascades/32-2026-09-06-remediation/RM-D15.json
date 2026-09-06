@@ -1,0 +1,84 @@
+{
+  "id": "RM-D15",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-D",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "M6c-2: the desktop host for GDD commit and abandon",
+  "objective": "The second host, split out of RM-D11 because it is a second seam with a second oracle and round 1 gave it only a bare suite command. app/src-tauri is EXCLUDED from the cargo workspace, so a --workspace --all-features run is blind to it and this host owns its own named assertion. Same shape as trust, which lives host-side in app/src-tauri/src/trust.rs rather than on the FeApi trait: a gdd.rs command module beside hylla.rs and trust.rs, hylla-mcp added to app/src-tauri/Cargo.toml, and the two commands registered in the generate_handler list. Serialized behind RM-D11 because both edit app/src/lib/hylla/client.ts and types.ts, and behind RM-D9 for lib.rs.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "RM-D11"
+  ],
+  "paths": [
+    "app/src-tauri/Cargo.toml",
+    "app/src-tauri/src/gdd.rs",
+    "app/src-tauri/src/lib.rs",
+    "app/src/lib/hylla/client.ts"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "app/src-tauri gains hylla-mcp as a workspace-internal path dependency, a gdd.rs command module beside hylla.rs and trust.rs, and hylla_gdd_commit plus hylla_gdd_abandon registered in the tauri generate_handler list. The commands take repo_path as an explicit caller-supplied field, exactly as the devserver route does, and delegate to RM-D10 pub methods over the SAME storage handle the shell already holds - no second Storage, no re-implemented gate, no derived or defaulted path.",
+    "ONE oracle, a NAMED assertion in the app/src-tauri test tier, not a suite: driving the command layer against a real fixture with no open working band returns the typed GddToolError discriminant unchanged, and driving it with the SAME params through RM-D10 pub gdd_commit directly returns the same discriminant. The assertion compares the two, so a command wrapper that flattens the error to a string, or swallows a gate, turns it RED, and a refusal variant added later is covered without editing it.",
+    "GUARD: the TS client gains gddCommit and gddAbandon dispatching on transport kind exactly as its siblings do, so the same GddPanel call reaches the Tauri command in the desktop and the HTTP route in the browser. Removing the invoke arm leaves the desktop silently falling through to HTTP, which is caught by the client dispatch test the siblings already carry.",
+    "cargo nextest run --manifest-path app/src-tauri/Cargo.toml -E 'test(gdd_command)' passes, and cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets is clean. The workspace gate is blind to this manifest, so these two commands are the only evidence for this host."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src-tauri/src/trust.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "label": "the host-side command-module pattern this mirrors - trust is NOT on the FeApi trait"
+    },
+    {
+      "ref": "app/src-tauri/src/hylla.rs:179-200",
+      "anchor_state": "existing",
+      "anchor_text": "enrichment_coverage",
+      "importance": "high",
+      "label": "the command wrapper shape to mirror"
+    },
+    {
+      "ref": "app/src-tauri/src/lib.rs:245-352",
+      "anchor_state": "existing",
+      "anchor_text": "generate_handler",
+      "importance": "high",
+      "label": "the handler list; RM-D1 and RM-D9 extend it before this droplet"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs:530-560",
+      "anchor_state": "existing",
+      "anchor_text": "with_commit_identity",
+      "importance": "high",
+      "label": "the builders this host must call to arm the identity and trust gates"
+    },
+    {
+      "ref": "app/src-tauri/src/gdd.rs",
+      "anchor_state": "new",
+      "importance": "high",
+      "label": "new command module"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 85,
+    "test_loc": 90,
+    "prod_files": 4
+  },
+  "validation_plan": [
+    "cargo nextest run --manifest-path app/src-tauri/Cargo.toml -E 'test(gdd_command)'",
+    "cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets",
+    "pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json",
+    "FALSIFIER, run and observed RED: map the GddToolError to a plain String in the command wrapper; the discriminant-parity assertion must FAIL. Restore, GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

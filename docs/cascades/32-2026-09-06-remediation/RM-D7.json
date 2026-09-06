@@ -15,9 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A declaration exists that hylla-config resolves for models.embed_content: provider base_url, auth_mode, key_env_var where applicable, model id, and dimension. It is recorded in this node as the exact leaves or TOML block, with the SECRET VALUE ABSENT - key names persist, values stay in the environment.",
+    "A declaration exists that hylla-config resolves for models.embed_content: provider base_url, auth_mode, key_env_var where applicable, model id, and embedding_dim. It is recorded in this node as the exact leaves or TOML block, with the SECRET VALUE ABSENT - key names persist, values stay in the environment.",
     "A one-shot embed of a short string against that route returns a vector whose length equals the declared dimension. This is the accept-vs-control: an unreachable endpoint or a wrong dimension is caught here rather than 180000 nodes into a re-ingest.",
-    "The developer states whether the existing 270 MB dogfood corpus is to be replaced or kept alongside. It carries dim-8 constant fixture embeddings; opening it at 1536 fails with VectorDimMismatch existing 8 configured 1536, so the two cannot share one database file."
+    "The developer states whether the existing 270 MB dogfood corpus is to be replaced or kept alongside. It carries dim-8 constant fixture embeddings; opening it at 1536 fails with VectorDimMismatch existing 8 configured 1536, so the two cannot share one database file.",
+    "EXPLICIT DEPENDENCY, recorded so it cannot be discovered late: this node is a HARD BLOCKER on RM-D8 and transitively on RM-D16, and on NOTHING ELSE in this segment. The three Playwright droplets RM-D5, RM-D6, RM-D14 and RM-D12 do NOT depend on it, because app/playwright.config.ts ships its own keyless loopback embeddings fixture and a COMPLETE models.embed_content declaration for the devserver it starts; and RM-D4 mints its runtime from hylla_ingest testing behind the test-doubles dev feature, which its --all-features command enables. So the whole segment except the M3 leg proceeds while this node is open."
   ],
   "context_blocks": [
     {

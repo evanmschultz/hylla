@@ -40,7 +40,7 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "python3 -B .claude/skills/cascade/cascade_health_test.py - the narrowest command covering this droplet, run from the repo root"
+    "python3 -B .claude/skills/cascade/cascade_health_test.py"
   ],
   "unknowns": [],
   "seams": [],

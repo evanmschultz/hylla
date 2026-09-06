@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "node.py repoint: move every dependent edge off a record the rerun verb refuses",
-  "objective": "The rerun verb already contains the only correct dependent-move pass in this repo, but it is welded to minting a next round and refuses everything else: it demands the target be status failed AND kind qa-proof or qa-falsification. That leaves three measured classes with no sanctioned repair. A failed BUILD droplet re-cut into a successor, where the record's own comment says successors were re-pointed and two of them were not. Five superseded-but-unmoved edges where a higher round already exists, so rerun refuses to overwrite it. And a genuine blocked_by cycle across ten live records, where breaking it means moving one edge, not minting a round. Expose the move as its own verb taking a source and an existing target, discovering the holder set itself. Hand-running block and unblock across 63 distinct nodes is the error-prone manual surgery this segment exists to remove. EDITS THE ONE WRITE PATH: QUIESCED WINDOW, alone. PATHS ARE OWED - see the comment on this node.",
+  "objective": "The rerun verb contains the only correct dependent-move pass in this repo but is welded to minting a next round: it demands the target be status failed AND kind qa-proof or qa-falsification. Three measured classes have no sanctioned repair - a failed BUILD droplet re-cut into a successor, five superseded-but-unmoved edges where a higher round already exists so rerun refuses to overwrite it, and a genuine blocked_by cycle across ten live records where breaking it means moving ONE edge, not minting a round. Expose the move as its own verb taking a source id and an existing target id, discovering the holder set ITSELF. THE HOLDER UNIVERSE IS THE WHOLE TREE UNDER docs/cascades, NOT ONE DIRECTORY, and that is the round-2 correction: cross-cascade blocker edges are REAL and VERIFIED - the D25-SPECCITE2 record in the d25 cascade is blocked_by two EV-3g twins that exist only in the endpoint-validity cascade - so a directory-scoped glob, which is what the rerun verb inherits at its records helper, leaves such a holder pointing at a superseded source while the move reports success. The verb therefore walks every cascade directory, and it NAMES every directory it wrote into, because a directory-scoped caller receiving a cross-directory write silently is the failure mode in the other direction. EDITS THE ONE WRITE PATH EVERY PLANNER AND QA PERSONA EXECUTES: QUIESCED WINDOW, alone.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -18,9 +18,9 @@
   ],
   "crates": [],
   "acceptance": [
-    "After a repoint from a source record to an existing target, NO record in the directory is blocked_by the source and EVERY record that was blocked_by the source is blocked_by the target - the holder set discovered by the tool from the directory, never supplied by the caller, so a holder the caller forgot cannot be left behind.",
-    "A repoint that cannot be completed for every holder writes no byte and names the holder that refused, so the directory is never left half-moved.",
-    "A target that does not resolve in the directory, a target equal to the source, and a target that is itself terminal are each refused before any write."
+    "After a repoint from a source record to an existing target, NO record ANYWHERE UNDER docs/cascades is blocked_by the source and EVERY record that was blocked_by the source is blocked_by the target - the holder set is discovered by the tool by walking every cascade directory, never supplied by the caller and never bounded by the directory the source lives in, so a holder in another cascade cannot be left behind while the move reports success. The run names every directory it wrote into.",
+    "A repoint that cannot be completed for every holder writes NO byte anywhere in the tree and names the holder that refused and the directory it lives in, so the tree is never left half-moved and the failure is locatable.",
+    "Each of these is refused BEFORE any write: a target that resolves nowhere in the tree, a target equal to the source, a target that is itself terminal, and a target that is itself one of the discovered holders - the last because moving that edge writes a record blocked_by itself, which the block verb already refuses one edge at a time and which the checker then reports as a CYCLE."
   ],
   "context_blocks": [
     {
@@ -59,8 +59,8 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "the suite .claude/skills/cascade/node_test.py alone, run under the exempt bare-interpreter spelling, never cargo and never the workspace",
-    "FALSIFIER, must be RUN and observed RED: in the repoint verb, narrow the holder discovery to the records the caller named instead of the whole directory - the holder-set test must go RED naming the record left behind. Second mutation: make the verb write each holder as it goes instead of validating all first, then point it at a directory where one holder refuses - the no-byte-written test must go RED with the directory half-moved."
+    "the suite .claude/skills/cascade/node_test beside its module, run under the exempt bare-interpreter spelling, never cargo and never the workspace. Fixtures are minted trees of two or more cascade directories under a temporary root, never the real corpus",
+    "FALSIFIER, must be RUN and observed RED. ONE, the discovery-universe mutation, which is the round-2 correction and must discriminate: narrow holder discovery to the source OWN directory - which is exactly what the rerun verb does today at its records helper - and re-run against a fixture tree whose holder lives in a SECOND directory. Clause 1 must go RED naming the record left behind. A mutation narrowing to a caller-named holder set is NOT implementable, because the verb takes only a source and a target and there is no caller-named set to narrow to, so it cannot be the falsifier. TWO: make the verb write each holder as it goes instead of validating all first, point it at a tree where one holder refuses, and clause 2 must go RED with the tree half-moved. THREE: delete the target-is-a-holder refusal and repoint a source whose target is one of its own holders - clause 3 must go RED, and running the checker on that fixture directory afterwards must report a CYCLE, which is the harm the refusal prevents."
   ],
   "unknowns": [],
   "seams": [],
@@ -77,6 +77,16 @@
       "ts": "2026-09-06T20:04:28Z",
       "author": "orchestrator",
       "body": "OWED EDIT APPLIED by the orchestrator: the paths array named in the preceding comment is now written to this record and is visible to the file-collision rule. Verified by reading the field back. The planner could not write it because the subagent gate refuses any python3 command carrying more than one token ending in .py, which is a real restriction and not the phantom one that stalled cascade 19."
+    },
+    {
+      "ts": "2026-09-06T23:15:00Z",
+      "author": "cascade-planner",
+      "body": "ROUND-2. THREE closures and ONE declared UNKNOWN. CLOSED, the BLOCKING discovery-scope finding: the holder universe is now the whole tree under docs/cascades and clause 1 quantifies over it. The alternative the falsifier offered - keep the verb directory-scoped and add a refusal naming any out-of-directory holder - was REJECTED, because a refusal leaves the operator with no sanctioned repair for exactly the edge class this segment exists to remove, and the corpus HAS such edges: the d25 cascade D25-SPECCITE2 record is blocked_by two EV-3g twins that live only in the endpoint-validity cascade. A verb that refuses the real case is a verb nobody can use. CLOSED, the self-loop omission: clause 3 now refuses a target that is itself a discovered holder, and the falsifier requires the checker to report a CYCLE on the unguarded fixture, so the refusal is proven by the harm it prevents rather than by its own presence. CLOSED, the unimplementable falsifier: the discriminating mutation is narrowing discovery to the source own directory, which is the shape the rerun verb ships today, so the mutation is a real code state and not an invention. UNKNOWN, declared rather than planned around and OWED as a field edit because unknowns is create-only in the writer: the rerun verb hard-DIES when a holder is already blocked_by BOTH the source and the target - see its holder pass, the refusal about collapsing two edges the caller wrote separately. Under clause 2 that becomes a whole-run refusal. The ten-node cycle named in this objective MAY contain such a holder, in which case this verb cannot break that cycle and a second edge must be removed by hand with unblock first. NOT MEASURED: whether the corpus cycle actually contains one. The builder must not silently collapse the two edges. ORCHESTRATOR, apply to the unknowns field verbatim: A holder already blocked_by BOTH source and target makes the whole repoint refuse, inherited from the rerun verb duplicate-edge guard. Whether the measured ten-node cycle contains such a holder is UNMEASURED, so it is unproven that this verb can break that cycle unaided."
+    },
+    {
+      "ts": "2026-09-06T23:31:00Z",
+      "author": "cascade-planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT - sizing, create-only in the writer. Orchestrator, the re-derived block for this node after the round-2 widening is prod_symbols 2, prod_loc 75, test_loc 150, prod_files 1. The previous 1 and 55 and 120 were written against a directory-scoped verb reusing the existing records helper unchanged. Tree-wide discovery needs its own walk over every cascade directory keyed by id with a duplicate-id refusal, which is a second symbol, and the fixture trees for clause 1 and for falsifier mutation ONE are multi-directory, which is where the test growth is."
     }
   ],
   "outcome": null

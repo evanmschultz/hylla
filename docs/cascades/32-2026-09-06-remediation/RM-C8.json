@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "check_nodes gains exactly one rule: the DL-237 plan-QA round cap",
-  "objective": "Add rule_plan_qa_round_cap to .claude/skills/cascade/check_nodes.py and nothing else. It is the ONE tree-wide property that is decidable inside a single directory, so it belongs where the other per-record rules live. DL-237 appears zero times in that file today: the machinery that derives round N plus 1 for the seal-discharge walk already parses the suffix and never compares it to the cap. Scope discipline - do NOT widen the argv guard, do NOT change the glob to rglob, do NOT import from or export to cascade_health. THIS EDIT NEEDS A QUIESCED WINDOW: every planner and every QA persona EXECUTES this file, and a mid-rewrite read has already produced a traceback that did not match the bytes on disk.",
+  "objective": "Add rule_plan_qa_round_cap to the validator and nothing else. It is the ONE tree-wide property decidable inside a single directory, so it belongs where the other per-record rules live. DL-237 appears zero times in that file today: the machinery deriving round N plus 1 for the seal-discharge walk already parses the suffix and never compares it to the cap. THE PREDICATE IS THE ONE THIS FILE ALREADY KEYS ON - qa_phase equal to plan AND a kind beginning with qa - and STATUS DOES NOT ENTER IT, so the health sweep and this rule cannot disagree about which records are in scope; one fixture family id is asserted by BOTH suites to close that axis by construction rather than by prose. THE BASELINE IS PART OF THE RULE, not an afterthought: 416 records in 16 directories are already at round three or higher, so a cap with no declared waiver reds sixteen directories for every planner and QA persona whose validation_plan is this validator, with no path to green - a permanent red that gets normalised, which is the exact failure this segment exists to prevent. The rule reads docs/cascades/ROUND_CAP_BASELINE.md resolved as a sibling of the directory it was given, and a family named there is advisory. Scope discipline - do NOT widen the argv guard, do NOT change the glob to rglob, do NOT import from or export to the health sweep. THIS EDIT NEEDS A QUIESCED WINDOW: every planner and every QA persona EXECUTES this file, and a mid-rewrite read has already produced a traceback that did not match the bytes on disk.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -18,10 +18,12 @@
   ],
   "crates": [],
   "acceptance": [
-    "A directory holding a record whose qa_phase is plan, whose kind starts with qa, and whose id carries a bare round suffix of 3 or more reports one FAIL line naming the id and the cap, and the run prints RESULT: RED and exits 1.",
+    "A directory holding a record whose qa_phase is plan, whose kind begins with qa, and whose id carries a bare round suffix of 3 or more, with no baseline entry naming its family, reports one FAIL line naming the id and the cap, and the run prints RESULT: RED and exits 1.",
+    "Status does not enter the predicate: one fixture family named SHARED-CAP-plan-qa-proof reports at round 3 with its round-3 record pending, and again with it in_progress, failed and complete, and the health-sweep suite asserts the same verdict on a family of that same id.",
     "The same record at round 2, and the same record with no round suffix, produce no FAIL line from this rule.",
-    "A record whose qa_phase is build at round 3 produces no FAIL line from this rule, because DL-237 caps plan-QA and leaves build-QA untouched.",
+    "The rule reads the qa_phase field and never the id shape: a record whose qa_phase is build at round 3 produces no FAIL line, and neither does a record whose id contains the text -plan-qa- while its qa_phase field reads build.",
     "An id ending -r45-backfill contributes no round: the rule reads a round only from a suffix of -r followed by digits at the end of the id, so that record does not report as round 45.",
+    "A family named in the baseline file, resolved as a sibling of the directory this validator was given, produces no FAIL line from this rule and is listed once under the existing advisory marker; with no such file present every over-cap family in that directory fails.",
     "The rule is registered through the existing sweep driver so a record that raises inside it is charged to that record and the run still prints its RESULT line.",
     "FALSIFIER, run and observed RED: change the comparison from greater-than-2 to greater-than-3. The round-3 fixture then reports GREEN and the first acceptance clause goes RED."
   ],
@@ -48,7 +50,7 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "python3 -B .claude/skills/cascade/check_nodes_test.py - the narrowest command covering this droplet, run from the repo root"
+    "python3 -B .claude/skills/cascade/check_nodes_test.py"
   ],
   "unknowns": [],
   "seams": [],
@@ -56,5 +58,32 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T21:11:30Z",
+      "by": "cas_rs_plan",
+      "basis": "round-2 repair added the sibling baseline read plus the field-not-id-shape and status-ranging cases",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 50,
+        "test_loc": 120,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 50
+        },
+        "test_loc": {
+          "recorded": 70,
+          "measured": 120
+        }
+      }
+    }
+  ]
 }

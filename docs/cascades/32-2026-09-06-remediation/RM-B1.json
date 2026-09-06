@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "check_nodes.py: withdrawn is terminal exactly where failed is",
-  "objective": "The checker validates no status enum at all and hardcodes the literal failed at roughly ten sites to mean TERMINAL: the dead-blocker rule, the closeout twin-coverage skip, and the anchor and prose-ref exemptions. A record carrying withdrawn would therefore read as LIVE - its dependents would not be reported as wedged, and its own refs would be re-graded as if it still dispatched somebody. Introduce ONE named terminal-status predicate and route every site that currently compares to the failed literal through it, so the property is stated once instead of enumerated. This must land BEFORE the writer can mint a withdrawn record, or the first such record reds every directory. EDITS A FILE EVERY PLANNER AND QA PERSONA EXECUTES: run in a QUIESCED WINDOW with nothing else in flight, because a measured torn read killed a planner with a traceback that did not match the bytes on disk. PATHS ARE OWED - see the comment on this node, a planner cannot write a bare script-path token past the hook.",
+  "objective": "The checker validates no status enum and hardcodes the refutation literal at FOURTEEN executable decision sites, re-derived at HEAD: lines 381, 497, 565, 578, 581, 752, 779, 783, 1238, 1393, 1525, 1614, 1652, 1704. Those sites carry TWO DISTINCT MEANINGS and collapsing them into one predicate is a defect: DEAD, a blocker that can never satisfy a dependent, where a complete record IS satisfying and only a refuted one is not, at 578 and 581 and 752 and 779 and 783 and 1614 and 1652 and 381 and 497 and 565 - and NON-DISPATCHING, a record that will never send an agent anywhere, where complete counts too, at 1238 and 1393 and 1525 and 1704. Introduce ONE named predicate per meaning and route every one of the fourteen through the right one, so withdrawn is terminal exactly and only where the refutation literal already was. THREE of the fourteen feed the ADVISORIES sink and not problems - 1238, 1393 and 1704, two of which are the anchor and prose-ref exemptions this objective names - so an oracle reading only the problems sink is blind to them by construction. A record carrying withdrawn while the checker still reads it as live leaves its dependents unreported as wedged, and makes site 752 report a withdrawn record as still contending for a file, an UNCLEARABLE red because blocking a live node on a terminal one is separately refused at 578. This must land BEFORE the writer can mint a withdrawn record. EDITS A FILE EVERY PLANNER AND QA PERSONA EXECUTES: QUIESCED WINDOW, alone, nothing else in flight anywhere, because a measured torn read killed a planner with a traceback that did not match the bytes on disk.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -18,37 +18,45 @@
   ],
   "crates": [],
   "acceptance": [
-    "Running the checker over a fixture cascade directory in which one record carries status withdrawn yields the same problem list as running it over the byte-identical directory in which that record instead carries status failed, once the status word is normalised in both outputs, so every rule that treats failed as terminal treats withdrawn as terminal with no rule enumerated by hand and none skipped.",
-    "That parity holds with the withdrawn record occupying each structural position the fixture exercises: as the blocker of a live node, as a node holding blockers of its own, as a QA twin of a live target, and as a build-QA twin named by a closeout."
+    "Parsing the checker module itself and collecting EVERY executable comparison whose operand is the refutation status literal, that collected set is exactly the comparisons written inside the two named terminal predicates and is EMPTY everywhere else in the module - the set is derived from the parse and never written into the test, so a site no fixture exercises, a site feeding the advisories sink rather than problems, and a site added to the module later are all covered without enumeration, and any site left comparing the bare literal is NAMED by the failure.",
+    "Each named predicate answers TRUE for withdrawn wherever it answers TRUE for the refutation literal, and the DEAD predicate answers FALSE for complete while the NON-DISPATCHING predicate answers TRUE for complete, so collapsing the two meanings into a single predicate is red and a predicate that widens beyond the meaning its sites carried is red.",
+    "Running the checker over every existing cascade directory under docs/cascades, none of which carries a withdrawn record at this point in the chain, prints output byte-identical to the pre-change run in BOTH sinks and in the summary counts line, so the routing is a pure refactor for live records and withdrawn is the only status whose meaning moved."
   ],
   "context_blocks": [
     {
       "ref": ".claude/skills/cascade/check_nodes.py:575",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the dead-blocker rule comparing the bare failed literal",
-      "anchor_text": "rule_blocker_is_not_terminal"
+      "anchor_text": "rule_blocker_is_not_terminal",
+      "label": "the DEAD meaning - a complete blocker satisfies this rule and only a refuted one does not"
     },
     {
-      "ref": ".claude/skills/cascade/check_nodes.py:381",
+      "ref": ".claude/skills/cascade/check_nodes.py:1704",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "closeout twin coverage skips a failed droplet by the same literal",
-      "anchor_text": "failed"
+      "anchor_text": "complete",
+      "label": "the NON-DISPATCHING meaning AND an advisories-sink site a problems-only oracle cannot see"
     },
     {
-      "ref": ".claude/skills/cascade/check_nodes.py:1238",
+      "ref": ".claude/skills/cascade/check_nodes.py:1652",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "one exemption site reading the pair complete-or-failed",
-      "anchor_text": "complete"
+      "anchor_text": "failed",
+      "label": "a site no hand-built fixture provokes without a paths entry under a crates prefix"
     },
     {
       "ref": ".claude/skills/cascade/check_nodes.py:44",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "the problems and advisories sinks the parity oracle reads",
-      "anchor_text": "advisories"
+      "anchor_text": "advisories",
+      "label": "the two sinks - three of the fourteen sites write the second one"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:1614",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "SEALING_VERDICTS",
+      "label": "the sealer test whose meaning moves once withdrawn is DEAD - this is the site that discharges a split verdict"
     }
   ],
   "sizing": {
@@ -58,8 +66,8 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "the suite .claude/skills/cascade/check_nodes_test.py alone, run under the exempt bare-interpreter spelling, never cargo and never the workspace",
-    "FALSIFIER, must be RUN and observed RED: revert ONE rule site back to the bare failed literal - pick the dead-blocker rule - and re-run. The parity test must go RED naming that rule's problem line as present in one output and absent from the other. Reverting a site the fixture does not exercise proves the fixture, not the predicate, so if the mutation stays GREEN the fixture is the defect and the droplet is not done."
+    "the suite .claude/skills/cascade/check_nodes_test alongside its module, run under the exempt bare-interpreter spelling, never cargo and never the workspace. This droplet also RUNS the checker itself over every cascade directory for the no-regression clause, which is read-only",
+    "FALSIFIER, must be RUN and observed RED, three mutations because three separate blindnesses are being closed. ONE: revert a site the FIXTURE CANNOT REACH back to the bare refutation literal - use line 1652, the crate-reachability gate, which fires only on a record carrying a paths entry under a crates prefix - and re-run. The parse-ranging clause must go RED naming that line. If it stays green the oracle is fixture-shaped and the droplet is not done. TWO: revert one of the three ADVISORIES-sink sites, line 1393, and re-run - it must go RED, which an oracle reading only the problems sink cannot do. THREE: make the DEAD predicate answer TRUE for complete - clause 2 must go RED, which a single collapsed predicate would not."
   ],
   "unknowns": [],
   "seams": [],
@@ -76,6 +84,11 @@
       "ts": "2026-09-06T20:04:28Z",
       "author": "orchestrator",
       "body": "OWED EDIT APPLIED by the orchestrator: the paths array named in the preceding comment is now written to this record and is visible to the file-collision rule. Verified by reading the field back. The planner could not write it because the subagent gate refuses any python3 command carrying more than one token ending in .py, which is a real restriction and not the phantom one that stalled cascade 19."
+    },
+    {
+      "ts": "2026-09-06T23:28:00Z",
+      "author": "cascade-planner",
+      "body": "ROUND-2. THREE BLOCKING FINDINGS CLOSED, ALL THREE THE SAME DEFECT CLASS - AN ORACLE THAT SAMPLES A UNIVERSAL. CLOSED, sampling: the old clause 1 differential ran over ONE fixture directory, so coverage was bounded by the fixture and not by the rule set - the two lenses independently measured it reaching at most 6 of the 14 executable terminal gates. The new clause 1 PARSES the checker module and asserts the collected set of executable comparisons against the refutation literal is exactly the ones inside the two named predicates and empty elsewhere. That RANGES over every site BY CONSTRUCTION, is fixture-independent, and covers a site added to the module later. CLOSED, the sink blindness: the old clause read the problems sink only, and three of the fourteen sites write ADVISORIES - lines 1238, 1393 and 1704, two of them the very anchor and prose-ref exemptions the objective names as targets. A parse-level oracle is sink-agnostic, so the blindness cannot recur, and falsifier mutation TWO reverts an advisories-sink site specifically to prove it. CLOSED, the unprovokable positions: the old clause 2 enumerated four GRAPH positions and zero field-content positions, so sites 752, 779, 783 and 1652 - which fire only on a record carrying contended paths or crates unreachable from an owned path - were unreachable by its fixture. Clause 2 is now a predicate-semantics guard rather than a position enumeration, and falsifier mutation ONE reverts 1652 specifically, which no fixture built from graph positions can reach. NEW AND STRUCTURAL, found by re-deriving the bytes rather than by either lens: the fourteen sites carry TWO DISTINCT MEANINGS and the old objective demanded ONE predicate, which would have been a semantic regression. The dead-blocker rule at 578 treats a COMPLETE blocker as SATISFYING, while the anchor exemption at 1238 treats complete as non-dispatching alongside failed. One predicate collapses those and either starts reporting complete blockers as dead or stops exempting complete records. Two predicates, DEAD and NON-DISPATCHING, with clause 2 and falsifier mutation THREE locking them apart. THE HARM CASE the falsification lens named is closed by this droplet and needs no separate work: once site 752 reads withdrawn as DEAD, a withdrawn cascade-09 record stops contending for the gate file, so the unclearable red - where the only sanctioned repair, blocking one on the other, is itself refused at 578 - cannot arise. OWED NON-WRITABLE FIELD EDIT - sizing, which is create-only in the writer. Orchestrator, the re-derived block for this node is prod_symbols 2, prod_loc 40, test_loc 110, prod_files 1. The previous 1 and 30 and 70 were written against the one-predicate design and against a fixture-differential test."
     }
   ],
   "outcome": null

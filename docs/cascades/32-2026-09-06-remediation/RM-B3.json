@@ -18,7 +18,8 @@
   ],
   "crates": [],
   "acceptance": [
-    "A test parses the status values out of the FORMAT.md document itself and asserts set equality with the writer's published status set, so removing withdrawn from EITHER side turns the suite red, and a status added to one side later fails until the other side names it too."
+    "A test parses the status values out of the FORMAT.md document itself, reading the ONE field-note bullet whose bolded lead token is the status field name and taking the code-spanned pipe-separated run that follows it on that bullet, and asserts SET EQUALITY with the writer own published status set - so removing withdrawn from EITHER side turns the suite red, a status added to one side later fails until the other names it too, and a status word appearing in ordinary prose elsewhere in the document is not picked up because the parse is anchored to that bullet and to the code-span delimiter rather than to a bare word match.",
+    "The parse REFUSES rather than returns empty when the bullet or its code-spanned run is not found, so a reformatting of FORMAT.md that breaks the shape reds the suite instead of silently comparing an empty set against a non-empty one and passing on neither side."
   ],
   "context_blocks": [
     {
@@ -43,8 +44,8 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "the suite .claude/skills/cascade/node_test.py alone, run under the exempt bare-interpreter spelling, never cargo and never the workspace",
-    "FALSIFIER, must be RUN and observed RED: delete the withdrawn entry from the FORMAT.md enum line and re-run - the parity test must go RED. Then restore it and delete withdrawn from the writer's status set instead - the SAME test must go RED again. A mutation on only one side proves the test reads only that side."
+    "the suite .claude/skills/cascade/node_test beside its module, run under the exempt bare-interpreter spelling, never cargo and never the workspace",
+    "FALSIFIER, must be RUN and observed RED: delete the withdrawn entry from the FORMAT.md enum bullet and re-run - the parity test must go RED. Restore it and delete withdrawn from the writer status set instead - the SAME test must go RED again. A mutation on only one side proves the test reads only that side. THIRD mutation, which the delimiter clause exists for: leave both sides intact and write the word withdrawn into an ordinary prose sentence elsewhere in FORMAT.md - the test must STAY GREEN, because a tolerant word-match parser would pick it up and a set-equality assertion would then pass or fail for the wrong reason. FOURTH: break the code-span delimiter on the enum bullet without changing its words - the test must go RED with a refusal naming the shape it could not find, never a silent empty set."
   ],
   "unknowns": [],
   "seams": [],

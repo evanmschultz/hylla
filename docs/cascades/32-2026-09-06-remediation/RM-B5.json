@@ -10,8 +10,7 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "RM-B4",
-    "RM-B1"
+    "RM-B9"
   ],
   "paths": [
     ".claude/skills/cascade/unwedge_plan.py",
@@ -19,8 +18,9 @@
   ],
   "crates": [],
   "acceptance": [
-    "Every blocker edge in the real corpus receives exactly one class and the per-class counts SUM to the total edge count the same run reports, so an edge the tool does not model cannot be dropped - an unmodelled shape lands in an explicit unmodelled class that the run names.",
-    "Over a fixture tree carrying one instance of each modelled class, the emitted classification equals the expected mapping, INCLUDING that a blocker resolving in another cascade directory is classed cross-cascade and NOT dangling, which is the distinction no single-directory tool can make."
+    "Every blocker edge in the real corpus receives exactly one class and the per-class counts SUM to the total edge count the same run reports, so an edge the tool does not model cannot be dropped - an unmodelled shape lands in an explicit unmodelled class that the run names and counts.",
+    "Over a fixture tree carrying one instance of each modelled class, the emitted classification equals the expected mapping, INCLUDING that a blocker resolving in ANOTHER cascade directory is classed cross-cascade-resolves-elsewhere and NOT dangling, which is the distinction no single-directory tool can make. CROSS-CASCADE IS LEGAL, ruled 2026-09-06: real dependencies cross cascades and the corpus already carries such edges, so classing one as dead is a FALSE POSITIVE that inflates every dead-edge figure this segment reports. DANGLING means resolving NOWHERE in the tree, which is a genuine defect and a separate class.",
+    "The run reports, as its own line, how many edges it classed cross-cascade, so the inflation in every previously published single-directory dead-edge count is measurable rather than asserted - the 119 dead edges and 3 dangling ids this segment was cut against were derived per-directory and are UPPER BOUNDS until this line is read."
   ],
   "context_blocks": [
     {
@@ -75,6 +75,11 @@
       "ts": "2026-09-06T20:04:28Z",
       "author": "orchestrator",
       "body": "OWED EDIT APPLIED by the orchestrator: the paths array named in the preceding comment is now written to this record and is visible to the file-collision rule. Verified by reading the field back. The planner could not write it because the subagent gate refuses any python3 command carrying more than one token ending in .py, which is a real restriction and not the phantom one that stalled cascade 19."
+    },
+    {
+      "ts": "2026-09-06T23:20:00Z",
+      "author": "cascade-planner",
+      "body": "ROUND-2. THE CROSS-CASCADE CONTRACT CONFLICT IS CLOSED BY A RULING, AND THE RULING NEEDS AN ORCHESTRATOR DOC EDIT THIS DROPLET MUST NOT MAKE. Refutation, verified at HEAD: docs/cascades/FORMAT.md lines 125 to 126 state that every blocked_by id must resolve to a node file IN THIS CASCADE, so a cross-cascade blocker is a validation error by the contract every planner reads, while this droplet clause 2 and the RM-B6 clause require it be classed correct. RULING, developer-side and applied here: cross-cascade blocked_by is LEGAL. It is already reality - the d25 cascade D25-SPECCITE2 record is blocked_by two EV-3g twins that exist only in the endpoint-validity cascade, verified this session by reading both - real dependencies cross cascades, and forbidding it would delete TRUE edges. FORMAT.md is the defect, not the edges. OWED ORCHESTRATOR EDIT, exact and orchestrator-owned because it is a governance doc a builder may not touch. Replace the blocked_by field-note bullet at FORMAT.md lines 125 to 126 with, verbatim: blocked_by - the ONLY ordering primitive, section 7. Every id must resolve to a node file SOMEWHERE under docs/cascades. Same-cascade is the common case. A CROSS-CASCADE id is LEGAL: real dependencies cross cascades and the corpus carries such edges today. An id resolving NOWHERE in the tree is DANGLING and is a defect. The single-directory checker cannot tell the two apart and reports both, so a per-directory dead-edge count INFLATES by the number of cross-cascade edges. The tree-wide classifier is what distinguishes them. Nesting expresses containment, NEVER order. END OF VERBATIM TEXT. CONSEQUENCE the orchestrator must carry forward: the 119 dead blocker edges and 3 dangling ids this segment was cut against were derived per-directory and are UPPER BOUNDS. Clause 3 of this droplet now makes the correction measurable rather than asserted, and no figure derived before that line is read may be published. SECOND, unchanged and still OWED as a field edit because unknowns is create-only: the gate exempt-suite list names only the four existing suites, so a QA twin on this droplet and on RM-B6 cannot execute the new suite and is STATIC-ONLY. Verbatim for the unknowns field: The new classifier suite is absent from the gate exempt-suite list, so a QA twin on this droplet is static-only until that list is widened. RM-C9 is the natural carrier and the widening is about four lines in the same quiesced window it already needs."
     }
   ],
   "outcome": null

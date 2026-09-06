@@ -6,11 +6,12 @@
   "kind": "build",
   "lens": null,
   "title": "xtask prose-state: the slot rule that makes new state in prose loud",
-  "objective": "New task cargo xtask prose-state, new module xtask/src/prose_state.rs. In a governed markdown file an implementation-status assertion may appear only inside a designated machine-findable slot; anywhere else it is an error. This copies SPEC.md ratified discipline, and the evidence that it works is in-repo and is a controlled experiment: SPEC.md has a structural slot rule and sits at 4.5 percent inline-status drift, HANDOFF has none and sits at 66 percent STATE, same repo same authors same period. The governed set starts as the files RM-A3 RM-A4 and RM-A6 already cleaned, because pointing it at the uncleaned corpus makes it permanently red and a permanently red gate is ignored. HONEST LIMIT, recorded because it must not be discovered later: this is a shape detector, so it sees a status sentence carrying a number a citation or a status verb, and it is blind to a declarative state sentence carrying none of the three. Measured, that blindness is about four to one - a regex scan flagged 16 percent of lines where full reading found 66 percent - and it cannot reach absence claims at all.",
+  "objective": "New task cargo xtask prose-state, new module xtask/src/prose_state.rs. In a governed markdown file an implementation-status assertion may appear only inside a designated machine-findable slot; anywhere else it is an error. This copies SPEC.md ratified discipline, and the evidence that it works is in-repo and is a controlled experiment: SPEC.md has a structural slot rule and sits at 4.5 percent inline-status drift, HANDOFF has none and sits at 66 percent STATE, same repo same authors same period. THE GOVERNED SET HERE IS FIXTURES ONLY, DELIBERATELY, AND THIS RECORD DOES NOT CLAIM TO GOVERN ANYTHING - round-1 falsification found the earlier cut shipping green while governing nothing, so the real governed file is now owned by RM-A14, which pins this instrument to docs/reference/CRATE_NOTES.md and is not optional. HYLLA.md is NOT a candidate and never was: its surviving judgement is status prose outside any slot, so governing it makes the gate permanently red and a permanently red gate is ignored. HONEST LIMIT, recorded because it must not be discovered later: this is a shape detector, so it sees a status sentence carrying a number, a citation or a status verb, and it is blind to a declarative state sentence carrying none of the three. Measured, that blindness is about four to one - a regex scan flagged 16 percent of lines where full reading found 66 percent - and it cannot reach absence claims at all.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "RM-A6"
+    "RM-A6",
+    "RM-A13"
   ],
   "paths": [
     "xtask/src/prose_state.rs",
@@ -28,18 +29,18 @@
     {
       "ref": "SPEC.md:1",
       "anchor_state": "existing",
-      "anchor_text": "SPEC",
+      "anchor_text": "SPEC.md \u2014 normative detail",
       "importance": "high",
       "kind": "doc",
       "label": "the in-repo control that proves the slot rule works - status lines are confined to a sanctioned slot here"
     },
     {
-      "ref": "xtask/src/env_guard.rs:1",
+      "ref": "xtask/src/main.rs:63",
       "anchor_state": "existing",
-      "anchor_text": "Gate",
+      "anchor_text": "usage: cargo xtask",
       "importance": "medium",
       "kind": "code",
-      "label": "the existing deny-a-shape-outside-its-home gate to copy in structure"
+      "label": "the usage string a new task must extend"
     },
     {
       "ref": "xtask/src/prose_state.rs",
@@ -47,6 +48,14 @@
       "importance": "high",
       "kind": "code",
       "label": "the new module"
+    },
+    {
+      "ref": "xtask/src/env_guard.rs:1",
+      "anchor_state": "existing",
+      "anchor_text": "std::env::var",
+      "importance": "medium",
+      "kind": "code",
+      "label": "the existing deny-a-shape-outside-its-home gate to copy in structure"
     }
   ],
   "sizing": {
@@ -74,6 +83,11 @@
       "ts": "2026-09-06T18:20:00Z",
       "author": "planner-opus",
       "body": "OWED NON-WRITABLE FIELD EDIT - node.py exposes no writer for unknowns. Orchestrator: set unknowns to exactly these three elements. (1) BLIND SPOT, measured, and the record must not be read as claiming otherwise: this is a shape detector, so a declarative state sentence carrying no number, no citation and no status verb is invisible to it. A regex scan of the corpus flagged 16 percent of lines where full reading found 66 percent - about four to one under-report - and that gap is the honest ceiling on this instrument. (2) ABSENCE CLAIMS ARE UNREACHABLE by this and by every other mechanism in RM-A. Zero production callers, is UNBUILT, no assembly site - these carry no citation to anchor and no count to generate, they are the highest-value claims in the corpus, and HYLLA.md section 12 already requires a probe plus a second lens that nothing enforces. The partial answer is the generated dependent set from RM-A1, which converts SOME absence claims into computed ones; it does not close the class. (3) The sanctioned slot vocabulary is not yet chosen. SPEC.md uses a trailing S line on a DES block; whether that spelling suits HYLLA.md and the reference files is a design call the builder surfaces rather than invents."
+    },
+    {
+      "ts": "2026-09-06T22:28:00Z",
+      "author": "planner-opus-r2",
+      "body": "ROUND-2 REPAIR closing falsification MAJOR-6 and proof MINOR-3. MAJOR-6 was that this record is pinned by no acceptance anywhere and would ship green governing nothing, with its own objective claiming a governed set of files that none of its siblings actually cleans of status prose. Two changes: the objective now states the governed set is FIXTURES ONLY and makes no governance claim; and RM-A14 is minted to pin the instrument to docs/reference/CRATE_NOTES.md, whose per-crate STATUS slots RM-A12 creates - a real file, dense in exactly the shape this lint detects, so passing it is a result rather than a vacuity. MINOR-3 was the degenerate anchors: SPEC.md:1 anchored on the four characters SPEC and env_guard.rs:1 on the four characters Gate, both resolving against almost any line. Re-derived and replaced with SPEC.md \u2014 normative detail and std::env::var, both byte-verified present on those lines. Blocked_by moved from RM-A6 to RM-A13 so the xtask test command stays serial through the chain."
     }
   ],
   "outcome": null,

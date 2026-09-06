@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "tree-wide plan-QA round cap with a strict round parser",
-  "objective": "Report every plan-phase lens family carrying a graded round of three or more as blocking, per the ratified DL-237 cap of two. The round number is parsed ONLY from a bare suffix of the form -r followed by digits at the end of the id; any other trailing text disqualifies the id from carrying a round. That strictness is the measured defect in the prototype: cascade 03 holds EB-SEAL-plan-qa-falsification-r45-backfill, whose own title says rounds four and five backfilled, and the loose pattern read it as round 45. Build-phase families over two rounds are reported ADVISORY only, because DL-237 caps plan-QA and says build-QA is untouched.",
+  "objective": "Report every plan-QA family carrying a round of three or more as blocking, per the ratified DL-237 cap of two, UNLESS the family is named in the declared baseline. THE SCOPE PREDICATE IS PINNED AND IS THE ONE THE VALIDATOR ALREADY USES - qa_phase equal to plan AND a kind beginning with qa - because two tools disagreeing about which records are in scope is worse than one tool having the rule. STATUS DOES NOT ENTER IT: a round that exists was dispatched, so waiting for it to be graded would let a third round run unreported, and a status-sensitive predicate is exactly the axis on which these two implementations could silently diverge. The round is parsed ONLY from a bare suffix of -r followed by digits at the end of the id; any other trailing text disqualifies the id from carrying a round. That strictness is the measured defect in the prototype: cascade 03 holds EB-SEAL-plan-qa-falsification-r45-backfill, whose own title says rounds four and five backfilled, and the loose pattern read it as round 45. THE BASELINE EXISTS BECAUSE THE TREE IS ALREADY OVER: 416 records in 16 directories are at round three or higher today and their rounds cannot be un-run, so the cap ships with a declared waiver at docs/cascades/ROUND_CAP_BASELINE.md, resolved as a child of the swept root. A family named there is advisory and counted; a family absent from it blocks. Build-phase families over two rounds are reported ADVISORY only, because DL-237 caps plan-QA and leaves build-QA untouched.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -18,9 +18,12 @@
   ],
   "crates": [],
   "acceptance": [
-    "A fixture plan-QA family whose highest bare-suffix round is 3 prints one OVER-CAP line naming the directory, the family base id and the round, and the run exits 1 with HEALTH_RESULT: WEDGED.",
+    "A fixture plan-QA family whose highest bare-suffix round is 3, and which no baseline entry names, prints one OVER-CAP line naming the directory, the family base id and the round, and the run exits 1 with HEALTH_RESULT: WEDGED.",
+    "The scope predicate is the qa_phase field equal to plan together with a kind beginning with qa, and nothing else: a fixture record whose id contains the text -plan-qa- but whose qa_phase field reads build is NOT counted, and a record whose id carries no such text but whose qa_phase field reads plan IS counted.",
+    "Status does not enter the predicate: one fixture family named SHARED-CAP-plan-qa-proof is reported at round 3 with its round-3 record pending, and again with it in_progress, failed and complete, and the validator suite asserts the same verdict on a family of that same id.",
     "A plan-QA family whose highest round is 2, and one with no round suffix at all, print no OVER-CAP line.",
     "An id ending -r45-backfill is not read as round 45: it contributes no round to its family, so a family whose only other members are round 1 and round 2 stays under the cap.",
+    "A family named in the baseline file at the swept root is reported on an advisory waived line instead of a blocking one, does not change the exit code, and is counted on a waived total the ledger can read; a baseline entry whose family is no longer over the cap is reported STALE under the same advisory marker, so the file shrinks under measurement.",
     "A build-phase family at round 3 is printed under an ADVISORY heading and does not change the exit code or the verdict token.",
     "FALSIFIER, run and observed RED: relax the parser to accept a trailing word after the digits. The backfill fixture then reports round 45 and the under-cap clause goes RED."
   ],
@@ -47,7 +50,7 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "python3 -B .claude/skills/cascade/cascade_health_test.py - the narrowest command covering this droplet, run from the repo root"
+    "python3 -B .claude/skills/cascade/cascade_health_test.py"
   ],
   "unknowns": [],
   "seams": [],
@@ -55,5 +58,32 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T21:11:00Z",
+      "by": "cas_rs_plan",
+      "basis": "round-2 repair added the declared-baseline read, the waived and stale advisory lines, and the shared cross-suite fixture family",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 60,
+        "test_loc": 130,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 3
+        },
+        "prod_loc": {
+          "recorded": 35,
+          "measured": 60
+        },
+        "test_loc": {
+          "recorded": 80,
+          "measured": 130
+        }
+      }
+    }
+  ]
 }

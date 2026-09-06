@@ -20,9 +20,10 @@
     "xtask"
   ],
   "acceptance": [
-    "A fixture markdown file citing a line whose bytes contain the anchor passes, and the SAME anchor cited one line off fails naming the file the line range the wanted text and what those lines actually say.",
+    "A fixture markdown file citing a line whose bytes contain the anchor passes, and the SAME anchor cited one line off fails naming the file, the line range, the wanted text, and what those lines actually say.",
     "A citation whose file does not exist is an ERROR naming the unresolvable path, never a skip and never a pass.",
-    "A citation carrying no anchor is reported as UNANCHORED and counted, so the fraction of the governed corpus this instrument actually covers is visible rather than assumed."
+    "A citation carrying no anchor is reported as UNANCHORED and counted, so the fraction of the governed corpus this instrument actually covers is visible rather than assumed.",
+    "RECALL IS PINNED, not assumed: over a fixture file carrying N citations of which M carry anchors, the task reports N citations FOUND and N minus M UNANCHORED, with N and M fixed by the fixture. A recognizer that treats only already-anchored constructs as citations reports N equal to M and FAILS here - without this clause zero-unanchored is true by construction and the coverage figure means nothing."
   ],
   "context_blocks": [
     {
@@ -82,6 +83,11 @@
       "ts": "2026-09-06T18:20:00Z",
       "author": "planner-opus",
       "body": "OWED NON-WRITABLE FIELD EDIT - node.py exposes no writer for unknowns. Orchestrator: set unknowns to exactly these three elements. (1) This instrument reaches only citations that CARRY an anchor. An unanchored citation is invisible to the comparison, which is why the UNANCHORED count is an acceptance clause rather than a nicety - without it an uncovered corpus and a clean one report the same green. (2) It cannot catch a claim that was wrong the day it was written with its anchor copied from the wrong place, nor a count or size assertion, which has no line to anchor to and needs RM-A1 generation instead. (3) The nextest -E filters in validation_plan were NOT executed by the planner - the brief forbids cargo here. test() is substring matching by default; the builder confirms the filter selects a non-zero set before reporting green, because a filter selecting zero tests exits the same way a passing suite does."
+    },
+    {
+      "ts": "2026-09-06T22:19:00Z",
+      "author": "planner-opus-r2",
+      "body": "ROUND-2 REPAIR closing falsification MAJOR-7. Clause 4 added. The finding was that nothing pinned what the scanner RECOGNIZES as a citation, so a recognizer seeing only already-anchored constructs satisfies both this record clause 3 and RM-A6 zero-unanchored requirement by construction. Clause 4 fixes the fixture population - N citations, M anchored - so under-recall is RED. It stays inside the SINGLE ORACLE already named on this record: the cited lines either contain the anchor text or the task reports what they actually say, and clause 4 is the positive control on the recognizer feeding that compare, exactly as clause 3 is the positive control on coverage. A recognizer that finds nothing and a corpus that is clean report the same green without it."
     }
   ],
   "outcome": null,

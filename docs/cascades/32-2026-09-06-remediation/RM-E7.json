@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "delete the confirmed dead duplicates and test-helpers - NEEDS ORCHESTRATOR APPROVAL",
-  "objective": "DELETION - DO NOT DISPATCH WITHOUT EXPLICIT ORCHESTRATOR APPROVAL. Five production symbols carry zero production callers and are not stranded capability but genuine residue. hylla-mcp filter.rs filter_visible near line 54 is a naive earlier version of tunnel_visible near line 83, which is what tools/link.rs actually calls; filter.rs own comments describe the flat linear scan as deliberately NOT used, so wiring filter_visible anywhere would be a correctness regression. hylla-mcp registry.rs wire_names near line 458 and tool_doc_parity near line 536 say in their own docstrings that they exist for a doc-drift test - test support living in a production module. hylla-model edge.rs carries_relation_kind near line 74 has zero references of any kind, tests included. hylla-enrich plan.rs level_of near line 134 and max_level near line 139 are the level API the ready-feed abandoned, and the crate contract states level is NEVER consulted.",
+  "objective": "DELETION - DO NOT DISPATCH WITHOUT EXPLICIT ORCHESTRATOR APPROVAL. FIVE symbols, not six: tool_doc_parity was REMOVED from this droplet in round 2 and is NOT to be touched. hylla-mcp filter.rs filter_visible near line 54 is a naive earlier version of tunnel_visible near line 83, which is what tools/link.rs calls near line 237; filter.rs own comments describe the flat linear scan as deliberately NOT used, so wiring filter_visible anywhere would be a correctness regression. hylla-mcp registry.rs wire_names near line 458 has exactly ONE reference, its own uniqueness test - its docstring points at a crate::view doc-drift test that does not reference it. hylla-model edge.rs carries_relation_kind near line 74 has zero references of any kind, and its no-wildcard compile-forcing property is duplicated by the sibling below it that Edge validate and the remove_edge leg do use. hylla-enrich plan.rs level_of near line 134 and max_level near line 139 are two unused ACCESSORS - and NOT the level machinery, which is live: ready.rs near line 101 copies unit.level into ReadyUnit.level in PRODUCTION. Two accessors go; every assertion that rode on them is REWRITTEN against units() and stays. WHY tool_doc_parity STAYS: registry.rs near line 536, with WARNING_MARKER near :483 and ParityReport near :503, is the ONLY workspace check that the DL-250 ingest WARNING - ingestion runs language servers which EXECUTE code - survives from the registry into the routed tool catalogue an agent actually reads. Three tests depend on it including a synthetic-route positive control. It is test support that lives in a production module, which is a placement question, not residue.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -24,9 +24,11 @@
     "hylla-enrich"
   ],
   "acceptance": [
-    "Each of filter_visible, wire_names, tool_doc_parity, carries_relation_kind, level_of and max_level is ABSENT: an rg for each name over crates and app returns zero hits, checked per name rather than as one aggregate so a survivor cannot hide behind a sibling.",
-    "clippy over the four affected crates with all targets and all features is clean under -D warnings and no allow attribute was added anywhere in the diff - the deletion is complete rather than silenced.",
-    "tunnel_visible and its four named tests are UNTOUCHED and still pass, so scope filtering on nav hops is proven intact rather than assumed - the deletion removes the naive duplicate and nothing else."
+    "Each of filter_visible, wire_names, carries_relation_kind, level_of and max_level is ABSENT: an rg over crates and app returns zero hits for each name, checked PER NAME rather than as one aggregate so a survivor cannot hide behind a sibling. Use rg and never grep - grep on this machine is ugrep, it rejects --no-ignore, and its zero is indistinguishable from a clean result.",
+    "clippy over the three affected crates with all targets and all features is clean under -D warnings and no allow attribute was added anywhere in the diff - the deletion is complete rather than silenced.",
+    "NO INVARIANT LEAVES WITH ITS ACCESSOR. The registry wire-name uniqueness assertion still exists and still fails on a duplicated wire_name, rewritten to iterate REGISTRY directly. The enrich chain assertion still asserts leaf 0 mid 1 root 2 and the highest level 2, and the SCC assertion still asserts both mutually recursive members share a level, both rewritten against units() and the unit a node belongs to. Each rewritten assertion is proven to still FIRE, by the mutation named in the validation plan - a rewrite that quietly stops asserting is the failure mode this clause exists to catch.",
+    "tool_doc_parity, WARNING_MARKER, ParityReport and their three tests in crates/hylla-mcp/src/registry.rs are UNTOUCHED - present by rg after the diff, byte-identical - and tunnel_visible with its four named tests is likewise untouched and still passes. Scope filtering on nav hops and the DL-250 ingest-warning catalogue check are both proven intact rather than assumed.",
+    "FALSIFIER, RUN and observed RED: re-add a one-line pub fn filter_visible stub. The per-name absence assertion goes RED naming filter_visible while the other four stay green, proving the check ranges over each name rather than aggregating them."
   ],
   "context_blocks": [
     {
@@ -34,28 +36,35 @@
       "anchor_state": "existing",
       "importance": "primary",
       "kind": "code",
-      "label": "filter_visible near line 54 to delete, tunnel_visible near line 83 to keep, is_visible near line 46 shared by both"
+      "label": "filter_visible near line 54 to delete plus its one test near line 263; tunnel_visible near line 83 to KEEP; is_visible near line 46 shared by both"
     },
     {
       "ref": "crates/hylla-mcp/src/registry.rs",
       "anchor_state": "existing",
       "importance": "primary",
       "kind": "code",
-      "label": "wire_names near line 458 and tool_doc_parity near line 536, both self-documented as doc-drift test support"
+      "label": "wire_names near line 458 to delete and its sole caller wire_names_are_unique near line 613 to rewrite against REGISTRY; tool_doc_parity near line 536 and WARNING_MARKER near line 483 are OUT OF SCOPE and stay"
     },
     {
       "ref": "crates/hylla-model/src/edge.rs",
       "anchor_state": "existing",
       "importance": "primary",
       "kind": "code",
-      "label": "carries_relation_kind near line 74 - zero references anywhere including tests"
+      "label": "carries_relation_kind near line 74 - zero references anywhere including tests; the sibling below it is the used one"
     },
     {
       "ref": "crates/hylla-enrich/src/plan.rs",
       "anchor_state": "existing",
       "importance": "primary",
       "kind": "code",
-      "label": "level_of near line 134 and max_level near line 139 plus the tests at lines 188 to 210 that go with them"
+      "label": "level_of near line 134 and max_level near line 139 to delete; the two tests near lines 179 and 198 that use them are REWRITTEN against units() not deleted"
+    },
+    {
+      "ref": "crates/hylla-enrich/src/ready.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "near line 101 copies unit.level into ReadyUnit.level in PRODUCTION - the proof this deletion removes accessors and not the level machinery"
     },
     {
       "ref": "crates/hylla-mcp/src/tools/link.rs",
@@ -73,14 +82,45 @@
   },
   "validation_plan": [
     "cargo nextest run -p hylla-mcp -p hylla-model -p hylla-enrich - the three suites the deletion reaches; run as ONE command because the crates are interdependent through the workspace and a per-crate green would not see a downstream break.",
-    "cargo check --workspace --all-targets --all-features - required because a pub item removed from a crate the devserver consumes is invisible to a per-crate green, and the devserver bin builds only under all-features.",
-    "FALSIFIER, RUN and observed RED: re-add a one-line pub fn filter_visible stub. The per-name absence assertion must go RED naming filter_visible, proving the check ranges over each name rather than aggregating them."
+    "cargo check --workspace --all-targets --all-features - required because a pub item removed from a crate the devserver consumes is invisible to a per-crate green and the devserver bin builds only under all-features.",
+    "FALSIFIER ONE, RUN and observed RED: re-add a one-line pub fn filter_visible stub. The per-name absence assertion goes RED naming filter_visible.",
+    "FALSIFIER TWO, RUN and observed RED, on the rewritten assertions: give two REGISTRY entries the same wire_name, and separately change the level compute_levels feeds units so the chain is flat. The rewritten uniqueness assertion and the rewritten chain assertion must each go RED - a rewrite that compiles but no longer asserts is exactly what an absence-plus-clippy acceptance cannot see.",
+    "rg -n tool_doc_parity crates/hylla-mcp/src/registry.rs before and after the diff, same hits - the untouched-scope check, run because this droplet was cut BACK in round 2 and a builder working from the old objective would delete a load-bearing check while every other clause stayed green."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-06T18:27:00Z",
+      "author": "planner-RM-E-r2",
+      "body": "ROUND-2, closing BLOCKING-1 MAJOR-9 and MINOR-12. THE SINGLE ORACLE, named because prod_symbols is 5 across 4 files: no name in the deletion set survives anywhere in crates or app, while every invariant those names carried still fails on its own violation. That is ONE claim with two halves and both halves are falsified by the same instrument - re-introduce a name and the absence half goes red, weaken an invariant and the preservation half goes red. Five symbols is not five seams: they are five instances of one property, dead accessor removal, and splitting them would give five droplets with the identical oracle. tool_doc_parity is CUT from the set on the developer ruling - it is the only workspace check that the DL-250 ingest warning reaches the routed catalogue, and the round-1 acceptance stayed fully green while deleting it, which is precisely the acceptance-cannot-fail-on-the-harm shape. level_of and max_level are re-scoped rather than dropped: the ACCESSORS are dead, the level DATA is live at ready.rs near line 101, and the two tests that used them are rewritten against units() so from_graph wiring compute_levels into Unit.level stays asserted. wire_names likewise - the uniqueness invariant is real and is repointed at REGISTRY. MINOR-12 is closed by naming the filter.rs test explicitly in the context block and by re-deriving test_loc as rewrite rather than removal."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T18:26:00Z",
+      "by": "planner-RM-E-r2",
+      "basis": "REMOVED magnitude re-derived after cutting tool_doc_parity out: five accessors remain - filter_visible plus wire_names plus carries_relation_kind plus level_of plus max_level - roughly 45 production lines with their docstrings, down from 120 which counted tool_doc_parity plus WARNING_MARKER plus ParityReport; test_loc is now rewrite rather than removal, three assertions repointed at units() and REGISTRY",
+      "derived": {
+        "prod_symbols": 5,
+        "prod_loc": 45,
+        "test_loc": 40,
+        "prod_files": 4
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 120,
+          "measured": 45
+        },
+        "test_loc": {
+          "recorded": 60,
+          "measured": 40
+        }
+      }
+    }
+  ]
 }

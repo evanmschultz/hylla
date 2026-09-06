@@ -37,7 +37,7 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "python3 -B .claude/hooks/subagent_gate_test.py - the suite that must stay green alongside the probe, run from the repo root"
+    "python3 -B .claude/hooks/subagent_gate_test.py"
   ],
   "unknowns": [],
   "seams": [],

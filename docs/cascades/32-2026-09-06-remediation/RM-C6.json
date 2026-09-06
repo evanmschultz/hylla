@@ -22,7 +22,6 @@
     "Each stranded and wedge-root line is printed under the same ADVISORY marker the advisory sink already uses, so a reader can separate them from the blocking reports by the marker alone.",
     "A live node two blocker hops behind a failed record is counted as stranded, and a node blocked only by a complete record is not.",
     "Wedge roots are printed ordered by descending count of live nodes blocked, and the printed count for a root equals the size of its reverse closure intersected with the live set.",
-    "No threshold, percentage or comparison anywhere in this check contributes to the exit code or the verdict token.",
     "FALSIFIER, run and observed RED: append the stranded finding to the blocking sink instead of the advisory sink. The 100 percent fixture then exits 1 with WEDGED and the exit-0 clause goes RED."
   ],
   "context_blocks": [
@@ -48,7 +47,7 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "python3 -B .claude/skills/cascade/cascade_health_test.py - the narrowest command covering this droplet, run from the repo root"
+    "python3 -B .claude/skills/cascade/cascade_health_test.py"
   ],
   "unknowns": [],
   "seams": [],

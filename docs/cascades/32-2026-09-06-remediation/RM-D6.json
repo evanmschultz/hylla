@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "RM-D5"
+    "RM-SEAL"
   ],
   "paths": [
     "app/src/features/graph/GraphPage.tsx",

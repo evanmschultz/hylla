@@ -10,7 +10,9 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "RM-SEAL"
+    "RM-SEAL",
+    "RM-E1c",
+    "RM-E4"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/serve.rs",
@@ -77,6 +79,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T18:12:00Z",
+      "author": "planner-RM-E-r2",
+      "body": "ROUND-2 ORDERING, closing BLOCKING-3. blocked_by now carries RM-E1c and RM-E4 as well as the seal. WHY, re-derived from the manifests: this droplet validates with cargo nextest run -p hylla-cli, and hylla-cli/Cargo.toml declares path deps on hylla-settings hylla-runtime hylla-doc hylla-mcp hylla-config, so RUNNING the hylla-cli suite BUILDS every crate lane A mutates - hylla-settings and hylla-runtime in RM-E1 and RM-E1b, hylla-harness in RM-E1b and RM-E1c - and hylla-doc which RM-E4 mutates. Two independent lanes was false; the true parallel set is the head trio only."
+    }
+  ],
   "outcome": null
 }

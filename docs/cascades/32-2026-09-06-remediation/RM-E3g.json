@@ -1,0 +1,55 @@
+{
+  "id": "RM-E3g",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-E",
+  "structural_type": "droplet",
+  "kind": "human-verify",
+  "lens": null,
+  "title": "rule the audit-retention declaration shape and the prune site before RM-E3 is dispatchable",
+  "objective": "RM-E3 carries two OPEN forks that a builder must not pick, and until round 2 they lived only in a comment, which made the stop documentary rather than structural. This node IS the stop. FORK 1, prune site: a bounded gc pass inside build_server at serve startup, which is the smallest deterministic shape and the only one whose claim is testable without a timer but never prunes during a long-lived serve session; versus a bounded periodic task on the server. FORK 2, declared key NAME and SHAPE: Retention forever MUST stay expressible and a bare integer cannot carry it, while a sentinel integer would be exactly the silent cap SPEC section 1.1.22 forbids, so the shape needs a ruling alongside the key name. Neither fork is a research question - both are product decisions reserved to the orchestrator or the developer. RM-E3 is blocked on this node and stays undispatchable until it carries a ruling.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-E2"
+  ],
+  "paths": [
+    "docs/cascades/32-2026-09-06-remediation/RM-E3.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A ruling is recorded on this node naming the prune site - startup pass inside build_server or bounded periodic task - and naming the exact declared key plus the value shape that expresses forever without a sentinel integer.",
+    "RM-E3 objective acceptance and paths are amended to the ruled shape before dispatch, so the builder never chooses between the two arms; an RM-E3 dispatched with clause 3 still naming a key that does not exist is the failure this node exists to prevent."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/cascades/32-2026-09-06-remediation/RM-E3.json",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "doc",
+      "label": "the droplet this gate releases - its owed-unknowns comment states both forks verbatim"
+    },
+    {
+      "ref": "crates/hylla-audit/src/model.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "Retention near line 276 and the compiled DEFAULT_RETENTION_DAYS its Default impl reads - the constant a declaration must replace"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "No cargo. The observable is the ruling text on this node plus the amended RM-E3 record; check with python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/32-2026-09-06-remediation"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

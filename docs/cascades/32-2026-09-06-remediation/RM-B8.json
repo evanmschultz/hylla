@@ -1,0 +1,68 @@
+{
+  "id": "RM-B8",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "node.py outcome: land a verdict on a pending node in ONE call",
+  "objective": "The outcome verb enforces the transition table, and the table has no pending-to-complete edge. A QA twin minted pending must therefore make TWO writer calls to land a sealing verdict - a status call first, then outcome - and the standing orchestrator instruction forbids exactly that, because preceding outcome with a status call has permanently consumed the evidence slot on four twins in an earlier cascade. The two rules contradict each other and every plan-QA and build-QA landing in this repo runs through the collision. FIX, ruled by the planner and NOT left to the builder: the outcome verb WALKS the legal path itself in one call, applying each intermediate transition the table already permits, so pending to in_progress to complete happens inside one invocation and the recorded status history is the one the table describes. LEGAL_NEXT is NOT widened - adding a pending-to-complete edge would also legalise a bare set jumping a node to complete with no in_progress ever recorded, and that recorded ordering is what the DL-212 barrier reads. complete does NOT become non-terminal and outcome stays write-once. EDITS THE ONE WRITE PATH EVERY PLANNER AND QA PERSONA EXECUTES: QUIESCED WINDOW, alone. PATHS ARE OWED - see the comment on this node.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "RM-B4"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "For every ordered pair of statuses where the destination is reachable from the source by ANY path through the writer own transition table, a single outcome call from the source lands the verdict and leaves the node at the destination - the pairs are derived by walking the table rather than enumerated in the test, so a table edge added or removed later moves the covered set without editing the test, and a pair that is NOT reachable by any path is still refused.",
+    "A single outcome call is the only call made: the record carries exactly one outcome, and a second outcome call against the same record is refused with the record byte-identical afterwards, so the write-once rule survives the walk.",
+    "A refused outcome writes no byte and exits non-zero, and the refusal names the source status and the destination it could not reach."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/skills/cascade/node.py:418",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "LEGAL_NEXT.get",
+      "label": "the outcome verb single-edge transition check that forces the second call"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:30",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "LEGAL_NEXT",
+      "label": "the table the walk traverses and does NOT widen"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:416",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "outcomes are written once",
+      "label": "the write-once guard the walk must not weaken"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 18,
+    "test_loc": 55,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "the suite .claude/skills/cascade/node_test beside its module, run under the exempt bare-interpreter spelling, never cargo and never the workspace",
+    "FALSIFIER, must be RUN and observed RED. ONE: make the walk take only ONE step instead of following the path to the destination - the reachable-pairs clause must go RED naming a pair that used to land, and it must name a pair the test did not hardcode. TWO: make the walk reach the destination by writing the status directly without checking each intermediate edge - then remove one edge from the table and re-run: the clause must go RED for the pair that edge served, which a direct write would keep green. THREE: allow a second outcome to overwrite the first - clause 2 must go RED."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T23:30:00Z",
+      "author": "cascade-planner",
+      "body": "OWED NON-WRITABLE FIELD EDIT - paths. The gate refuses any interpreter command carrying more than one token ending in the script suffix, so a planner cannot write these as argument values. Orchestrator, run the writer replace verb on this dir with --id RM-B8 --field paths and two values: the cascade writer module under .claude/skills/cascade named node, and its suite in the same directory named node_test, both with the script suffix. QUIESCED WINDOW REQUIRED: this edits the ONE write path every planner and every QA persona executes, including the orchestrator own outcome and comment calls. TEST SCOPE, and why the blocker is real rather than preference: this droplet suite is the same file RM-B2, RM-B3, RM-B4 and RM-B9 all run, so the five are SERIAL work and the chain expresses it. Nothing here may run concurrently with any of them."
+    }
+  ],
+  "outcome": null
+}

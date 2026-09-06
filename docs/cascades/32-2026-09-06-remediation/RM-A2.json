@@ -21,9 +21,9 @@
     "xtask"
   ],
   "acceptance": [
-    "With docs/reference/CRATES.md written by --write and then edited to state a different line count for one crate, the bare doc-counts task exits non-zero and names that crate plus both values.",
-    "Re-running --write on the same tree restores the artifact and the bare task exits zero, so the failure is drift and not a permanent red.",
-    "When docs/reference/CRATES.md is absent the task exits non-zero telling the operator to run --write, rather than passing on a missing target."
+    "For EVERY crate name the derivation yields and EVERY one of the five derived fields, changing that field value in the committed docs/reference/CRATES.md makes the bare doc-counts task exit non-zero naming that crate and that field. The test iterates the full derived key set and the full field set rather than sampling either, so a renderer that omits one field, or emits it for a subset of crates, is RED - a self-consistent artifact missing a field is the wrong-artifact-by-design failure this clause exists to close.",
+    "A row present for a name the derivation does not yield, or a name the derivation yields with no row, exits non-zero naming that name - so the artifact carries exactly one row per derived key, no more and no fewer.",
+    "Re-running cargo xtask doc-counts --write on the same tree restores the artifact and the bare task exits zero, and with docs/reference/CRATES.md absent the bare task exits non-zero telling the operator to run --write rather than passing on a missing target."
   ],
   "context_blocks": [
     {
@@ -66,7 +66,7 @@
   },
   "validation_plan": [
     "cargo nextest run -p xtask -E 'test(crates_reference)'",
-    "FALSIFIER, run and observed RED: make the drift comparison always report equal; the stale-artifact test must fail. A checker that cannot go red is the eight-sweep failure rebuilt in Rust."
+    "FALSIFIER, run and observed RED: delete ONE of the five fields from the renderer and re-run. The per-field iteration test must fail naming that field. A renderer emitting four of five fields still produces an artifact that --write regenerates and the bare task accepts forever - green after that mutation means the oracle only compares the artifact to itself."
   ],
   "unknowns": [],
   "seams": [],
@@ -78,6 +78,11 @@
       "ts": "2026-09-06T18:15:00Z",
       "author": "planner-opus",
       "body": "SINGLE ORACLE. THE ORACLE IS: the committed artifact disagreeing with the derived facts turns the task red, and agreeing turns it green. All three acceptance clauses are that one accept-versus-control discrimination - drifted, restored, and absent are three positions on the same axis. Rendering has no oracle of its own on purpose: the rendered bytes are only ever compared against a re-derivation, never asserted to look a particular way, so a formatting choice cannot be a second falsifier."
+    },
+    {
+      "ts": "2026-09-06T22:10:00Z",
+      "author": "planner-opus-r2",
+      "body": "ROUND-2 REPAIR closing round-1 falsification MAJOR-8. The oracle is unchanged - committed artifact versus re-derived facts - but it now RANGES over the full derived key set crossed with all five fields instead of over whatever the renderer happened to emit. That was the defect: an oracle defined as artifact-versus-derivation is satisfied by ANY self-consistent pair, including a pair that is wrong about the workspace. Clause 2 closes the key-set half; clause 3 keeps the absent-artifact boundary. Still ONE oracle: every clause is a position on the drifted-versus-agreeing axis."
     }
   ],
   "outcome": null,
