@@ -818,6 +818,22 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 
 - FE QA = Playwright vs REAL backend (never binding-less standalone Vite — silent false-PASS).
   Orch passes live-backend URL into FE spawns. Verdict ≠ pass without recorded Playwright run.
+- **PICK THE NARROWEST INSTRUMENT THAT CAN SEE THE PROPERTY. PLAYWRIGHT IS FOR WHAT RENDERS.**
+  A property that is NOT visual — an MCP tool contract, search or graph-stats output, ingest, GDD,
+  an audit row — is proven by driving the REAL BINARY over stdio from a Rust integration test
+  (`crates/hylla-cli/tests/serve_audit_wired.rs` is the worked example). That runs in the normal
+  cargo suite: no browser, no port, no devserver, no HMR, and it escapes the e2e tier's measured
+  structural flake — `playwright.config.ts` self-builds the devserver with no `CARGO_TARGET_DIR`, so
+  ANY concurrent cargo agent takes the package-cache lock and the webServer times out, presenting as
+  a viewport-specific FE defect. **Playwright REMAINS REQUIRED, and is the only instrument that can
+  see, anything about rendering: the three breakpoints, a11y, the Cosmos graph canvas, and visible
+  error surfaces.** *This is a rule about INSTRUMENT CHOICE FOR NEW WORK. No existing spec has been
+  audited for portability and NONE has moved; a spec migrates only after someone checks it does not
+  depend on the browser path, one at a time.*
+- **A DEVSERVER TEST PROVES NOTHING ABOUT THE DESKTOP APP.** The devserver leg is HTTP; the Tauri leg
+  is IPC. Both remain workspace-blind (`Cargo.toml:5` excludes `app/src-tauri`), so a change to a
+  `pub` fe-api signature or to a Tauri command needs its own `--manifest-path app/src-tauri` check
+  and suite — neither Playwright nor a stdio probe covers it.
 - Error surfaces: assert `[role="alert"]`/`[data-tone="error"]`, not just console.
 - Graph view = a PROPER navigable knowledge-graph rendering (WebGL-grade, D2): fast layout +
   pan/zoom/select/expand nav at real corpus scale (thousands of nodes), NEVER empty/fixture

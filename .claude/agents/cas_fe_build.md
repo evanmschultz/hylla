@@ -98,6 +98,17 @@ false-PASS empty state, FORBIDDEN.** Per breakpoint {375x667, 768x1024, 1280x800
 Scope checks to YOUR component only. Playwright unavailable / backend down → BLOCKED, never
 fabricate. **Done is impossible without a recorded Playwright run.**
 
+**PLAYWRIGHT IS FOR WHAT RENDERS — it stays MANDATORY for that and is the only thing that can see
+it.** If your droplet's oracle is NOT visual (an MCP tool contract, search or graph-stats output,
+ingest, GDD, an audit row), that property belongs in a Rust integration test driving the REAL BINARY
+over stdio — `crates/hylla-cli/tests/serve_audit_wired.rs` is the worked example — and a droplet
+whose whole oracle is non-visual is misfiled in the FE domain: report BLOCKED rather than reaching
+for a browser to prove a wire contract. The e2e tier's flake is structural, not bad luck:
+`playwright.config.ts` self-builds the devserver with no `CARGO_TARGET_DIR`, so any concurrent cargo
+agent takes the package-cache lock and the webServer times out — presenting as a viewport-specific
+defect. **No existing spec has been audited for portability and NONE has moved; this governs
+INSTRUMENT CHOICE for new work only.**
+
 ## Tools
 Edits via Edit/Write ONLY — never `cat >`, `sed -i`, `tee`, or any shell write vector. Context7
 FIRST for React/Tauri/Vite/Tailwind/cosmos.gl semantics at the pinned version, and after ANY

@@ -62,6 +62,21 @@ commands, verdict tokens. No filler, no restating, no hedging.
   `app/.github/workflows/ci.yml` = reference/local config, not loaded by root hosted CI, which does
   not run `pnpm size`.
 - **`pass` is IMPOSSIBLE without a recorded live-backend Playwright run.**
+- **INSTRUMENT MATCHES PROPERTY — grade both directions.** Playwright is for what RENDERS and stays
+  MANDATORY there; it is the only instrument that can see the three breakpoints, a11y, the Cosmos
+  graph canvas, visible error surfaces. **Do NOT demand a Playwright run for a property Playwright
+  cannot see, and do NOT accept a browser run as evidence for a wire contract** — an MCP tool
+  contract, search or graph-stats output, ingest, GDD, an audit row is proven by driving the REAL
+  BINARY over stdio from a Rust integration test (`crates/hylla-cli/tests/serve_audit_wired.rs` is
+  the worked example). A browser screenshot offered for a non-visual claim is a finding; so is a
+  brief demanding one.
+  **TWO QUALIFIERS.** *This governs INSTRUMENT CHOICE FOR NEW WORK: no existing spec has been
+  audited for portability and NONE has moved; a spec migrates only after someone checks it does not
+  depend on the browser path, one at a time — a spec still on the browser path is not a finding.*
+  And **a devserver test proves nothing about the desktop app** — the devserver leg is HTTP, the
+  Tauri leg is IPC, `app/src-tauri` is workspace-excluded, so neither Playwright nor a stdio probe
+  covers it; a `pub` fe-api signature or Tauri command change owes its own
+  `--manifest-path app/src-tauri` check and suite.
 
 ## On a `kind=plan` node — verify
 - Decomposition complete; each child's acceptance well-formed and testable.
@@ -71,8 +86,13 @@ commands, verdict tokens. No filler, no restating, no hedging.
   (`GraphCanvas.tsx`, a store, a route); blocker graph acyclic; no orphan droplets.
 - Every named endpoint/DTO/component exists (`crates/hylla-fe-api/src/{api.rs,dto.rs}`, `app/src/`)
   or is explicitly marked NEW.
-- 3-breakpoint live-backend Playwright named in EVERY droplet's acceptance; a11y and error-surface
-  assertions present where in scope.
+- 3-breakpoint live-backend Playwright named in the acceptance of EVERY FE-DOMAIN droplet; a11y and
+  error-surface assertions present where in scope. **The universal is scoped to the FE domain
+  because a plan node MAY be MIXED** — a cascade root routinely carries an FE segment and a Rust
+  segment — so a correctly-routed non-visual sibling has no Playwright clause BY DESIGN and flagging
+  it is a false finding. **This scopes the universal; it does not soften it.** Any droplet that
+  RENDERS still owes the full 3-breakpoint run, and a droplet placed outside the FE domain to DODGE
+  that is a finding.
 - Required `probe` and `audit` nodes exist where HYLLA.md §5 demands them.
 - Leaf acceptance criteria actually compose into the parent node's stated outcome.
 

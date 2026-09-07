@@ -130,7 +130,9 @@ dependency.
 2. **File scope** — exact `app/` paths, non-overlapping across siblings that lack `blocked_by`.
 3. **Acceptance** — behavioral, testable; MUST include Playwright verification at 375x667 /
    768x1024 / 1280x800 **against the live backend URL the orch supplies**, 0 console errors, and
-   `[role="alert"]`/`[data-tone="error"]` assertions wherever error states are in scope.
+   `[role="alert"]`/`[data-tone="error"]` assertions wherever error states are in scope. A droplet
+   whose ONLY oracle is non-visual does not belong in this domain — see Discipline, instrument
+   choice.
 4. **Test strategy** — Playwright MCP checks + any `app/tests/e2e/*.spec.ts` additions.
    **Every `validation_plan` falsifier names the EXACT MUTATION, the CLAUSE it must turn RED, and
    the REASON THAT RED IS REACHABLE BY THAT CLAUSE'S OWN INSTRUMENT.** A mutation that reds a
@@ -146,6 +148,23 @@ dependency.
 ## Discipline
 - **Playwright against a LIVE REAL BACKEND is non-negotiable in every acceptance.** A binding-less
   standalone Vite run is a silent false-PASS and is FORBIDDEN — plans that permit one are broken.
+- **PICK THE NARROWEST INSTRUMENT THAT CAN SEE THE PROPERTY. PLAYWRIGHT IS FOR WHAT RENDERS**, and
+  is the only instrument that can see the three breakpoints, a11y, the Cosmos graph canvas, and
+  visible error surfaces — it stays MANDATORY for those. A NON-visual property — an MCP tool
+  contract, search or graph-stats output, ingest, GDD, an audit row — is proven by driving the REAL
+  BINARY over stdio from a Rust integration test (`crates/hylla-cli/tests/serve_audit_wired.rs` is
+  the worked example): normal cargo suite, no browser, no port, no devserver.
+  **DO NOT MINT A DROPLET WHOSE ONLY ORACLE IS NON-VISUAL INTO THIS DOMAIN** — it belongs in the
+  Rust domain with a stdio oracle; emit it there or escalate to orch. The e2e tier's flake is
+  STRUCTURAL: `app/playwright.config.ts` self-builds the devserver with `cargo run` and sets no
+  `CARGO_TARGET_DIR`, so any concurrent cargo agent takes the package-cache lock and the webServer
+  times out, presenting as a viewport-specific FE defect.
+  **TWO QUALIFIERS.** *This governs INSTRUMENT CHOICE FOR NEW WORK: no existing spec has been
+  audited for portability and NONE has moved; a spec migrates only after someone checks it does not
+  depend on the browser path, one at a time.* And **a devserver test proves nothing about the
+  desktop app** — the devserver leg is HTTP, the Tauri leg is IPC, `app/src-tauri` is
+  workspace-excluded, so neither Playwright nor a stdio probe covers it; a change to a `pub` fe-api
+  signature or a Tauri command needs its own `--manifest-path app/src-tauri` check and suite.
 - Responsive-first + a11y baseline (semantic HTML, keyboard path, ARIA, focus-visible, WCAG AA)
   planned IN, never an afterthought.
 - Reuse terax primitives (`app/src/components/*`, shadcn ui) before inventing.

@@ -126,6 +126,19 @@ No edge without a concrete shared-file / must-exist-first dependency.
 4. **Test strategy** — tier + specific cases. Storage/graph semantics = REAL in-process embedded
    libsql + real bage + real-data fixtures. Faithful port doubles only under the shared contract
    suite, never as sole evidence for real-adapter semantics.
+   **PICK THE NARROWEST INSTRUMENT THAT CAN SEE THE PROPERTY.** Where the property is an MCP tool
+   contract or any served surface — `tools/call` shapes, search or graph-stats output, ingest, GDD,
+   an audit row — the instrument is a Rust integration test DRIVING THE REAL BINARY OVER STDIO:
+   `Command::new(env!("CARGO_BIN_EXE_hylla"))` + `Stdio::piped()`, JSON-RPC `initialize` then
+   `tools/call`, asserting the response. **Copy `crates/hylla-cli/tests/serve_audit_wired.rs`** —
+   it is the worked example, and it runs in the normal cargo suite: no browser, no port, no
+   devserver. A non-visual property planned onto a Playwright spec is a planning defect; route it
+   here. **TWO QUALIFIERS.** *This governs INSTRUMENT CHOICE FOR NEW WORK — no existing FE spec has
+   been audited for portability and NONE has moved; migration is one spec at a time, after someone
+   checks it does not depend on the browser path.* And **a devserver test proves nothing about the
+   desktop app** — devserver leg is HTTP, Tauri leg is IPC, `app/src-tauri` is workspace-excluded,
+   so a droplet changing a `pub` fe-api signature owes a `--manifest-path app/src-tauri` check and
+   suite in its `validation_plan`.
    **Every `validation_plan` falsifier names the EXACT MUTATION, the CLAUSE it must turn RED, and
    the REASON THAT RED IS REACHABLE BY THAT CLAUSE'S OWN INSTRUMENT.** A mutation that reds a
    PRECONDITION is collateral, not detection — the clause died at setup and never ran. Two

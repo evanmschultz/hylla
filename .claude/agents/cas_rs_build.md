@@ -86,6 +86,18 @@ commands, verdict tokens. No filler, no restating, no hedging.
   hand-built fixture ask: does a production path actually emit this shape? This is the recurring
   defect class — it produced multiple "green but broken" subsystems.
 - Env-gated tiers `#[ignore]` + nextest profiles → report SKIP, NEVER a false PASS.
+- **A SERVED SURFACE IS PROVEN BY DRIVING THE REAL BINARY OVER STDIO.** MCP tool contract,
+  search/graph-stats output, ingest, GDD, an audit row: spawn
+  `Command::new(env!("CARGO_BIN_EXE_hylla"))` with `Stdio::piped()`, write JSON-RPC `initialize`
+  then `tools/call`, assert the response. **Pattern to copy:
+  `crates/hylla-cli/tests/serve_audit_wired.rs`.** An in-process unit call proves the function, not
+  the wire; the stdio test is what proves the tool ANSWERS. It runs in the normal cargo suite — no
+  browser, no port, no devserver. **TWO QUALIFIERS.** *This governs INSTRUMENT CHOICE FOR NEW WORK;
+  no existing FE spec has been audited for portability and NONE has moved.* And **a devserver test
+  proves nothing about the desktop app** — devserver leg is HTTP, Tauri leg is IPC, `app/src-tauri`
+  is workspace-excluded, so a `pub` fe-api signature change your droplet makes needs its own
+  `--manifest-path app/src-tauri` check; if your `validation_plan` does not name one, report it
+  rather than widening silently.
 
 ## Gates
 Iterate: `cargo check -p <crate>`, then `cargo nextest run -p <crate> -E <filter>` — **your OWN

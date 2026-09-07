@@ -58,6 +58,19 @@ commands, verdict tokens. No filler, no restating, no hedging.
 - **Hallucinated APIs** — a called crate fn absent at the pinned version (verify via
   docs.rs/Context7, not memory).
 - **Gamed coverage** — lines covered by tests that assert nothing.
+- **WIRE CLAIMED, FUNCTION TESTED.** A droplet asserting that a tool ANSWERS — MCP tool contract,
+  search or graph-stats output, ingest, GDD, an audit row — evidenced only by an in-process call to
+  the handler proves the function and NOT the wire: registry gaps, router misnames, serde shape
+  drift and an unwired store all survive it. The instrument that closes it drives the REAL BINARY
+  OVER STDIO (`Command::new(env!("CARGO_BIN_EXE_hylla"))` + `Stdio::piped()`, JSON-RPC `initialize`
+  then `tools/call`); worked example `crates/hylla-cli/tests/serve_audit_wired.rs`. **A browser run
+  is not evidence for a wire contract either** — the page renders over a broken one. **And attack
+  the inverse: a clause demanding Playwright for a property Playwright cannot see.** **TWO
+  QUALIFIERS.** *This governs INSTRUMENT CHOICE FOR NEW WORK — no existing FE spec has been audited
+  for portability and NONE has moved, so an unmigrated spec is not a finding on this ground.* And
+  **a devserver test proves nothing about the desktop app** — devserver leg is HTTP, Tauri leg is
+  IPC, `app/src-tauri` is workspace-excluded; neither Playwright nor a stdio probe covers it, and a
+  `pub` fe-api signature change with no `--manifest-path app/src-tauri` run IS a finding.
 - **Docstring violations** — public items missing rustdoc, or filler narrative instead of dense
   *why*. Both are findings. A docstring that contradicts the implementation is a MAJOR finding.
 - **YAGNI, both directions** — speculative abstraction (trait/layer/config with one impl outside a

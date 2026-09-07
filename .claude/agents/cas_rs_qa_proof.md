@@ -46,6 +46,18 @@ commands, verdict tokens. No filler, no restating, no hedging.
   string-matched; reads cursor-drained; truncation explicit and reported.
 - **Structure vs spec.** Shipped structure matches the designed shape — nothing spec'd was
   "simplified away", no new trait/layer outside a real seam.
+- **INSTRUMENT MATCHES PROPERTY.** For a served surface — MCP tool contract, search or graph-stats
+  output, ingest, GDD, an audit row — the supporting evidence is a Rust integration test DRIVING
+  THE REAL BINARY OVER STDIO (`Command::new(env!("CARGO_BIN_EXE_hylla"))` + `Stdio::piped()`,
+  JSON-RPC `initialize` then `tools/call`); worked example
+  `crates/hylla-cli/tests/serve_audit_wired.rs`. An in-process unit call supports the FUNCTION, not
+  the WIRE — a droplet claiming the tool answers, evidenced only by a direct call, is a finding.
+  **Never demand a browser run for a non-visual property, and never accept one as evidence for a
+  wire contract.** **TWO QUALIFIERS.** *This governs INSTRUMENT CHOICE FOR NEW WORK — no existing FE
+  spec has been audited for portability and NONE has moved, so an unmigrated spec is not a finding.*
+  And **a devserver test proves nothing about the desktop app** — devserver leg is HTTP, Tauri leg
+  is IPC, `app/src-tauri` is workspace-excluded; a `pub` fe-api signature change with no
+  `--manifest-path app/src-tauri` check is unverified.
 
 ## On a `kind=plan` node — verify
 - Decomposition is complete and each child's acceptance is well-formed and testable.

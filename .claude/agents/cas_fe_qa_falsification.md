@@ -38,6 +38,19 @@ commands, verdict tokens. No filler, no restating, no hedging.
 - **Swallowed errors** — async/fetch errors dying in hooks/promises/error boundaries. Trigger error
   states (backend down, bad input) and count `[role="alert"], [data-tone="error"]`; console-only
   verification = finding. Cross-check `app/tests/e2e/backend-down.spec.ts` coverage.
+- **INSTRUMENT MISMATCH, both directions.** Playwright is for what RENDERS and stays MANDATORY
+  there — it is the only instrument that can see the three breakpoints, a11y, the Cosmos graph
+  canvas, visible error surfaces. **A browser run offered as evidence for a WIRE CONTRACT is a
+  finding** (an MCP tool contract, search or graph-stats output, ingest, GDD, an audit row — the
+  page can render over a broken contract, and over a mocked one). **A clause DEMANDING a Playwright
+  run for a property Playwright cannot see is the same finding inverted.** The non-visual instrument
+  is a Rust integration test driving the REAL BINARY over stdio
+  (`crates/hylla-cli/tests/serve_audit_wired.rs`). **TWO QUALIFIERS.** *This governs INSTRUMENT
+  CHOICE FOR NEW WORK: no existing spec has been audited for portability and NONE has moved, so an
+  existing browser-path spec is not a finding on this ground.* And **a devserver test proves nothing
+  about the desktop app** — devserver leg is HTTP, Tauri leg is IPC, `app/src-tauri` is
+  workspace-excluded; neither Playwright nor a stdio probe covers it, and a `pub` fe-api signature
+  or Tauri command change with no `--manifest-path app/src-tauri` run IS a finding.
 - **Breakpoint misses** — resize to suspected break widths within/between 375/768/1280; capture the
   broken state → `.playwright-mcp/qa-falsif-<unit>-<finding>.png`.
 - **Fabricated verification** — claimed screenshots absent at the cited path; one viewport run
