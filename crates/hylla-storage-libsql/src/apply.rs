@@ -2241,11 +2241,15 @@ async fn graft_open_carryforward(
         for node in nodes {
             let mut rows = tx
                 .query(
-                    // `content` casts to BLOB because this graft REWRITES what it
-                    // reads: a node's content may legally contain U+0000, where
-                    // the text path stops (`crate::text`), so a text read here
-                    // would truncate the stored value permanently.
-                    "SELECT kind, name, locator_json,
+                    // Every raw-text column casts to BLOB because this graft
+                    // REWRITES what it reads: `kind`, `name` (a tier-2 node's is
+                    // its whole source expression) and `content` may each legally
+                    // contain U+0000, where the text path stops (`crate::text`),
+                    // so a text read here would truncate the stored value
+                    // permanently.
+                    "SELECT CAST(kind AS BLOB) AS kind,
+                            CAST(name AS BLOB) AS name,
+                            locator_json,
                             CAST(content AS BLOB) AS content,
                             veracity, embedding_rejected
                      FROM nodes
@@ -2257,8 +2261,14 @@ async fn graft_open_carryforward(
             let Some(row) = rows.next().await? else {
                 continue;
             };
-            node.core.kind = row.get::<String>(0)?.into();
-            node.core.name = row.get::<String>(1)?.into();
+            // `kind`/`name` are NOT NULL in the schema, so a NULL here is
+            // corruption rather than an absent value.
+            node.core.kind = crate::text::blob_text(&row, 0, "kind")?
+                .ok_or_else(|| LibsqlError::CorruptRow("node kind is NULL".to_string()))?
+                .into();
+            node.core.name = crate::text::blob_text(&row, 1, "name")?
+                .ok_or_else(|| LibsqlError::CorruptRow("node name is NULL".to_string()))?
+                .into();
             node.core.locator = row
                 .get::<Option<String>>(2)?
                 .as_deref()
@@ -3117,10 +3127,13 @@ async fn open_cas_row(
 ) -> Result<OpenCasRow, LibsqlError> {
     let mut rows = tx
         .query(
-            // `content` casts to BLOB so every anchor derived from this row sees
-            // the bytes that were written: a node's content may legally contain
+            // Every raw-text column the anchors cover casts to BLOB so they see
+            // the bytes that were written: `kind`, `name` (a tier-2 node's is its
+            // whole source expression) and `content` may each legally contain
             // U+0000, where the text path stops (`crate::text`).
-            "SELECT version_start, locator_json, kind, name,
+            "SELECT version_start, locator_json,
+                    CAST(kind AS BLOB) AS kind,
+                    CAST(name AS BLOB) AS name,
                     CAST(content AS BLOB) AS content, enrichment_json
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
@@ -3138,8 +3151,12 @@ async fn open_cas_row(
     let out = OpenCasRow {
         version_start: row.get(0)?,
         locator_json: row.get(1)?,
-        kind: row.get(2)?,
-        name: row.get(3)?,
+        // `kind`/`name` are NOT NULL in the schema, so a NULL here is corruption
+        // rather than an absent value.
+        kind: crate::text::blob_text(&row, 2, "kind")?
+            .ok_or_else(|| LibsqlError::CorruptRow("node kind is NULL".to_string()))?,
+        name: crate::text::blob_text(&row, 3, "name")?
+            .ok_or_else(|| LibsqlError::CorruptRow("node name is NULL".to_string()))?,
         content: crate::text::blob_text(&row, 4, "content")?,
         enrichment_json: row.get(5)?,
     };

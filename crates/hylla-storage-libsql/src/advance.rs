@@ -398,10 +398,14 @@ async fn validate_and_plan(
     // no `region_hash`, so its drift guard is `content_fingerprint` instead.
     let mut rows = tx
         .query(
-            // `content` casts to BLOB so the locator-less content-hash anchor
-            // below sees the bytes that were written: a node's content may
-            // legally contain U+0000, where the text path stops (`crate::text`).
-            "SELECT version_start, locator_json, enrichment_json, veracity, kind, name,
+            // Every raw-text column the locator-less content-hash anchor covers
+            // casts to BLOB so it sees the bytes that were written: `kind`,
+            // `name` (a tier-2 node's is its whole source expression) and
+            // `content` may each legally contain U+0000, where the text path
+            // stops (`crate::text`).
+            "SELECT version_start, locator_json, enrichment_json, veracity,
+                    CAST(kind AS BLOB) AS kind,
+                    CAST(name AS BLOB) AS name,
                     CAST(content AS BLOB) AS content
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
@@ -417,8 +421,12 @@ async fn validate_and_plan(
     let locator_json: Option<String> = row.get(1)?;
     let carried_enrichment: Option<String> = row.get(2)?;
     let carried_veracity: Option<f64> = row.get(3)?;
-    let open_kind: String = row.get(4)?;
-    let open_name: String = row.get(5)?;
+    // `kind`/`name` are NOT NULL in the schema, so a NULL here is corruption
+    // rather than an absent value.
+    let open_kind = crate::text::blob_text(&row, 4, "kind")?
+        .ok_or_else(|| LibsqlError::CorruptRow("node kind is NULL".to_string()))?;
+    let open_name = crate::text::blob_text(&row, 5, "name")?
+        .ok_or_else(|| LibsqlError::CorruptRow("node name is NULL".to_string()))?;
     let open_content: Option<String> = crate::text::blob_text(&row, 6, "content")?;
 
     // Exactly-one-open-row is the crate's identity invariant; a second open row

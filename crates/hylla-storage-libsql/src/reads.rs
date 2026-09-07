@@ -38,10 +38,12 @@ use crate::cursor::ResumeKey;
 use crate::page::build_page;
 use crate::{LibsqlError, LibsqlStorage, scope_columns};
 
-/// `content` is cast to BLOB because a node's content may legally contain
-/// U+0000 and the text path truncates there — see [`crate::text::blob_text`],
-/// which is the only thing permitted to read that position.
-const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, kind, name, \
+/// `kind`, `name` and `content` are cast to BLOB because each is raw text that
+/// may legally contain U+0000 — a tier-2 node's `name` is its whole source
+/// expression — and the text path truncates there. See
+/// [`crate::text::blob_text`], the only thing permitted to read those positions.
+const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, \
+     CAST(kind AS BLOB) AS kind, CAST(name AS BLOB) AS name, \
      locator_json, version_start, version_end, enrichment_json, \
      CAST(content AS BLOB) AS content, veracity, embedding_rejected";
 
@@ -954,8 +956,12 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
     let artifact_id: String = row.get(1)?;
     let branch: String = row.get(2)?;
     let node_id: String = row.get(3)?;
-    let kind: String = row.get(4)?;
-    let name: String = row.get(5)?;
+    // `kind`/`name` are NOT NULL in the schema, so a NULL here is corruption
+    // rather than an absent value.
+    let kind = crate::text::blob_text(row, 4, "kind")?
+        .ok_or_else(|| LibsqlError::CorruptRow("node kind is NULL".to_string()))?;
+    let name = crate::text::blob_text(row, 5, "name")?
+        .ok_or_else(|| LibsqlError::CorruptRow("node name is NULL".to_string()))?;
     let locator_json: Option<String> = row.get(6)?;
     let version_start: i64 = row.get(7)?;
     let version_end: Option<i64> = row.get(8)?;

@@ -1285,10 +1285,14 @@ impl LibsqlStorage {
         for write in writes {
             let mut rows = tx
                 .query(
-                    // `content` casts to BLOB so the fingerprint sees the bytes
-                    // that were written: a node's content may legally contain
-                    // U+0000, where the text path stops (`crate::text`).
-                    "SELECT version_start, locator_json, kind, name,
+                    // Every raw-text column the fingerprint covers casts to BLOB
+                    // so it sees the bytes that were written: a tier-2 node's
+                    // `name` is its whole source expression and its `content` is
+                    // raw source, either of which may legally contain U+0000,
+                    // where the text path stops (`crate::text`).
+                    "SELECT version_start, locator_json,
+                            CAST(kind AS BLOB) AS kind,
+                            CAST(name AS BLOB) AS name,
                             CAST(content AS BLOB) AS content
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
@@ -1308,8 +1312,12 @@ impl LibsqlStorage {
                 .as_deref()
                 .map(serde_json::from_str::<Locator>)
                 .transpose()?;
-            let kind: String = row.get(2)?;
-            let name: String = row.get(3)?;
+            // `kind`/`name` are NOT NULL in the schema, so a NULL here is
+            // corruption rather than an absent value.
+            let kind = crate::text::blob_text(&row, 2, "kind")?
+                .ok_or_else(|| LibsqlError::CorruptRow("node kind is NULL".to_string()))?;
+            let name = crate::text::blob_text(&row, 3, "name")?
+                .ok_or_else(|| LibsqlError::CorruptRow("node name is NULL".to_string()))?;
             let content = crate::text::blob_text(&row, 4, "content")?;
             if rows.next().await?.is_some() {
                 return Err(LibsqlError::CasDrift {
