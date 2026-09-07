@@ -1,0 +1,36 @@
+{
+  "id": "SB-B",
+  "cascade": "36-2026-09-06-space-corpus-binding",
+  "parent": "SB",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "corpus scope seam: reach the binding from a product surface",
+  "objective": "Rust segment. Close the two backend gaps that keep a space from resolving to a corpus scope. MEASURED STARTING STATE, re-derive every coordinate: SettingsDb trust binding in crates/hylla-settings/src/trust.rs resolves a path to its DEEPEST TRUSTED ANCESTOR and returns that root bound artifact id. It is REACHABLE FROM RUST ONLY - no MCP tool, no Tauri command and no devserver route calls it - and it CARRIES NO BRANCH. It is populated only by trust-on-first-use during a GDD write or by a Rust-only bind. The corpus cannot answer the question instead: the artifacts table has no path column and node file paths are repo-relative. SECOND GAP: the desktop app takes NO explicit configuration file - init state in app/src-tauri/src/hylla.rs is env-only - while the CLI takes one, so the two agree today only by both falling through to the same platform default, and they diverge under the dev-suffix or a GUI-versus-shell env difference. A THIRD ITEM, CHEAP AND OPTIONAL: the trust popup is fully built at app/src/features/trust and mounts in GraphPage, but nothing opens the window it lives in, so a finished feature has no route to it. Include it only if it costs almost nothing. NOTE the trust check, set and list commands are ALREADY registered in the Tauri invoke handler - the bind and read half is what is missing, so this is a narrow addition beside existing neighbours, not a new subsystem. ABSENCE CLAIMS IN THIS OBJECTIVE ARE SINGLE-LENS WITH NO PROBE and do NOT meet the HYLLA.md section 12 bar - re-derive each before planning against it, and treat a refutation as a finding worth reporting rather than an embarrassment.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A CALLER HOLDING ONLY A PRODUCT SURFACE CAN RESOLVE A DIRECTORY TO ITS ARTIFACT AND BRANCH. The lookup is reachable without linking the settings crate directly. STATED COVERAGE LIMIT: requires REACHABILITY of the lookup. Does not require that every path have a binding and does not require any binding to be minted automatically.",
+    "ABSENCE IS TYPED AND DISTINGUISHABLE. An untrusted root, a trusted root with no artifact bound, and a binding with no branch recorded are each distinguishable by the caller from one another and from success. FALSIFIABLE: any two of those three collapsing to one indistinguishable answer, or an absence rendered as a plausible-looking empty string a caller could use as a real scope.",
+    "THE BRANCH IS CARRIED OR ITS ABSENCE IS EXPLICIT. Either the binding records a branch, or the surface states that it does not and the caller must supply one. A surface that silently substitutes a default branch is the defect this clause exists to forbid, because ArtifactRef is the PAIR and a wrong branch is a wrong corpus scope, not a near miss.",
+    "THE APP HONOURS AN EXPLICIT CONFIGURATION FILE. Pointed at one, it resolves that declaration rather than the platform default. STATED COVERAGE LIMIT: covers the app accepting and honouring the declaration. Does not require agreement with the CLI when the two are pointed at different files."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

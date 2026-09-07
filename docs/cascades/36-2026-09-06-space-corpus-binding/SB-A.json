@@ -1,0 +1,36 @@
+{
+  "id": "SB-A",
+  "cascade": "36-2026-09-06-space-corpus-binding",
+  "parent": "SB",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "space root: durable, validated, honoured on restore",
+  "objective": "FE segment, terax fork. Make the space root a REAL binding instead of a hint, and carry the corpus scope on the space. MEASURED STARTING STATE, re-derive every coordinate: SpaceMeta in app/src/modules/spaces/lib/store.ts is a named, colored, ordered tab container with an optional root plus a WorkspaceEnv. It is fully wired from App.tsx through Header.tsx and the switcher works. The root is read at only two sites in App.tsx, is never validated against the filesystem, and is ABSENT FROM RESTORE - useSpacesBoot.ts restores each tab into its own serialized leaf cwd, so after a reopen the terminal is not in the space root. The metadata loader casts unvalidated JSON with no version field, so ADDING AN OPTIONAL FIELD COSTS ZERO MIGRATION - that is why the developer approved carrying artifact and branch here rather than minting a new store. The only genuinely new code identified is a small mutator alongside the existing setColor. THE DEVELOPER RULED the space switcher STAYS IN THE HEADER - do not move it to a left-panel rail view, that was considered and declined as pure UX preference with no bearing on the outcome. DO NOT RENAME ANYTHING and do not merge the terax spawn-root registry with Hylla trusted paths - that was proposed and REFUTED, because the registry REGISTERS rather than refuses and boot-authorizes the entire home directory, so merging would silently widen the GDD trust gate. Where a terax name is confusing across the two systems - workspace is taken twice, by WorkspaceEnv and by the spawn-root registry - leave a NOTE naming both, never a rename.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A SPACE ROOT SURVIVES A RESTART AND A TERMINAL OPENED IN THE SPACE STARTS THERE. Observable against the real app: give a space a root, quit, reopen, open a terminal in that space, and its working directory is the space root rather than a stale serialized per-tab directory. STATED COVERAGE LIMIT: covers the space-to-directory binding on the restore path. Says nothing about what runs in the terminal afterwards.",
+    "A ROOT THAT DOES NOT EXIST ON DISK IS SURFACED, NEVER GUESSED AND NEVER FATAL. The developer is told, through a visible error surface rather than only the console, and the app remains usable. STATED COVERAGE LIMIT: covers existence and directory-ness at the moment of use. It does not require watching the path for later deletion, and an oracle demanding live watching is out of scope.",
+    "THE SPACE CARRIES AN OPTIONAL ARTIFACT AND BRANCH AND OLD PERSISTED STATE STILL LOADS. A stored payload written before these fields existed loads without error and yields absent values, not defaults that a later reader could mistake for a real binding. FALSIFIABLE: a loader change that rejects, migrates, or version-stamps existing payloads.",
+    "NO RENAME AND NO SECOND STORE. The diff introduces no rename of a terax type or concept, and no new persisted store for the space root or the artifact binding. Confusing cross-system names are recorded as notes naming BOTH names and the reason."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
