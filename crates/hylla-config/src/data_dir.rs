@@ -129,6 +129,24 @@ impl DataDirs {
             provenance: PathProvenance::UnderRoot,
         }
     }
+
+    /// Base dir the per-agent isolated run directories are created under
+    /// (`agent-runs/` beneath [`DataDirs::root`]).
+    ///
+    /// Hylla-owned short-lived scratch state, NOT a user declaration — so it
+    /// has a default under the root, unlike [`resolve_policy_root`]. Derived
+    /// from the root and never from [`DataDirs::corpus_db`]: a
+    /// `storage.db_path` override moves the CORPUS db only, so run trees must
+    /// not follow the corpus off-root, mirroring [`DataDirs::settings_db`].
+    ///
+    /// A method rather than a struct field for the additive reason spelled out
+    /// on [`DataDirs::audit_db`].
+    pub fn agent_runs(&self) -> ResolvedPath {
+        ResolvedPath {
+            path: self.root.path.join("agent-runs"),
+            provenance: PathProvenance::UnderRoot,
+        }
+    }
 }
 
 /// Resolve all Hylla data paths from a config cascade plus an optional
@@ -477,6 +495,25 @@ mod tests {
         // Distinct file from every sibling db.
         assert_ne!(audit.path, dirs.corpus_db.path);
         assert_ne!(audit.path, dirs.settings_db.path);
+    }
+
+    /// The agent run-tree base lands under the resolved root and is NOT moved
+    /// by a `storage.db_path` override — the override relocates the corpus db
+    /// only, so the run tree must stay Hylla-owned state beneath the root.
+    #[test]
+    fn agent_runs_is_under_root_and_ignores_corpus_db_override() {
+        let cascade = cascade_from(&[
+            ("HYLLA_DATA_DIR", "/root"),
+            ("HYLLA_STORAGE__DB_PATH", "/elsewhere/corpus.sqlite3"),
+        ]);
+        let dirs = resolve_data_dirs(&cascade, None).expect("ok");
+        let runs = dirs.agent_runs();
+        assert_eq!(runs.path, Utf8PathBuf::from("/root/agent-runs"));
+        assert_eq!(runs.provenance, PathProvenance::UnderRoot);
+        // Never derived from wherever the corpus happens to live.
+        assert!(runs.path.starts_with(&dirs.root.path));
+        assert!(!runs.path.starts_with("/elsewhere"));
+        assert_ne!(runs.path, dirs.blobs.path);
     }
 
     /// The `:memory:` sentinel is preserved verbatim as the corpus db with
