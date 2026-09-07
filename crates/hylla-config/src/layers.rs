@@ -123,29 +123,71 @@ impl Layer {
     pub fn from_typed_pairs(pairs: impl Iterator<Item = (String, PinnedLeaf)>) -> Self {
         let mut entries = BTreeMap::new();
         for (name, leaf) in pairs {
-            let Some(rest) = name.strip_prefix(ENV_PREFIX) else {
-                continue;
-            };
-            if rest.is_empty() {
-                continue;
-            }
-            let dotted = rest.to_ascii_lowercase().replace("__", ".");
-            let value = match leaf {
-                // Verbatim: NO inference, so a scalar-lookalike string stays a
-                // string and round-trips exactly through `resolve::<String>`.
-                PinnedLeaf::Str(s) => Value::String(s),
-                PinnedLeaf::Inferred(s) => infer_value(&s),
-            };
-            entries.insert(
-                dotted,
-                Entry {
-                    value,
-                    provenance: Provenance::Env(name),
-                },
-            );
+            let provenance = Provenance::Env(name.clone());
+            insert_typed_leaf(&mut entries, &name, leaf, provenance);
         }
         Layer { entries }
     }
+
+    /// Build a layer from `settings.db` rows, each already projected into the
+    /// typed leaves of [`Layer::from_typed_pairs`] (e.g. by
+    /// [`crate::models::AlgoModelSetting::to_layer_pairs`]).
+    ///
+    /// Same `HYLLA_`-prefix + `__`→`.` translation — single-sourced, because a
+    /// second hand-rolled copy of that translation in a consumer crate is how a
+    /// stored row silently lands on a keypath no resolver reads.
+    ///
+    /// Provenance is [`Provenance::Settings`] carrying the ROW key, not
+    /// [`Provenance::Env`] carrying the projected variable name. The projection
+    /// borrows the env SPELLING as a transport encoding; no such variable is
+    /// set, so tagging it `Env` would answer "why is this value X" with a name
+    /// the operator can neither find nor change, and provenance exists to make
+    /// that question answerable. Every leaf of one row names that one row: the
+    /// row is the thing an operator edits or deletes.
+    pub fn from_settings_rows<Rows, Pairs>(rows: Rows) -> Self
+    where
+        Rows: Iterator<Item = (String, Pairs)>,
+        Pairs: IntoIterator<Item = (String, PinnedLeaf)>,
+    {
+        let mut entries = BTreeMap::new();
+        for (row_key, pairs) in rows {
+            for (name, leaf) in pairs {
+                insert_typed_leaf(
+                    &mut entries,
+                    &name,
+                    leaf,
+                    Provenance::Settings(row_key.clone()),
+                );
+            }
+        }
+        Layer { entries }
+    }
+}
+
+/// Translate ONE `HYLLA_`-prefixed name + typed leaf into a flattened entry.
+///
+/// Shared by every typed-pair constructor so the prefix/delimiter/inference
+/// rules cannot fork per provenance.
+fn insert_typed_leaf(
+    entries: &mut BTreeMap<String, Entry>,
+    name: &str,
+    leaf: PinnedLeaf,
+    provenance: Provenance,
+) {
+    let Some(rest) = name.strip_prefix(ENV_PREFIX) else {
+        return;
+    };
+    if rest.is_empty() {
+        return;
+    }
+    let dotted = rest.to_ascii_lowercase().replace("__", ".");
+    let value = match leaf {
+        // Verbatim: NO inference, so a scalar-lookalike string stays a
+        // string and round-trips exactly through `resolve::<String>`.
+        PinnedLeaf::Str(s) => Value::String(s),
+        PinnedLeaf::Inferred(s) => infer_value(&s),
+    };
+    entries.insert(dotted, Entry { value, provenance });
 }
 
 /// A pre-typed leaf for [`Layer::from_typed_pairs`]: does this raw string get

@@ -68,6 +68,14 @@ const DEFAULT_CONFIG_TOML: &str = "[gdd]\nwal_dir = \".hylla/gdd-wal\"\n";
 /// fallback, so a CLI that never pushed this layer could not ingest at all.
 pub fn build_cascade(config_path: Option<&Utf8Path>) -> anyhow::Result<Cascade> {
     let mut cascade = Cascade::new();
+    push_shipped_defaults(&mut cascade)?;
+    push_operator_overrides(&mut cascade, config_path, Layer::from_env())?;
+    Ok(cascade)
+}
+
+/// The folded shipped-definitions layer group, least specific in every cascade
+/// this crate builds.
+fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()> {
     cascade
         .push(Layer::defaults(DEFAULT_CONFIG_TOML).context("build the built-in defaults layer")?);
     cascade
@@ -76,10 +84,113 @@ pub fn build_cascade(config_path: Option<&Utf8Path>) -> anyhow::Result<Cascade> 
         Layer::defaults(EMBED_BATCH_DEFAULTS_TOML)
             .context("build the embed-batch defaults layer")?,
     );
+    Ok(())
+}
+
+/// The two PER-INVOCATION operator layers, most specific in every cascade this
+/// crate builds: an explicit `--config` file, then the environment.
+///
+/// Kept as one unit so nothing can be slotted BETWEEN them, and so a layer
+/// added below (see [`build_cascade_with_settings`]) cannot silently outrank
+/// either.
+fn push_operator_overrides(
+    cascade: &mut Cascade,
+    config_path: Option<&Utf8Path>,
+    env: Layer,
+) -> anyhow::Result<()> {
     if let Some(path) = config_path {
         cascade.push(Layer::from_file(path).context("load the --config TOML layer")?);
     }
-    cascade.push(Layer::from_env());
+    cascade.push(env);
+    Ok(())
+}
+
+/// Projects every `models.<algo_id>` row of an open `settings.db` onto the exact
+/// config keypaths [`models::resolve_algo_model`] reads.
+///
+/// Deserialization and projection both fail LOUD, naming the row: a row written
+/// through a settings surface is a DECLARATION, so one that cannot be read back
+/// is a broken declaration the operator must be told about — skipping it would
+/// silently restore the compiled/absent behaviour the row exists to replace.
+async fn settings_model_layer(db: &SettingsDb) -> anyhow::Result<Layer> {
+    // Limit-less: cursor-drained, never a silent cap on how many algorithms an
+    // operator may declare.
+    let rows = db
+        .setting_list(None)
+        .await
+        .context("list settings.db rows for the model config layer")?;
+    let mut projected = Vec::new();
+    for entry in rows.items {
+        let Some(algo_id) = hylla_settings::strip_model_setting_prefix(&entry.key) else {
+            continue;
+        };
+        let setting: models::AlgoModelSetting = serde_json::from_value(entry.value)
+            .with_context(|| format!("deserialize settings.db model row {}", entry.key))?;
+        let pairs = setting.to_layer_pairs(algo_id).with_context(|| {
+            format!(
+                "project settings.db model row {} onto its config keypaths",
+                entry.key
+            )
+        })?;
+        projected.push((entry.key, pairs));
+    }
+    Ok(Layer::from_settings_rows(projected.into_iter()))
+}
+
+/// [`build_cascade`] plus a `settings.db` model layer:
+/// shipped defaults < settings.db `models.*` rows < `--config` TOML < environment.
+///
+/// PRECEDENCE, and it is the whole correctness question here. A settings row is
+/// a PERSISTED declaration; `--config` and the environment are PER-INVOCATION
+/// operator input. Both must outrank the row, or a bad stored width becomes
+/// unfixable from the command line by anyone who cannot reach the db — env in
+/// particular is the escape hatch, and a layer that outranked it would close
+/// the one route that always works. Placing the row layer directly above the
+/// shipped defaults gives it exactly the authority it should have: it beats
+/// what Hylla compiled in, and loses to what the operator says now.
+///
+/// The `settings.db` LOCATION comes from a bootstrap-only cascade
+/// ([`build_cascade`]), because `data_dir`/`storage.db_path` are the genuine
+/// chicken-and-egg keys — the db cannot supply the path to itself. An absent
+/// file contributes an empty layer rather than being created: resolving config
+/// must not mint state, and a file that does not exist provably holds no
+/// declarations.
+pub async fn build_cascade_with_settings(
+    config_path: Option<&Utf8Path>,
+) -> anyhow::Result<Cascade> {
+    compose_with_settings(config_path, Layer::from_env()).await
+}
+
+/// The composition [`build_cascade_with_settings`] performs, over an INJECTED
+/// most-specific layer.
+///
+/// The env layer is a parameter for the reason [`Layer::from_pairs`] is public
+/// beside [`Layer::from_env`]: the ORDERING is the correctness property, and
+/// pinning it against the real process environment would mean mutating global
+/// state that every sibling test reads. `from_env` is a one-line wrapper over
+/// `from_pairs`, so an injected layer differs from the real one only in where
+/// its pairs came from — never in how they rank.
+async fn compose_with_settings(
+    config_path: Option<&Utf8Path>,
+    env: Layer,
+) -> anyhow::Result<Cascade> {
+    let bootstrap = build_cascade(config_path)?;
+    let dirs = resolve_data_dirs(&bootstrap, None).context("resolve hylla data directories")?;
+    let path = &dirs.settings_db.path;
+
+    let settings_layer = if path.is_file() {
+        let db = SettingsDb::open(path)
+            .await
+            .with_context(|| format!("open settings db at {path}"))?;
+        settings_model_layer(&db).await?
+    } else {
+        Layer::default()
+    };
+
+    let mut cascade = Cascade::new();
+    push_shipped_defaults(&mut cascade)?;
+    cascade.push(settings_layer);
+    push_operator_overrides(&mut cascade, config_path, env)?;
     Ok(cascade)
 }
 
@@ -192,7 +303,7 @@ fn vectorless_diagnostic() -> anyhow::Result<String> {
         .context("build the models.embed_content probe inventory")?;
     let bare = format!("models.{EMBED_CONTENT_ALGO}");
     Ok(format!(
-        "hylla: no {bare} model/dimension key resolved from the CLI cascade (probed {bare} plus {}); settings.db model rows are not consulted by CLI startup; vector capability will not be configured",
+        "hylla: no {bare} model/dimension key resolved from the CLI cascade (probed {bare} plus {}); no settings.db row, --config file or environment layer declared it; vector capability will not be configured",
         models::MODEL_ENTRY_LEAF_FIELDS.join(", ")
     ))
 }
@@ -210,10 +321,10 @@ fn vectorless_diagnostic() -> anyhow::Result<String> {
 /// stderr-safe absence diagnostic, and the `anyhow` context layered at the bin
 /// edge (the typed `ConfigError` stays downcastable underneath).
 ///
-/// AUTHORITY: the cascade alone — built-in defaults < optional `--config` TOML
-/// < environment. **settings.db rows are NOT consulted** — the settings-aware
-/// consumer cascade remains pending under DL-89 — so a width persisted only in
-/// settings.db is invisible here today.
+/// AUTHORITY: the INJECTED cascade alone. The startup paths inject
+/// [`build_cascade_with_settings`], so a width declared through any settings
+/// surface resolves here; a caller injecting the bootstrap-only
+/// [`build_cascade`] deliberately sees file + environment only.
 ///
 /// SCOPE: width ONLY. No provider, auth, secret, or network lookup happens at
 /// bootstrap. A later provider resolution against the same model id can still
@@ -246,10 +357,10 @@ pub fn resolve_embed_content_dim(
 /// The cascade is HANDED BACK, mirroring [`open_corpus_with_cascade`], so the
 /// caller resolves its embedding runtime against the SAME layer stack the
 /// corpus width came from instead of rebuilding a rival one.
-pub fn resolve_dirs_and_embedding_dim(
+pub async fn resolve_dirs_and_embedding_dim(
     config_path: Option<&Utf8Path>,
 ) -> anyhow::Result<(DataDirs, Cascade, Option<Resolved<NonZeroU32>>)> {
-    let cascade = build_cascade(config_path)?;
+    let cascade = build_cascade_with_settings(config_path).await?;
     let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
     let embedding_dim = resolve_embed_content_dim(&cascade)?;
     Ok((dirs, cascade, embedding_dim))
@@ -336,7 +447,7 @@ pub async fn open_corpus_storage_at_dim(
 /// SAME layer stack — `serve` resolving the content-embedding runtime is the
 /// motivating one.
 ///
-/// ONE `build_cascade`, not two: a second cascade built after a mid-run env
+/// ONE cascade build, not two: a second cascade built after a mid-run env
 /// edit could resolve a different `models.embed_content.embedding_dim` than the
 /// corpus index was created at, and a runtime built at that divergent width
 /// would write vectors the index rejects. Returning the cascade makes the
@@ -348,7 +459,7 @@ pub async fn open_corpus_storage_at_dim(
 pub async fn open_corpus_with_cascade(
     config_path: Option<&Utf8Path>,
 ) -> anyhow::Result<(LibsqlStorage, Cascade, Option<Resolved<NonZeroU32>>)> {
-    let cascade = build_cascade(config_path)?;
+    let cascade = build_cascade_with_settings(config_path).await?;
     let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
     let embedding_dim = resolve_embed_content_dim(&cascade)?;
     let storage = open_corpus_storage_at_dim(&dirs.corpus_db, embedding_dim.as_ref()).await?;
@@ -383,7 +494,7 @@ mod tests {
     /// resolver no longer probes (§1.1.22).
     fn expected_vectorless_diagnostic() -> String {
         format!(
-            "hylla: no models.embed_content model/dimension key resolved from the CLI cascade (probed models.embed_content plus {}); settings.db model rows are not consulted by CLI startup; vector capability will not be configured",
+            "hylla: no models.embed_content model/dimension key resolved from the CLI cascade (probed models.embed_content plus {}); no settings.db row, --config file or environment layer declared it; vector capability will not be configured",
             models::MODEL_ENTRY_LEAF_FIELDS.join(", ")
         )
     }
@@ -665,6 +776,225 @@ mod tests {
         assert!(
             out.contains(&expected_vectorless_diagnostic()),
             "diagnostic carries the exact provable payload: {out:?}"
+        );
+    }
+
+    /// Writes `algo_id`'s model declaration into a REAL settings.db at the
+    /// data-dir-resolved location, through the SAME canonical key + serialized
+    /// `AlgoModelSetting` value every shipped write surface uses
+    /// (`hylla_settings_model_set`, `POST /model_settings`, the Tauri command).
+    /// Nothing here is a test-only storage shape.
+    async fn declare_model_in_settings_db(
+        root: &std::path::Path,
+        algo_id: &str,
+        setting: &models::AlgoModelSetting,
+    ) {
+        std::fs::create_dir_all(root).expect("create the data root");
+        let path = camino::Utf8PathBuf::from_path_buf(root.join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open(&path)
+            .await
+            .expect("open real settings.db");
+        db.setting_set(
+            &hylla_settings::model_setting_key(algo_id),
+            &serde_json::to_value(setting).expect("serialize the write DTO"),
+        )
+        .await
+        .expect("write the model declaration");
+    }
+
+    fn embed_content_setting(model: &str, dim: i64) -> models::AlgoModelSetting {
+        models::AlgoModelSetting {
+            model: model.to_owned(),
+            reasoning_effort: None,
+            max_input_tokens: None,
+            max_batch_tokens: None,
+            embedding_dim: Some(dim),
+            tokenizer: None,
+            fallback_policy: None,
+            margin: None,
+        }
+    }
+
+    /// THE ACCEPTANCE: a model declaration written through the existing
+    /// settings write path is HONOURED at startup — the corpus opens at that
+    /// width — with no model key in any TOML file and no model env var set.
+    ///
+    /// The `--config` file carries ONLY the bootstrap keys (`data_dir`,
+    /// `storage.db_path`), which is exactly the split the cascade requires:
+    /// settings.db cannot supply the path to itself. Provenance is asserted, so
+    /// a width that happened to arrive from any other layer fails this test
+    /// rather than passing it.
+    #[tokio::test]
+    async fn a_settings_db_model_row_is_honoured_at_startup_with_no_toml_or_env_declaration() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let db_path = dir.path().join("nested").join("db.sqlite3");
+        // `extra` is EMPTY: the file declares no model key at all.
+        let config = write_pinned_config(dir.path(), &db_path, "");
+        declare_model_in_settings_db(
+            &root,
+            "embed_content",
+            &embed_content_setting("openai/text-embedding-3-small", 8),
+        )
+        .await;
+
+        let (storage, _cascade, embedding_dim) = open_corpus_with_cascade(Some(&config))
+            .await
+            .expect("startup resolves the declared width");
+        let resolved = embedding_dim.expect("the settings.db row supplies a width");
+        assert_eq!(resolved.value, NonZeroU32::new(8).unwrap());
+        assert_eq!(
+            resolved.provenance,
+            Provenance::Settings("models.embed_content".to_owned()),
+            "the width came from the settings.db row, not a file or env layer"
+        );
+        assert_eq!(
+            Storage::vector(&storage)
+                .expect("a declared width backs a real vector index")
+                .dim(),
+            NonZeroU32::new(8).unwrap()
+        );
+        assert!(
+            on_disk_schema_declares(&db_path, "F32_BLOB(8)"),
+            "the corpus index was built at the declared width"
+        );
+    }
+
+    /// POSITIVE CONTROL on the precedence: with the SAME settings.db row
+    /// present, an environment declaration WINS. Without this, a db layer
+    /// wired above the operator layers would satisfy the acceptance above while
+    /// closing the escape hatch.
+    ///
+    /// Also pins the free-form `model` leaf, whose settings-sourced value must
+    /// survive as a string — the type-skew `to_layer_pairs` pins against.
+    #[tokio::test]
+    async fn an_env_declaration_still_overrides_the_settings_db_row() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let db_path = dir.path().join("nested").join("db.sqlite3");
+        let config = write_pinned_config(dir.path(), &db_path, "");
+        declare_model_in_settings_db(
+            &root,
+            "embed_content",
+            &embed_content_setting("openai/text-embedding-3-small", 8),
+        )
+        .await;
+
+        let env_var = "HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM";
+        let cascade = compose_with_settings(
+            Some(&config),
+            Layer::from_pairs(vec![(env_var.to_owned(), "16".to_owned())].into_iter()),
+        )
+        .await
+        .expect("the cascade composes with both layers present");
+
+        let dim = resolve_embed_content_dim(&cascade)
+            .expect("resolves")
+            .expect("declared");
+        assert_eq!(
+            dim.value,
+            NonZeroU32::new(16).unwrap(),
+            "env must outrank the stored row"
+        );
+        assert_eq!(dim.provenance, Provenance::Env(env_var.to_owned()));
+
+        // The leaf the env layer did NOT declare still comes from the row, so
+        // this is a precedence result and not a wholesale layer swap.
+        let entry = models::resolve_algo_model(&cascade, "embed_content")
+            .expect("the merged cascade resolves the whole table");
+        assert_eq!(entry.model.value, "openai/text-embedding-3-small");
+        assert_eq!(
+            entry.model.provenance,
+            Provenance::Settings("models.embed_content".to_owned())
+        );
+    }
+
+    /// A `--config` declaration also outranks the row: `--config` is
+    /// per-invocation operator input, the row is persisted state.
+    #[tokio::test]
+    async fn a_config_file_declaration_outranks_the_settings_db_row() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let db_path = dir.path().join("nested").join("db.sqlite3");
+        let config = write_pinned_config(
+            dir.path(),
+            &db_path,
+            "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\nembedding_dim = 32\n",
+        );
+        declare_model_in_settings_db(
+            &root,
+            "embed_content",
+            &embed_content_setting("openai/text-embedding-3-small", 8),
+        )
+        .await;
+
+        let cascade = build_cascade_with_settings(Some(&config))
+            .await
+            .expect("composes");
+        let dim = resolve_embed_content_dim(&cascade)
+            .expect("resolves")
+            .expect("declared");
+        assert_eq!(dim.value, NonZeroU32::new(32).unwrap());
+        assert_eq!(dim.provenance, Provenance::File(config));
+    }
+
+    /// A stored row that cannot be read back FAILS LOUD naming the row —
+    /// never a silent skip that restores the unconfigured behaviour the
+    /// declaration exists to replace.
+    #[tokio::test]
+    async fn a_malformed_settings_db_model_row_fails_loud_naming_the_row() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let db_path = dir.path().join("nested").join("db.sqlite3");
+        let config = write_pinned_config(dir.path(), &db_path, "");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(root.join("settings.db")).expect("utf8 path");
+        let db = SettingsDb::open(&path)
+            .await
+            .expect("open real settings.db");
+        // `deny_unknown_fields` on the write DTO: a stale/typo'd key.
+        db.setting_set(
+            &hylla_settings::model_setting_key("embed_content"),
+            &serde_json::json!({ "model": "openai/x", "embeddingdim": 8 }),
+        )
+        .await
+        .unwrap();
+
+        let err = build_cascade_with_settings(Some(&config))
+            .await
+            .expect_err("a broken declaration is not silently dropped");
+        let rendered = format!("{err:#}");
+        assert!(
+            rendered.contains("models.embed_content"),
+            "the failure names the offending row: {rendered}"
+        );
+    }
+
+    /// An absent settings.db contributes an empty layer and creates nothing:
+    /// resolving config must not mint state.
+    #[tokio::test]
+    async fn an_absent_settings_db_is_an_empty_layer_and_is_not_created() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let db_path = dir.path().join("nested").join("db.sqlite3");
+        let config = write_pinned_config(dir.path(), &db_path, "");
+
+        let cascade = build_cascade_with_settings(Some(&config))
+            .await
+            .expect("composes with no settings.db present");
+        assert!(
+            resolve_embed_content_dim(&cascade)
+                .expect("absence is not an error")
+                .is_none()
+        );
+        assert!(
+            !root.join("settings.db").exists(),
+            "building a cascade must not create settings.db"
         );
     }
 
