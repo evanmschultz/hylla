@@ -1197,3 +1197,42 @@ expensive rather than merely later.
 **Falsifiable:** an MVP plan omitting board-to-agent communication; a dogfood droplet baking one-shot
 request/response into a persisted contract or a `pub` type; this row being cited to pull kanban work
 into the dogfood scope.
+
+## RM34 · SCOPED CREDENTIALS FOR A HARNESS OF HARNESSES (dev-ruled 2026-09-07)
+
+**THIS ROW IS FOR THE COMMUNITY CONVERSATION. It is a deliberate roadmap commitment, not a gap
+someone forgot.** Hylla asks users to bring their own harnesses and their own keys; a project that
+does that owes them a credible answer about where those keys live and who can read them. MVP does
+not solve it. The roadmap must say so out loud rather than let a user discover the shape by
+experiment.
+
+**The problem MVP does not have and the product does.** Hylla is a harness of harnesses. One harness
+may do auth while another calls a paid API endpoint. **Different projects legitimately carry
+different keys AND different endpoints for the same logical thing**, and so may different workflows
+inside one project. A single process-wide `OPENROUTER_API_KEY` is the right MVP simplification and
+the wrong product answer: it has no scope, so every declared route sees the same value, and the
+question *"which of my keys did that spawned agent just get?"* has no mechanism to answer it.
+
+**The standard to hold, and the reason this is not only ergonomics: HIDE KEYS EVEN FROM THE USER'S
+OWN LLMS.** An agent Hylla spawns is an untrusted reader of its own environment. Today's DL-164
+answer — refuse the VALUE at every write path, persist only the NAME, resolve at spawn time — is the
+right invariant and does not go far enough on its own, because it says nothing about SCOPE. The
+roadmap owes a per-project, per-route, and per-workflow credential binding, so a spawned agent
+receives exactly the one credential its declaration named and structurally cannot enumerate the
+others.
+
+**What already exists to build on, verified 2026-09-07.** `keyring 3.6.3` ships in the desktop binary
+(macOS Keychain, Windows Credential Manager) with four registered Tauri commands, and
+`keyring::Entry::new(service, account)` takes both as caller strings, so nothing about the scoping
+vocabulary is compiled in. `settings.db` already holds the key NAME. **Linux has no keychain arm —
+its fallback is a plaintext mode-0600 JSON file — so Linux is part of this work, not a footnote to
+it.** Ledger row: `docs/DEPENDENCIES.md`.
+
+**Why deferred:** at MVP the developer is the only user and the environment is their own shell, so
+scope has no observable consequence. Building a scoped credential model before a second declared
+route exists would fix the vocabulary to a case nobody has run.
+
+**Falsifiable:** a published claim that Hylla protects a user's keys from the agents it spawns, made
+before per-route scoping ships; an MVP droplet persisting a credential VALUE anywhere, including the
+Linux JSON fallback; a community-facing document describing MVP's single-process-env model without
+naming this row.
