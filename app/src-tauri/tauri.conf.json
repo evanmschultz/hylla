@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Terax",
+  "productName": "Hylla",
   "version": "0.8.5",
-  "identifier": "app.crynta.terax",
+  "identifier": "app.hylla",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
   "app": {
     "windows": [
       {
-        "title": "Terax",
+        "title": "Hylla",
         "width": 800,
         "height": 600,
         "minWidth": 420,
@@ -35,9 +35,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "copyright": "Copyright 2026 Crynta",
+    "copyright": "Copyright 2026 Hylla, Inc",
     "license": "Apache-2.0",
-    "publisher": "Crynta",
+    "publisher": "Hylla, Inc",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -82,7 +82,7 @@
       }
     },
     "category": "DeveloperTool",
-    "shortDescription": "AI-native terminal emulator",
-    "longDescription": "Terax — an open-source AI-native terminal emulator with multi-tab, file explorer, code editor, web preview, voice input, and AI agents."
+    "shortDescription": "Local-first knowledge-graph workbench",
+    "longDescription": "Hylla is a local-first knowledge-graph workbench built on a terminal. It ingests code, documents and papers into a versioned graph, enriches it with grounded summaries, maps cross-domain concepts, and serves grounded context to AI agents over MCP."
   }
 }
