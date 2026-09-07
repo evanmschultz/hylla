@@ -24,6 +24,13 @@
 
 pub mod admission;
 
+/// Upstream: the LIVE `tools/list` probe supplying a route's real tool definitions.
+///
+/// Owns the only production `ToolDef` producer. The in-process MCP registry cannot serve here —
+/// it carries no input schema, and a schema-less definition loses its argument pins to a printed
+/// gap rather than a refusal.
+pub mod upstream;
+
 /// Routes: declared agent kind → the harness tuple that runs it.
 ///
 /// Owns resolution of `hylla_workflow::def::Node::Agent` kinds against `settings.db` harness
@@ -314,6 +321,31 @@ pub enum RuntimeError {
         #[source]
         source: url::ParseError,
     },
+    /// Probing a declared upstream for its live tool definitions failed. Carries the declared
+    /// PROGRAM only — never `env`, whose values are secrets (DL-164) — plus the typed stage that
+    /// broke, so an operator sees whether the server was missing, silent, or malformed.
+    #[error("upstream probe {command:?} failed")]
+    UpstreamProbe {
+        /// The declared executable that was probed. `argv` is stored as declared and never
+        /// content-screened (DL-289), so the program name is safe to render.
+        command: String,
+        /// The mechanism stage that failed; callers branch on it, never on a message.
+        #[source]
+        fault: crate::upstream::UpstreamProbeFault,
+    },
+}
+
+impl RuntimeError {
+    /// Attach the declared program to a probe fault.
+    fn probe(
+        upstream: &hylla_harness::UpstreamCommand,
+        fault: crate::upstream::UpstreamProbeFault,
+    ) -> Self {
+        Self::UpstreamProbe {
+            command: upstream.command.clone(),
+            fault,
+        }
+    }
 }
 
 #[cfg(test)]
