@@ -1,0 +1,31 @@
+{
+  "id": "DC-B-plan-qa-proof-r2",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof on DC-B round 2",
+  "objective": "MINTED EXPLICITLY RATHER THAN BY RERUN, and the reason is a gap worth naming: round-1 proof returned SUPPORTED, so node.py rerun REFUSES to supersede it - rerun only accepts a failed record. But the segment was REPAIRED afterwards against three BLOCKING and six MAJOR falsification findings, so that SUPPORTED verdict graded a plan that no longer exists. A sealing verdict from before a repair is stale evidence, and leaving it standing would let the seal pass on a grading of superseded text. VERIFY THE REPAIR AT BYTES. The DC-B1 to DC-A9 edge and the prose that now names WHY it exists - not a shared file, but a command BUILDING the crate the other droplet edits - and whether acceptance clause 2 states both mechanisms. The new DC-B2 clause 5, which checks the BINDING FORM and lexical extent and refuses four shapes by name, because the round-1 defect was that let _ = drops an OwnedRwLockWriteGuard at end of statement so the scan stayed GREEN while the race was open. THE BEHAVIOURAL ORACLE IS THE PART THAT MATTERS MOST: clause 1 holds the artifact exclusive guard in the test and polls run_gdd_commit to Pending, on the argument that a dropped guard does not queue so the future would be Ready and the clause reds. Verify that discriminates as claimed - it is the difference between recognising a spelling and observing the property. Verify the corrected clause-8 limit in both its parts, and that it now admits what it cannot reach: a guard moved into a helper, returned from one, stored in a struct field, or bound through a macro. Verify the membership fork was WITHDRAWN under the root's edit-location partition rather than re-argued. Verify the sizing arithmetic, which round 1 found summed to 6 rather than 4, and the superseding entry that discloses an invented double-count in the planner's first figure. Do NOT run the sizing write verb against the node you grade. Apply the three tiers and the STATED COVERAGE LIMIT rule from your persona. Line numbers are hints to RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DC-B",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

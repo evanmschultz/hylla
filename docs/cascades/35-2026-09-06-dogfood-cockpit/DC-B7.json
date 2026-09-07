@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "the THIRD Rust band predicate: mapping.rs stops restating the owner it can already call",
-  "objective": "NEW DROPLET, minted from round-3 falsification MAJOR-4 against RM-F, which the source segment recorded and never planned - the finding says outright that the one Rust-level duplicate a DRY segment should have caught is unplanned and unnamed anywhere in RM-F. Re-verified at bytes this session. RM-F4 objective states the Rust predicate has ONE owner at crates/hylla-storage-libsql/src/apply.rs:662, and RM-F7 clause 5 enumerates the Rust-level modulo sites as exactly crates/hylla-storage-libsql/src/apply.rs:664 and crates/hylla-storage-libsql/src/ingest_checkpoint.rs:1212, calling both production and correct as they stand. That enumeration is SHORT BY ONE. crates/hylla-storage-libsql/src/mapping.rs:337, inside validate_mapping_snapshot declared at :336, reads the body of is_gdd_working_band verbatim plus the negative sentinel, and it is PRODUCTION - the file only cfg(test) is at :346. is_gdd_working_band is pub(crate) at crates/hylla-storage-libsql/src/apply.rs:662, so mapping.rs CAN call it and does not. This is the same divergence class the SQL work spends four droplets closing, one level down, in the language where the compiler could have prevented it. WHAT IT COSTS IF IT DOES NOT LAND, per DC clause 2: validate_mapping_snapshot is the gate on the snapshot-to-release-identity mapping table, so a future change to the band definition that updates apply.rs and misses mapping.rs admits or rejects the wrong snapshots into that table silently - the same shape as the divergence crates/hylla-storage-libsql/src/reconcile.rs:74-77 records as having lost a committed HEAD. The fix is that validate_mapping_snapshot consumes the owner instead of restating it, keeping its own negative-sentinel arm, which is a DIFFERENT predicate and stays local.",
+  "objective": "NEW DROPLET, minted from round-3 falsification MAJOR-4 against RM-F, which the source segment recorded and never planned - the finding says outright that the one Rust-level duplicate a DRY segment should have caught is unplanned and unnamed anywhere in RM-F. Re-verified at bytes this session. RM-F4 objective states the Rust predicate has ONE owner at crates/hylla-storage-libsql/src/apply.rs:662, and RM-F7 clause 5 enumerates the Rust-level modulo sites as exactly crates/hylla-storage-libsql/src/apply.rs:664 and crates/hylla-storage-libsql/src/ingest_checkpoint.rs:1212, calling both production and correct as they stand. That enumeration is SHORT BY ONE. crates/hylla-storage-libsql/src/mapping.rs:337, inside validate_mapping_snapshot declared at :336, reads the body of is_gdd_working_band verbatim plus the negative sentinel, and it is PRODUCTION - the file only cfg(test) is at :346. is_gdd_working_band is pub(crate) at crates/hylla-storage-libsql/src/apply.rs:662, so mapping.rs CAN call it and does not. This is the same divergence class the SQL work spends four droplets closing, one level down, in the language where the compiler could have prevented it. WHAT IT COSTS IF IT DOES NOT LAND, per DC clause 2: validate_mapping_snapshot is the gate on the snapshot-to-release-identity mapping table, so a future change to the band definition that updates apply.rs and misses mapping.rs admits or rejects the wrong snapshots into that table silently - the same shape as the divergence recorded at crates/hylla-storage-libsql/src/reconcile.rs:337, where a boundary-only predicate left a band-0 original closed and the committed HEAD was LOST, the executed B1 BLOCKER. The sibling incident at :74-80, a silent RESURRECTION of a committed-deleted identity, is the same class and a different event; round-1 proof MINOR-4 found the two conflated and the citations are now kept apart. The fix is that validate_mapping_snapshot consumes the owner instead of restating it, keeping its own negative-sentinel arm, which is a DIFFERENT predicate and stays local.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -98,12 +98,20 @@
       "label": "the shared classifier DC-B3 mints and this droplet extends with the Rust-body scan"
     },
     {
+      "ref": "crates/hylla-storage-libsql/src/reconcile.rs:337",
+      "anchor_state": "existing",
+      "anchor_text": "committed HEAD LOST",
+      "importance": "high",
+      "kind": "code",
+      "label": "the LOST HEAD incident this divergence class produced at the SQL level - the executed B1 BLOCKER"
+    },
+    {
       "ref": "crates/hylla-storage-libsql/src/reconcile.rs:74",
       "anchor_state": "existing",
       "anchor_text": "START and END",
       "importance": "high",
       "kind": "code",
-      "label": "the lost-HEAD incident this divergence class produced at the SQL level"
+      "label": "the sibling RESURRECTION incident, narrated to :80 - same class, different event"
     }
   ],
   "sizing": {
@@ -118,7 +126,7 @@
     "FALSIFIER 1, RUN AND OBSERVED RED, and it is the one that discriminates CONSUMPTION from a cosmetic call. MUTATION: in crates/hylla-storage-libsql/src/apply.rs:664, drop the band floor from is_gdd_working_band so it reports the band for any value whose remainder is nonzero. CLAUSE: acceptance clause 1. WHY THE RED IS REACHABLE BY THAT INSTRUMENT: the boundary set contains SCALE minus one, a legacy value that validate_mapping_snapshot ACCEPTS today; with the floor gone the owner reports it as band and validate rejects it, so the accept partition changes at a value the instrument already evaluates. If validate had merely imported the owner without consuming it, the partition would not move and the test would stay GREEN - which is exactly the discrimination. Revert immediately; the mutation is inside this crate and this droplet lane, not in hylla-model.",
     "FALSIFIER 2, RUN AND OBSERVED RED. MUTATION: restore the hand-typed predicate body at crates/hylla-storage-libsql/src/mapping.rs:337 in place of the owner call. CLAUSE: acceptance clause 2. WHY REACHABLE: the scan reads production Rust bodies for the band shape and compares the measured set against the two-entry exemption table; the restored body is a third measured site with no declared entry, so set-equality fails and the scan names mapping.rs. Clause 1 stays GREEN under this mutation, because a verbatim restatement agrees with the owner today - which is why clause 2 exists as a separate instrument rather than as a consequence of clause 1.",
     "FALSIFIER 3, RUN AND OBSERVED RED. MUTATION: add a third entry to the declared exemption table with no matching measured site. CLAUSE: acceptance clause 2. WHY REACHABLE: set-equality fails on the declared side, which is what makes a two-entry table an assertion rather than a list.",
-    "DO NOT CO-SCHEDULE. MUTATES crates/hylla-storage-libsql and EXTENDS crates/hylla-storage-libsql/tests/band_source_scan.rs. Ordered strictly after DC-B6, last in the segment. May not run beside DC-B1 or DC-B2, whose commands build this crate through crates/hylla-mcp/Cargo.toml:49."
+    "DO NOT CO-SCHEDULE. MUTATES crates/hylla-storage-libsql and EXTENDS crates/hylla-storage-libsql/tests/band_source_scan.rs. Ordered strictly after DC-B6, last in the segment. May not run beside DC-B1 or DC-B2, whose commands build this crate through crates/hylla-mcp/Cargo.toml:49. The same BUILD-a-crate-another-MUTATES mechanism exposes this droplet to DC-A4, DC-A8 and DC-A10 (cargo check --workspace --all-targets --all-features), to DC-A5, DC-A6, DC-A7 and DC-A13 (a Playwright webServer running cargo run -p hylla-fe-api --features devserver, which builds this crate through the devserver feature at crates/hylla-fe-api/Cargo.toml:40) and to DC-A11 - none may run beside it in either direction, and the ordering is OWED to the orchestrator."
   ],
   "unknowns": [],
   "seams": [],

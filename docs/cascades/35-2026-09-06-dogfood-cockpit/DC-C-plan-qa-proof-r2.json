@@ -1,0 +1,31 @@
+{
+  "id": "DC-C-plan-qa-proof-r2",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof on DC-C",
+  "objective": "Verify the collapse-and-wire segment. VERIFY THE DELETION DEBT WORK FIRST, because it is the strongest evidence here and also the easiest to overstate: the planner read all ten defaults.rs tests, hunted each successor with rg, found the lens WRONG on three - successors exist at named coordinates - and found five with no successor, which DC-C4 ports tiered. Re-derive every one of those ten judgements. A wrong FOUND-SUCCESSOR silently deletes coverage; a wrong NO-SUCCESSOR costs work that was never needed. Verify DC-C14 takes ARM A of the reversed vector-mode ruling - cut in both modes and report the elision, with the truncated flag true whenever elided is non-zero - and that no eighth refusal variant is introduced, since refused_vector_filter is params-only and an always-on budget has no param to name. Verify the two byte-false claims it says it corrected in-diff: that truncated binds to a cursor which cannot return elided hits, and the never-re-truncates sentence. Verify DC-C6's derived population is genuinely UNCONSTRUCTIBLE as claimed - build_cascade iterating a published SHIPPED_DEFAULTS with no per-constant push to delete - and that its stated residual is honest. Verify the one parallel pair against the manifests. Do NOT run the sizing write verb against a node you grade. Apply the three tiers now in your persona - prefer UNCONSTRUCTIBLE, accept RANGES, reject ENUMERATES - and require a STATED COVERAGE LIMIT on every universal, where a FALSE limit is the same defect as none. Verify every falsifier names a mutation whose predicted RED is reachable by THAT CLAUSE'S OWN INSTRUMENT; a mutation that reds a precondition is collateral, not detection. Verify every node carries a non-empty acceptance, paths, validation_plan, context_blocks with resolving anchor_state, and measured sizing - a node with an objective and no acceptance is a NOTE and four such shipped in the cascade this one was split from. Re-derive sizing independently. Line numbers are hints to RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DC-C",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

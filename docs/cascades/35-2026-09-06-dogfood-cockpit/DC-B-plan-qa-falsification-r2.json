@@ -1,0 +1,31 @@
+{
+  "id": "DC-B-plan-qa-falsification-r2",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on DC-B",
+  "objective": "Attack the architecture segment to refute it. DECLARE YOUR LENS FAMILY IN THE FIRST LINE; Opus fallback means DL-140 independence is not obtained and DL-293 counts the round anyway. PRIZE ONE: this segment is a STRICT TOTAL ORDER of seven droplets. Attack whether that serialization is genuinely forced or merely cautious - a false serializer costs throughput and is a planning defect in the other direction. Re-derive every closure from the manifests. PRIZE TWO: RM-F9 was DEFERRED WHOLE on four grounds. ATTACK THE DEFERRAL - is the segment now missing something the cockpit loop needs, and is the successor requirement recorded well enough that a later cascade can pick it up rather than rediscovering it? PRIZE THREE: five of these seven droplets have oracles asserting that behaviour does NOT change. Attack whether a divergence guard can pass while the divergence it names is already present at HEAD - an invariance oracle over an already-broken invariant certifies the break. PRIZE FOUR: attack every stated coverage limit for being FALSE, which is the same defect as none. PRIZE FIVE: two source droplets were NON-PORTED with arguments. Attack whether either was product work misfiled as tooling. Label reading-only conclusions SUSPECTED. Apply the three tiers now in your persona - prefer UNCONSTRUCTIBLE, accept RANGES, reject ENUMERATES - and require a STATED COVERAGE LIMIT on every universal, where a FALSE limit is the same defect as none. Verify every falsifier names a mutation whose predicted RED is reachable by THAT CLAUSE'S OWN INSTRUMENT; a mutation that reds a precondition is collateral, not detection. Verify every node carries a non-empty acceptance, paths, validation_plan, context_blocks with resolving anchor_state, and measured sizing - a node with an objective and no acceptance is a NOTE and four such shipped in the cascade this one was split from. Re-derive sizing independently. Line numbers are hints to RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DC-B",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

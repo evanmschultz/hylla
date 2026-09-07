@@ -10,14 +10,15 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "DC-plan-qa-proof",
-    "DC-plan-qa-falsification",
-    "DC-A-plan-qa-proof",
-    "DC-A-plan-qa-falsification",
+    "DC-plan-qa-proof-r2",
+    "DC-plan-qa-falsification-r2",
+    "DC-A-plan-qa-proof-r2",
+    "DC-A-plan-qa-falsification-r2",
     "DC-B-plan-qa-proof",
-    "DC-B-plan-qa-falsification",
-    "DC-C-plan-qa-proof",
-    "DC-C-plan-qa-falsification"
+    "DC-B-plan-qa-falsification-r2",
+    "DC-C-plan-qa-proof-r2",
+    "DC-C-plan-qa-falsification-r2",
+    "DC-B-plan-qa-proof-r2"
   ],
   "paths": [],
   "crates": [],
