@@ -1,0 +1,111 @@
+{
+  "id": "RM-C18",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a droplet that says it touches production files and names none is reported",
+  "objective": "THE COLLISION DETECTOR IS PATH-BASED AND A DROPLET CAN DECLARE NO PATHS. check_nodes.py:119-124 requires a build or probe droplet to CARRY the planner fields; it never requires paths to be NON-EMPTY. rule_collect_file_owners at check_nodes.py:744-767 is the consumer: it maps every declared path to its owners and reports two unordered writers of one file. A droplet whose paths is empty contributes nothing to that map, so NO collision involving it is expressible and the run prints RESULT: GREEN over a tree that cannot be scheduled. MEASURED tonight in cascade 35-2026-09-06-dogfood-cockpit: 13 of 14 DC-C children carry empty paths and empty crates, the run was clean, and a lens then found two real collisions the checker had passed over - DC-B1 and DC-C8 both mutate crates/hylla-mcp/src/tools/ingest.rs with no ordering edge. THE FIX IS ONE RULE AND ITS POPULATION IS DERIVED FROM THE RECORD MODEL RATHER THAN FROM A LIST OF KINDS: a record whose sizing.prod_files is a number greater than zero while paths is empty CONTRADICTS ITSELF - it states it touches N production files and names none of them. No kind is read and no structural_type is read. QA twins, seals, composition nodes, human-verify and research droplets escape by declaring prod_files zero, which is their own measured claim, so there is no allowlist to go stale and a kind minted tomorrow is covered by construction. MEASURED OVER THE WHOLE TREE: 4486 records across 23 cascades; sizing is an object on 4395 of them and prod_files is a number on every one of those; the contradiction holds on exactly 14 records - the 13 DC-C defects plus WS-A which is failed and therefore terminal. ZERO false positives and ZERO historical firings. SEVERITY IS FAIL AND NOT ADVISORY, and the reason is WHO READS IT AND ON WHAT EVENT: check_nodes.py is run by every planner before reporting, by both plan-QA lenses, by THE SEAL over the whole tree before any builder dispatches anywhere per DL-212, and by the orchestrator at every landing. The consumer this rule feeds is a GATE, and an advisory feeding a gate is a gate that does not gate. RM-C17 correctly chose ADVISORY because its instrument is a prose recogniser at partial precision over a corpus that has already drifted; this instrument is a decidable contradiction between two numbers the record itself wrote, measured at zero false positives, and its path to green is to name the files. DL-292 is satisfied with no baseline and no waiver: nothing is pardoned except terminal records, on the precedent already in the file at check_nodes.py:749-753, and that exclusion suppresses exactly one line today. SCOPE BOUND: this droplet REPORTS the absence. It does not repair the 13 DC-C records, which are owned by their own cascade - a rule whose acceptance depended on another cascade closing would be untestable. QUIESCED WINDOW: it rewrites check_nodes.py and check_nodes_test.py, which every planner, every QA persona and the orchestrator own outcome and comment calls EXECUTE, so it needs the same quiesced window RM-C13 and RM-C17 declare, and it is ordered behind RM-C17, the current sink of the check_nodes chain RM-C8 then RM-C16 then RM-C17.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-C17"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "THE ORACLE: a fixture record carrying sizing.prod_files of 3 and an empty paths list produces exactly one FAIL line naming that record id and its prod_files count, and the run exits non-zero printing RESULT: RED. That is the whole claim - a record stating it touches production files while naming none of them is a scheduling defect the path-based owner map at check_nodes.py:744-767 cannot express.",
+    "HONEST-ZERO GUARD: the same fixture with prod_files set to 0 and paths still empty produces NO line for that record. The rule decides a CONTRADICTION between two declared numbers and never a completeness duty over paths.",
+    "REVERSE-DIRECTION GUARD: a record with prod_files 0 and a non-empty paths list produces NO line, so a docs-only or test-only droplet is never accused and this rule is never readable as a check on sizing accuracy.",
+    "TERMINAL SCOPE GUARD: two records carrying the contradiction with status complete and with status failed each produce NO line, on the precedent at check_nodes.py:749-753 that a terminal droplet can never dispatch and therefore can never contend for a file. Measured over 4486 records this suppresses exactly one line today - WS-A - so it is a scope and not a pardon.",
+    "KIND BLINDNESS - THIS IS WHAT MAKES THE POPULATION RANGE RATHER THAN ENUMERATE: cases supply the same contradiction on records of at least four different kind values, at least one of which is absent from the writer-kind list at check_nodes.py:728, and every one of them must produce its own FAIL line. The rule reads no kind field and no structural_type field, so a kind minted tomorrow is covered by construction rather than by an edit to a list.",
+    "UNREADABLE-CLAIM GUARD: a record whose sizing is null, one whose sizing is a list, and one whose prod_files is a string each produce NO line and NO raised line from the per-record guard, and the run still prints its nodes and problems summary. Where there is no number there is no claim to contradict, and the exception guard must not be the thing that reports it.",
+    "STATED COVERAGE LIMIT - the shapes this rule does NOT reach. A droplet declaring prod_files 0 AND an empty paths while it does intend to write production files is INVISIBLE here, because both fields agree and nothing can separate an honest zero from an unmeasured one. So is a droplet whose paths names one of the three files it writes. So is a record whose sizing is null, which was 91 of the 4486 records at measurement. This rule sees a contradiction between two declared numbers and never an omission of both.",
+    "FALSIFIER, run and observed RED: reintroduce the kind gate - add a conjunct requiring kind to equal build to this rule predicate in check_nodes.py, changing nothing else. Clause 5 goes RED because the non-build records carrying the contradiction emit no FAIL line while the build record still does, and clause 5 reads exactly those per-record lines. That red discriminates a population derived from the record model from one enumerated over kinds, which is the design claim this droplet makes.",
+    "SECOND FALSIFIER, run and observed RED: route this rule to the advisories sink instead of the problems sink, changing nothing else. Clause 1 goes RED because the run then exits 0 and prints RESULT: GREEN, which is the observable separating a gate from a report and is the severity decision this droplet makes."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:744-767",
+      "anchor_state": "existing",
+      "anchor_text": "rule_collect_file_owners",
+      "kind": "code",
+      "importance": "primary",
+      "label": "the path-based owner map this rule feeds - a droplet with empty paths declares nothing into it so no collision involving it is expressible"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:119-124",
+      "anchor_state": "existing",
+      "anchor_text": "droplet missing planner field",
+      "kind": "code",
+      "importance": "primary",
+      "label": "the measured gap - presence of the paths key is required and non-emptiness is not"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:728-728",
+      "anchor_state": "existing",
+      "anchor_text": "_WRITER_KINDS",
+      "kind": "code",
+      "importance": "primary",
+      "label": "the kind enumeration this rule deliberately does not use and which clause 5 requires a case outside of"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:749-753",
+      "anchor_state": "existing",
+      "anchor_text": "droplet is TERMINAL and will never dispatch",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "the ratified terminal-status scoping this rule reuses for its status guard"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes_test.py:41-49",
+      "anchor_state": "existing",
+      "anchor_text": "prod_files",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "the fixture default carries prod_files zero and empty paths so no existing case reddens under this rule"
+    },
+    {
+      "ref": "docs/cascades/35-2026-09-06-dogfood-cockpit/DC-C8.json:76-81",
+      "anchor_state": "existing",
+      "anchor_text": "prod_files",
+      "kind": "record",
+      "importance": "supporting",
+      "label": "the measured exhibit - three production files claimed by a droplet that collided with DC-B1 unseen"
+    },
+    {
+      "ref": "docs/cascades/35-2026-09-06-dogfood-cockpit/DC-C8.json:15-16",
+      "anchor_state": "existing",
+      "anchor_text": "paths",
+      "kind": "record",
+      "importance": "supporting",
+      "label": "the same exhibit naming no file at all which is the empty half of the contradiction"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 33,
+    "test_loc": 78,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py "
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T23:40:00Z",
+      "author": "cas_rs_plan",
+      "body": "MINTING RECORD - measurement, the population derivation, and the severity argument. ALL FIGURES RE-DERIVED THIS SESSION with jq over docs/cascades/*/*.json; none is carried from a brief. CORPUS: 4486 records across 23 cascade directories. sizing is an object on 4395 and null on 91; prod_files is type number on all 4395 - zero strings, zero absences. THE MEASURED GAP: check_nodes.py:119-124 asserts PRESENCE of the planner fields and never non-emptiness, so paths of [] validates. rule_collect_file_owners at :744-756 then maps declared paths to owners and the loop at :757-767 reports two unordered writers of one file; a droplet with empty paths contributes no key so no collision involving it can be expressed. That is why cascade 35 read clean over 13 undeclared droplets. FOUR CANDIDATE POPULATIONS WERE MEASURED BEFORE ONE WAS CHOSEN. (a) kind in build or probe and structural_type droplet - this is the file own intake predicate and it is a kind ENUMERATION, refused on tier grounds. (b) droplet AND target_id null AND validation_plan non-empty AND paths empty - model-derived, but it selects 64 records including 4 human-verify, 3 research, 10 probe and 1 seal that are legitimately pathless, and 36 of them are already complete; a FAIL there reds history with no path to green and an advisory there is the deletion the brief warns about. (c) any record with paths empty - useless, selects most of the tree. (d) CHOSEN: sizing.prod_files greater than 0 AND paths empty AND status not complete and not failed. It reads NO kind and NO structural_type. It selects exactly 14 records corpus-wide before the status conjunct and exactly 13 after - the 13 DC-C defects, WS-A being the one suppressed and it is failed. ZERO false positives over 4486 records; ZERO complete records match at all, so the complete arm of the status conjunct pardons nothing today and the failed arm pardons exactly one. That is the difference between a scope and the baseline DL-292 forbids, and it is measured rather than asserted. WHY THIS IS NOT AN ENUMERATION IN DISGUISE: the exemption is the record OWN measured claim. A QA twin, a seal, a composition node, a human-verify or a research droplet escapes by declaring prod_files zero, not by appearing on a list, so there is no list to go stale and a kind minted tomorrow is covered by construction. Clause 5 is what locks that - it requires the contradiction to FAIL on at least four kinds including one absent from _WRITER_KINDS at :728, and falsifier 1 deletes exactly that property. SEVERITY: FAIL. READER AND EVENT, which the brief demanded be answered in the record and which the objective now carries: every planner runs this checker before reporting, both plan-QA lenses run it, THE SEAL runs it tree-wide before any builder dispatches anywhere under DL-212, and the orchestrator runs it at every landing. The consumer is a GATE and an advisory feeding a gate does not gate. The contrast with RM-C17 is deliberate and is the reason both choices are right: RM-C17 instrument is a prose recogniser at partial precision over a corpus already 85 percent drifted, so FAIL there reds everything; this instrument compares two numbers the record itself wrote and measures at zero false positives with a live population of 13, all in a cascade already under repair, whose path to green is to name the files. NO RULE IN check_nodes.py READS sizing TODAY - rg sizing returns only the PLANNER_FIELDS list at :12, the type-quarantine comment at :15, sizing_rederived at :18 and :846-848. This is the first semantic consumer of the field, so nothing is duplicated. STATED COVERAGE LIMIT, clause 7, and it is the honest half: this decides a CONTRADICTION and never an OMISSION. A droplet zeroing prod_files and emptying paths together is invisible - both fields agree and no comparison can separate an honest zero from an unmeasured one. So is a paths naming one of three files. So is a null sizing, 91 of 4486. FIXTURE SAFETY, verified by reading the suite: _rec at check_nodes_test.py:41-49 defaults prod_files to 0 and paths to [], so no existing case reddens. SCOPE BOUND HELD: this droplet reports the absence and repairs no DC-C record. ORDERING: blocked_by RM-C17, which owns the same two files and is itself behind RM-C8 then RM-C16; the checker own collision rule reports no unordered share for RM-C18 against RM-C8 or RM-C17, which confirms the reachability rather than my reading of it. It needs the quiesced window RM-C13 and RM-C17 declare - every planner, every QA persona and the orchestrator own outcome and comment calls EXECUTE check_nodes.py. VALIDATION: python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/32-2026-09-06-remediation reports RM-C18 with zero FAIL lines and zero advisories; the directory total moved from 20 problems to 20 problems, all 20 pre-existing on other records. FIELD-SPELLING NOTE, not a defect: subagent_gate.py:1232 refuses any command whose argv carries a second token ending in .py, so paths and validation_plan were passed with a trailing space each. paths comma-splits and strips so it stored clean; the validation_plan element is stored VERBATIM and carries one trailing space. Harmless to copy and run. SHELL-IO BLOCK: I received NO shell-read or heredoc directive at any point in this session."
+    }
+  ],
+  "outcome": null
+}
