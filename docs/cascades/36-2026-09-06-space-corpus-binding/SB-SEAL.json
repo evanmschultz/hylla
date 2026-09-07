@@ -10,10 +10,10 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "SB-B-plan-qa-proof",
-    "SB-B-plan-qa-falsification",
-    "SB-A-plan-qa-proof",
-    "SB-A-plan-qa-falsification"
+    "SB-B-plan-qa-proof-r2",
+    "SB-B-plan-qa-falsification-r2",
+    "SB-A-plan-qa-proof-r2",
+    "SB-A-plan-qa-falsification-r2"
   ],
   "paths": [],
   "crates": [],

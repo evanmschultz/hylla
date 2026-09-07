@@ -1,0 +1,33 @@
+{
+  "id": "SB-A-plan-qa-falsification-r2",
+  "cascade": "36-2026-09-06-space-corpus-binding",
+  "parent": "SB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on SB-A",
+  "objective": "Attack the space-root segment to REFUTE it. Six droplets: SB-A1 SpaceMeta optional artifact and branch; SB-A2 root resolves to a usable directory or typed refusal; SB-A3 unusable root surfaced at the moment of use; SB-A4 restore honours the root; SB-A5 THE JOIN, resolver plus branded scope, blocked_by SB-B1; SB-A6 switcher row plus branch declaration. DECLARE YOUR LENS FAMILY IN THE FIRST LINE; Sol is unavailable by developer ruling so you are the OPUS FALLBACK, DL-140 independence is NOT obtained, and DL-293 counts this round anyway. PRIZE ONE, and it is the segment history: SB-A4's restore oracle is the THIRD attempt at a property two prior instruments passed over. Both ran only where the Tauri runtime probe is FALSE so the desktop host shape was never entered, while the persist path is UNGATED behind a LazyStore and the tauri arm is inert when the probe is false. ATTACK THE NEW HARNESS AS A FAITHFUL HOST - does an in-memory plugin-store double differ from the real Tauri runtime in a way that lets the same defect through a third time? A faithful-LOOKING double that is not faithful is exactly how this survived twice. Attack the planner's REFUTATION of the second channel too: it claims fs_write_file exists only in modules/editor/lib/useDocument.ts, modules/ai/lib/native.ts and modules/theme/themeFiles.ts so spaces persists solely through one LazyStore - if that hunt missed a site, the harness is insufficient and SB-A4 fails a third time. PRIZE TWO: SB-A5 claims UNCONSTRUCTIBLE WITHOUT AN EXPLICIT TYPE ASSERTION for the branded SpaceScope. The planner already found a double assertion defeats it. Find a SECOND route that needs no assertion - structural typing, JSON.parse, a spread, a generic inference site, Object.assign, an index signature, or the persisted-JSON path where a stored payload becomes a scope without ever passing the constructor. PRIZE THREE: attack the NON-PERSISTENCE argument. The planner says none of the three absences is persisted because settings.db already owns the trust fact and a copy would be the rival source of truth clause 4 forbids. But SpaceMeta DOES persist artifact and branch - attack whether that is itself the rival store the clause forbids, and what happens when the persisted space binding and the live trust binding DISAGREE. PRIZE FOUR: attack the Playwright serializers for a MISSED collision and the vitest lane for a FALSE claim of disjointness - the planner says SB-A5 is unserialized because spaceBinding.test.ts is disjoint from store.test.ts and spaceRoot.test.ts with no port, DB or corpus. Attack the opposite direction too: is SB-A6 blocked_by SB-A4 a genuine serializer or a chain that costs throughput? PRIZE FIVE: attack SCOPE against DL-294's light-touch instruction - a rename, a duplicate store, a moved switcher, or more surface than the acceptance needs. The planner says its own segment objective UNDERCOUNTED by three droplets; attack whether six is now overshoot. Every universal needs a STATED COVERAGE LIMIT and a FALSE limit is the same defect as none. Label reading-only conclusions SUSPECTED. Line numbers are hints to RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A written verdict, first line naming the lens family and the missing cross-family independence, listing every BLOCKING and MAJOR finding with byte-verified coordinates and a reproduction for each."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SB-A",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

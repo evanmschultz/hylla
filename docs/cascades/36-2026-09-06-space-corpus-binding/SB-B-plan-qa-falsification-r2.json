@@ -1,0 +1,33 @@
+{
+  "id": "SB-B-plan-qa-falsification-r2",
+  "cascade": "36-2026-09-06-space-corpus-binding",
+  "parent": "SB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on SB-B",
+  "objective": "Attack the corpus-scope seam segment to REFUTE it. DECLARE YOUR LENS FAMILY IN THE FIRST LINE; if Sol is unavailable you are the Opus fallback, DL-140 independence is NOT obtained, and DL-293 counts the round anyway. PRIZE ONE, the strongest claim in the segment: the planner asserts that silently substituting a default branch is UNCONSTRUCTIBLE because no variant of the wire enum carries a branch field. UNCONSTRUCTIBLE is the most falsely-claimed tier in this repo and a bare type argument is usually the weak form - CONSTRUCT the forbidden state. Can a caller obtain a scope carrying a branch that nobody declared, through a default elsewhere, through a String the enum does carry, through the SB-A side that DOES hold branch, or through a serde default on deserialization? A wrong branch is a WRONG CORPUS SCOPE, not a near miss. PRIZE TWO: attack the CONCURRENCY claim, because a false one co-schedules a mutation with a build. The planner says SB-B2 runs concurrently with SB-B1 and SB-B3 because app/src-tauri never compiles devserver.rs, taking hylla-fe-api as a plain path dep without the devserver feature. Derive it from BOTH manifests. Then attack the opposite direction too - is the SB-B3 to SB-B1 serializer genuinely forced, or merely cautious? A false serializer costs throughput and is a planning defect in the other direction. PRIZE THREE: attack the ZERO-CHANGE claim on hylla-settings. If trust_binding does NOT already return everything acceptance clause 2 needs, the segment quietly acquires a dependency-sink droplet it did not plan and its whole shape changes. PRIZE FOUR: three absences must be DISTINGUISHABLE - untrusted root, trusted root with no artifact, binding with no branch. Attack for any two collapsing into one answer a caller cannot tell apart, and for any absence rendering as a plausible empty string usable as a real scope. An oracle needs a positive control on itself: if every call site asserts is_none, a stub returning None passes. PRIZE FIVE: attack scope against the developer LIGHT-TOUCH instruction - does any droplet rename a terax concept, add a store duplicating a fact trusted_paths or SpaceMeta already holds, or build more surface than acceptance clause 1 needs? The planner declined an MCP tool and a CLI subcommand on exactly that ground; attack whether the two shims it DID keep are both necessary. Every universal needs a STATED COVERAGE LIMIT and a FALSE limit is the same defect as none. Label reading-only conclusions SUSPECTED. Line numbers are hints to RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A written verdict, first line naming the lens family, listing every BLOCKING and MAJOR finding with byte-verified coordinates and a reproduction for each."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SB-B",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
