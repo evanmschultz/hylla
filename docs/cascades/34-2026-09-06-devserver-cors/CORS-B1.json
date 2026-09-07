@@ -9,9 +9,7 @@
   "objective": "SEAM: the single outermost middleware dev_cors in crates/hylla-fe-api/src/bin/devserver.rs, the one thing standing between a page open in the developer own browser and POST /trust_set on loopback 4952. Today it stamps Access-Control-Allow-Origin star on every response and short-circuits OPTIONS to 204 allowing POST, so a preflight succeeds by construction and any origin may mutate. FIX, narrow: decide from the METHOD plus the Origin header ONLY - never from the path. If the method is not GET, HEAD or OPTIONS AND an Origin header is present AND its value is not in the ALLOWED SET, refuse 403 before the request reaches the router, so no handler ever sees it. Everything else runs as now. THE ALLOWED SET IS DECLARED, NOT COMPILED: it defaults to the loopback dev spellings (http://localhost:1420 and http://127.0.0.1:1420) so the Playwright tier passes undeclared, and a startup declaration adds origins - required because app/vite.config.ts binds the dev server to TAURI_DEV_HOST when that is set, which moves the page origin off loopback entirely, and because a constant a user cannot override collides with HYLLA.md rule one. The 403 body NAMES the expected origins so a moved origin is self-diagnosing rather than an opaque refusal. An ABSENT Origin is never refused - that is non-browser tooling and Playwright APIRequestContext, and a browser always sends Origin on a cross-origin mutation, so absence is not a bypass a page can mint; a PRESENT value that is not allowed is refused whether or not it parses, which is what catches the literal null a downgraded referrer policy sends. Reads stay wide: a safe-method response keeps a permissive Access-Control-Allow-Origin, the ergonomic win the wide policy exists for. Preflight from an allowed origin still answers 204 and now echoes that exact origin. BECAUSE THE VERDICT TAKES NO PATH INPUT, every mutating route is covered by construction and a route added later needs no edit here - and the layer is applied as the TERMINAL call of the router-construction statement, so nothing can be registered after it whatever the registration is called. Server-side 403 rather than header-only policy is load-bearing: a no-cors simple POST with content-type text/plain skips preflight entirely, so a header stamp alone would not stop it.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "CORS-SEAL"
-  ],
+  "blocked_by": [],
   "paths": [
     "crates/hylla-fe-api/src/bin/devserver.rs",
     "app/tests/e2e/cors.spec.ts"
@@ -204,6 +202,11 @@
       "ts": "2026-09-07T01:26:00Z",
       "author": "planner-opus",
       "body": "OWED NON-WRITABLE FIELD EDIT - node.py exposes no writer for unknowns[]. CORS-B1.unknowns should read exactly, as a one-element list: The startup declaration route for the allowed-origin SET is open between a repeatable raw-arg flag parsed like --db (devserver.rs:86) and a hylla-config cascade key read through resolve_addr (:124). A direct std::env::var read of TAURI_DEV_HOST in this bin is NOT open - xtask/src/env_guard.rs denies it outside hylla-config and tests/. Acceptance is satisfied by either open route. SUPERSEDED: the earlier orchestrator lean toward a compiled const is WITHDRAWN by the round-2 falsification lens finding MAJOR-7 and by the orchestrator ruling on it - a compiled constant collides with HYLLA.md rule one on a value app/vite.config.ts:16 demonstrably varies."
+    },
+    {
+      "ts": "2026-09-07T00:12:12Z",
+      "author": "orchestrator",
+      "body": "UNBLOCKED FROM CORS-SEAL under the DL-237 build exit recorded on the seal. The builder may dispatch. WHAT THE BUILDER MUST KNOW ABOUT THIS RECORD'S HISTORY, because it changes how much to trust the text: this droplet has been through TWO plan-QA rounds and TWO repairs, and the SECOND repair exists because the FIRST one - written by the orchestrator by hand, pasting a lens's proposed replacement text verbatim into acceptance - introduced two of the three BLOCKING findings round 2 then raised. The current text was authored by a planner against both round-2 lens records. Treat every clause as load-bearing and every line number in it as a hint to RE-DERIVE. THE ONE HOLE THAT MATTERED is closed and is the clause to protect: a foreign-Origin POST to a route that does not exist must answer 403, never 404 or 405, because that single request is what kills a path-keyed implementation - and a path-keyed implementation passes every other clause in this array while leaving the droplet's whole purpose unmet."
     }
   ],
   "outcome": null,

@@ -29,6 +29,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-07T00:12:12Z",
+      "author": "orchestrator",
+      "body": "DL-237 BUILD EXIT TAKEN. This seal is NOT satisfied and is not being treated as satisfied - it is being EXITED by the route DL-237 point 2 authorizes (MVP_DECISIONS_LOG.md:8273-8274): after round 2 still returns BLOCKING, the choice is SPLIT the cascade or BUILD the stable half, and a third round is not authorized. THE EVIDENCE FOR CHOOSING BUILD is the root-cause audit DL-292 obliges, docs/evidence/CASCADE_34_CAP_AUDIT.md: of thirteen distinct round-2 findings, NINE are artefacts of the repair process rather than defects in the underlying plan, and only ONE of the three BLOCKINGs names a concrete failure the plan would actually cause - the path-keyed-implementation hole - which the round-2 repair already closes with the foreign-Origin POST to a non-existent route answering 403, plus FALSIFIER 5. THE AUDIT'S OWN VERDICT IS THAT A THIRD ROUND IS NOT JUSTIFIED AND THE PLAN SHOULD NOT BE WITHDRAWN. WHY THE FAILED LENS RECORDS STAY AS THEY ARE: they are the honest record of what happened and DL-292 forbids reopening a failed record in place. They stop gating this build and remain readable. CARRIED RESIDUALS, declared not hidden: falsification ran OPUS-VS-OPUS in BOTH rounds because Sol was usage-limited throughout - re-pinged and still limited at this timestamp - so the cross-family independence DL-140 requires was never obtained for this cascade, and the audit measured the cost: round 1 returned SURVIVED on the exact property round 2 rated BLOCKING-1. CORS-B2 is minted but ungraded and MUST get its plan-QA pair before it is dispatched; it is not covered by this exit."
+    }
+  ],
   "outcome": null
 }

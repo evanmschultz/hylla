@@ -1,0 +1,33 @@
+{
+  "id": "RM-B14",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the DL-237 build exit needs a representation, not a comment",
+  "objective": "DL-237 point 2 (MVP_DECISIONS_LOG.md:8273-8274) authorizes exactly two exits when round 2 still returns BLOCKING - SPLIT the cascade, or BUILD the stable half - and NEITHER IS EXPRESSIBLE IN THE RECORD MODEL. Measured on cascade 34 the moment the exit was taken: the seal stays blocked on two FAILED lens records, the builder unblocked from the seal now trips the DL-236 rule that every build droplet must be transitively blocked_by the seal, and the directory reports RED with four FAILs that are all TRUE statements about a state the ruling explicitly authorizes. So the only way to record a sanctioned exit today is a prose comment the checker cannot read, which is precisely the state-lives-in-prose failure this whole cascade exists to end. THE FIX: give the exit a first-class representation the validator understands - a taken-exit is a recorded fact with its authorizing ruling and its evidence, and a seal exited under DL-237 stops gating without being marked satisfied, because it was NOT satisfied and marking it so would be a lie the audit trail cannot afford. DO NOT implement this by weakening the DL-236 barrier rule or the failed-blocker rule: both are correct and both caught real defects. The exit is a THIRD state they must learn about, not a hole to punch in them. WHY THIS IS NOT SPECULATIVE SCOPE: the closure plan puts fourteen more cascades through this same door, and every one of them will red the checker in exactly this shape until the representation exists.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-B13"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
