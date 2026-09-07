@@ -1,0 +1,87 @@
+{
+  "id": "DC-C11",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "declare the audit retention window and prune on serve startup",
+  "objective": "PORT of cascade 32 RM-E3, which carried no round-3 finding of its own, RE-CUT ONTO THE DC-C6 FOLD and still gated on DC-C10. AuditDb gc has no production caller anywhere, and its retention default is a compiled DEFAULT_RETENTION_DAYS constant a user cannot override by declaration - a HARDCODES-NOTHING violation that only starts to matter once DC-C7 makes audit.db grow. Ship the window as a user-editable definition: an audit-retention defaults body plus a resolver in hylla-config, joined to the SHIPPED_DEFAULTS inventory DC-C6 introduced so the hylla-cli fold picks it up by iteration with no new push, and one bounded gc pass in crates/hylla-cli/src/cmd/serve.rs build_server after the attach. Retention forever must remain expressible. THIS DROPLET IS NOT DISPATCHABLE UNTIL DC-C10 RULES ITS TWO FORKS - the prune site and the declared key name and value shape - and its third acceptance clause deliberately names a key that does not yet exist, which is the gate rather than a defect. A builder who picks either arm has done the thing DC-C10 exists to prevent.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC-C9",
+    "DC-C10"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "With a temp data root holding an audit.db that already carries one run older than the declared window and one run inside it, build_server returns and the old run is GONE from the file while the fresh run is still readable - ONE observable carrying its own control, so a gc that pruned nothing and a gc that pruned everything both go RED.",
+    "The window comes from the declaration and not from code: the same fixture with an operator TOML declaring a LONGER window leaves BOTH runs present, and a declaration of forever leaves both present while still journalling a zero-count gc record. The environment variables that could supply the same key are asserted UNSET, failing loud naming the variable if set, so the file layer is the only layer that could have won.",
+    "An absent declaration resolves from the shipped defaults body rather than a compiled fallback: resolving the ruled key against the production build_cascade returns the shipped value with defaults provenance, and removing that body from SHIPPED_DEFAULTS makes it a loud MissingKey rather than a silent thirty days. THIS CLAUSE NAMES A KEY THAT DOES NOT YET EXIST AND THAT IS THE GATE - DC-C10 rules the key and the value shape, and this clause becomes evaluable only then. It is also the guard for the residual DC-C6 declares, since it demands the key from the RESOLVER side rather than from the inventory.",
+    "FALSIFIER, RUN and observed RED: replace the resolved window with the Retention Default impl so the compiled constant decides again. The longer-window declaration case goes RED because the old run is pruned against a window the operator did not declare. REACHABLE BY THAT CLAUSE OWN INSTRUMENT because the fixture is built so the compiled default and the declared longer window disagree about the old run - a fixture whose two windows agreed would stay green under this mutation, which is why the declared window must be chosen to straddle the older run."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-audit/src/lib.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "gc near line 701 taking Retention and now_ms and returning GcReport, with zero production callers; re-derive"
+    },
+    {
+      "ref": "crates/hylla-audit/src/model.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "Retention near line 276 and the compiled DEFAULT_RETENTION_DAYS its Default impl reads; re-derive"
+    },
+    {
+      "ref": "crates/hylla-config/src/weights.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "WEIGHTS_DEFAULTS_TOML at 49 and resolve_weights_config at 179 - the shipped defaults-body-plus-resolver pattern this droplet mirrors"
+    },
+    {
+      "ref": "crates/hylla-config/src/audit_retention.rs",
+      "anchor_state": "new",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the new declaration module this droplet adds, joined to SHIPPED_DEFAULTS"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/serve.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "build_server - the attach DC-C7 lands and the prune site that must follow it, subject to the DC-C10 fork ruling"
+    },
+    {
+      "ref": "docs/cascades/35-2026-09-06-dogfood-cockpit/DC-C10.json",
+      "anchor_state": "new",
+      "importance": "primary",
+      "kind": "doc",
+      "label": "the gate that must carry a ruling before this droplet is dispatchable"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 50,
+    "test_loc": 95,
+    "prod_files": 4
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-cli -E test(audit_retention) - the startup-prune oracle against a real on-disk audit.db through build_server.",
+    "cargo nextest run -p hylla-config -E test(audit_retention) - the resolver and its defaults body alone, a separate crate suite from the wiring half.",
+    "cargo nextest run -p hylla-cli -E test(defaults_fold) - the DC-C6 inherited lock, run because this droplet changes the inventory that lock derives its population from.",
+    "FALSIFIER, RUN and observed RED: replace the resolved window with the Retention Default impl; the longer-window declaration case must go RED."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

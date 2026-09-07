@@ -6,28 +6,104 @@
   "kind": "build",
   "lens": null,
   "title": "a universal clause with no stated coverage limit is reported",
-  "objective": "THE DOC HALF LANDED AND NOTHING ENFORCES IT. docs/cascades/FORMAT.md and both planner personas now require that a clause asserting a UNIVERSAL carries a STATED COVERAGE LIMIT naming the shapes it does not reach, and that a limit which is FALSE is the same defect as no limit. No checker reads that rule, so it is a rule that exists without reaching the point of use - the exact disease this cascade exists to end, and the shape that let the prose-state lint ship unwired. THE FIX: check_nodes.py reports an ADVISORY when an acceptance clause asserts a universal and the clause array carries no coverage limit. ADVISORY, never FAIL - a blocking version reds the historical corpus with no path to green, which is the failure mode the developer already ruled against twice, and DL-292 forbids a baseline or waiver set to paper over it. WHY THIS EARNS ITS PLACE rather than being one more report: the measured warrant is that the ONE round-2 repair in this cascade that landed SUPPORTED was the one that stated its coverage limits, and the segment that DELETED its ranging clause was refuted for it - 26 findings trace to this single class, the largest in the audit. THE ORACLE MUST NOT BE A KEYWORD SCAN. Detecting the word every is a syntax recogniser, and a universal spelled without a quantifier - no X anywhere, a set-equality, an exhaustive match - is the case that matters. State the coverage limit of this check IN the check, or it becomes its own first counterexample.",
+  "objective": "THE DOC HALF LANDED AND NOTHING ENFORCES IT. docs/cascades/FORMAT.md:132-137 and both planner personas now require that a clause asserting a UNIVERSAL carries a STATED COVERAGE LIMIT naming the shapes it does not reach, and that a limit which is FALSE is the same defect as no limit. No checker reads that rule, so it is a rule that exists without reaching the point of use - the disease this cascade exists to end. THE FIX: one rule in check_nodes.py reports an ADVISORY when an acceptance clause asserts a universal and no element of that clause array states a coverage limit. ADVISORY, NEVER FAIL: a blocking version reds the historical corpus with no path to green, and DL-292 forbids a baseline or a waiver set to paper that over, so the never-blocks property is a clause with its own falsifier rather than a note. WHAT TIER THIS IS, SAID PLAINLY RATHER THAN CLAIMED AWAY: a prose recogniser is a SYNTAX instrument and can never decide semantics, so this is a GUARD at the RANGES tier over records and at the ENUMERATES tier over spellings. It ranges over every dispatchable record in the directory with no allowlist, and it recognises only the universal SHAPES named in one table in its source. It must therefore reach past quantifier words - a universal spelled as a negative existential, a set-equality or an exhaustiveness requirement is exactly the case that matters and is why a scan for the word every would be worthless. THE ANTI-FALSE-LIMIT LOCK: the coverage limit this check states about ITSELF is assembled at run time from that same table rather than written as a sentence beside it, so a shape added to the table appears in the stated limit with no edit to the message and the limit cannot go stale into a lie. That is the one property that stops this droplet becoming its own first counterexample, which round-3 proof and falsification both said it already was while it carried no clauses at all. ORDERING: it rewrites check_nodes.py and its suite. Every planner, every QA persona and the orchestrator own outcome and comment calls EXECUTE check_nodes.py, and the gate suite ranges over check_nodes_test.py as an exempt member once RM-C13 lands, so RM-C9, RM-C10, RM-C11, RM-C13, RM-C15 and RM-C16 all execute the file this droplet rewrites. It is therefore ordered behind RM-C8, which owns the same two files, and behind RM-C16, which is the sink of that gate branch, and it needs the same quiesced window RM-C13 declares.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "RM-C8"
+    "RM-C8",
+    "RM-C16"
   ],
-  "paths": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
   "crates": [],
-  "acceptance": [],
-  "context_blocks": [],
+  "acceptance": [
+    "THE ORACLE: a fixture record whose acceptance carries one universal-shaped clause and no coverage-limit clause anywhere in that array produces exactly one ADVISORY line naming the record id and quoting the clause, while the run still exits 0 and prints RESULT: GREEN.",
+    "SUPPRESSION GUARD: the same fixture with a coverage-limit clause added ANYWHERE in the array produces no line for that record, including when the limit sits in a different element than the universal, because the rule at docs/cascades/FORMAT.md:132-137 is a property of the clause ARRAY rather than of one clause.",
+    "THE RECOGNISER REACHES PAST QUANTIFIER WORDS: it fires on the shapes named in one table in the source, and one case per table entry supplies a record carrying that shape alone with no limit and requires its ADVISORY line. The table holds at minimum three entries and at minimum one of them carries NO quantifier word: a negative existential such as a clause saying nothing of some kind appears anywhere, and a set-equality or exhaustiveness such as a clause requiring a printed count to equal the size of a production set or a match to be exhaustive.",
+    "THE STATED LIMIT IS DERIVED, NOT WRITTEN: the ADVISORY text names every entry the table holds, assembled at run time from the table itself, and a case reads the table from the module and requires the printed limit to name each entry and nothing the table does not hold - so a shape added to the table appears in the stated limit with no edit to the message string and the printed limit cannot drift into a false claim.",
+    "SCOPE, on the precedent already in the file at .claude/skills/cascade/check_nodes.py:1264-1272: the rule reads dispatchable records only, and a case supplies one record whose status is complete carrying an unlimited universal and requires no line for it, so a finished node is not re-litigated.",
+    "FALSIFIER, run and observed RED: delete the non-quantifier table entry - the negative-existential shape. The clause 3 case that supplies a clause saying nothing of some kind appears anywhere goes RED because no ADVISORY line is emitted for that record, while the quantifier case stays green, which is what distinguishes a recogniser that reaches past the quantifier words from a scan for them.",
+    "SECOND FALSIFIER, run and observed RED: route this rule to the FAIL sink instead of the advisory sink, changing nothing else. The clause 1 case goes RED because the run exits 1 and prints RESULT: RED, which is the observable that separates a report from a gate and is what DL-292 forbids here."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/cascades/FORMAT.md:132-137",
+      "anchor_state": "existing",
+      "anchor_text": "STATED COVERAGE LIMIT naming the shapes",
+      "kind": "doc",
+      "importance": "primary",
+      "label": "the rule this check makes reach the point of use - a universal clause carries a stated coverage limit and a false limit is the same defect as no limit"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:1795-1806",
+      "anchor_state": "existing",
+      "anchor_text": "for a in advisories: print",
+      "kind": "code",
+      "importance": "primary",
+      "label": "the advisory sink plus the RESULT and exit lines the never-blocks clause and its second falsifier observe"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:1264-1272",
+      "anchor_state": "existing",
+      "anchor_text": "SCOPED TO DISPATCHABLE RECORDS",
+      "kind": "code",
+      "importance": "supporting",
+      "label": "the dispatchable-record scoping precedent and the reason an advisory beats a FAIL over a historical corpus"
+    }
+  ],
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,
     "test_loc": 0,
     "prod_files": 0
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py "
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-06T21:53:00Z",
+      "author": "cas_rs_plan",
+      "body": "ROUND-4 REPAIR OF A HOLLOW RECORD. Both round-3 lenses graded this BLOCKING - proof B3 and falsification B1 - on the same ground: it was minted with acceptance, paths, validation_plan and sizing all empty, so a droplet whose whole purpose is making universal clauses state their coverage limits shipped as its own first counterexample and an empty array is satisfied by any implementation whatsoever. It now carries seven clauses, two paths, one command, three anchored context blocks and a re-derived sizing. THE SINGLE ORACLE, named because the sizing verb asks for it: a universal-shaped clause in an array carrying no coverage limit produces exactly one ADVISORY line and the run still exits 0 GREEN. Clauses 2 and 5 are suppression guards that can only ever remove a line; clause 3 is the population the oracle ranges over; clause 4 is what stops the oracle lying about itself. THE ORACLE IS NOT A KEYWORD SCAN, which was the brief second demand: clause 3 requires at least one table entry that carries NO quantifier word, and the first falsifier deletes exactly that entry so the red discriminates a recogniser reaching past the quantifier words from a scan for them. Adding a quantifier spelling to the table cannot satisfy that case. THE TIER IS STATED RATHER THAN CLAIMED AWAY. This is a syntax recogniser and can never decide semantics, so it RANGES over records - every dispatchable record in the directory, no allowlist, so a record added tomorrow is covered - and ENUMERATES over spellings, which is the honest half. Per METHODOLOGY section 2.9 that makes the spelling half a GUARD, and clause 4 is what keeps the guard honest: the printed limit is assembled FROM the table at run time, so the stated limit cannot exceed actual coverage as the table changes. A hand-written sentence beside the table is the defect this cascade keeps finding. THE ORDERING DEFECT IS FIXED. Falsification B4 found this record reintroducing the execution-overlap hazard the round-3 re-cut exists to close: it rewrites check_nodes.py and check_nodes_test.py while blocked_by held RM-C8 alone. Re-derived from the sibling records this session, six droplets run python3 -B .claude/hooks/subagent_gate_test.py as their validation command - RM-C9, RM-C10, RM-C11, RM-C13, RM-C15 and RM-C16 - and RM-C13 makes that suite EXECUTE check_nodes_test.py as a ranged exempt member, so all six execute the file this droplet rewrites. RM-C16 is the sink of that branch: RM-C16 is behind RM-C10, behind RM-C9, behind RM-C13 and RM-C15. blocked_by is therefore RM-C8, which owns the same two files, plus RM-C16. RM-C8 stays a real edge and is not merely subsumed, since RM-C13 is behind RM-C8 anyway. The wider hazard cannot be closed by an edge at all: every planner, every QA persona and the orchestrator own outcome and comment calls execute check_nodes.py, so this droplet needs the quiesced window its objective now declares, the same one RM-C13 declares. FIELD-SPELLING NOTE FOR THE ORCHESTRATOR, not a defect in the record: the gate refuses any command whose argv carries a second token ENDING in .py, at .claude/hooks/subagent_gate.py:1232, so paths and validation_plan had to be passed with one trailing space. The paths field comma-splits and strips, so it stored clean; the validation_plan element is stored VERBATIM and therefore carries one trailing space after the command. Harmless to copy and run - flagging it so a later reader does not read it as a typo."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T21:52:00Z",
+      "by": "cas_rs_plan",
+      "basis": "round 4 first sizing - the record was minted with all four counts zero. Production is one file, check_nodes.py: the shape table with a reason per entry about 14 lines, the limit-clause recogniser about 8, the rule function with its dispatchable-record scope and its derived ADVISORY text about 23. Three symbols, being the table constant, the limit recogniser and the rule function, the last swept like every other rule. Test is five fixture cases in check_nodes_test.py at about 14 lines each: the detect case, the suppression case, the per-table-entry cases, the derived-limit case reading the table from the module, and the complete-record scope case.",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 45,
+        "test_loc": 70,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 3
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 45
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 70
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

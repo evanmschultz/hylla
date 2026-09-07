@@ -1,0 +1,31 @@
+{
+  "id": "DC-A-plan-qa-proof",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof on DC-A",
+  "objective": "Verify the cockpit segment. THE ORACLE THAT FAILED TWICE IS THE HEADLINE: DC-A7 locks non-stickiness of the ingest checkbox, and two previous attempts passed over the defect because both instruments ran only where isTauriRuntime() is false, so the shipped gated persist branch at app/src/modules/theme/ThemeProvider.tsx:188 was never taken. The new instrument installs __TAURI_INTERNALS__ with an in-memory plugin-store handler, asserts the END property - a fresh mount reads unchecked - rather than an enumerated egress set, and carries a positive control that must rehydrate so the desktop arm cannot pass vacuously. VERIFY ALL THREE PROPERTIES AT BYTES, and verify the stated uncovered class (jsdom lacks indexedDB, CacheStorage, BroadcastChannel) is honestly scoped rather than quietly closed. Verify DC-A1's window oracle genuinely RANGES over every WebviewWindowBuilder label in lib.rs. Verify the four RISKY droplets are correctly marked. Verify the CORS re-derivation: cors_refused returns false for an absent Origin and DEFAULT_ALLOWED_ORIGINS is exactly the two loopback spellings, so this tier is unaffected - and that the TAURI_DEV_HOST hazard is recorded in every Playwright validation_plan. Do NOT run the sizing write verb against a node you grade. Apply the three tiers now in your persona - prefer UNCONSTRUCTIBLE, accept RANGES, reject ENUMERATES - and require a STATED COVERAGE LIMIT on every universal, where a FALSE limit is the same defect as none. Verify every falsifier names a mutation whose predicted RED is reachable by THAT CLAUSE'S OWN INSTRUMENT; a mutation that reds a precondition is collateral, not detection. Verify every node carries a non-empty acceptance, paths, validation_plan, context_blocks with resolving anchor_state, and measured sizing - a node with an objective and no acceptance is a NOTE and four such shipped in the cascade this one was split from. Re-derive sizing independently. Line numbers are hints to RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DC-A",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

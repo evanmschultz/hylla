@@ -1,0 +1,122 @@
+{
+  "id": "DC-A",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "the cockpit: open the graph window, ingest a working tree, commit a GDD session from the app",
+  "objective": "PORTED from RM-D in docs/cascades/32-2026-09-06-remediation, NOT re-planned from nothing: four rounds of lenses characterised those records well and that analysis is the asset this segment inherits. What it does NOT inherit is any clause a lens refuted. Three milestones, and nothing else. M1, the graph window: the only WebviewWindow Rust builds today is settings, so the view that renders the real corpus is unreachable from the running app. M2, ingest: the launcher derives the artifact id from the directory basename and hardcodes branch main and version 0.0.0, and the FE ingest contract carries no allow_dirty, so the app can never ingest an actively-worked tree - and the consent, once added, must be per-run and never sticky. M6, GDD: rg for hylla_gdd over app/src and app/src-tauri/src finds nothing, so the read-edit-commit loop that is proven over stdio MCP has no cockpit at all. DROPPED FROM THE SOURCE SEGMENT AND ESCALATED, not silently absorbed: the M3 corpus leg - RM-D7, RM-D8, RM-D16 - which re-ingests the dogfood corpus under a real embedding declaration. It is real work and it is not the cockpit: the loop in the DC objective renders and commits identically on the dim-8 fixture corpus, RM-D7 is a HARD BLOCKER only the developer can clear because both OPENROUTER_API_KEY and OPENAI_API_KEY are unset, and RM-D8 is a sole-corpus-writer re-ingest that would hold the whole Playwright tier. It belongs in its own segment.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE THREE MILESTONES LAND AND ARE OBSERVABLE FROM THE RUNNING APP, each with its own droplet-level oracle: the graph window opens from the command palette and renders the corpus (M1), an actively-worked tree is ingested from the launcher under a caller-chosen artifact id, branch and version with an explicit per-run dirty consent (M2), and a GDD working band is visible and commit and abandon are reachable from the graph window (M6). STATED COVERAGE LIMIT: this segment delivers the cockpit only. Corpus embedding quality (the source M3 leg), workflows, fusion and the kanban vertical are OUT, and the M3 leg is escalated to the orchestrator as its own segment rather than absorbed here.",
+    "EVERY FINDING THE SOURCE LENSES NAMED IS CLOSED IN THE PORTED DROPLET, AND THE DROPLET SAYS WHICH AND HOW. The closures, each checkable against the named droplet: DC-A7 REPLACES the twice-failed non-stickiness oracle rather than adjusting it - both prior instruments ran only in a NON-TAURI host, so the shipped isTauriRuntime-gated persist idiom at app/src/modules/theme/ThemeProvider.tsx:188 passed both, and the new instrument runs the SAME scenario over BOTH values the runtime probe can return and carries a positive control on itself. DC-A5, DC-A6, DC-A7 and DC-A13 resolve the literal-artifact-id versus three-fullyParallel-projects contradiction with the shipped repo idiom, a project-gated mutation arm plus non-mutating arms at all three viewports. DC-A10 names the EXISTING terminal-layer CORS guard in its own validation filter so its two new mutating routes cannot escape it. DC-A5 carries the trust-grant precondition its oracle cannot pass without. DC-A7 is RISKY because it owns the safety invariant the source record left at risky false. DC-A12 exists because the transport-dispatch assertion was a SECOND oracle riding on the Tauri host droplet. DC-A5 mints ONE shared unique-version helper with the component bound re-derived at crates/hylla-model/src/release.rs:114, replacing the banned Date.now modulo 100000 spelling the source cascade forbade without naming a substitute.",
+    "NO NODE IN THIS SEGMENT DEPENDS ON THE REMEDIATION CASCADE, AND THE ONE CROSS-CASCADE DEPENDENCY THE SOURCE CARRIED IS DISCHARGED. CORS-B1 in docs/cascades/34-2026-09-06-devserver-cors is BUILT AND COMMITTED at 2f5f6313, so the enabling condition and the STOP-and-report-BLOCKED instruction the source droplet carried are GONE rather than copied. What replaces them is a BEHAVIOURAL fact re-derived at bytes and stated in every Playwright droplet: crates/hylla-fe-api/src/bin/devserver.rs:292 cors_refused returns false when no Origin header is present and the default allowed set is exactly http://localhost:1420 and http://127.0.0.1:1420, so a page-context call from the Playwright baseURL and an Origin-less request.post both pass. A run with TAURI_DEV_HOST set moves the page origin off both spellings and every mutating request is then refused 403 until --allow-origin is declared.",
+    "THE SCHEDULE IS DERIVED FROM VALIDATION COMMANDS AND MANIFEST CLOSURES, NOT FROM INTENT, AND NO UNORDERED PAIR SHARES ONE. cargo nextest -p hylla-fe-api --all-features is DC-A4 then DC-A8 then DC-A10, serialized by blocked_by. cargo -p hylla-mcp is DC-A9 alone, and neither crate depends on the other so it is co-schedulable with DC-A4. cargo --manifest-path app/src-tauri is DC-A1 then DC-A8 then DC-A11, and that manifest carries hylla-fe-api as a path dependency at app/src-tauri/Cargo.toml:65 so those droplets also BUILD the crate the first chain mutates - the same chain orders them. Every Playwright droplet self-builds the devserver through app/playwright.config.ts, so DC-A5, DC-A6, DC-A7 and DC-A13 are ordered AFTER DC-A11, the last cargo droplet, by blocked_by rather than left to dispatch discipline, and they are chained to each other because the tier binds port 4952 and shares one mutable corpus. The three vitest filters - DC-A2, DC-A7 and DC-A12 - name disjoint files, bind no port and share no state. DC-A3 and DC-A14 are manual and are run when no cargo and no Playwright agent is active.",
+    "EVERY CHILD CARRIES A NON-EMPTY ACCEPTANCE, PATHS, VALIDATION PLAN, CONTEXT BLOCKS WITH VERIFIED ANCHOR STATE, AND MEASURED SIZING. A node with an objective and no contract is a NOTE and does not count as minted - four such were minted in the source cascade and every lens caught them. Measured across the fourteen children: prod_symbols 26, prod_loc 775, test_loc 1380, prod_files 33. The two prod_loc outliers are DC-A13 at 165 and DC-A10 at 140, and each carries its written reviewability argument in its own objective; DL-241 makes the count telemetry, so a missing argument is the finding rather than the number. The test-to-prod ratio outlier is DC-A7 at 245 test over 6 prod, which is expected of a pure safety lock whose oracle has failed twice and whose single oracle is named explicitly in its acceptance."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:292",
+      "anchor_state": "existing",
+      "anchor_text": "fn cors_refused",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the CORS verdict every Playwright droplet in this segment depends on - method-keyed and path-agnostic, and an ABSENT Origin returns false"
+    },
+    {
+      "ref": "crates/hylla-model/src/release.rs:114",
+      "anchor_state": "existing",
+      "anchor_text": "pub fn from_semver",
+      "importance": "high",
+      "kind": "code",
+      "label": "the component bound the shared unique-version helper respects"
+    },
+    {
+      "ref": "app/src-tauri/Cargo.toml:65",
+      "anchor_state": "existing",
+      "anchor_text": "hylla-fe-api = { path = \"../../crates/hylla-fe-api\" }",
+      "importance": "high",
+      "kind": "config",
+      "label": "the path dependency that puts the app/src-tauri cargo commands inside the hylla-fe-api build closure"
+    },
+    {
+      "ref": "app/src/modules/theme/ThemeProvider.tsx:188",
+      "anchor_state": "existing",
+      "anchor_text": "isTauriRuntime() ?",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the shipped gated-persistence idiom that defeated both previous non-stickiness oracles"
+    },
+    {
+      "ref": "app/playwright.config.ts:190",
+      "anchor_state": "existing",
+      "anchor_text": "fullyParallel: true",
+      "importance": "critical",
+      "kind": "config",
+      "label": "fullyParallel over the three viewport projects at :247-259 - why every mutating spec arm is project-gated"
+    },
+    {
+      "ref": "docs/cascades/32-2026-09-06-remediation/RM-D.json",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the source segment this one ports; its four lens records hold the findings each droplet cites as closed"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T22:10:00Z",
+      "author": "fe-planner",
+      "body": "VERDICT: DECOMPOSED. 14 children DC-A1..DC-A14, ported from RM-D in cascade 32. REFUSAL REPORT: I did NOT receive the shell-read/heredoc block this session, in any of its three delivery shapes. All reads via Read, all searches via rg (never grep), all writes via node.py. Nothing executed - no cargo, no pnpm, no playwright, no devserver, no python3 -c in any spelling. WHAT WAS DROPPED, escalated not absorbed: the M3 corpus leg (source RM-D7, RM-D8, RM-D16). It is real work and it is not the cockpit - the DC loop renders and commits identically on the dim-8 fixture corpus, RM-D7 is a HARD BLOCKER only the developer can clear because both OPENROUTER_API_KEY and OPENAI_API_KEY are unset, and RM-D8 is a sole-corpus-writer re-ingest that would hold the whole Playwright tier. Orchestrator decides whether it becomes its own segment. ALSO DROPPED: the source RM-D11 acceptance clause 1 in its entirety - it was an enabling condition on CORS-B1, which is COMPLETE and COMMITTED at 2f5f6313, so carrying it would have shipped a false blocker. HOW RM-D14 WAS RE-DERIVED RATHER THAN ADJUSTED, since two repairs failed on the same mechanism. The root cause is the HOST SHAPE, not the channel list: both prior instruments ran only where isTauriRuntime is FALSE (transport.ts:109 probes __TAURI_INTERNALS__, absent in jsdom and in a Chromium page), and the shipped idiom GATES persistence on that probe (ThemeProvider.tsx:188), so the branch is never taken and both instruments see nothing. DC-A7 therefore RANGES over the probe codomain, which is exactly two values, running one arm with __TAURI_INTERNALS__ installed and a FAITHFUL in-memory plugin-store handler so a LazyStore write actually round-trips. It asserts the END property - a fresh mount after the module registry is reset with ambient host state intact reads UNCHECKED - rather than watching an enumerated egress set, so it does not care which mechanism a persist used. It carries a POSITIVE CONTROL on itself (a StickyProbe that DOES persist and MUST rehydrate) because an unfaithful stub would otherwise make the desktop arm pass vacuously, which is the same failure shape as the two previous oracles. Falsifier A reproduces the gated idiom and predicts DESKTOP arm RED with browser arm and reload guard GREEN - the divergence neither previous attempt could produce. The Playwright reload guard is KEPT, not dropped, because jsdom implements no indexedDB, CacheStorage or BroadcastChannel and real Chromium does; the stated coverage limit says exactly that and admits the one uncovered class, a Tauri-webview-only persist through an API jsdom lacks and the stub does not emulate. OTHER FINDINGS CLOSED. RM-D5 clause 4 versus 5: playwright.config.ts:190 fullyParallel over three viewport projects at :247-259, so every mutating arm is now project-gated with test.skip on testInfo.project.name (the shipped idiom at graph-data.spec.ts:127 and trust-gate.spec.ts:136) while the responsive and a11y arms stay non-mutating and run at all three. RM-D11 CORS escape: the guard already exists at devserver.rs:2495 and asserts the dev_cors layer is the TERMINAL call of the only router statement, so appending a route after it is caught - DC-A8 and DC-A10 name that test IN their nextest filters, and DC-A10 adds a foreign-Origin 403 assertion with its true limit stated (cors_refused takes NO path and returns false for an absent Origin). RM-D6 trust precondition: DC-A5 carries it as a PRECONDITION clause, since GraphPage.tsx:50 routes every submit through guardTrust. RM-D14 not RISKY: DC-A7 is risky true. RM-D15 clause 3 second oracle: split out as DC-A12, which owns the client.ts tauri arm and its dispatch assertion, so DC-A11 is Rust only. Banned version spelling: DC-A5 mints app/tests/e2e/unique-version.ts, ONE helper the later specs import, returning 0.<floor(t/1e6) mod 2097152>.<t mod 1e6> - the bound re-derived at release.rs:114 where from_semver rejects any component at or above 2 to the 21st and parse_semver at :153 rejects a leading zero - unique at millisecond resolution over roughly 66 years. CORS BEHAVIOURAL IMPACT, re-derived at bytes not assumed: NONE for this tier. devserver.rs:292 cors_refused returns false with no Origin present, and DEFAULT_ALLOWED_ORIGINS at :250 is exactly http://localhost:1420 and http://127.0.0.1:1420, the first of which is the Playwright baseURL at playwright.config.ts:196. So both the page-context submit and an Origin-less request.post pass. The live hazard is TAURI_DEV_HOST, which moves the page origin off both spellings and 403s every mutating request until --allow-origin is declared; that caveat is in every Playwright droplet validation_plan so a blanket 403 is not misread as an FE defect. SIZING measured across the fourteen: prod_symbols 26, prod_loc 775, test_loc 1380, prod_files 33. SCHEDULE: after the seal, DC-A4 and DC-A9 in parallel (disjoint crates, neither depends on the other). Then DC-A1, then DC-A8, then DC-A10, then DC-A11 - all serialized on the hylla-fe-api build closure, which app/src-tauri/Cargo.toml:65 puts the tauri commands inside. DC-A2 unblocks after DC-A1 and DC-A12 after DC-A11, both vitest with no cargo and no port. The Playwright chain DC-A5, DC-A6, DC-A7, DC-A13 runs strictly after DC-A11 so there is NO unordered cargo-versus-Playwright pair anywhere. DC-A3 and DC-A14 are manual. check_nodes reports ZERO findings against any DC-A node; the only remaining reds in this directory are the plan-QA twins and the seal, which the orchestrator owns, plus findings on the sibling DC-B and DC-C records, which are theirs. NO OWED NON-WRITABLE FIELD EDITS: nothing in this segment needed unknowns or seams."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T22:00:00Z",
+      "by": "fe-planner",
+      "basis": "roll-up measured across the fourteen children after the DC-A7 oracle was re-derived to two host shapes plus a positive control and the three mutating specs gained project-gated arms",
+      "derived": {
+        "prod_symbols": 26,
+        "prod_loc": 775,
+        "test_loc": 1380,
+        "prod_files": 33
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 26
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 775
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 1380
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 33
+        }
+      }
+    }
+  ]
+}

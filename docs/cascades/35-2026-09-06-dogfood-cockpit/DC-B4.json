@@ -1,0 +1,213 @@
+{
+  "id": "DC-B4",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "one owner for the band SQL fragment; convert reconcile.rs, the file that already shipped two bugs",
+  "objective": "PORTED FROM RM-F5, whose round-2 and round-3 repairs the proof lens verified line by line and against which the round-3 falsification raised nothing directly. ONE CLAUSE IS REPAIRED RATHER THAN PORTED: RM-F5 clause 3 required the emitter to accept a DECIMAL placeholder token, justified solely so that RM-F7 could route crates/hylla-storage-libsql/src/schema.rs through the owner and claim an EMPTY exemption table. DC-B3 refutes that route - SCHEMA_SQL is a const at crates/hylla-storage-libsql/src/schema.rs:53 and cannot call an emitter - so the decimal-token requirement has no consumer and is STRUCK. THE SUBJECT. The band predicate and its complement are hand-restated as SQL text across seven files in crates/hylla-storage-libsql/src. reconcile.rs alone carries 28 restatements, re-verified by count this session: the WORKING form at :100, :123, :146, :170, :270, :275, :281, :287, :371, :384, :510, :519 and the COMMITTED-OR-LEGACY complement at :99, :106, :107, :108, :122, :129, :130, :131, :145, :153, :154, :155, :169, :177, :178, :179. This is divergence with a track record: crates/hylla-storage-libsql/src/reconcile.rs:74-77 and :337 record that a modulo-equals-zero-only predicate left a window closed and LOST a committed HEAD, because some arms got the legacy carve-out and others did not. THE OWNER TAKES A PLACEHOLDER TOKEN, NOT A PARAMETER INDEX, and that is forced rather than stylistic: reconcile.rs uses NUMBERED placeholders while the read paths DC-B5 converts use BARE positional ones at crates/hylla-storage-libsql/src/reads.rs:634, :720, :721, :770, :787 and crates/hylla-storage-libsql/src/search.rs:297, :298, :346, :361, :395, and an index-taking emitter cannot produce a bare placeholder. THREE fragment kinds are required because the crate genuinely uses three and collapsing any two changes semantics: working, committed-boundary-only, and committed-or-legacy.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC-B3"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/band_sql.rs",
+    "crates/hylla-storage-libsql/src/reconcile.rs",
+    "crates/hylla-storage-libsql/src/lib.rs",
+    "crates/hylla-storage-libsql/tests/band_source_scan.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE. For every one of the 28 converted fragments the owner emits SQL text BYTE-IDENTICAL to what crates/hylla-storage-libsql/src/reconcile.rs typed before the change, asserted fragment by fragment against the pre-change strings pinned verbatim in the test, so the conversion provably changes no query. Byte-identity is achievable here and ONLY here: every site in that file already uses the numbered-placeholder form, the exclamation-equals spelling, and the operand order the owner emits canonically. DC-B5 and DC-B6 convert files where none of those three hold, which is why their oracle is executed row-set equivalence instead.",
+    "GUARD: a test that RANGES over crates/hylla-storage-libsql/src/reconcile.rs production bytes finds zero hand-typed band predicate outside a call to the owner, NAMING any survivor by line, and is red against the pre-change file at exactly the 28 lines the objective enumerates. It classifies production versus test through the SHARED item-extent classifier DC-B3 mints, not through a per-file first-attribute boundary. That file happens to carry a single cfg(test) at crates/hylla-storage-libsql/src/reconcile.rs:546 so the two models agree HERE; the shared classifier is used anyway, because DC-B5 converts a file where they do not agree and a second classifier would put the model back under two owners inside this crate.",
+    "GUARD: the emitter takes the placeholder as a caller-supplied TOKEN STRING rather than an integer index, asserted by emitting the same fragment kind for the same column with the numbered token and with the bare token and getting the two expected strings. Without both, DC-B5 cannot convert crates/hylla-storage-libsql/src/reads.rs:720 and :721 or crates/hylla-storage-libsql/src/search.rs:297 and :298 at all. The DECIMAL token case RM-F5 also required is STRUCK: its only consumer was the schema routing DC-B3 refutes, so requiring it here would be building for a caller that cannot exist.",
+    "GUARD: any fragment the owner emits that contains a top-level OR is SELF-PARENTHESISED - the returned string is one balanced parenthesised group - while a conjunction-only fragment is NOT, because crates/hylla-storage-libsql/src/reconcile.rs:270 conjoins the working form unparenthesised and byte-identity would otherwise be unsatisfiable. Asserted by emitting each of the three kinds and checking the committed-or-legacy string both starts with an open paren and carries no top-level OR outside it. This is not cosmetic: every call site conjoins the fragment behind a scope prefix of artifact and branch equality, so an unparenthesised disjunction turns prefix AND (A OR B) into (prefix AND A) OR B and returns rows from OTHER artifacts and branches. The parens are exactly what a naive conversion removes, because today they are written AT THE SITE - crates/hylla-storage-libsql/src/reconcile.rs:99, crates/hylla-storage-libsql/src/promote.rs:346, crates/hylla-storage-libsql/src/artifact_mutation.rs:212 and crates/hylla-storage-libsql/src/reads.rs:787.",
+    "STATED COVERAGE LIMIT: the scan matches the modulo operator adjacent to a snapshot or version column name inside ONE string literal. It does NOT catch a predicate whose column name and modulo operator are split across a concatenation boundary, one produced by a macro that does not contain the text, one written inside a comment, or a Rust-level modulo outside a string literal - and all four exclusions are deliberate. Comments must survive because crates/hylla-storage-libsql/src/reads.rs:725 and crates/hylla-storage-libsql/src/search.rs:302 head useful trailing parameter-ordering comment runs. Rust-level modulo must survive because crates/hylla-storage-libsql/src/ingest_checkpoint.rs:1212 and crates/hylla-storage-libsql/src/apply.rs:664 already compute against Snapshot::SCALE and are not restatements - and crates/hylla-storage-libsql/src/mapping.rs:337 is a THIRD such site that IS a restatement, invisible to this scan by construction and owned by DC-B7."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/reconcile.rs:99",
+      "anchor_state": "existing",
+      "anchor_text": "AND (c.version_start % ?4 = 0 OR c.version_start < ?4)",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the complement form, parenthesised AT THE SITE"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reconcile.rs:270",
+      "anchor_state": "existing",
+      "anchor_text": "AND version_start >= ?1 AND version_start % ?1 != 0",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the working form, UNPARENTHESISED - why the parens rule is asymmetric"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reconcile.rs:546",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "high",
+      "kind": "code",
+      "label": "this file single test boundary - the two models agree HERE only"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reconcile.rs:74",
+      "anchor_state": "existing",
+      "anchor_text": "START and END",
+      "importance": "high",
+      "kind": "code",
+      "label": "the recorded lost-HEAD incident"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:662",
+      "anchor_state": "existing",
+      "anchor_text": "pub(crate) fn is_gdd_working_band(s: Snapshot) -> bool {",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the Rust owner the SQL must agree with"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:664",
+      "anchor_state": "existing",
+      "anchor_text": "v >= Snapshot::SCALE && v % Snapshot::SCALE != 0",
+      "importance": "high",
+      "kind": "code",
+      "label": "RUST modulo - production, correct, must not be swept"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/ingest_checkpoint.rs:1212",
+      "anchor_state": "existing",
+      "anchor_text": "if value < 0 || value % Snapshot::SCALE != 0 {",
+      "importance": "high",
+      "kind": "code",
+      "label": "second Rust modulo the scan must leave alone"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:720",
+      "anchor_state": "existing",
+      "anchor_text": "(version_end IS NULL OR (version_end > ? AND version_end % ? = 0)",
+      "importance": "high",
+      "kind": "code",
+      "label": "BARE placeholder site - why the owner takes a token, not an index"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/advance.rs:280",
+      "anchor_state": "existing",
+      "anchor_text": "AND version_start % ?1 = 0",
+      "importance": "high",
+      "kind": "code",
+      "label": "committed-boundary-only kind - the third fragment, distinct from the complement"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/promote.rs:346",
+      "anchor_state": "existing",
+      "anchor_text": "AND (version_start % ?6 = 0 OR version_start < ?6)",
+      "importance": "high",
+      "kind": "code",
+      "label": "complement in the CANONICAL operand order"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/artifact_mutation.rs:212",
+      "anchor_state": "existing",
+      "anchor_text": "AND (version_start < ?3 OR version_start % ?3 = 0)",
+      "importance": "high",
+      "kind": "code",
+      "label": "complement in the REVERSED order - why byte-identity does not generalise"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/band_sql.rs",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the new fragment owner"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/tests/band_source_scan.rs",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the shared classifier DC-B3 mints and this droplet extends"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:634",
+      "anchor_state": "existing",
+      "anchor_text": "AND succ.version_start",
+      "importance": "high",
+      "kind": "code",
+      "label": "committed-boundary-only kind with a BARE placeholder"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:787",
+      "anchor_state": "existing",
+      "anchor_text": "clauses.push(\"(version_start < ? OR version_start % ? = 0)\".to_string());",
+      "importance": "high",
+      "kind": "code",
+      "label": "complement parenthesised AT THE SITE - the parens clause 4 protects"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:725",
+      "anchor_state": "existing",
+      "anchor_text": "params.push(Value::Integer(Snapshot::SCALE));",
+      "importance": "high",
+      "kind": "code",
+      "label": "a parameter-ordering COMMENT run that must survive the scan"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/search.rs:297",
+      "anchor_state": "existing",
+      "anchor_text": "(n.version_end IS NULL OR (n.version_end > ? AND n.version_end % ? = 0)",
+      "importance": "high",
+      "kind": "code",
+      "label": "second bare-placeholder site"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/search.rs:302",
+      "anchor_state": "existing",
+      "anchor_text": "params.push(Value::Integer(Snapshot::SCALE));",
+      "importance": "high",
+      "kind": "code",
+      "label": "second comment run that must survive"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:53",
+      "anchor_state": "existing",
+      "anchor_text": "const SCHEMA_SQL",
+      "importance": "high",
+      "kind": "code",
+      "label": "the const that struck the decimal-token requirement"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/mapping.rs:337",
+      "anchor_state": "existing",
+      "anchor_text": "if snapshot < 0 || (snapshot >= Snapshot::SCALE && snapshot % Snapshot::SCALE != 0) {",
+      "importance": "high",
+      "kind": "code",
+      "label": "the third Rust restatement this scan cannot see - owned by DC-B7"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 125,
+    "test_loc": 120,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-storage-libsql -E test(reconcile) + test(band_sql) + test(band_source_scan)",
+    "RUN THE FILTER FIRST and report the selected count. The union spelling is test(a) + test(b); the alternation form test(a|b) selects ZERO literally.",
+    "FALSIFIER 1, RUN AND OBSERVED RED. MUTATION: hand-type one band fragment back into a reconcile.rs query, replacing a call to the owner. CLAUSE: acceptance clause 2. WHY THE RED IS REACHABLE: clause 2 instrument scans reconcile.rs production bytes for the predicate shape outside owner calls, and the mutation reintroduces exactly that shape on a line the classifier already reports as production, so the scan names it. Nothing upstream is disturbed - the file still compiles and the query still runs.",
+    "FALSIFIER 2, RUN AND OBSERVED RED. MUTATION: change the owner committed-or-legacy emitter to drop the legacy disjunct, emitting the boundary form alone. CLAUSE: acceptance clause 1. WHY REACHABLE: clause 1 compares each emitted fragment against its pinned pre-change string, and sixteen of the twenty-eight are the complement form, so sixteen comparisons fail. This is the exact defect crates/hylla-storage-libsql/src/reconcile.rs:74-77 records as having lost a committed HEAD.",
+    "FALSIFIER 3, RUN AND OBSERVED RED, and it must go red on TWO clauses independently. MUTATION: strip the outer parentheses from the owner committed-or-legacy emitter. CLAUSES: acceptance clause 1 at reconcile.rs:99 and acceptance clause 4. WHY REACHABLE ON CLAUSE 4 SPECIFICALLY: clause 4 asserts the emitted string starts with an open paren and carries no top-level OR outside it, reading the emitter output directly, so the property is locked by an instrument of its own and not only as a side effect of byte-identity - which matters because DC-B5 and DC-B6 have no byte-identity oracle to inherit it from.",
+    "DESIGN NOTE THE BUILDER MUST NOT DECIDE ALONE: the owner self-parenthesises fragments carrying a top-level OR and does NOT parenthesise conjunction-only fragments. That asymmetry is forced by byte-identity at crates/hylla-storage-libsql/src/reconcile.rs:270, which conjoins the working form unparenthesised. If a builder finds any conjunction-only site where the parentheses matter, that is a BLOCKED report, not a local fix.",
+    "DO NOT CO-SCHEDULE. MUTATES crates/hylla-storage-libsql and EXTENDS crates/hylla-storage-libsql/tests/band_source_scan.rs, which DC-B3 mints and DC-B5, DC-B6 and DC-B7 also extend. Ordered strictly after DC-B3 and before DC-B5. May not run beside DC-B1 or DC-B2, whose commands build this crate through crates/hylla-mcp/Cargo.toml:49."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

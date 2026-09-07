@@ -1,0 +1,98 @@
+{
+  "id": "DC-A2",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "M1b: command-palette entry and shortcut that open the graph window",
+  "objective": "FE half of M1, mirroring app/src/modules/settings/openSettingsWindow.ts:14-15 - a one-line invoke wrapper plus a shortcut-registry id plus a command-palette entry plus the App.tsx handler binding. STATED RESIDUAL, not hidden: NO Playwright oracle exists for this. Every page.goto under app/tests/e2e targets GRAPH_URL, SETTINGS_URL or KANBAN_URL and none loads index.html, so the main-window palette is reachable only by vitest and by the human-verify sibling DC-A3. That is also why DC-A13 puts the GDD panel in the GRAPH window rather than the main shell.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC-A1"
+  ],
+  "paths": [
+    "app/src/features/graph/openGraphWindow.ts",
+    "app/src/modules/command-palette/commands.ts",
+    "app/src/modules/command-palette/commands.test.ts",
+    "app/src/modules/shortcuts/shortcuts.ts",
+    "app/src/app/App.tsx"
+  ],
+  "crates": [],
+  "acceptance": [
+    "app/src/features/graph/openGraphWindow.ts exports openGraphWindow, which invokes the open_graph_window Tauri command DC-A1 registers. It names that command string ONCE and nothing else in app/src names it.",
+    "The command palette built by app/src/modules/command-palette/commands.ts gains an entry whose id is graph.open, labelled for a knowledge-graph window and carrying shortcutId graph.open; graph.open joins the shortcut id union in app/src/modules/shortcuts/shortcuts.ts and App.tsx binds it to openGraphWindow, mirroring the settings.open row at commands.ts:87, shortcuts.ts:42 and :90, and App.tsx:704.",
+    "ONE ORACLE in app/src/modules/command-palette/commands.test.ts: build the command list with a stubbed invoke, find the graph.open entry, run its action, and assert invoke was called with open_graph_window. The assertion is on the ARGUMENT, so renaming the command string in openGraphWindow.ts turns it RED while the entry-exists half stays green.",
+    "GUARD: the palette entry and the shortcut registry agree - the test reads the entry shortcutId and asserts it is a member of the shortcut id union that App.tsx binds, so a palette entry pointing at an unbound id fails rather than shipping a dead keystroke. STATED COVERAGE LIMIT: this checks the ONE entry this droplet adds. Nothing here ranges over the whole palette, so a pre-existing entry with a dangling shortcutId is not covered and this droplet does not claim it is.",
+    "pnpm -C app exec vitest run src/modules/command-palette/commands.test.ts passes and pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json is clean."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src/modules/settings/openSettingsWindow.ts:14-15",
+      "anchor_state": "existing",
+      "anchor_text": "open_settings_window",
+      "importance": "high",
+      "kind": "code",
+      "label": "the invoke wrapper to mirror"
+    },
+    {
+      "ref": "app/src/modules/command-palette/commands.ts:87-92",
+      "anchor_state": "existing",
+      "anchor_text": "settings.open",
+      "importance": "high",
+      "kind": "code",
+      "label": "palette entry shape including shortcutId"
+    },
+    {
+      "ref": "app/src/modules/shortcuts/shortcuts.ts:42",
+      "anchor_state": "existing",
+      "anchor_text": "settings.open",
+      "importance": "high",
+      "kind": "code",
+      "label": "the shortcut id union; the default binding is at :90"
+    },
+    {
+      "ref": "app/src/app/App.tsx:704",
+      "anchor_state": "existing",
+      "anchor_text": "settings.open",
+      "importance": "high",
+      "kind": "code",
+      "label": "handler map keyed by shortcut id"
+    },
+    {
+      "ref": "app/src/modules/command-palette/commands.test.ts",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "test",
+      "label": "new vitest file"
+    },
+    {
+      "ref": "app/src/features/graph/openGraphWindow.ts",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "code",
+      "label": "new invoke wrapper"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 35,
+    "prod_files": 4
+  },
+  "validation_plan": [
+    "pnpm -C app exec vitest run src/modules/command-palette/commands.test.ts",
+    "pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json",
+    "FALSIFIER A, run and observed RED (builder, who holds Edit): change the command string in app/src/features/graph/openGraphWindow.ts to open_graph_windo. The invoke-argument assertion must FAIL while the entry-exists assertion stays GREEN, which is what shows the oracle checks the wire name and not merely the presence of a menu row. Restore, GREEN.",
+    "FALSIFIER B, run and observed RED: change the palette entry shortcutId to a string that is not in the shortcut id union. The agreement GUARD must FAIL. Restore, GREEN.",
+    "SERIALIZER: this vitest filter names one file, binds no port and shares no state with the DC-A7 or DC-A12 filters, which name different files. It runs no cargo, so it does not take the package-cache lock and is safe alongside any cargo droplet."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

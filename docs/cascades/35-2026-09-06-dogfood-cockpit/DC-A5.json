@@ -1,0 +1,129 @@
+{
+  "id": "DC-A5",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "M2b: real artifact id, branch and version fields instead of basename and hardcoded literals",
+  "objective": "IngestLauncher derives the artifact id from the basename of the typed path and hardcodes branch main and version 0.0.0 - re-derived at bytes, app/src/features/graph/GraphPage.tsx:18 is the basename helper and :61-62 is the call site passing basename(path), branch main and version 0.0.0. Executed 2026-09-06: ingesting this repo from the app filed it under the artifact main, because the worktree directory is named main. The identity of everything ingested from the app is therefore an accident of directory naming, and a re-ingest of an unchanged HEAD is refused write-once with no way to pass a different version. Expose the three fields the wire already carries. This droplet also mints the ONE shared unique-version helper the later specs in this segment import, so the banned Date.now modulo 100000 spelling is replaced once rather than per spec.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC-A11"
+  ],
+  "paths": [
+    "app/src/features/graph/GraphPage.tsx",
+    "app/tests/e2e/unique-version.ts",
+    "app/tests/e2e/ingest-fields.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "IngestLauncher renders three labelled inputs - artifact id, branch and version - each keyboard reachable with an accessible name and a visible focus ring. Artifact id PREFILLS from the basename of the typed path as a convenience and is freely editable; branch defaults to main; version defaults to 0.0.0. The submit sends exactly what the fields hold, and the basename helper is no longer consulted at submit time.",
+    "ONE ORACLE in app/tests/e2e/ingest-fields.spec.ts against the LIVE devserver on port 4952, in a MUTATION ARM gated to a single project with test.skip on testInfo.project.name, the idiom app/tests/e2e/trust-gate.spec.ts and app/tests/e2e/graph-data.spec.ts already use. app/playwright.config.ts sets fullyParallel true and declares THREE viewport projects, so a spec body runs three times concurrently and an ungated mutation arm would submit one literal artifact id three times at once - the exact collision the literal id exists to prevent. In that single arm the spec ingests a target measurably SMALLER than the seeded fixture under a LITERAL artifact id unique to this spec, at a unique version from the shared helper, then reads GET /artifacts UNINTERCEPTED and asserts the literal id is present and the basename of the ingested path is NOT. Reverting the submit to send the basename turns it RED.",
+    "PRECONDITION the spec PERFORMS rather than assumes: app/src/features/graph/GraphPage.tsx:50 routes every launcher submit through guardTrust, so an untrusted path raises TrustDialog and NO POST /ingest is ever sent. The spec grants trust for its target path first, following the app/tests/e2e/trust-gate.spec.ts pattern, and asserts the grant took effect BEFORE the ingest assertions run. Without this the oracle cannot pass on a fresh corpus and the failure would read as a wiring defect.",
+    "app/tests/e2e/unique-version.ts exports the ONE unique-version helper this segment uses, and every later spec imports it rather than respelling it. It returns a bare major.minor.patch string built from Date.now: minor is floor(t / 1e6) modulo 2097152 and patch is t modulo 1e6. The bound is re-derived at crates/hylla-model/src/release.rs - from_semver rejects any component at or above 2 to the 21st, which is 2097152, and parse_semver rejects a redundant leading zero - so both components are in range by construction and neither is ever padded. The pair is unique at millisecond resolution over a span of roughly 66 years, which is why it replaces Date.now modulo 100000, a spelling that repeats every 100 seconds and re-maps a snapshot into a write-once refusal.",
+    "RESPONSIVE AND ERROR ARMS, non-mutating, running at ALL THREE projects - 375x667, 768x1024 and 1280x800. The spec pins its starting scope with artifact_id and branch query parameters on GRAPH_URL, because useGraphData otherwise selects the largest artifact by node_count and that default moves as the corpus grows. At each viewport all three fields are present, labelled, operable and focus-visible, and zero console errors are collected. The error surface is PROVOKED rather than assumed: granting trust for a repository path that does not exist and submitting it makes the backend answer with the ingest-root-missing arm while mutating nothing, and that refusal must reach the existing element carrying role=alert and data-tone=error at GraphPage.tsx:112-119.",
+    "pnpm -C app exec playwright test tests/e2e/ingest-fields.spec.ts passes and pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json is clean."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src/features/graph/GraphPage.tsx:18",
+      "anchor_state": "existing",
+      "anchor_text": "function basename",
+      "importance": "high",
+      "kind": "code",
+      "label": "the derivation to retire from the submit path"
+    },
+    {
+      "ref": "app/src/features/graph/GraphPage.tsx:59-63",
+      "anchor_state": "existing",
+      "anchor_text": "client.ingestStart",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the exact hardcoded identity to replace - basename(path), branch main and version 0.0.0 are literals here"
+    },
+    {
+      "ref": "app/src/features/graph/GraphPage.tsx:50",
+      "anchor_state": "existing",
+      "anchor_text": "await guardTrust",
+      "importance": "critical",
+      "kind": "code",
+      "label": "why the spec MUST grant trust first - an untrusted path raises TrustDialog and no POST ingest is sent"
+    },
+    {
+      "ref": "app/src/features/graph/GraphPage.tsx:112-119",
+      "anchor_state": "existing",
+      "anchor_text": "data-tone=\"error\"",
+      "importance": "high",
+      "kind": "code",
+      "label": "the existing error surface the provoked-refusal arm asserts on"
+    },
+    {
+      "ref": "app/tests/e2e/graph-data.spec.ts:127-134",
+      "anchor_state": "existing",
+      "anchor_text": "test.skip(",
+      "importance": "critical",
+      "kind": "test",
+      "label": "the shipped mutation-arm idiom - a project-gated skip paired with a literal artifact id"
+    },
+    {
+      "ref": "app/playwright.config.ts:190",
+      "anchor_state": "existing",
+      "anchor_text": "fullyParallel: true",
+      "importance": "critical",
+      "kind": "config",
+      "label": "fullyParallel plus the three viewport projects at :247-259 is why an ungated mutation arm runs three times at once"
+    },
+    {
+      "ref": "crates/hylla-model/src/release.rs:114",
+      "anchor_state": "existing",
+      "anchor_text": "pub fn from_semver",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the component bound the version helper respects; parse_semver at :153 additionally rejects a redundant leading zero"
+    },
+    {
+      "ref": "app/tests/e2e/README.md",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the shared-mutable-corpus rules and why a spec must provision its own artifact"
+    },
+    {
+      "ref": "app/tests/e2e/unique-version.ts",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "test",
+      "label": "the ONE unique-version helper the later specs import"
+    },
+    {
+      "ref": "app/tests/e2e/ingest-fields.spec.ts",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "test",
+      "label": "new spec file"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 55,
+    "test_loc": 140,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "pnpm -C app exec playwright test tests/e2e/ingest-fields.spec.ts",
+    "pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json",
+    "FALSIFIER A, run and observed RED (builder, who holds Edit): restore the submit in GraphPage.tsx to send basename(path) as artifact_id, ignoring the field. The GET /artifacts assertion that the typed literal id is present and the basename is not must FAIL. Restore, GREEN.",
+    "FALSIFIER B, run and observed RED, and it attacks the ERROR arm rather than the oracle: swallow the ingest rejection into a console.error instead of setError. The role=alert plus data-tone=error assertion must FAIL while the mutation arm STAYS GREEN, showing the two arms are independent and the error arm is not riding on the oracle. Restore, GREEN.",
+    "CORS, re-derived at bytes rather than assumed: crates/hylla-fe-api/src/bin/devserver.rs cors_refused returns false when NO Origin header is present and the default allowed set is exactly http://localhost:1420 and http://127.0.0.1:1420, the first of which is the Playwright baseURL. So a page-context submit and an Origin-less request.post both pass. A run with TAURI_DEV_HOST set moves the page origin off both spellings and every mutating request is refused 403 - if that happens, declare --allow-origin on the devserver rather than reading it as an FE defect.",
+    "SERIALIZER: exactly ONE Playwright agent at a time - the tier binds :4952 and :1420 and shares one mutable corpus - and NO cargo agent may be building, because app/playwright.config.ts starts the devserver with cargo run -p hylla-fe-api --features devserver and a concurrent cargo agent takes the package-cache lock, so the tier times out and reads as a one-viewport FE defect. That is why this droplet is blocked_by DC-A11, the last cargo droplet in the segment, rather than left to dispatch discipline. DC-A6 then DC-A7 then DC-A13 follow it in that order."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

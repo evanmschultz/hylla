@@ -1,0 +1,71 @@
+{
+  "id": "DC-C3",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "seeded default argv must satisfy the parser its output_mode selects",
+  "objective": "PORT of cascade 32 RM-E1b, which carried no round-3 finding, with ONE addition: an explicit stated coverage limit naming the flag family this droplet cannot reach, because the deletion debt measured for DC-C5 found that limit unstated and a reader would otherwise take this droplet as covering it. The seeded claude default declares OutputMode Json, which to_harness_profile lowers to OutputMode ClaudeJson, which parser_for_mode dispatches the real stream-json stdout parser on - while its argv is only claude -p, omitting the flags that make claude stream under -p. The ClaudeJson parser is therefore pointed at plain text. Replace the prose obligation with a checked one: add a total function over OutputMode in hylla-harness naming the argv flags that mode parser requires, matched EXHAUSTIVELY with no wildcard so a new OutputMode variant fails to COMPILE rather than shipping unconstrained, and bring the three seeded argv lists plus their timeouts and model pins up to what the parser demands. Keep argv the ONE declared shape - crates/hylla-settings/src/harness.rs stores it as a single column since schema v11 - and do NOT reintroduce the prefix cmd headless_cmd args split that crates/hylla-harness/src/profile.rs still carries on its own side of the lowering. This droplet adds no enum variant, so no workspace-wide all-features check is owed.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC-C1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "For EVERY row seed_default_harness_profiles writes - enumerated from harness_list with a None limit, never a named subset - lowering it with to_harness_profile and then checking the resulting argv against the required-flag set the new function returns for that tuple OWN output_mode yields no missing flag. The claude row fails this before the argv change and passes after.",
+    "THE REQUIRED-FLAG FUNCTION MATCHES OutputMode EXHAUSTIVELY WITH NO WILDCARD ARM, so adding a variant to OutputMode is a compile error rather than a silently unconstrained mode. This is the UNCONSTRUCTIBLE half of the droplet and it is why no clause enumerates the modes: the ship-no-catch-all property is checked by the compiler, and the test asserting it would be the weaker instrument. The diff contains no underscore arm and no allow attribute in the new function.",
+    "STATED COVERAGE LIMIT, ASSERTED AS AN HONEST GUARD RATHER THAN LEFT IMPLICIT: the required-flag function is keyed on output_mode ALONE, so it covers ONLY flags a PARSER demands and reaches NO flag a harness demands for another reason. The measured instance is codex --skip-git-repo-check, which the isolated RunDir needs because that directory is never a git repo and which no output mode implies; crates/hylla-harness/src/defaults.rs:230 is the only assertion of it in the tree today and DC-C5 deletes that file. That flag is DC-C4 to cover, not this droplet, and this droplet ships a comment at the function saying so, so the next reader does not mistake an output-mode table for a spawn-shape contract.",
+    "FALSIFIER, RUN and observed RED: remove --verbose from the seeded claude argv while leaving output_mode Json. The enumeration test goes RED naming claude and the missing flag. REACHABLE BY THIS CLAUSE OWN INSTRUMENT because the instrument reads the seeded argv and diffs it against the required-flag set for ClaudeJson, which contains that flag - the mutation removes an element the set demands, so the missing-flag report fires on the row it names rather than dying at setup."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-harness/src/parse/mod.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "parser_for_mode near line 55 - the dispatch the required-flag table must sit beside; re-derive"
+    },
+    {
+      "ref": "crates/hylla-harness/src/profile.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "OutputMode enum near line 38 - the domain the new function must cover exhaustively; note this struct still carries the prefix cmd headless_cmd args split, which is the harness side of the lowering and is NOT the settings argv shape"
+    },
+    {
+      "ref": "crates/hylla-settings/src/harness.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "default_profiles at line 715 - the three argv lists at 737 753 769 with their timeouts and output_mode declarations to correct; re-derive"
+    },
+    {
+      "ref": "crates/hylla-harness/src/defaults.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "documents --verbose as required under -p and --skip-git-repo-check as required for the non-repo RunDir - source of the flag CONTENT, not of the shape, and its assertions at 221 and 230 are the deletion debt DC-C4 pays"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 85,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-runtime -E test(seeded_default_argv) - the cross-crate enumeration oracle, narrowest command that can observe the settings row against the harness requirement table. Its build closure is workflow harness settings audit config llm model storage, which contains no crate DC-C2 mutates, so this droplet may run concurrently with DC-C2.",
+    "cargo nextest run -p hylla-harness -E test(required_argv_flags) - the exhaustive-match unit for the new function alone, a separate crate suite from the cross-crate half.",
+    "FALSIFIER, RUN and observed RED: remove --verbose from the seeded claude argv while leaving output_mode Json; the enumeration test must go RED naming claude and the missing flag."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

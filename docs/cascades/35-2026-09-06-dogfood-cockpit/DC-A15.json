@@ -1,0 +1,31 @@
+{
+  "id": "DC-A15",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-A",
+  "structural_type": "droplet",
+  "kind": "human-verify",
+  "lens": null,
+  "title": "the real-embedding corpus leg, deferred with a named owner",
+  "objective": "THE M3 CORPUS LEG IS DROPPED FROM THE COCKPIT SEGMENT AND THIS NODE OWNS THE RESIDUAL. The DC-A planner escalated the drop rather than absorbing it, and the drop is ACCEPTED on its argument: the cockpit loop - open the app, ingest, see the graph, make a GDD edit, commit it through Hylla - renders and commits IDENTICALLY on the dim-8 fixture corpus, so a real-embedding corpus buys nothing for the loop this cascade exists to deliver. The two source droplets it would have carried are worse than merely unnecessary here: one is a developer-only hard blocker with both API keys unset, and the other is a sole-corpus-writer re-ingest that would hold the Playwright tier, which is a one-agent-at-a-time serializer. WHY THIS NODE EXISTS RATHER THAN A COMMENT: an unowned declared residual evaporates, and this cascade measured that failure twice in the work it was split from - a read-disclosure residual with no successor, and seventeen owed field edits that grew to twenty across one round with none struck. A residual with a node is a residual someone can find. WHAT IS ACTUALLY OWED, stated so it is not rediscovered from scratch: a models.embed_content declaration the developer supplies, since Hylla ships no default embedding route and per HYLLA.md's first rule none may be added; and then a dogfood corpus ingested through the real embedding path. STATED LIMIT OF THE ACCEPTANCE THIS GRANTS: it certifies that the cockpit LOOP is unaffected, not that dogfooding on the fixture corpus is equivalent to dogfooding on a real one. Vector search quality, concept mapping and the embeddings prefilter are NOT exercised by a dim-8 fixture, so any claim about them from this cascade's evidence is out of bounds. THIS NODE IS DEFERRED, NOT PENDING WORK: it blocks nothing here and must not be dispatched to a builder - it is the marker that says the leg was cut deliberately, by whom, and on what argument.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

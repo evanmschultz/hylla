@@ -1,0 +1,104 @@
+{
+  "id": "DC-A6",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "M2c: per-run allow_dirty opt-in in the ingest launcher, and proof the flag reaches the wire",
+  "objective": "Surface the DC-A4 flag in IngestLauncher as an explicit per-run checkbox and prove the flag reaches the wire. The dirty-tree refusal is the last line before an agent ingests a half-finished tree, so the consent must be explicit and per run. THIS droplet owns ONE claim: the control exists, is accessible, and its state is what the POST /ingest body carries. The NON-STICKINESS property - that the consent cannot survive a reload or a fresh mount - is a SEPARATE falsifiable claim with a different instrument and lives in DC-A7. Ordered after DC-A5 so the launcher already has editable artifact id, branch and version: this spec really submits against the shared mutable corpus and must therefore pin a literal artifact id, a unique version and a target smaller than the seeded fixture, none of which is possible while the launcher derives the id from the basename.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC-A5"
+  ],
+  "paths": [
+    "app/src/features/graph/GraphPage.tsx",
+    "app/tests/e2e/ingest-dirty.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "IngestLauncher renders a labelled checkbox, unchecked on mount, keyboard reachable and focus-visible, and resets to unchecked after a settled submit. Its accessible description names BOTH consequences the user is consenting to: that a half-finished tree will be ingested, and that a dirty-tree ingest records NO release version even though the version field is filled in. STATED HONESTLY: this clause is a UX assertion over a string and a control, and it is NOT a falsifier for the version drop itself - the behavioural half, that no snapshot-to-version row exists after a dirty ingest, is a DC-A4 guard and is proven there against the store.",
+    "ONE ORACLE in app/tests/e2e/ingest-dirty.spec.ts against the LIVE devserver on port 4952, in a MUTATION ARM gated to a single project with test.skip on testInfo.project.name. The spec registers a route handler on POST /ingest that reads the request body and then calls route.continue(), so the request REACHES the real backend; submitting with the box unchecked sends allow_dirty false or absent and checking it sends allow_dirty true. The response assertion is UNFORGEABLE: after each submit the spec reads GET /artifacts UNINTERCEPTED and asserts that arm literal artifact id is present with the node count the response body reported. A handler that FULFILS instead of continuing satisfies every body assertion with zero bytes reaching the backend and cannot mint a corpus row, so the unintercepted artifact read is what forbids the binding-less false-PASS. A status or ok assertion would NOT, because route.fulfill produces a 200 whose ok is true. Removing the checkbox-to-request wiring so the body always carries false turns this RED.",
+    "PRECONDITION the spec PERFORMS: guardTrust gates every submit, so the spec grants trust for its target paths first following the app/tests/e2e/trust-gate.spec.ts pattern and asserts the grant took effect before the ingest assertions run.",
+    "SHARED-CORPUS RULES, and the two arms MUST NOT COLLIDE. The mutation arm provisions TWO artifacts with DISTINCT literal ids unique to this spec, one per arm, each at its own unique version from the shared app/tests/e2e/unique-version.ts helper DC-A5 minted. Two submits against ONE artifact are FORBIDDEN here: select_release_candidate either replays a retained finalized candidate or returns a mapping conflict depending on checkpoint state this spec does not constrain, and the arms are not symmetric because the allow_dirty arm records no mapping row at all. Both targets are measurably SMALLER than the seeded fixture so neither captures the largest-artifact default, and the spec pins its starting scope with artifact_id and branch query parameters on GRAPH_URL.",
+    "RESPONSIVE AND ERROR ARMS, non-mutating, running at ALL THREE projects - 375x667, 768x1024 and 1280x800: the checkbox is present, labelled, operable and focus-visible at each, its accessible description is readable, and zero console errors are collected. A submit the backend REFUSES - provoked with a granted-trust repository path that does not exist, which the backend answers with the ingest-root-missing arm while mutating nothing - still surfaces in the existing element carrying role=alert and data-tone=error.",
+    "pnpm -C app exec playwright test tests/e2e/ingest-dirty.spec.ts passes and pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json is clean."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src/features/graph/GraphPage.tsx:31-124",
+      "anchor_state": "existing",
+      "anchor_text": "function IngestLauncher",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the launcher form and its existing alert surface"
+    },
+    {
+      "ref": "app/src/features/graph/GraphPage.tsx:59-63",
+      "anchor_state": "existing",
+      "anchor_text": "client.ingestStart",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the exact call site to extend; DC-A5 has already replaced the basename and the hardcoded literals here"
+    },
+    {
+      "ref": "app/src/features/graph/GraphPage.tsx:50",
+      "anchor_state": "existing",
+      "anchor_text": "await guardTrust",
+      "importance": "high",
+      "kind": "code",
+      "label": "why the spec MUST grant trust first"
+    },
+    {
+      "ref": "app/tests/e2e/trust-gate.spec.ts:136",
+      "anchor_state": "existing",
+      "anchor_text": "test.skip(",
+      "importance": "critical",
+      "kind": "test",
+      "label": "the shipped grant-then-mutate pattern and the project-gated mutation arm"
+    },
+    {
+      "ref": "app/tests/e2e/unique-version.ts",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "test",
+      "label": "the shared helper DC-A5 mints; this spec imports it and does not respell it"
+    },
+    {
+      "ref": "app/tests/e2e/README.md",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the shared-mutable-corpus rules"
+    },
+    {
+      "ref": "app/tests/e2e/ingest-dirty.spec.ts",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "test",
+      "label": "new spec file"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 135,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "pnpm -C app exec playwright test tests/e2e/ingest-dirty.spec.ts",
+    "pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json",
+    "FALSIFIER A, run and observed RED (builder, who holds Edit): in GraphPage.tsx hardcode allow_dirty false on the ingestStart call so the checkbox no longer reaches the wire. The checked-arm body assertion must FAIL. Restore, GREEN.",
+    "FALSIFIER B, run and observed RED, and it attacks the INSTRUMENT rather than the product: change the spec route handler from route.continue() to route.fulfill() with a synthesized 200 carrying a plausible summary body. The UNINTERCEPTED GET /artifacts assertion must FAIL because no corpus row was minted, while the body assertions stay GREEN. That divergence is the proof the oracle requires a live backend and is not satisfiable by an interception. Restore, GREEN.",
+    "CORS, re-derived at bytes: cors_refused in crates/hylla-fe-api/src/bin/devserver.rs returns false with no Origin present, and the default allowed set carries http://localhost:1420, the Playwright baseURL, so both the page-context submit and the Origin-less request.post pass. TAURI_DEV_HOST moves the page origin off that set and every mutating request is then refused 403 until --allow-origin is declared.",
+    "SERIALIZER: exactly ONE Playwright agent at a time and NO cargo agent building - the tier self-builds the devserver with cargo run -p hylla-fe-api --features devserver and a held package-cache lock makes it time out as a false red. This droplet is blocked_by DC-A5 for GraphPage.tsx and for the tier itself; DC-A7 then DC-A13 follow."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,124 @@
+{
+  "id": "DC-A13",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "M6d: the minimal GDD panel in the graph window",
+  "objective": "The cockpit surface: for the currently scoped artifact, show whether a GDD working band is open, and offer Commit and Abandon behind an explicit confirm. It lives in the GRAPH window, not the main terax shell, because every e2e spec loads GRAPH_URL, SETTINGS_URL or KANBAN_URL and none loads index.html - so this is the only placement whose behaviour is provable against a live backend. REVIEWABILITY ARGUMENT for the 165 prod_loc, owed under DL-241: the count is a responsive panel with two confirm flows and four form controls, and it carries NO branching logic beyond the disabled predicates - one oracle written against the typed discriminant reaching role=alert covers the request path end to end, and the three guards each say only NO. TWO RESIDUALS, stated rather than hidden. (1) No FE-reachable path CREATES a working band, since no graph-edit route exists on the devserver, so the BAND-BEARING rendering is NOT in this droplet acceptance at all; it is proven by the DC-A8 Rust oracle and observed by DC-A14. (2) The panel needs a repository path and NOTHING supplies one: GddCommitParams makes repo_path mandatory as the trust anchor and commit root, while app/src/features/graph/store.ts carries only an artifact id and a branch. So the panel takes an explicit labelled repository-path field rather than inventing a derivation.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC-A7",
+    "DC-A10"
+  ],
+  "paths": [
+    "app/src/features/graph/GddPanel.tsx",
+    "app/src/features/graph/GraphPage.tsx",
+    "app/tests/e2e/gdd-panel.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "GddPanel is a semantic labelled region in the graph window reading the current scope from app/src/features/graph/store.ts and the band from the DC-A8 workingBand client method. With no open working band it states that PLAINLY - never a blank area and never a zeroed band presented as a real one. It renders an explicit labelled repository-path input, keyboard reachable with an accessible name, because repo_path is a mandatory trust anchor no corpus read surface supplies; Commit and Abandon are DISABLED while it is blank, and the panel never derives, defaults or infers a path.",
+    "Commit requires a non-blank message and an explicit confirm step; Abandon requires an explicit confirm step whose copy says the uncommitted edits are DESTROYED. Neither action fires from a single click. Both controls are disabled while a request is in flight.",
+    "ONE ORACLE in app/tests/e2e/gdd-panel.spec.ts against the LIVE devserver on port 4952, in a mutation-free arm: with a pinned scope carrying no working band, entering a repository path and a message, pressing Commit and confirming produces the backend refusal in an element with role=alert and data-tone=error, and the alert TEXT carries the typed error discriminant the RESPONSE BODY carries, compared against the response rather than against a literal string. The clause deliberately does NOT pin WHICH refusal: re-derived at crates/hylla-mcp/src/tools/gdd.rs, run_gdd_commit gates in the order authority, exclusive band, CommitIdentityUnset, EmptyCommitMessage, trust_gate, then NothingToCommit, and which one fires depends on the devserver environment - the e2e config declares an embeddings route and nothing about a commit identity, and the seeded fixture path is untrusted until a spec grants it. Comparing the alert to the wire discriminant is the assertion that RANGES over the whole gate order. Swallowing the error into console, flattening it to a generic failure string, or a panel that never calls the route all turn this RED.",
+    "GUARD: no request leaves before the confirm step. Asserted by a route listener counting POST /gdd_commit calls as zero between the button press and the confirmation.",
+    "GUARD: the controls are disabled while the repository-path field is blank. This is the FE half of the explicit-trust-anchor duty whose route half is a DC-A10 named refusal - a defaulted path at either end would silently point the trust anchor somewhere the user did not name.",
+    "The spec pins its scope with artifact_id and branch query parameters on GRAPH_URL and does not read another spec artifact. Its non-mutating arms run at 375x667, 768x1024 and 1280x800; the panel, the path field, the message field and both controls are reachable, readable and operable by keyboard at all three, with a visible focus ring on every control and zero console errors collected at each. Any arm that mutates corpus or worktree state is gated to a single project with test.skip on testInfo.project.name, because app/playwright.config.ts sets fullyParallel true over three viewport projects.",
+    "pnpm -C app exec playwright test tests/e2e/gdd-panel.spec.ts passes and pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json is clean."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src/features/graph/NodeDetailPanel.tsx",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "code",
+      "label": "the existing responsive graph-window panel to mirror for breakpoint behaviour"
+    },
+    {
+      "ref": "app/src/features/graph/GraphPage.tsx:342",
+      "anchor_state": "existing",
+      "anchor_text": "export default function GraphPage",
+      "importance": "high",
+      "kind": "code",
+      "label": "where always-mounted surfaces are composed outside the status branches"
+    },
+    {
+      "ref": "app/src/features/graph/store.ts:22",
+      "anchor_state": "existing",
+      "anchor_text": "scope: Scope | null",
+      "importance": "high",
+      "kind": "code",
+      "label": "the scope the panel reads - an artifact id and a branch, never a path"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:4253",
+      "anchor_state": "existing",
+      "anchor_text": "run_gdd_commit",
+      "importance": "critical",
+      "kind": "code",
+      "label": "re-derive the gate ORDER here before writing the oracle; which refusal fires is environment-dependent"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:1526",
+      "anchor_state": "existing",
+      "anchor_text": "pub repo_path: String",
+      "importance": "critical",
+      "kind": "code",
+      "label": "repo_path is mandatory and has no source in the FE, hence the explicit field"
+    },
+    {
+      "ref": "app/src/features/trust/TrustDialog.tsx",
+      "anchor_state": "existing",
+      "importance": "medium",
+      "kind": "code",
+      "label": "the existing confirm-dialog pattern in this window"
+    },
+    {
+      "ref": "app/tests/e2e/graph-data.spec.ts:127-134",
+      "anchor_state": "existing",
+      "anchor_text": "test.skip(",
+      "importance": "high",
+      "kind": "test",
+      "label": "the project-gated mutation-arm idiom any state-changing arm must use"
+    },
+    {
+      "ref": "app/src/features/graph/GddPanel.tsx",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "code",
+      "label": "new component"
+    },
+    {
+      "ref": "app/tests/e2e/gdd-panel.spec.ts",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "test",
+      "label": "new spec"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 165,
+    "test_loc": 180,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "pnpm -C app exec playwright test tests/e2e/gdd-panel.spec.ts",
+    "pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json",
+    "FALSIFIER A, run and observed RED (builder, who holds Edit): swallow the commit rejection into a console.error instead of the alert surface. The role=alert assertion must FAIL. Restore, GREEN.",
+    "FALSIFIER B, run and observed RED, and it attacks the RANGING half rather than mere presence: replace the alert body with a fixed string such as commit failed. The discriminant-equals-the-wire assertion must FAIL while the role=alert presence assertion STAYS GREEN, proving the oracle catches flattening and not only absence. Restore, GREEN.",
+    "FALSIFIER C, run and observed RED, on the confirm GUARD: fire Commit directly on click with no confirm step. The zero-requests-before-confirmation count must FAIL. Restore, GREEN.",
+    "FALSIFIER D, run and observed RED, on the path GUARD: default the repository-path field to a non-empty value so the controls are never disabled. The disabled-while-blank assertion must FAIL while the oracle stays GREEN. Restore, GREEN.",
+    "CORS, re-derived at bytes: the panel calls POST /gdd_commit from the page at http://localhost:1420, which is in the devserver default allowed set, and cors_refused returns false for an absent Origin, so an Origin-less request.post used to set up state also passes. TAURI_DEV_HOST moves the page origin off that set and every mutating request is refused 403 until --allow-origin is declared - read a blanket 403 here as that, not as a panel defect.",
+    "SERIALIZER: exactly ONE Playwright agent at a time - it binds :4952 and :1420 and shares one mutable corpus - and NO cargo agent building. This droplet is the TAIL of the Playwright chain DC-A5 then DC-A6 then DC-A7 then DC-A13, and is blocked_by DC-A7 for app/src/features/graph/GraphPage.tsx as well as by DC-A10 for the route it calls."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

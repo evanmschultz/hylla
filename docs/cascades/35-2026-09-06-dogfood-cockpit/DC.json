@@ -1,0 +1,43 @@
+{
+  "id": "DC",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "dogfood cockpit: drive Hylla from the Tauri app",
+  "objective": "SPLIT OUT OF CASCADE 32 ON A DEVELOPER RULING, because that cascade mixed PRODUCT work with work on our own build tooling and the tooling half generated new defects every round while holding the product half hostage. The measured basis for the split, from docs/evidence/CASCADE_32_CAP_AUDIT.md and eight round-3 lens verdicts: the tree grew 61 to 73 to 82 leaves across rounds, roughly 74 percent of round-2 BLOCKING findings were against clauses the round-1 REPAIR created, and all eight round-3 lenses refuted - but NOT evenly. RM-E and RM-F both hold SUPPORTED proof verdicts, RM-F's three BLOCKINGs land entirely on its single RISKY droplet, and RM-D's proof byte-verified five of six items closed with sizing exact. The product half is close; the tooling half is not. WHAT THIS CASCADE IS FOR: the developer stops talking to Hylla through a terminal and starts driving it from the Tauri app - ingest, see the graph, make a GDD edit, commit it through Hylla's own tools, and watch what happened. That is the point at which Hylla is used to finish Hylla, which is the stated goal everything else is subordinate to. WHAT IT IS NOT: workflows, fusion and the kanban vertical are out of scope and stay out. THE ONE THING THIS CASCADE MUST NOT DO is port a refuted clause unchanged - the source records are well characterized by four rounds of lenses, so every droplet arrives with the findings against it CLOSED and cites which and how. Cascade 32 retains the tooling work and is re-cut smaller and separately.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE DEVELOPER DRIVES HYLLA FROM THE TAURI APP INSTEAD OF THE TERMINAL. That is the whole outcome and every clause below serves it. Observable, end to end against a real backend: the app opens, an artifact is ingested through the product UI, the graph renders it, a GDD edit is made and committed through Hylla's own tools, and the developer can see what happened. STATED COVERAGE LIMIT: this cascade delivers the cockpit for that loop, not the full agent-orchestration surface - workflows, fusion and the kanban vertical are OUT and stay out, and a clause here that reaches them is scope creep to be refused rather than absorbed.",
+    "EVERY DROPLET HERE CHANGES HYLLA'S OWN SOURCE, NOT OUR BUILD PROCESS. That is the partition, and it is drawn by WHAT A DROPLET CHANGES rather than by whether a developer notices at runtime. IN SCOPE: any droplet whose edit lands in crates/ or app/ - including one whose oracle asserts that behaviour does NOT change, because a divergence guard over product code is product work and its absence is felt as a defect later rather than immediately. OUT OF SCOPE, and this is the cascade-32 material: a droplet whose edit lands in .claude/, docs/cascades/, or a checker, persona, lint, hook or cascade record - work on the machinery we use to build Hylla rather than on Hylla. THE EARLIER WORDING OF THIS CLAUSE WAS INTERNALLY INCONSISTENT and a planner caught it: it demanded product behaviour a developer can SEE while also naming only checker-report observables as disqualifying, so an invariance guard over storage satisfied one half and failed the other. STATED COVERAGE LIMIT: this partitions by EDIT LOCATION, which is mechanical and checkable, and it deliberately admits droplets a user would never notice - a storage band boundary, a trait-forwarder deletion. Those are architecture, not tooling. It does NOT partition by importance, and a droplet being unnoticeable is never on its own grounds for moving it out.",
+    "NO DROPLET CARRIES A DEFECT ITS SOURCE RECORD'S LENSES ALREADY NAMED. Every droplet ported from cascade 32 arrives with the round-3 findings against it CLOSED, and its record cites which finding and how. The named inheritance, to be closed rather than carried: RM-F9's oracle is a commit-hash equality that SystemTime::now makes non-deterministic, its variant count is a syntax scan that an into conversion evades, and its no-self warrant is byte-false; RM-D14's sticky-toggle oracle still passes over the shipped isTauriRuntime-gated persist idiom after two repairs; RM-D5's literal artifact ids collide with three fullyParallel projects; RM-E8's resolver list omits one and RM-E1c deletes the only coverage of a validate path with no successor. PORTING A REFUTED CLAUSE UNCHANGED IS THE ONE THING THIS CASCADE MUST NOT DO, because the split would then have moved the defects rather than left them behind.",
+    "THE CASCADE DOES NOT DEPEND ON THE TOOLING CASCADE TO REACH ITS OUTCOME. No droplet here is blocked_by a node in the remediation cascade, and none requires the deadlock fix, the prose-state lint or any validator change to land first. This is the property that makes the split worth doing at all: if the product half still waits on the tooling half, nothing was cut loose. A genuine dependency discovered later is recorded as an enabling condition with a stop-and-report, never as a silent assumption - and if one is found to be unavoidable, that is a finding against this clause and the split's premise, not a detail to absorb.",
+    "EVERY COMPOSITION NODE CARRIES A NON-EMPTY ACCEPTANCE, AND NO NODE PASSES ON AN OBJECTIVE ALONE. Measured in the cascade this one is split from: every composition node carried an empty acceptance and seven of nine carried require_children_complete false, so the tree could have reported DONE with zero droplets built - and four droplets were minted with a paragraph of objective and no contract at all, which the validator reports only as an advisory. A node with an objective and no acceptance is a NOTE and does not count as minted. This clause is checked at the seal and is the cheapest defect in this list to prevent and the most expensive to discover late."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-07T01:03:54Z",
+      "author": "orchestrator",
+      "body": "ACCEPTANCE CLAUSE 2 REWRITTEN, on a fork the DC-B planner RAISED rather than silently resolving - and it was right. The clause I wrote was internally inconsistent: its first sentence demanded a droplet change product behaviour the developer can SEE, while its second named only a checker report, a persona file, a cascade record or a lint as disqualifying observables. A divergence-prevention guard over storage code satisfies the second and fails the first, so a strict reading moved DC-B3 through DC-B7 out of this cascade as a block - five of the seven architecture droplets - purely because their oracles assert that behaviour does NOT change. THAT IS THE WRONG LINE AND IT WOULD HAVE GUTTED THE SEGMENT. The partition I actually intended is by WHAT A DROPLET CHANGES: Hylla's own source in crates/ and app/ is product work and belongs here even when nobody would notice its absence at runtime; work on the machinery we use to BUILD Hylla - checkers, personas, lints, hooks, cascade records - is cascade 32's. Edit location is mechanical and checkable, where notice-ability is a judgement call that this fork proved cuts in the wrong place. NOTE THE PLANNER'S CONDUCT, because it is the standard: a strict reading of my clause would have let it drop five droplets and report a smaller, cleaner segment, and instead it raised the fork and left the decision where it belonged."
+    }
+  ],
+  "outcome": null
+}

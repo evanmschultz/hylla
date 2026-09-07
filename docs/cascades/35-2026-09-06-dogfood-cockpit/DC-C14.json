@@ -1,0 +1,104 @@
+{
+  "id": "DC-C14",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "wire the declared character budget through the MCP search result, elision reported in both modes",
+  "objective": "PORT of cascade 32 RM-E8 RE-CUT ONTO THE REVERSED FORK-ONE RULING and with round-3 BLOCKING-1, BLOCKING-2 and MAJOR-7 closed. THE DEVELOPER RULING STANDS: apply_token_budget is WIRED, not deleted. crates/hylla-search/src/rank.rs:272 is the named enforcer of the NO SILENT CAPS invariant - its own module doc at :18 and HYLLA.md section 10 both say so - and it has ZERO production callers, EXECUTED and re-verified this session, so the docstring is a false guarantee on a shipped public API item. Resolve a DECLARED budget from the cascade in the shape hylla-config already uses for weights, a defaults body plus a resolver joined to the SHIPPED_DEFAULTS inventory DC-C6 introduced, inject it at serve time exactly as with_weights is, and cut the ranked hits with apply_token_budget, surfacing the elided count as its own reported field. The budget is ALWAYS ON and positive, refused loud on zero or negative the way resolve_cap refuses a zero PDF-gate cap; a zero budget elides every hit, which is the silent kill the invariant forbids. FORK ONE IS ARM A - CUT IN BOTH MODES AND REPORT THE ELISION. The earlier arm-B ruling, refuse in vector mode with an eighth typed refusal, was WITHDRAWN AND REVERSED because a lens refuted both premises at bytes: refused_vector_filter at crates/hylla-mcp/src/tools/search.rs:319-332 is PARAMS-ONLY - re-derive, every one of its seven arms tests an optional caller-supplied field - so an always-on cascade budget has no param to name and an eighth variant would have exactly one spelling, a constant true arm, killing EVERY vector search on the surface HYLLA.md calls the differentiator; and the unreportable premise was false because this droplet itself adds the reporting field. FORK TWO IS ARM A WITH A HARD CONDITION: ship the narrow cost and say exactly what it costs. apply_token_budget sums hit.name.len plus hit.kind.len ONLY at crates/hylla-search/src/rank.rs:276, while the emitted DTO at crates/hylla-mcp/src/tools/search.rs:583 also carries id, language and score, so the budget bounds NEITHER response bytes NOR an agent context window and NO docstring on the wired path may say it does. FORK THREE IS ARM A PLUS ITS CLAUSE: elision is reported, not recoverable, and no response may read complete-and-final over cut hits. THE ENUMERATING DEFAULTS-LAYER CLAUSE IS DELETED RATHER THAN EXTENDED: it listed four resolvers and omitted the gdd one that ships today, and after DC-C6 this droplet no longer edits the fold at all - it adds a body to the inventory and inherits the derived lock.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "DC-C13"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE ORACLE with its own control: a search whose ranked hits exceed the declared budget returns a SHORTER item list carrying a NON-ZERO elided count naming how many hits were cut, and the SAME query against the SAME corpus under a larger declared budget returns every hit with elided zero - so a cut that reports nothing and a report that never cuts both go RED.",
+    "BOTH MODES ARE CUT AND BOTH REPORT, asserted SEPARATELY. The two modes take different paths through crates/hylla-mcp/src/tools/search.rs - re-derive the mode branch near 489, the keyword page near 546 to 547 and the vector arm - so a budget applied inside the weighted blend alone would cover only keyword mode. Vector mode is CUT, not refused: no VectorRefusal variant is added, and the existing seven-variant inventory with its exhaustive match at 319 to 332 is asserted byte-identical after the diff, because an eighth params-only variant for a server-side budget would refuse every vector query.",
+    "NO RESPONSE READS COMPLETE-AND-FINAL OVER CUT HITS, AND next_cursor DOES NOT BECOME A FALSE RESUME PROMISE. Whatever field signals truncation is true whenever elided is non-zero. That coupling is only honest if the resume contract is corrected in the same diff: crates/hylla-mcp/src/tools/search.rs:420-422 today documents truncated as the storage page being cut short and next_cursor as the resume token FOR THAT, and paging past an elided tail can never return the elided hits - re-derive both lines. So the same diff corrects those two field docs and the SearchOutput type doc near 411 to 413, which today states that this tool never re-truncates on top of what storage already reported and becomes byte-false the moment the cut lands. Observable: a response whose ONLY cut was elision reports the truncation signal true, reports next_cursor None, and its own documented contract no longer promises that a cursor exists.",
+    "THE CUT LANDS BEFORE THE ACTIVATION REINFORCE, not merely before the DTO list. crates/hylla-mcp/src/tools/search.rs builds served_ids near 570 and calls record_activation near 578, while the DTO list is built near 583, and the comment near 552 to 553 already declares that a scope-elided or budget-elided hit must never be counted. Observable: with reinforce on and a budget that elides the tail, no activation is recorded for any elided node. Re-derive every line.",
+    "The budget comes from the DECLARATION and not from code: an operator TOML raising the budget wins over the shipped defaults body with File provenance, with the corresponding environment variable asserted UNSET and failing loud if set; and removing the body from SHIPPED_DEFAULTS makes it a loud ConfigError MissingKey rather than a silent compiled fallback. That last half is also this droplet guard for the residual DC-C6 declares, since it demands the key from the RESOLVER side rather than from the inventory.",
+    "A declared budget of zero or a negative is refused LOUD at resolver time with the typed config error naming the key, before any search runs - a zero budget elides every hit, which is the silent cap the invariant this droplet wires exists to forbid.",
+    "NO DOCSTRING ON THE WIRED PATH CLAIMS THE BUDGET BOUNDS RESPONSE BYTES OR AGENT CONTEXT, and the declared key name carries the narrow meaning. The false guarantee is the MODULE doc at crates/hylla-search/src/rank.rs:18-22, which says a caller handing ranked hits to an LLM context window needs a hard character budget; the per-item docstring near 264 to 271 is already accurate. That file is IN paths and hylla-search is IN crates for exactly this reason - the round-3 lens found the condition unreachable from the droplet that carried it. Retiring one false-guarantee docstring by shipping another is the specific harm this clause exists to prevent. STATED COVERAGE LIMIT: this is a prose check on the files this droplet touches and reaches no docstring elsewhere in the workspace that may make the same claim.",
+    "FALSIFIER ONE, RUN and observed RED: drop the apply_token_budget call and pass the ranked hits through unchanged while leaving the resolver and the elided field in place. The over-budget assertion goes RED because every hit is returned and elided stays zero. REACHABLE BY THAT CLAUSE OWN INSTRUMENT because the resolver and the field survive, so the response is still well-formed and the assertion runs and simply observes an uncut list.",
+    "FALSIFIER TWO, RUN and observed RED and DISTINCT: apply the cut in keyword mode only, leaving the vector arm uncut. The vector-mode assertion goes RED while the keyword one stays GREEN, proving the two modes are covered by two instruments rather than one standing in for both - this is the mutation the withdrawn arm-B ruling would have made permanent.",
+    "FALSIFIER THREE, RUN and observed RED and DISTINCT FROM BOTH: report the elided count but leave the truncation signal untouched. The no-complete-and-final assertion goes RED because a response with a non-zero elided count reports the signal false; the over-budget assertion in clause 1 stays GREEN, proving the reporting clause is a separate instrument and not a restatement of the cut."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-search/src/rank.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "apply_token_budget at 272 and Budgeted at 256 - the enforcer to wire; its cost sums name.len and kind.len ONLY at 276; the FALSE-GUARANTEE MODULE DOC is at 18 to 22 and this file is in paths for that reason; re-derive"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/search.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "refused_vector_filter at 319 to 332 is PARAMS-ONLY and stays byte-identical; the mode branch near 489; the keyword page near 546 to 547; served_ids near 570; record_activation near 578; the DTO map near 583; SearchOutput at 415 with truncated at 420 and next_cursor at 422 and the type doc at 411 to 413. Re-derive every one"
+    },
+    {
+      "ref": "crates/hylla-config/src/weights.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "WEIGHTS_DEFAULTS_TOML at 49 and resolve_weights_config at 179 - the shipped defaults-body-plus-resolver pattern this droplet mirrors exactly"
+    },
+    {
+      "ref": "crates/hylla-config/src/pdf_gate.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "resolve_cap near 91 - the in-tree precedent for refusing a zero cap loud rather than reading it as unlimited"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/serve.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "build_server and its with_weights injection near 176 - the exact seam the budget follows; this droplet does NOT edit crates/hylla-cli/src/cmd/common.rs, which is what removes the layer-dropping hazard entirely"
+    },
+    {
+      "ref": "crates/hylla-config/src/search_budget.rs",
+      "anchor_state": "new",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the new declaration module this droplet adds and joins to SHIPPED_DEFAULTS"
+    },
+    {
+      "ref": "docs/cascades/32-2026-09-06-remediation/RM-E8g.json",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "doc",
+      "label": "the three fork rulings including the withdrawal and reversal of fork one to arm A - read the SECOND comment, not the first"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 4,
+    "prod_loc": 85,
+    "test_loc": 145,
+    "prod_files": 6
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -E test(search_budget) - the cut and its two-mode coverage against the real tool surface, the narrowest command covering the oracle.",
+    "cargo nextest run -p hylla-config -E test(search_budget) - the resolver, its defaults body and the zero refusal alone, a separate crate suite from the wiring half.",
+    "cargo nextest run -p hylla-cli -E test(serve) - the serve-time injection, the same seam DC-C7 and DC-C8 use.",
+    "cargo nextest run -p hylla-cli -E test(defaults_fold) - the DC-C6 inherited lock, run because this droplet adds a body to the inventory that lock derives its population from. This REPLACES the enumerating four-resolver clause the round-3 lens refuted: this droplet no longer edits build_cascade at all, so the layer-dropping hazard it guarded against is designed out rather than re-listed.",
+    "cargo nextest run -p hylla-search -E test(rank) - the module whose false-guarantee doc this droplet corrects; a doc-only edit still recompiles the crate and its tests.",
+    "cargo check --workspace --all-targets --all-features - SearchOutput gains a field on a surface the devserver consumes and that bin builds only under all-features.",
+    "FALSIFIER ONE, RUN and observed RED: drop the apply_token_budget call while leaving the resolver and the elided field; the over-budget assertion must go RED.",
+    "FALSIFIER TWO, RUN and observed RED: apply the cut in keyword mode only; the vector-mode assertion must go RED while keyword stays GREEN.",
+    "FALSIFIER THREE, RUN and observed RED: report elided but leave the truncation signal untouched; the no-complete-and-final assertion must go RED while clause 1 stays GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

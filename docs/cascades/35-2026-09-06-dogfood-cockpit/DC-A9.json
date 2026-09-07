@@ -1,0 +1,90 @@
+{
+  "id": "DC-A9",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "M6a: a public in-process surface for GDD commit and abandon on HyllaServer",
+  "objective": "Commit and abandon cannot be reimplemented outside hylla-mcp and must not be. Re-derived at bytes: run_gdd_commit at crates/hylla-mcp/src/tools/gdd.rs:4253 and run_gdd_abandon at :4581 are PRIVATE methods on HyllaServer, and each carries the whole safety chain - the authority gate, the exclusive band guard, the explicit-identity refusal at :4281 and :4283, the trust gate, the drift check, and gix-commit-before-promote. Calling Storage::abandon_working_band directly would discard the band while leaving the worktree modified, which is a data-safety defect rather than a shortcut. Add thin pub delegations so a second in-process caller reuses the one implementation. HyllaServer::new at crates/hylla-mcp/src/lib.rs:450 is already pub, as are with_gdd_wal at :472, with_trust at :522 and with_commit_identity at :536, so a host can already construct and arm the server.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/gdd.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "HyllaServer gains pub async fn gdd_commit taking GddCommitParams and returning the GddCommitOutput or the typed GddToolError, and pub async fn gdd_abandon likewise. Each body is a SINGLE delegation to the existing private run fn - no gate, guard, ordering or error mapping is duplicated, re-implemented or relaxed, and the private fns keep their bodies unchanged.",
+    "The MCP tool methods hylla_gdd_commit_tool and hylla_gdd_abandon_tool are UNCHANGED in what they enforce: they keep calling the same private run fns behind their own check_tool scope gate, so the new surface adds a CALLER and never a second implementation or a second authority path. The check_tool scope gate is deliberately NOT on the new methods because an in-process host is not a scoped MCP client, and that difference is stated in the doc comment as the reason.",
+    "ONE ORACLE in the crates/hylla-mcp/src/tools/gdd.rs test module, over the existing commit_fixture real-repo harness: driving the fixture server through the NEW pub gdd_commit promotes a real working band and returns the same output shape the tool path returns - a commit hash and a rows_promoted above zero - and calling it on an artifact with no open working rows returns the typed NothingToCommit rather than a phantom empty commit. Both arms compare the DISCRIMINANT the pub surface returns against the discriminant the private run fn returns for the same input, so a delegation that maps, wraps or flattens the error turns it RED.",
+    "GUARD, and the reason the new surface cannot quietly relax a gate: with the commit identity unset the pub gdd_commit returns CommitIdentityUnset, exactly as the tool path does. STATED COVERAGE LIMIT: this guard provokes ONE gate of the six run_gdd_commit applies. The other five are covered only by the existing tool-path tests, which this droplet does not re-run through the pub surface, and by the fact that the delegation body has no branches of its own.",
+    "cargo nextest run -p hylla-mcp -E test(gdd_public_surface) passes and cargo clippy -p hylla-mcp --all-targets --all-features -- -D warnings is clean."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:4253",
+      "anchor_state": "existing",
+      "anchor_text": "run_gdd_commit",
+      "importance": "high",
+      "kind": "code",
+      "label": "the private implementation to delegate to; read its gate ordering before writing anything"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:4581",
+      "anchor_state": "existing",
+      "anchor_text": "run_gdd_abandon",
+      "importance": "high",
+      "kind": "code",
+      "label": "the abandon implementation; it git-restores the worktree so it may never be bypassed"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:1824",
+      "anchor_state": "existing",
+      "anchor_text": "hylla_gdd_commit_tool",
+      "importance": "high",
+      "kind": "code",
+      "label": "the existing MCP caller and its check_tool scope gate, which stays exactly as it is; the abandon tool is at :1842"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs:450-540",
+      "anchor_state": "existing",
+      "anchor_text": "pub fn new",
+      "importance": "high",
+      "kind": "code",
+      "label": "the already-public constructor and builders a host uses - with_gdd_wal at :472, with_trust at :522, with_commit_identity at :536"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:6323",
+      "anchor_state": "existing",
+      "anchor_text": "async fn commit_fixture",
+      "importance": "high",
+      "kind": "test",
+      "label": "the existing real-repo fixture the new test reuses"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 30,
+    "test_loc": 80,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -E test(gdd_public_surface)",
+    "cargo clippy -p hylla-mcp --all-targets --all-features -- -D warnings",
+    "FALSIFIER A, run and observed RED (builder, who holds Edit): make pub gdd_commit skip the commit-identity lookup and construct its own default identity rather than delegating. The unset-identity guard must FAIL, because that arm reaches the promote instead of the refusal. Restore, GREEN.",
+    "FALSIFIER B, run and observed RED, and it targets the ORACLE rather than the guard: have pub gdd_commit map the delegated Err into a String or into a fresh GddToolError variant. The discriminant-comparison arm must FAIL while the promote arm STAYS GREEN, proving the oracle catches a lossy wrapper and not merely a broken call. Restore, GREEN.",
+    "SERIALIZER: cargo -p hylla-mcp. Neither hylla-mcp nor hylla-fe-api depends on the other, so this command shares no build closure with the fe-api chain and this droplet is co-schedulable with DC-A4. It is the ONLY droplet in this segment running that command."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

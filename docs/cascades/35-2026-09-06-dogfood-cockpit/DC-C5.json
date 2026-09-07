@@ -1,0 +1,110 @@
+{
+  "id": "DC-C5",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "delete the losing default-profile constructor set - the deletion set is developer-approved",
+  "objective": "PORT of cascade 32 RM-E1c with round-3 BLOCKING-4, MAJOR-10 and MAJOR-11 closed and the deletion debt paid ahead of it by DC-C4. THE DELETION SET IS APPROVED - the developer ruling in force names the hylla-harness defaults module and its constructors as approved for removal, so this droplet needs no further approval gate; tool_doc_parity and apply_token_budget are NOT in it and are not touched here. Once DC-C1 DC-C3 and DC-C4 have moved the load-bearing content onto the seeded set, crates/hylla-harness/src/defaults.rs is the losing half of a two-source-of-truth pair: default_claude, default_codex, default_omp and default_ingestion have ZERO production callers, every reference being hylla-harness own tests, settings_boundary tests and one doctest. Delete the module and its lib.rs re-export at line 20 and line 36 - re-derive - and rewire the call sites to construct the profile they need locally. ALSO IN SCOPE, same false-source-of-truth: settings_boundary to_settings_json and from_settings_json claim in their own module docs to be THE persist path hylla-settings writes, which is byte-false - hylla-settings persists v11 COLUMNS through harness_upsert - and both have zero production callers. WHAT CHANGED FROM RM-E1c. BLOCKING-4: the crate::defaults module path is carried by FIVE files, not four - EXECUTED via rg over crates and app this session - and crates/hylla-harness/src/adapters/mod.rs:18 was the one round 3 missed, so it is now in paths and the droplet is satisfiable inside its own scope. MAJOR-10: the old clause 3, an rg for four profile-shaped literals naming no literal and no pattern, is DELETED rather than repaired - nothing could turn it red and its intent is already carried by the per-name absence clause. MAJOR-11: the rustdoc check is re-specified, because broken_intra_doc_links is warn-level everywhere in this workspace and cargo doc exits 0 with the warning merely printed, and rustdoc does not re-emit for a target it considers fresh.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC-C4"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "EVERY NAME IN THE DELETION SET IS ABSENT, checked PER NAME with rg -w over crates and app so a survivor cannot hide behind a sibling: default_claude, default_codex, default_omp, default_ingestion, to_settings_json, from_settings_json. THE MODULE PATH GOES WITH THEM - an rg for the literal crate::defaults over crates and app returns zero, which is what covers the FIVE files carrying it: crates/hylla-harness/src/settings_boundary.rs:89, crates/hylla-harness/src/adapters/omp.rs:16, crates/hylla-harness/src/adapters/mod.rs:18, crates/hylla-harness/src/adapters/codex.rs:15 and crates/hylla-harness/src/adapters/claude.rs:3, all EXECUTED this session and all five in paths. Those links additionally go DANGLING on deletion. Use rg and never grep - grep here is ugrep, it rejects --no-ignore, and its zero is indistinguishable from a clean result.",
+    "clippy over hylla-harness with all targets and all features is clean under -D warnings and no allow attribute appears anywhere in the diff - the deletion is complete rather than silenced.",
+    "THE DOC GRAPH IS CHECKED BY A COMMAND THAT CAN FAIL, not by reading stdout. Re-derived this session: rg over crates, app, xtask, Cargo.toml, .github and .cargo for broken_intra_doc_links, rustdoc double-colon and RUSTDOCFLAGS returns only per-crate lint tables and the root workspace clippy block, so that lint is warn-level everywhere and cargo doc EXITS 0 with the warning merely printed. The check therefore runs with RUSTDOCFLAGS set to deny warnings AND against a target rustdoc does not consider fresh, because rustdoc does not re-emit warnings for a fresh target and a second run prints nothing and reads as clean.",
+    "The two live-binary integration tests still express the same profile they expressed before, constructed inline, and still pass in whatever tier they already run in - including their ignore attributes, which are preserved verbatim rather than converted into a silent skip.",
+    "NO ASSERTION LEAVES WITHOUT A SUCCESSOR, and the successor is named per assertion rather than claimed in aggregate. The ten tests in the deleted module map as follows and this clause fails if any mapping is false at landing time: defaults.rs:241 to crates/hylla-settings/src/harness.rs:1380, defaults.rs:312 to crates/hylla-settings/src/harness.rs:1366 and :1405, defaults.rs:209 to the DC-C1 lowering range through crates/hylla-runtime/src/routes.rs:96, defaults.rs:221 to DC-C3, and defaults.rs:230 :263 :272 :277 :284 to DC-C4. defaults.rs:294 has NO successor and needs none - its subject default_ingestion is never seeded and dies with it. Re-derive every one of those line numbers; a mapping that has moved is a stop, not a rounding error.",
+    "FALSIFIER, RUN and observed RED: re-add a one-line pub fn default_claude stub to the crate. The per-name absence assertion goes RED naming default_claude while the other five names stay green. REACHABLE BY THIS CLAUSE OWN INSTRUMENT because the instrument is a per-name rg -w rather than one aggregate hit count, so exactly the reintroduced name reports and the others do not - an aggregate check would go red too and would prove nothing about ranging."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-harness/src/defaults.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the module to delete - 326 lines with its cfg(test) split at 201, four constructors, zero production callers, ten tests whose successors DC-C4 measured"
+    },
+    {
+      "ref": "crates/hylla-harness/src/lib.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "pub mod defaults at line 20 and the pub use re-export at line 36 - re-derive both"
+    },
+    {
+      "ref": "crates/hylla-harness/src/settings_boundary.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "151 lines - the doctest at the module head, the crate::defaults import at 89, four test call sites, and a module doc at 8 falsely claiming to be the persist path"
+    },
+    {
+      "ref": "crates/hylla-harness/src/adapters/mod.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "line 18 carries crate::defaults - THE FILE ROUND 3 MISSED, which is why BLOCKING-4 reproduced one file later; its refusal string at 148 is untouched by this droplet"
+    },
+    {
+      "ref": "crates/hylla-harness/src/adapters/omp.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "line 16 intra-doc link to crate::defaults::default_omp"
+    },
+    {
+      "ref": "crates/hylla-harness/src/adapters/codex.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "line 15 intra-doc link to crate::defaults::default_codex and prose default_codex shape at 508"
+    },
+    {
+      "ref": "crates/hylla-harness/src/adapters/claude.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "line 3 intra-doc link to crate::defaults::default_claude"
+    },
+    {
+      "ref": "crates/hylla-settings/src/harness.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "harness_upsert writes v11 COLUMNS - the real persist path, which is what refutes the settings_boundary claim; read-only here"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/routes.rs:90-100",
+      "anchor_state": "existing",
+      "anchor_text": "profile.validate",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "to_harness_profile calls profile.validate on the lowering path - the successor that makes the deleted all_defaults_pass_validate assertion covered by the DC-C1 range rather than lost"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 6,
+    "prod_loc": 300,
+    "test_loc": 190,
+    "prod_files": 7
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-harness - the whole crate, because the deletion reaches its integration tests as well as its unit modules. Its build closure is hylla-audit hylla-workflow hylla-llm hylla-settings hylla-model hylla-storage, which includes hylla-settings that DC-C4 mutates, which is why this droplet is blocked_by DC-C4 rather than concurrent with it.",
+    "cargo test --doc -p hylla-harness - the settings_boundary doctest is invisible to nextest and is one of the call sites being rewired.",
+    "RUSTDOCFLAGS=-D warnings cargo doc -p hylla-harness --no-deps, run after touching the crate so the doc target is NOT fresh - the five intra-doc links to crate::defaults go dangling on deletion and NOTHING in this workspace denies broken_intra_doc_links, so without the deny flag the command exits 0 and without the freshness break it prints nothing at all. Both halves are required or the step is decorative.",
+    "FALSIFIER for a deletion is the ABSENCE check itself, which an inert change fails by construction: re-add a one-line pub fn default_claude stub and confirm the per-name rg assertion goes RED naming it and only it. RUN it - a deletion droplet whose absence check cannot fail is checking nothing. STATED COVERAGE LIMIT, carried from round-3 MINOR-14 and not dismissed: the per-name absence oracle is a shell rg check rather than a suite assertion, so nothing LOCKS this deletion after the droplet lands and a future edit may reintroduce any of the six names without any test objecting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

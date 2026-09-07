@@ -1,0 +1,36 @@
+{
+  "id": "CORS-CAP-AUDIT",
+  "cascade": "34-2026-09-06-devserver-cors",
+  "parent": "CORS",
+  "structural_type": "droplet",
+  "kind": "audit",
+  "lens": null,
+  "title": "root-cause audit owning the CORS plan-QA cap firing",
+  "objective": "DL-292 requires that a lens family at round three or beyond be OWNED BY A ROOT-CAUSE AUDIT NODE, and its stated falsifier is a third round dispatched with no such node. This node is that owner for the CORS plan-QA families. ARTIFACT: docs/evidence/CASCADE_34_CAP_AUDIT.md. WHAT IT FOUND, and the subject is the SYSTEM rather than the plan because two lens rounds had already graded the plan: of thirteen distinct round-2 findings, NINE were artefacts of the repair process, THREE were planner defects and ZERO were unknowable. The mechanism was named exactly - the orchestrator pasted a lens's PROPOSED REPLACEMENT TEXT verbatim into the builder contract, so text no lens had ever graded became the thing a builder would implement, and two of the three round-2 BLOCKINGs were defects inside that lens's own sentence. A lens is optimised to REFUTE, not to author. SECOND CAUSE: the methodology's absorber guidance enumerated Rust absorbers and named no JavaScript ones, which is why a swallowed-teardown mis-citation was corrected into the same defect one file over. THIRD: plan-QA runs through personas carrying no DL-237 bound at all. FIXES LANDED: the repair-authorship rule, the ranging tiers and the stated-coverage-limit rule into all four personas, and falsifier reachability. VERDICT IT RETURNED: a third round was NOT justified for this cascade and the plan should NOT be withdrawn - take DL-237's build exit, which is recorded on CORS-SEAL and which the builder has now executed. WHY THIS NODE EXISTS RATHER THAN JUST THE ARTIFACT: an audit whose only reader is whoever happens to open the file is the same defect as an advisory nobody runs, and this cascade measured both.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE ARTIFACT EXISTS AND IS NAMED FROM THIS RECORD. docs/evidence/CASCADE_34_CAP_AUDIT.md is present and this node cites it by path, so the audit is reachable from the graph rather than only from whoever happens to open the evidence directory. An audit whose only reader is a passer-by is the same defect as an advisory nobody runs, and this cascade measured both.",
+    "IT NAMES ROOT CAUSES IN THE SYSTEM, NOT DEFECTS IN THE PLAN, AND RANKS THEM BY MEASURED INSTANCE COUNT. Two lens rounds had already graded the plan, so an audit that re-grades it delivers nothing the cap did not already have. Each ranked cause names a file the authors read - a doc, a persona, a brief or a tool - and states how many findings it would have prevented. A cause with no instance count is an opinion and does not satisfy this clause.",
+    "EVERY PROPOSED FIX IS LANDED OR HAS AN OWNING NODE, AND THE UNOWNED SET IS EMPTY. This is the clause that stops an audit becoming the next unread sink. For each fix the artifact proposes, either the change is in the tree at HEAD, or a cascade node exists that owns it, or this record carries an explicit orchestrator ruling saying why it is dropped. A fix listed in an evidence file with no owner evaporates exactly as a declared residual with no owner does - a failure this cascade measured twice, and the reason a successor node had to be minted for the read-disclosure residual.",
+    "IT RETURNS A VERDICT ON WHAT HAPPENS NEXT, in DL-237's own vocabulary: dispatch a further round, SPLIT the cascade, or BUILD the stable half. The verdict names which and why. STATED COVERAGE LIMIT of this node: it certifies that the audit was performed, reached conclusions and left no unowned fix - it does NOT certify that the conclusions are correct. An audit is evidence, and evidence is a claim; a later lens or ruling may refute any finding in it without this node becoming false."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

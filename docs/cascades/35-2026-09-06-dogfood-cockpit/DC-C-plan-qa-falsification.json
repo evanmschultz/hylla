@@ -1,0 +1,31 @@
+{
+  "id": "DC-C-plan-qa-falsification",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on DC-C",
+  "objective": "Attack the collapse-and-wire segment to refute it. DECLARE YOUR LENS FAMILY IN THE FIRST LINE; Opus fallback means DL-140 independence is not obtained and DL-293 counts the round anyway. PRIZE ONE: THIS SEGMENT DELETES CODE, which is the highest-risk shape in the tree. Attack the deletion debt directly - for each of the five tests claimed to have NO successor and the five claimed COVERED, construct the case that the judgement is inverted. The lens before you was wrong on three of its own claims in this exact area, so neither the lens nor the planner is authoritative here; only bytes are. PRIZE TWO: attack the incidental-coverage claim - one test is said to be covered only INCIDENTALLY, through a validate call on another droplet's range. An incidental cover is a cover that disappears when the other droplet changes. PRIZE THREE: DC-C14 implements a ruling the orchestrator REVERSED after a lens refuted both its premises. Attack the reversal too: is cutting in vector mode genuinely reportable given the response shape, and can a caller distinguish a complete result from an elided one? PRIZE FOUR: attack DC-C6's UNCONSTRUCTIBLE claim - that is the strongest tier and the one most often claimed falsely; try to CONSTRUCT the forbidden state. PRIZE FIVE: attack the serial spine for a false serializer and the one parallel pair for a missed collision. Label reading-only conclusions SUSPECTED. Apply the three tiers now in your persona - prefer UNCONSTRUCTIBLE, accept RANGES, reject ENUMERATES - and require a STATED COVERAGE LIMIT on every universal, where a FALSE limit is the same defect as none. Verify every falsifier names a mutation whose predicted RED is reachable by THAT CLAUSE'S OWN INSTRUMENT; a mutation that reds a precondition is collateral, not detection. Verify every node carries a non-empty acceptance, paths, validation_plan, context_blocks with resolving anchor_state, and measured sizing - a node with an objective and no acceptance is a NOTE and four such shipped in the cascade this one was split from. Re-derive sizing independently. Line numbers are hints to RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DC-C",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

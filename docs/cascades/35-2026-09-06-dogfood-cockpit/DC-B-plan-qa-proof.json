@@ -1,0 +1,31 @@
+{
+  "id": "DC-B-plan-qa-proof",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof on DC-B",
+  "objective": "Verify the architecture segment. Its source held the ONE SUPPORTED repair verdict in the cascade it was split from, and the audit attributed that to its use of stated coverage limits - so the bar here is high and the material is good. VERIFY THE SERIALIZATION CLAIM FIRST, because it corrects an error three rounds of lenses missed: crates/hylla-mcp/Cargo.toml declares hylla-storage-libsql a DEV-dependency, so nextest run -p hylla-mcp BUILDS it, which refutes the two-disjoint-lanes claim the source record made three times. Re-derive it from the manifest yourself. Verify DC-B7 genuinely closes the round-3 MAJOR it was minted for. Verify DC-B3's fix shape survives the finding that SCHEMA_SQL is a const, so interpolation is not constructible - and that this propagates into DC-B6, whose source claimed an EMPTY exemption table on that same refuted warrant. Verify DC-B6's exemption table is now two entries locked by set-equality. Verify the RM-F9 DEFERRAL argument at bytes: the SystemTime::now non-determinism, the into-conversion evading the variant scan, and the byte-false no-self warrant. Do NOT run the sizing write verb against a node you grade. Apply the three tiers now in your persona - prefer UNCONSTRUCTIBLE, accept RANGES, reject ENUMERATES - and require a STATED COVERAGE LIMIT on every universal, where a FALSE limit is the same defect as none. Verify every falsifier names a mutation whose predicted RED is reachable by THAT CLAUSE'S OWN INSTRUMENT; a mutation that reds a precondition is collateral, not detection. Verify every node carries a non-empty acceptance, paths, validation_plan, context_blocks with resolving anchor_state, and measured sizing - a node with an objective and no acceptance is a NOTE and four such shipped in the cascade this one was split from. Re-derive sizing independently. Line numbers are hints to RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DC-B",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

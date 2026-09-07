@@ -26,6 +26,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-07T00:41:33Z",
+      "author": "orchestrator",
+      "body": "SPLIT EXECUTED ON A DEVELOPER RULING, taking DL-237's exit after eight round-3 lens verdicts all refuted. THE PRODUCT HALF LEAVES: the dogfood cockpit and the architecture and collapse work move to cascade 35-2026-09-06-dogfood-cockpit, whose root is DC. THIS CASCADE RETAINS THE TOOLING HALF - RM-AR, RM-B and RM-C, the prose-state governance, the deadlock fix and the prevention guards - and is re-cut smaller against the now-known defect list rather than repaired again in place. WHY THE SPLIT FALLS HERE AND NOT ELSEWHERE: the partition is by OBSERVABLE, not by crate. A droplet a developer using the app would notice is product work; a droplet whose only observable is a checker report, a persona file, a cascade record or a lint is tooling. Measured support for the line: RM-E and RM-F hold SUPPORTED proof verdicts and RM-F's three BLOCKINGs land entirely on one RISKY droplet, while RM-B, RM-C, RM-AR and this root have produced new BLOCKING findings in every round including the last. THE HONEST READING OF THE FOUR ROUNDS IS NOT THAT THE LENSES FAILED - the round-3 lenses ran on repaired personas carrying the ranging tiers and the coverage-limit rule, and they found DEEPER defects than earlier rounds did, including that RM-B10 fixes none of the fifteen wedged cascades its objective claims. Better instruments found real defects. What is refuted is the decomposition, which is exactly what DL-237 says a second refuted round means."
+    }
+  ],
   "outcome": null
 }

@@ -1,0 +1,95 @@
+{
+  "id": "DC-C1",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "make every seeded default harness profile config-seed materialisable",
+  "objective": "PORT of cascade 32 RM-E1 with BLOCKING-5 closed. TWO sites carry the defect and BOTH must change. (1) crates/hylla-settings/src/harness.rs seed_default_harness_profiles binds a HARDCODED Value Null into the mcp_seed column near line 370 and never reads profile.mcp_seed. (2) default_profiles at crates/hylla-settings/src/harness.rs:715 declares mcp_seed None on all three rows - re-derive :741 :757 :773. Editing either alone leaves every seeded row NULL. crates/hylla-runtime/src/routes.rs to_harness_profile lowers None through unwrap_or_default into serde_json Value Null and crates/hylla-harness/src/adapters/mod.rs:148 turns Value Null into AdapterError MissingMcpSeed, so every shipped default fails config-seed materialisation; the in-tree proof is the hylla-runtime test that patches mcp_seed by hand before it can spawn. Populate mcp_seed on all three seeded rows with the empty-server-set seed and bind the profile value at the seed site. THE CLAIM IS NARROW ON PURPOSE: this droplet proves config-seed materialisation returns Ok and nothing more. It does NOT make a default spawnable - the claude row declares OutputMode Json against an argv of claude -p that produces no JSON, which is DC-C3. Do NOT touch argv, timeouts or output_mode here. WHAT CHANGED FROM RM-E1, closing round-3 BLOCKING-5: the old final clause demanded a workspace-wide rg for the phrase clean MCP seed to return ZERO. EXECUTED this session, that phrase has FOUR occurrences and only TWO are stale - crates/hylla-settings/src/harness.rs:719 and :731. The other two are crates/hylla-harness/src/adapters/mod.rs:148, which is the fail-loud REFUSAL STRING this droplet exists to stop firing, and crates/hylla-harness/src/adapters/claude.rs:57, its WHY comment. Both are outside these paths and both are CORRECT. The clause is therefore scoped to the one file and inverted into a guard: the stale comments go and the refusal text is asserted to SURVIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Seeding a real on-disk settings.db through seed_default_harness_profiles and reading every row back through harness_list with NO limit - harness_list takes an Option limit and passing Some would silently cap a fourth shipped default out of the range - then lowering each row with hylla_runtime routes to_harness_profile and handing each lowered tuple to the real adapter config-seed materialisation, produces Ok for EVERY row the listing returns, the assertion ranging over that list and never over a named subset. STATED COVERAGE LIMIT: the range is over rows the SEED writes, so a profile a user adds later is not covered by this clause and never was.",
+    "A LISTED ROW THAT REACHES NO ADAPTER IS A FAILURE, NEVER A SKIP. There is no production mapping from a profile row to a HarnessKind - re-derive it: adapter_for at crates/hylla-harness/src/adapters/mod.rs:252 takes an already-known kind, and HarnessKind appears nowhere in crates/hylla-harness/src/profile.rs or crates/hylla-runtime/src/routes.rs - so the test must map the row NAME to a kind itself. That hand-written match ends in an arm that FAILS the assertion naming the row, so a fourth shipped default named outside the three kinds cannot ship unmaterialisable behind a green test. Without this the range clause above silently skips exactly the row it exists to catch.",
+    "The same test run against a row whose mcp_seed is forced back to None fails with AdapterError MissingMcpSeed, so the oracle is proven to fire rather than passing vacuously.",
+    "The seeded ROW carries the seed, not merely the constructor: reading the mcp_seed column back out of the file for every seeded row yields a non-null value, which is what distinguishes fixing default_profiles alone from fixing the hardcoded Value Null bind at the seed site as well.",
+    "The existing hylla-runtime test that patches row.mcp_seed by hand no longer needs the patch: the hand-written Some(json) assignment is deleted and that test still passes against the row as seeded.",
+    "NO SURVIVING COMMENT IN THE EDITED FILE DESCRIBES THE DEFECT AS A FEATURE, AND THE LIVE REFUSAL TEXT SURVIVES UNTOUCHED. Two halves, one instrument. (a) In crates/hylla-settings/src/harness.rs ONLY, no comment still calls mcp_seed None a clean MCP seed - re-derive :719 and :731, both of which become byte-false the moment this droplet lands, and a WHY that contradicts the code beside it is what stops the next reader looking for the defect. (b) crates/hylla-harness/src/adapters/mod.rs:148 and crates/hylla-harness/src/adapters/claude.rs:57 still carry that same phrase and are byte-identical after the diff: they are the fail-loud refusal and its reason, they are OUT OF SCOPE, and a workspace-wide absence check would demand rewording the very refusal this droplet exists to stop firing. Both halves are checked with rg and never grep - grep here is ugrep, it rejects --no-ignore, and its zero is indistinguishable from a clean result.",
+    "FALSIFIER, RUN and observed RED: set mcp_seed back to None on the codex row alone. The ranging assertion goes RED naming codex and MissingMcpSeed. REACHABLE BY THIS CLAUSE OWN INSTRUMENT because the instrument enumerates harness_list output and lowers each row through the real adapter, so the codex row reaches the Value Null arm at crates/hylla-harness/src/adapters/mod.rs:148 and returns MissingMcpSeed with the other two rows still Ok - a run that stays green proves the oracle samples rather than ranges."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-settings/src/harness.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "BOTH sites - seed_default_harness_profiles binds a hardcoded Value Null for mcp_seed near line 370 and default_profiles at 715 declares mcp_seed None on all three rows at 741 757 773; the two stale comments are at 719 and 731; re-derive every one"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/routes.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "to_harness_profile lowers mcp_seed None to Value Null and calls profile.validate at line 96 - re-derive; its docstring names the MissingMcpSeed consequence"
+    },
+    {
+      "ref": "crates/hylla-harness/src/adapters/mod.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the Value Null arm that hard-fails MissingMcpSeed and its refusal string at line 148 - OUT OF SCOPE and asserted to survive byte-identical"
+    },
+    {
+      "ref": "crates/hylla-settings/src/harness.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "harness_list takes an Option limit near line 335 - the range clause must pass None"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/lib.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "the test that patches mcp_seed by hand - the in-tree proof the seed is unspawnable"
+    },
+    {
+      "ref": "crates/hylla-harness/src/defaults.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "the never-seeded duplicate whose mcp_seed value is the one to adopt; deleted later by DC-C5 and read-only here"
+    },
+    {
+      "ref": "crates/hylla-harness/src/adapters/claude.rs:50-62",
+      "anchor_state": "existing",
+      "anchor_text": "refuse to spawn without a clean MCP seed",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "the isolation-gate WHY comment naming a clean MCP seed - CORRECT and out of scope, asserted byte-identical after the diff"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 14,
+    "test_loc": 110,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-runtime -E test(seeded_default) - the narrowest command covering this droplet; hylla-settings needs no separate run because the settings-side change has no observable outside the cross-crate lowering. The -p hylla-runtime build closure is hylla-workflow hylla-harness hylla-settings hylla-audit hylla-config, which contains no crate DC-C2 mutates, which is why those two are the segment only parallel pair.",
+    "FALSIFIER, RUN and observed RED before the droplet is called done: set mcp_seed back to None on the codex row alone in default_profiles. The ranging assertion must go RED naming codex and MissingMcpSeed."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

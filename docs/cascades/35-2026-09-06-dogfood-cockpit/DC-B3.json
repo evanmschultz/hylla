@@ -1,0 +1,173 @@
+{
+  "id": "DC-B3",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "bind the persisted CHECK-constraint band boundary to Snapshot::SCALE, and mint the shared item-extent classifier",
+  "objective": "PORTED FROM RM-F4 WITH ITS FIX SHAPE CHANGED, because round-3 falsification MAJOR-1 refuted the shape as not constructible. RM-F4 planned to interpolate Snapshot::SCALE where crates/hylla-storage-libsql/src/schema.rs:193 and :199 type the bare decimal today. Re-verified at bytes this session: SCHEMA_SQL is declared const SCHEMA_SQL: &str at schema.rs:53 and consumed by execute_batch at :368, and :193 and :199 live inside it. format! is not const and concat! cannot stringify a const i64, so interpolation FORCES SCHEMA_SQL from a const string slice to a runtime String plus its consumer - a type-shape change stated nowhere in the source objective or sizing. The same refutation propagates into RM-F7, which the round-3 lens did NOT connect: RM-F7 struck its schema.rs exemption and claimed an EMPTY exemption table on the warrant that the owner emitter can re-emit these two fragments byte-identically. It cannot, for the same const reason. So the exemption is real, it is TWO entries, and it is declared here with its reason rather than falsely emptied downstream. THE REPLACEMENT FIX IS STRICTLY STRONGER AND NEEDS NO TYPE CHANGE: the DDL literal STAYS, because the CHECK-constraint text is persisted on disk and must remain byte-identical, and the binding to Snapshot::SCALE is made by a test that DERIVES the expected value from the production constant at test time rather than pinning it. A SCALE change goes RED; a new CHECK constraint baking a different value goes RED. SECOND JOB, and it is why this droplet is first in the storage run: it owns the SHARED production-versus-test CLASSIFIER that DC-B4, DC-B5, DC-B6 and DC-B7 all consume. crates/hylla-storage-libsql/src/reads.rs refutes the one-boundary-per-file model at HEAD with four cfg(test) attributes before its test module - :423 statement-level inside the body of row_stream, :440 on a thread_local, :452 and :459 on two free fns - with production resuming at :464 and the real module at :1062. A first-attribute-wins scan classifies reads.rs:634, :720, :721, :770 and :787 as test bytes and silently drops five of the thirteen sites DC-B5 must convert.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC-B2"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/schema.rs",
+    "crates/hylla-storage-libsql/tests/band_source_scan.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE, and it RANGES over the DDL rather than enumerating it. A test reads the DDL text the schema module emits and, for EVERY decimal literal appearing as a modulo operand anywhere in that text, asserts the literal equals Snapshot::SCALE, with the expected value DERIVED from crates/hylla-model/src/snapshot.rs:50 at test time and never pinned as a numeral in the test. Two consequences, both observable: changing Snapshot::SCALE turns it RED, which is what BINDS the persisted constraint to the constant; and adding a new CHECK constraint that bakes any other value turns it RED without editing the test, which is what makes it a range rather than a two-line enumeration. The emitted text is ALSO asserted byte-identical to the pre-change string, pinned verbatim, so an existing database needs no migration. TIER, stated honestly: this is RANGES, not UNCONSTRUCTIBLE. A compile-time lock on SCALE alone would fire on a SCALE change but would say nothing about a NEW constraint baking a wrong value, and no const-evaluable construction can derive the DDL text from the constant, so tier 1 is unreachable here.",
+    "GUARD, THE SHARED CLASSIFIER, AND IT IS ASSERTED IN BOTH DIRECTIONS - this closes round-3 falsification MAJOR-2, which found that a CONTAINMENT-only control cannot distinguish item-extent classification from item-level-attributes-ignored. Production-versus-test classification is by ITEM EXTENT: each cfg(test) attribute excludes ONLY the syntactic item or statement it annotates, and bytes after that item ends are production again. POSITIVE CONTROL, over real bytes: the classifier production-line set for crates/hylla-storage-libsql/src/reads.rs MUST CONTAIN :634, :720, :721, :770 and :787, which a first-attribute-wins implementation drops. NEGATIVE CONTROL, which the source droplet lacked and which no in-tree instance supplies: a SYNTHETIC cfg(test) ITEM containing a band literal, placed above the reads.rs test module, MUST BE EXCLUDED. Both halves are required because at HEAD every band literal in the crate sits below a mod-tests boundary, so the over-inclusion direction is never exercised by real bytes and a classifier that treats every item-level cfg(test) as a no-op would satisfy the positive control trivially.",
+    "GUARD: a scan over every production source byte under crates/hylla-storage-libsql/src, classified by the item-extent classifier, finds the decimal literal 1000000 or 1_000_000 at EXACTLY crates/hylla-storage-libsql/src/schema.rs:193 and :199 and NOWHERE ELSE, and those two lines are a DECLARED exemption table locked by SET-EQUALITY so a third cannot appear silently. THE REASON, which is what set-equality cannot check and which round-3 MAJOR-1 supplies: SCHEMA_SQL is declared const at crates/hylla-storage-libsql/src/schema.rs:53 and consumed by execute_batch at :368, so it cannot call an emitter without becoming a runtime String; and its text is persisted in the on-disk CHECK constraint, so it must stay byte-identical. Divergence from Snapshot::SCALE is locked by clause 1 instead of by removal. This exemption is NOT empty and any downstream droplet asserting an empty exemption table over this crate is wrong.",
+    "STATED COVERAGE LIMIT on the LITERAL scan: it matches the two DECIMAL spellings only. It does NOT catch a hexadecimal or exponent spelling of the same value, a value computed at runtime, or a multiple such as the 2000000 that appears in test rows at crates/hylla-storage-libsql/src/schema.rs:726 and seven sibling lines. Widening to arbitrary multiples is out of scope because every current multiple is test-only; a future production multiple is an accepted residual and is named as such rather than assumed covered.",
+    "STATED COVERAGE LIMIT on the CLASSIFIER, so the shared instrument is not read as more than it is: it handles the attribute forms cfg(test) and cfg(all(test, ...)) written literally above the item they annotate. It does NOT resolve a cfg_if macro, a module pulled in by include, an item whose test-ness comes from a cfg alias, or an attribute reached through a macro expansion. An rg over crates/hylla-storage-libsql/src for those three forms returned zero at planning time - a bounded positive observation over ONE crate source tree, NOT a workspace absence claim, and not a reason to describe the classifier as total. It is also SCOPED TO THIS CRATE: DC-B2 carries its own classification model for crates/hylla-mcp/src/tools/gdd.rs because an integration-test binary in this crate cannot reach that file, and the model therefore has TWO owners across the segment by construction, which is stated rather than claimed away."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:53",
+      "anchor_state": "existing",
+      "anchor_text": "const SCHEMA_SQL",
+      "importance": "critical",
+      "kind": "code",
+      "label": "SCHEMA_SQL is a const - why SCALE interpolation is not constructible"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:368",
+      "anchor_state": "existing",
+      "anchor_text": "self.conn.execute_batch(SCHEMA_SQL).await?;",
+      "importance": "critical",
+      "kind": "code",
+      "label": "its one consumer - the other half of the type-shape change the source fix forced"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:193",
+      "anchor_state": "existing",
+      "anchor_text": "AND candidate_snapshot % 1000000 = 0",
+      "importance": "critical",
+      "kind": "code",
+      "label": "persisted CHECK-constraint literal one - exemption entry 1 of 2"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:199",
+      "anchor_state": "existing",
+      "anchor_text": "AND base_snapshot % 1000000 = 0",
+      "importance": "critical",
+      "kind": "code",
+      "label": "persisted CHECK-constraint literal two - exemption entry 2 of 2"
+    },
+    {
+      "ref": "crates/hylla-model/src/snapshot.rs:50",
+      "anchor_state": "existing",
+      "anchor_text": "pub const SCALE: i64 = 1_000_000;",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the one owner the oracle derives from"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:423",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "critical",
+      "kind": "code",
+      "label": "STATEMENT-level cfg(test) inside the body of row_stream - first of four"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:440",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "critical",
+      "kind": "code",
+      "label": "item-level on a thread_local - where first-attribute-wins goes wrong"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:452",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "high",
+      "kind": "code",
+      "label": "third attribute"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:459",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "high",
+      "kind": "code",
+      "label": "fourth attribute"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:1062",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "high",
+      "kind": "code",
+      "label": "the REAL test module - the only attribute a mod-tests model finds"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:634",
+      "anchor_state": "existing",
+      "anchor_text": "AND succ.version_start",
+      "importance": "critical",
+      "kind": "code",
+      "label": "first of five production sites a first-attribute-wins scan drops"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:787",
+      "anchor_state": "existing",
+      "anchor_text": "clauses.push(\"(version_start < ? OR version_start % ? = 0)\".to_string());",
+      "importance": "critical",
+      "kind": "code",
+      "label": "last of those five"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:622",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "high",
+      "kind": "code",
+      "label": "the single-boundary shape the classifier must ALSO still handle"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/tests/band_source_scan.rs",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the shared classifier plus the derived DDL check"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:726",
+      "anchor_state": "existing",
+      "anchor_text": "2000000",
+      "importance": "high",
+      "kind": "code",
+      "label": "the test-only MULTIPLE the literal scan deliberately does not cover"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 190,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-storage-libsql -E test(band_source_scan) + test(schema)",
+    "RUN THE FILTER FIRST and report the selected count. band_source_scan is a NEW binary and its term selects ZERO until the file is minted; say so. The union spelling is test(a) + test(b) and the alternation form test(a|b) selects ZERO literally.",
+    "FALSIFIER 1, RUN AND OBSERVED RED. MUTATION, and it stays INSIDE this droplet paths, unlike the source falsifier which mutated crates/hylla-model at the head of a 20-crate rebuild closure: add one line to SCHEMA_SQL in crates/hylla-storage-libsql/src/schema.rs declaring a further CHECK constraint with a modulo operand of 2000000. CLAUSE: acceptance clause 1. WHY THE RED IS REACHABLE BY THAT INSTRUMENT: clause 1 instrument extracts EVERY modulo operand from the emitted text and compares each to the derived Snapshot::SCALE, so a third operand enters the comparison set and fails it. The byte-identity half also goes red, independently. Nothing upstream is disturbed - the schema still applies and the test still runs.",
+    "FALSIFIER 2, RUN AND OBSERVED RED, and it is the one that discriminates DERIVATION from PINNING. MUTATION: change Snapshot::SCALE at crates/hylla-model/src/snapshot.rs:50 to 10000000, run, then REVERT IMMEDIATELY. CLAUSE: acceptance clause 1. WHY REACHABLE: the expected value is read from the constant at test time, so the comparison target moves while the DDL text does not, and every operand mismatches. A test that pinned the numeral would stay GREEN, which is exactly the difference being proved. CO-SCHEDULING CONDITION, stated because the mutation leaves this droplet paths: crates/hylla-model is at the head of a 20-crate rebuild closure, so no other agent may hold a cargo lane while this runs, and the revert must land before the droplet is reported.",
+    "FALSIFIER 3, RUN AND OBSERVED RED. MUTATION: change the classifier from item-extent to first-attribute-wins. CLAUSE: acceptance clause 2, positive control. WHY REACHABLE: the control reads the classifier production-line set for reads.rs directly; under first-attribute-wins production ends at :423 and :634, :720, :721, :770 and :787 leave the set, so the containment assertion fails on its own input.",
+    "FALSIFIER 4, RUN AND OBSERVED RED, and it is the direction the source droplet had no falsifier for. MUTATION: change the classifier to ignore item-level cfg(test) attributes entirely and honour only a cfg(test)-annotated mod. CLAUSE: acceptance clause 2, negative control. WHY REACHABLE: the synthetic cfg(test) ITEM carrying a band literal is an ITEM, not a mod, so an attributes-ignored classifier admits it into the production set and the exclusion assertion fails. Falsifier 3 cannot detect this mutation - it satisfies the containment half trivially - which is why both are required.",
+    "FALSIFIER 5, RUN AND OBSERVED RED. MUTATION: add a third entry to the declared exemption table without a matching measured occurrence. CLAUSE: acceptance clause 3. WHY REACHABLE: the assertion is set-equality between the declared table and the measured set, so a declared entry with no measured counterpart fails it directly; this is what makes a two-entry table an assertion rather than a formality.",
+    "DO NOT CO-SCHEDULE. MUTATES crates/hylla-storage-libsql, and crates/hylla-mcp/Cargo.toml:49 declares that crate as a DEV-dependency of hylla-mcp, so this droplet may not run beside DC-B1 or DC-B2 whose commands BUILD it. It also MINTS crates/hylla-storage-libsql/tests/band_source_scan.rs, which DC-B4, DC-B5, DC-B6 and DC-B7 extend, making that file a serial resource on top of the crate collision."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

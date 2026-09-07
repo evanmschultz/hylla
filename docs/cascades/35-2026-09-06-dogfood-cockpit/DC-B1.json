@@ -1,0 +1,135 @@
+{
+  "id": "DC-B1",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "delete ingest::StorageAdapter so an ingest after a GDD session stops reporting a clean sweep it never ran",
+  "objective": "PORTED FROM RM-F1, whose round-2 proof lens verified every figure by hand and whose round-3 lens raised nothing against it. Re-verified at bytes this session. crates/hylla-mcp/src/tools/ingest.rs:145 declares a newtype over an Arc of dyn Storage and :148 opens an impl block that hand-forwards 24 of the Storage port 38 methods, silently inheriting 14 trait defaults. TWO of those defaults FABRICATE success: crates/hylla-storage/src/traits.rs:2194 reconcile_working_band returns an empty report and :2244 working_band_state returns None, truthful only for a band-less adapter. crates/hylla-ingest/src/pipeline.rs:862 calls the first and threads its result into the ingest report, so on the MCP ingest route the pre-ingest stranded-working-row sweep ALWAYS reports clean - defeating the ingest-refuses-on-stranded-rows invariant exactly when a GDD band exists, which is exactly the dogfood loop. WHAT THE DEVELOPER LOSES IF THIS DOES NOT LAND, per DC clause 2: they finish a GDD session, ingest, and Hylla tells them the tree is clean while working rows are stranded in it. No blanket impl is needed and none is planned: crates/hylla-ingest/src/pipeline.rs:472 already declares IngestPipeline generic over S: Storage + ?Sized and :509 already exposes from_shared taking an Arc of S. The droplet DELETES about 155 lines and adds none; crates/hylla-mcp/src/tools/ingest.rs:639 is the sole construction site.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE. An ingest issued through the hylla_ingest MCP tool against an artifact carrying stranded GDD working rows returns a reconcile report whose is_clean is FALSE and which names the stranded rows, over real in-process embedded libsql. The same ingest at HEAD returns the empty default report, because the newtype inherits it. The clause asserts the fail-loud REPORT and asserts NOTHING about deletion: DL-234 at docs/MVP_DECISIONS_LOG.md:8050 RULED 1 repealed auto-clean, so only the report half survives and a working_rows_removed assertion would be a regression lock against a repealed behaviour. The observable is reachable - ReconcileReport::is_clean is declared at crates/hylla-storage/src/traits.rs:1077 and consumed in production at crates/hylla-ingest/src/pipeline.rs:866, one line after the :862 call.",
+    "GUARD: no production type in crates/hylla-mcp/src/tools/ingest.rs implements hylla_storage::Storage, and the pipeline is constructed through IngestPipeline::from_shared over the server storage Arc. This can only say NO.",
+    "GUARD: the module docstring at crates/hylla-mcp/src/tools/ingest.rs:16-24, which states that IngestPipeline is generic over an OWNED S and stores the value directly rather than behind a dyn, is GONE. That sentence is byte-FALSE - crates/hylla-ingest/src/pipeline.rs:472 declares S: Storage + ?Sized with the storage held in an Arc - and it is the false WHY that motivated the newtype. Leaving it re-motivates the deletion this droplet performs."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:145",
+      "anchor_state": "existing",
+      "anchor_text": "struct StorageAdapter(std::sync::Arc<dyn Storage>);",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the forwarder to delete"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:148",
+      "anchor_state": "existing",
+      "anchor_text": "impl Storage for StorageAdapter {",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the impl block - 24 forwarders, 14 defaults inherited"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:16",
+      "anchor_state": "existing",
+      "anchor_text": "exists because",
+      "importance": "high",
+      "kind": "code",
+      "label": "the false-WHY module docstring clause 3 removes"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:639",
+      "anchor_state": "existing",
+      "anchor_text": "let adapter = StorageAdapter(storage.clone());",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the sole construction site"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:509",
+      "anchor_state": "existing",
+      "anchor_text": "pub fn from_shared(storage: Arc<S>, doc_loader: Option<L>, blobs: B) -> Self {",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the Arc constructor that already exists"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:472",
+      "anchor_state": "existing",
+      "anchor_text": "pub struct IngestPipeline<S, L, B>",
+      "importance": "high",
+      "kind": "code",
+      "label": "already generic over an unsized Storage"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:862",
+      "anchor_state": "existing",
+      "anchor_text": ".reconcile_working_band(&artifact, head.map_or(0, Snapshot::band))",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the production call the fabricating default intercepts"
+    },
+    {
+      "ref": "crates/hylla-storage/src/traits.rs:2194",
+      "anchor_state": "existing",
+      "anchor_text": "async fn reconcile_working_band(",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the fabricating default"
+    },
+    {
+      "ref": "crates/hylla-storage/src/traits.rs:2244",
+      "anchor_state": "existing",
+      "anchor_text": "async fn working_band_state(",
+      "importance": "high",
+      "kind": "code",
+      "label": "the second fabricating default"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:8050",
+      "anchor_state": "existing",
+      "anchor_text": "DL-234",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the ruling clause 1 rests on - report survives, auto-clean repealed"
+    },
+    {
+      "ref": "crates/hylla-storage/src/traits.rs:1077",
+      "anchor_state": "existing",
+      "anchor_text": "pub fn is_clean(&self) -> bool {",
+      "importance": "high",
+      "kind": "code",
+      "label": "the observable clause 1 reads - reachable, and consumed in production at pipeline.rs:866"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 12,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -E test(ingest)",
+    "RUN THE FILTER FIRST and report the selected count before trusting a green. No -E expression in the source segment was ever executed once; the union spelling is test(a) + test(b) and the alternation form test(a|b) selects ZERO literally.",
+    "FALSIFIER, RUN AND OBSERVED RED before this droplet is reported green. MUTATION: at the construction site crates/hylla-mcp/src/tools/ingest.rs:639, wrap the storage Arc in a newtype that forwards every method EXCEPT reconcile_working_band, so the fabricating default at crates/hylla-storage/src/traits.rs:2194-2202 is inherited again. CLAUSE THAT MUST GO RED: acceptance clause 1, the is_clean-is-false assertion. WHY THAT RED IS REACHABLE BY THAT CLAUSE OWN INSTRUMENT: the instrument reads is_clean off the report the ingest returns, and the mutation changes exactly which impl answers reconcile_working_band on that call path, so the report the instrument reads flips from the real refusal to the fabricated empty one. It does not disturb any precondition - the fixture, the artifact and the stranded rows are unchanged and the ingest still runs to completion. Reverting the wrapper must return it to green.",
+    "DO NOT CO-SCHEDULE. This droplet MUTATES crates/hylla-mcp. Every other DC-B droplet is ordered after it. Additionally: if cascade 32 RM-E2, RM-E5, RM-E6 or RM-E7 is live on crates/hylla-mcp/src/tools/ingest.rs, lib.rs, filter.rs or registry.rs, STOP AND REPORT the collision rather than merging around it - DC clause 4 forbids a blocked_by edge into that cascade, so the condition is carried here as a stop rather than as an edge."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

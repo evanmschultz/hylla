@@ -1,0 +1,152 @@
+{
+  "id": "DC-B2",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "commit and abandon take the concurrency guard before deriving a band, as the file states four times",
+  "objective": "PORTED FROM RM-F8, with round-3 falsification MAJOR-3(b) CLOSED - that finding was that RM-F8 carried NO clause and NO stated limit describing how it classifies production versus test bytes, while the file it scans carries the identical item-extent hazard the storage droplets were repaired for. Re-derived at bytes this session: crates/hylla-mcp/src/tools/gdd.rs carries SEVEN cfg(test) attributes ABOVE its test module - :86, :99, :124, :137, :161, :174 and :1313 - with the module at :5910, so a first-attribute-wins scan sees production end at :86 and the population empties. THE RULE THE FILE ITSELF STATES FOUR TIMES, at :3006, :3139, :3277 and :3405: hold the edit guard BEFORE enforce_write_session derives the band, because a racing commit must not promote N to N+1 between the band read and this write. TWO LEGS INVERT IT, re-verified: run_gdd_commit calls enforce_write_session at :4264 and gdd_exclusive_guard only at :4272; run_gdd_abandon calls the session at :4594 and the guard at :4599. run_gdd_resume does it correctly, guard :2168 then session :2210. enforce_write_session derives the band at :1942 OUTSIDE the guard, run_gdd_commit re-derives it under the guard at :4297 and promotes THAT band at :4495, so the identity gate can validate against one band while the promote targets another; run_gdd_abandon wipes the band it read at :4609 with the same shape. WHAT THE DEVELOPER LOSES IF THIS DOES NOT LAND, per DC clause 2: a hylla_gdd_commit run concurrently with any other band-advancing operation can promote a band the identity gate never validated - which is the mechanism class that has already lost a committed HEAD once in this system. The fix is two statement moves. It preserves the stated reason for the current order at :4260-4263, that acquiring a lock reads and writes nothing.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC-B1",
+    "DC-A9"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/gdd.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "ORACLE. A test that RANGES over crates/hylla-mcp/src/tools/gdd.rs production bytes DERIVES its population as EVERY fn body in the file that CALLS enforce_write_session - never a name filter, never a hand-list - and asserts that in every such body which binds a gdd guard (gdd_exclusive_guard or gdd_edit_guard, both named because the file uses both) as a TOP-LEVEL statement, that binding precedes every enforce_write_session call in the body. It NAMES any body that inverts them. The measured population must be exactly the twelve bodies holding the twelve production call sites at :2210, :2315, :2416, :2577, :2719, :2846, :3014, :3147, :3285, :3413, :4264 and :4594, and the test asserts that COUNT so a thirteenth call site cannot appear unclassified. RED against the pre-change file at exactly run_gdd_commit (fn :4253, session :4264 then guard :4272) and run_gdd_abandon (fn :4581, session :4594 then guard :4599); GREEN at run_gdd_resume (guard :2168 then session :2210) and at the four edit legs that already order correctly (:3011 before :3014, :3144 before :3147, :3282 before :3285, :3410 before :3413).",
+    "GUARD, THE CLASSIFICATION MODEL, and this is round-3 MAJOR-3(b) closed - the source droplet had no clause on this at all and was protected only incidentally. Production-versus-test classification is by ITEM EXTENT: each cfg(test) attribute excludes ONLY the syntactic item or statement it annotates, and bytes after that item ends are production again. crates/hylla-mcp/src/tools/gdd.rs makes this mandatory rather than theoretical - re-derived at bytes, it carries SEVEN cfg(test) attributes above its test module, at :86, :99, :124, :137, :161, :174 and :1313 (:1313 annotates an impl GraphEditLeg), with the module at :5910. A first-attribute-wins scan ends production at :86 and the derived population is EMPTY. Asserted in BOTH directions, which is what a containment assertion alone cannot do: the measured production set MUST CONTAIN all twelve call sites listed in clause 1, AND MUST EXCLUDE a synthetic cfg(test) ITEM carrying an enforce_write_session call inserted above :5910. The exclusion half is the direction that has no in-tree instance and therefore needs a synthetic negative control.",
+    "GUARD, POPULATION DERIVATION. Because the population is CALLS-derived, run_graph_edit at :2248 is OUT OF POPULATION as a DERIVED FACT rather than a manual exclusion - it calls no enforce_write_session, re-verified this session. The test asserts that derived fact directly: run_graph_edit is absent from the measured population, AND a synthetic copy of that body with one enforce_write_session call added IS present and IS classified. So a future helper named anything at all - commit_inner, promote_and_stamp - enters the population automatically, where a run_ name filter would have left it outside both the ordering check and the exemption table while a sixth unguarded body shipped.",
+    "GUARD, LEXICAL SCOPE: within the population, a guard bound inside a NESTED block does NOT satisfy the ordering and its body is REPORTED. Asserted over a synthetic population member that binds a guard inside an inner block and then calls enforce_write_session after that block closes - which holds NOTHING at the session call yet satisfies textual precedence. The nested-binding shape is this file own idiom, which is why the check must be lexical rather than textual: run_graph_edit binds _delete_guard at :2267 and _edit_guard at :2274, :2278 and :2286 inside match arms, and the file documents at :2256-2262 and :2270-2272 why the arms differ. run_graph_edit is CORRECT, is out of population by clause 3, and NO clause in this droplet may turn red against it.",
+    "GUARD, THE COMPLETE EXEMPTION TABLE: population members that call enforce_write_session and bind NO guard are a DECLARED table with a reason each, and the test asserts SET-EQUALITY between the table and the measured set, so a sixth such body goes red rather than passing silently. EXACTLY FIVE, re-derived: run_gdd_read (fn :2307, session :2315), a READ leg taking no guard by design; and run_edit_region (:2400, :2416), run_create_file (:2566, :2577), run_delete_file (:2705, :2719) and run_move_file (:2834, :2846), all four reached ONLY through the dispatcher run_graph_edit at :2248, which holds the guard on their behalf at :2267, :2274, :2278 and :2286. Two distinct reasons, recorded separately. The dispatcher reason carries its own liveness condition, asserted here rather than commented: run_graph_edit is the ONLY production caller of those four, so a second production call path to any of them makes the reason false and the entry must go.",
+    "A commit and an abandon against a real in-process embedded libsql fixture still succeed end to end and still refuse a rival session identity, so the reorder buys the ordering without weakening the identity gate.",
+    "STATED COVERAGE LIMIT. The population derivation, the item-extent classifier and the lexical-scope check read the source TEXT of ONE file. They do NOT follow an enforce_write_session call reached through a trait object, a closure stored and invoked later, or a macro that does not contain the call text; they do not resolve a cfg_if, an include, or a cfg alias; and they do not reason about a guard bound in a CALLER and held across a call into a population member - that last shape is exactly the run_graph_edit exemption and is handled by a declared reason in clause 5, never by the instrument. SECOND LIMIT, and it is a behaviour the fix changes without an observable here: after the swap an unauthorized bound spawn targeting an artifact QUEUES on that artifact exclusive guard before the authority gate refuses it, where today it is refused immediately. Clause 6 observes only that a rival identity is still refused, which stays true either way, so the queueing change is UNCOVERED and is named here rather than assumed benign."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:1932",
+      "anchor_state": "existing",
+      "anchor_text": "async fn enforce_write_session(",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the call that DEFINES the population - private, no naming constraint"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:1942",
+      "anchor_state": "existing",
+      "anchor_text": "let band = self.artifact_head_band(artifact).await?.max(1);",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the unguarded band derivation"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:4264",
+      "anchor_state": "existing",
+      "anchor_text": "let session_pin = self.enforce_write_session(&artifact).await?;",
+      "importance": "critical",
+      "kind": "code",
+      "label": "commit takes the session pin FIRST - RED"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:4272",
+      "anchor_state": "existing",
+      "anchor_text": "let _exclusive_guard = self.gdd_exclusive_guard(&artifact).await;",
+      "importance": "critical",
+      "kind": "code",
+      "label": "commit takes the lock second"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:4594",
+      "anchor_state": "existing",
+      "anchor_text": "let _session_pin = self.enforce_write_session(&artifact).await?;",
+      "importance": "critical",
+      "kind": "code",
+      "label": "abandon takes the session pin FIRST - RED"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:4599",
+      "anchor_state": "existing",
+      "anchor_text": "let _exclusive_guard = self.gdd_exclusive_guard(&artifact).await;",
+      "importance": "high",
+      "kind": "code",
+      "label": "abandon takes the lock second"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:2168",
+      "anchor_state": "existing",
+      "anchor_text": "let _exclusive_guard = self.gdd_exclusive_guard(&artifact).await;",
+      "importance": "high",
+      "kind": "code",
+      "label": "resume orders correctly - must stay GREEN"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:2267",
+      "anchor_state": "existing",
+      "anchor_text": "let _delete_guard = self.gdd_exclusive_guard(&artifact).await;",
+      "importance": "high",
+      "kind": "code",
+      "label": "the nested-binding idiom - correct here, and the shape clause 4 must catch INSIDE the population"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:3011",
+      "anchor_state": "existing",
+      "anchor_text": "let _edit_guard = self.gdd_edit_guard(&artifact).await;",
+      "importance": "high",
+      "kind": "code",
+      "label": "a leg that already orders correctly - falsifier 2 subject"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:86",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "critical",
+      "kind": "code",
+      "label": "first of SEVEN item-level cfg(test) attributes - where first-attribute-wins empties the population"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:1313",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "critical",
+      "kind": "code",
+      "label": "seventh item-level attribute, on an impl GraphEditLeg"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:5910",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "high",
+      "kind": "code",
+      "label": "the REAL test module - the only attribute a mod-tests model would find"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 20,
+    "test_loc": 195,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -E test(gdd)",
+    "RUN THE FILTER FIRST and report the selected count; test(gdd) is broad and its count is the only evidence it selects the new assertions.",
+    "FALSIFIER 1, RUN AND OBSERVED RED. MUTATION: move the guard binding in run_gdd_resume at crates/hylla-mcp/src/tools/gdd.rs:2168 to below its enforce_write_session call at :2210. CLAUSE: acceptance clause 1. WHY THE RED IS REACHABLE BY THAT INSTRUMENT: run_gdd_resume is already in the derived population and already binds a top-level guard, so the ordering comparison for that body runs either way; the mutation flips only the comparison result and the test must NAME run_gdd_resume. No precondition is disturbed - the body still compiles, still calls the session, and the population count stays twelve.",
+    "FALSIFIER 2, RUN AND OBSERVED RED. MUTATION: take run_add_node at :2993, which orders correctly, and wrap its guard binding at :3011 in an inner block that closes before the session call at :3014. CLAUSE: acceptance clause 4, lexical scope. WHY REACHABLE: the body stays in the population and still binds a guard, so clause 4 instrument still examines it; only the binding SCOPE changes, which is the single input clause 4 reads. A textual-precedence oracle stays green here, which is exactly why this mutation and not falsifier 1 discriminates clause 4.",
+    "FALSIFIER 3, RUN AND OBSERVED RED. MUTATION: add a new private fn to gdd.rs that calls enforce_write_session, binds no guard, and is named nothing like run_. CLAUSES: the population COUNT assertion in clause 1 and the set-equality in clause 5, both. WHY REACHABLE: the count assertion reads the derived population size, which the new call site increments to thirteen; the set-equality reads the measured guardless set, which the new body joins as a sixth member against a five-entry table. Both instruments consume the derivation directly, so neither dies at setup.",
+    "FALSIFIER 4, RUN AND OBSERVED RED. MUTATION: insert a synthetic cfg(test) ITEM above :5910 that contains an enforce_write_session call, then flip the classifier from item-extent to first-attribute-wins. CLAUSE: acceptance clause 2, both directions. WHY REACHABLE: under first-attribute-wins production ends at the :86 attribute and the CONTAINMENT half goes red by measuring an empty population; under an attributes-ignored classifier the EXCLUSION half goes red by admitting the synthetic item. This is the mutation that discriminates item-extent from both of its neighbours, and it is the one the source droplet had no clause for.",
+    "CONTROL, MUST STAY GREEN AND MUST BE REPORTED: at HEAD-plus-fix, run_graph_edit is absent from the measured population and NO clause here is red against it. A droplet that turns red on run_graph_edit has mis-scoped its population and is BLOCKED, not fixed.",
+    "DO NOT CO-SCHEDULE. MUTATES crates/hylla-mcp; ordered after DC-B1 which mutates the same crate, and before every storage droplet, because crates/hylla-mcp/Cargo.toml:49 makes this command BUILD hylla-storage-libsql. If cascade 32 RM-D10 is live on crates/hylla-mcp/src/tools/gdd.rs, STOP AND REPORT."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

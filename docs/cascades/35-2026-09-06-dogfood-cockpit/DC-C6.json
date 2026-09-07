@@ -1,0 +1,90 @@
+{
+  "id": "DC-C6",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "make the shared cascade defaults fold derive its own coverage instead of enumerating consumers",
+  "objective": "NEW DROPLET, minted to close round-3 BLOCKING-3, which refuted the round-2 repair for reproducing its own defect one tier down. THE REFUTED SHAPE: RM-E8 acceptance[1] was titled EVERY DEFAULTS LAYER SURVIVES and then ENUMERATED four resolvers - the PDF caps, the audit key, weights and embed-batch. EXECUTED at bytes this session: crates/hylla-cli/src/cmd/common.rs:69-84 build_cascade pushes THREE defaults layers, DEFAULT_CONFIG_TOML at 72, WEIGHTS_DEFAULTS_TOML at 74 and EMBED_BATCH_DEFAULTS_TOML at 76, and DEFAULT_CONFIG_TOML is defined at 52 as gdd.wal_dir and nothing else. NOTHING in that clause resolved gdd.wal_dir, so a builder rewriting the fold and dropping that push stayed fully GREEN while hylla serve died at crates/hylla-cli/src/cmd/serve.rs:153 resolve_gdd_wal_dir with MissingKey - re-derive both. ADDING A FIFTH ENTRY TO THE LIST WOULD PRODUCE THE SAME DEFECT WITH A BIGGER NUMBER, so the population is DERIVED instead. THE DESIGN, two tiers. UNCONSTRUCTIBLE half: hylla-config publishes SHIPPED_DEFAULTS, an array of the defaults TOML bodies it owns, and build_cascade folds by ITERATING that array rather than by one push statement per constant, so omitting a hylla-config defaults layer from the fold stops being expressible. RANGE half: hylla-config publishes declared_keys, which returns the dotted leaf keys of a defaults body by going through Layer::defaults - Layer.entries is pub(crate) at crates/hylla-config/src/layers.rs:39 so a caller cannot flatten a TOML itself - and the hylla-cli test derives its whole key population from DEFAULT_CONFIG_TOML plus SHIPPED_DEFAULTS and asserts each key resolves against the cascade build_cascade actually returns. THIS DROPLET LANDS BEFORE EVERY LAYER-ADDING DROPLET IN THE SEGMENT so DC-C9 DC-C11 and DC-C14 inherit the lock rather than each carrying its own hand-listed guard, which is what let the defect travel.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC-C5"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE RANGE: every dotted key declared by DEFAULT_CONFIG_TOML or by any body in SHIPPED_DEFAULTS resolves against the cascade build_cascade(None) actually returns, with the key population derived through declared_keys at run time and NO key named anywhere in the test. A defaults body added to SHIPPED_DEFAULTS tomorrow is covered with no test edit, and gdd.wal_dir is covered TODAY, which the enumerating clause this replaces was not.",
+    "THE FOLD CANNOT SILENTLY SHRINK: build_cascade obtains every hylla-config defaults layer by ITERATING SHIPPED_DEFAULTS, so there is no per-constant push statement to delete and omitting one is not expressible in the fold. The diff contains no individual Layer::defaults call for a constant that SHIPPED_DEFAULTS carries. STATED COVERAGE LIMIT, and it is the real residual: a defaults definition that ships in hylla-config and is never ADDED to SHIPPED_DEFAULTS is invisible to both halves of this droplet, because it is then absent from the fold and from the derived key population together. Nothing here catches that, and no clause in this record claims to.",
+    "THE ENV LAYER CANNOT MASK A DROPPED PUSH. build_cascade pushes Layer::from_env last, so a HYLLA_ prefixed variable naming a derived key would satisfy the range clause with the defaults layer gone. The test therefore FAILS LOUD naming the variable if any environment variable matching the ENV_PREFIX translation of any derived key is set, rather than skipping or passing - re-derive ENV_PREFIX at crates/hylla-config/src/layers.rs:21 and the double-underscore nesting rule at 85 to 89. A masked pass here would make every later droplet inherit a lock that does not lock.",
+    "STATED COVERAGE LIMIT ON SCOPE, asserted so no later reader over-reads this droplet: the lock covers the hylla-cli shared cascade ONLY. It does NOT reach the hylla-mcp constructor at crates/hylla-mcp/src/tools/ingest.rs:703, which is DC-C8 and DC-C9, nor the devserver or Tauri cascades, neither of which binds pdfium and neither of which is in this segment. It also says nothing about a key a production resolver DEMANDS that no defaults body declares - that class fails loud as MissingKey at run time and is out of scope here.",
+    "FALSIFIER ONE, RUN and observed RED: delete the DEFAULT_CONFIG_TOML push from build_cascade while leaving the SHIPPED_DEFAULTS iteration in place. The range clause goes RED naming gdd.wal_dir with MissingKey. REACHABLE BY THAT CLAUSE OWN INSTRUMENT because the key population is derived from DEFAULT_CONFIG_TOML independently of whether the fold pushed it, so the key is still demanded while the layer supplying it is gone - this is exactly the mutation the refuted enumerating clause survived.",
+    "FALSIFIER TWO, RUN and observed RED and DISTINCT FROM ONE: replace the SHIPPED_DEFAULTS iteration with a hand-written push of its first element only. The range clause goes RED naming an embed-batch key while gdd.wal_dir stays resolvable, proving the range covers the hylla-config family rather than only the hylla-cli constant."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-cli/src/cmd/common.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "build_cascade at 69 to 84 with its three defaults pushes at 72 74 76, DEFAULT_CONFIG_TOML defined at 52 as gdd.wal_dir alone, and resolve_gdd_wal_dir at 101 - the consumer the refuted clause could not see; re-derive every line"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/serve.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "line 153 resolve_gdd_wal_dir - where hylla serve dies with MissingKey if the gdd layer is dropped; re-derive"
+    },
+    {
+      "ref": "crates/hylla-config/src/layers.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "Layer.entries is pub(crate) at 39 and flatten is private at 193, which is why declared_keys must live here; ENV_PREFIX at 21 and the double-underscore nesting rule at 85 to 89 are what the env-masking clause translates against"
+    },
+    {
+      "ref": "crates/hylla-config/src/lib.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the re-export surface - WEIGHTS_DEFAULTS_TOML at 58 and EMBED_BATCH_DEFAULTS_TOML at 35 are the two bodies SHIPPED_DEFAULTS carries at landing time; re-derive"
+    },
+    {
+      "ref": "docs/cascades/32-2026-09-06-remediation/RM-E-plan-qa-falsification-r3.json",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "doc",
+      "label": "BLOCKING-3 - the counterexample this droplet exists to make impossible, stated with its exact harm path"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:695-710",
+      "anchor_state": "existing",
+      "anchor_text": "an env-only cascade",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "resolve_doc_loader and its Cascade standard call with an empty defaults string and a literal None file argument - the second constructor this droplet lock deliberately does NOT reach, owned by DC-C8 and DC-C9"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 35,
+    "test_loc": 95,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-cli -E test(defaults_fold) - the derived-population lock against the cascade build_cascade actually returns; the narrowest command covering the oracle. The -p hylla-cli closure builds every crate this segment mutates, which is why this droplet is serial against all of them and is blocked_by DC-C5.",
+    "cargo nextest run -p hylla-config -E test(shipped_defaults) - declared_keys and the SHIPPED_DEFAULTS inventory alone, a separate crate suite from the fold half.",
+    "cargo check --workspace --all-targets --all-features - two new pub items land on hylla-config, which the devserver bin consumes, and that bin builds only under all-features.",
+    "FALSIFIER ONE, RUN and observed RED: delete the DEFAULT_CONFIG_TOML push from build_cascade; the range clause must go RED naming gdd.wal_dir with MissingKey.",
+    "FALSIFIER TWO, RUN and observed RED: replace the SHIPPED_DEFAULTS iteration with a hand-written push of its first element only; the range clause must go RED naming an embed-batch key while gdd.wal_dir stays resolvable."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

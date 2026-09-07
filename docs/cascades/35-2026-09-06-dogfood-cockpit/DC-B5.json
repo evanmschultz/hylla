@@ -1,0 +1,189 @@
+{
+  "id": "DC-B5",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "convert the read paths to the band fragment owner: reads.rs and search.rs",
+  "objective": "PORTED FROM RM-F6 unchanged in substance; its round-3 repair is the strongest in the source segment and the round-3 falsification raised nothing against it. Re-verified at bytes this session. The two READ files restate the predicate the owner DC-B4 introduces emits. Excluding comments and test bytes, crates/hylla-storage-libsql/src/reads.rs carries 13 production sites at :185, :187, :190, :192, :196, :201, :205, :210, :634, :720, :721, :770, :787 and crates/hylla-storage-libsql/src/search.rs carries 5 at :297, :298, :346, :361, :395. Earlier figures of roughly sixteen and eight counted trailing parameter-ordering COMMENTS as sites - crates/hylla-storage-libsql/src/reads.rs:725, :727, :728 and crates/hylla-storage-libsql/src/search.rs:302, :304, :305 - and those are comments and stay. BYTE-IDENTITY IS IMPOSSIBLE HERE and the oracle differs from DC-B4 accordingly: crates/hylla-storage-libsql/src/reads.rs:721 and crates/hylla-storage-libsql/src/search.rs:298 spell the inequality with angle brackets where the owner emits the exclamation form, and reads.rs:787 writes the complement operands in the reverse order to the owner canonical form. Both differences are semantically inert in SQLite and textually real, so the oracle is EXECUTED ROW-SET EQUIVALENCE against the pre-change predicate rather than string comparison. reads.rs is also the file that makes the SHARED item-extent classifier mandatory: it carries four cfg(test) attributes at :423, :440, :452 and :459 with production resuming at :464 and the real module at :1062, and five of its thirteen sites sit BELOW :440, so a first-attribute-wins scan reports ZERO survivors over a file where five arms are still hand-typed.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC-B4"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/reads.rs",
+    "crates/hylla-storage-libsql/src/search.rs",
+    "crates/hylla-storage-libsql/tests/band_source_scan.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "ORACLE. For every converted site the query built from the owner selects EXACTLY the same rows as the pre-change predicate, over real in-process embedded libsql. The pre-change predicate text is pinned verbatim in the test, both queries run, and equality of the two row-id sets is the observable. THE FIXTURE CARRIES FOUR ROW CLASSES ACROSS TWO SCOPES and both widenings are load-bearing. FOUR CLASSES: a committed row on a SCALE boundary, a LEGACY row strictly below SCALE, a working row at or above SCALE and off the boundary, and a NEGATIVE-snapshot row, each in open and closed windows. TWO SCOPES: a second artifact-and-branch pair carrying all four classes, so a fragment that loses its own parentheses turns the site scope prefix AND (A OR B) into (prefix AND A) OR B and returns the OTHER artifact rows - which a single-scope fixture cannot see, because there every B-true row already satisfies the prefix and the two row-id sets stay equal. The negative row is needed because SQLite truncates toward zero, so a negative snapshot modulo SCALE is itself: the working form excludes a negative by its floor while the complement admits it by the less-than arm, and crates/hylla-storage-libsql/src/artifact_mutation.rs:62 and :190 carry a non-modulo negative-sentinel disjunct that depends on the distinction.",
+    "GUARD: the ranging scan is extended to crates/hylla-storage-libsql/src/reads.rs and crates/hylla-storage-libsql/src/search.rs and finds zero hand-typed band predicate in either file production bytes, NAMING any survivor by line. It is red against the pre-change files at exactly the 13 reads.rs lines and 5 search.rs lines the objective enumerates, and at NO comment line. It classifies production versus test through the SHARED item-extent classifier DC-B3 mints, and reads.rs is the file that makes that mandatory: four cfg(test) attributes at crates/hylla-storage-libsql/src/reads.rs:423, :440, :452 and :459 with production resuming at :464, so a first-attribute-wins scan reports zero survivors while :634, :720, :721, :770 and :787 are still hand-typed. THIS CLAUSE IS RED unless the scan names all thirteen of those lines including those five.",
+    "GUARD: the scan recognises BOTH inequality spellings. A source that survives by spelling the predicate with angle brackets rather than the exclamation form is the refutation this clause exists to prevent, and it is a LIVE one - crates/hylla-storage-libsql/src/reads.rs:721 and crates/hylla-storage-libsql/src/search.rs:298 carry the angle-bracket spelling at HEAD while every other file in the crate carries the exclamation form.",
+    "STATED COVERAGE LIMIT, TEXT: the scan matches the modulo operator adjacent to a snapshot or version column inside one string literal, in production bytes as the shared classifier defines them. It does NOT catch a predicate split across a concatenation boundary, one generated by a macro that does not contain the text, one in a comment, or a Rust-level modulo outside a string literal.",
+    "STATED COVERAGE LIMIT, OPERATOR SPACE: the scan ENUMERATES two inequality spellings and does NOT cover the other SQLite expressions of the same predicate - a greater-than-zero form, or a negated equality - nor a rewrite such as a BETWEEN over the non-zero remainder range. Neither is at HEAD; both are FUTURE escapes and are named so the guard is not read as covering the operator space. Closing them needs an expression-level instrument rather than a text scan and is out of scope for this droplet. Because this clause ENUMERATES, it is a GUARD and not the oracle: the oracle is clause 1, which is behavioural and does not depend on any spelling."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:440",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "critical",
+      "kind": "code",
+      "label": "second of FOUR cfg(test) attributes - five conversion sites live BELOW it in production"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:464",
+      "anchor_state": "existing",
+      "anchor_text": "Internal state for",
+      "importance": "critical",
+      "kind": "code",
+      "label": "production resumes here"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:634",
+      "anchor_state": "existing",
+      "anchor_text": "AND succ.version_start",
+      "importance": "critical",
+      "kind": "code",
+      "label": "first site a first-attribute-wins scan silently drops"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:720",
+      "anchor_state": "existing",
+      "anchor_text": "(version_end IS NULL OR (version_end > ? AND version_end % ? = 0)",
+      "importance": "critical",
+      "kind": "code",
+      "label": "production working-end-stamp arm with BARE placeholders"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:721",
+      "anchor_state": "existing",
+      "anchor_text": "OR (version_end >= ? AND version_end % ?",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the angle-bracket spelling an exclamation-only scan would miss"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:770",
+      "anchor_state": "existing",
+      "anchor_text": "clauses.push(\"version_start % ? = 0\".to_string());",
+      "importance": "high",
+      "kind": "code",
+      "label": "committed-boundary-only site below the fourth attribute"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:787",
+      "anchor_state": "existing",
+      "anchor_text": "clauses.push(\"(version_start < ? OR version_start % ? = 0)\".to_string());",
+      "importance": "critical",
+      "kind": "code",
+      "label": "parenthesised AT THE SITE, operands REVERSED - the parens the conversion must not lose"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:1062",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "high",
+      "kind": "code",
+      "label": "the REAL test module"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/search.rs:297",
+      "anchor_state": "existing",
+      "anchor_text": "(n.version_end IS NULL OR (n.version_end > ? AND n.version_end % ? = 0)",
+      "importance": "high",
+      "kind": "code",
+      "label": "production working-end-stamp arm"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/search.rs:298",
+      "anchor_state": "existing",
+      "anchor_text": "OR (n.version_end >= ? AND n.version_end % ?",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the second angle-bracket spelling"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/search.rs:519",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "high",
+      "kind": "code",
+      "label": "search.rs single test boundary"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/artifact_mutation.rs:62",
+      "anchor_state": "existing",
+      "anchor_text": "AND (snapshot < 0 OR (snapshot >= ?3 AND snapshot % ?3 != 0))",
+      "importance": "high",
+      "kind": "code",
+      "label": "the NEGATIVE sentinel arm - why the fixture needs a negative row"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/band_sql.rs",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the owner DC-B4 introduces"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/tests/band_source_scan.rs",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the shared classifier DC-B3 mints and this droplet extends"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:423",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "high",
+      "kind": "code",
+      "label": "STATEMENT-level cfg(test) inside the body of row_stream - first of four"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:452",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "high",
+      "kind": "code",
+      "label": "third attribute"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:459",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "high",
+      "kind": "code",
+      "label": "fourth attribute"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 95,
+    "test_loc": 200,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-storage-libsql -E test(band_sql) + test(band_source_scan) + test(reads) + test(search)",
+    "RUN THE FILTER FIRST and report the selected count. The union spelling is test(a) + test(b); the alternation form test(a|b) selects ZERO literally.",
+    "FALSIFIER 1, RUN AND OBSERVED RED. MUTATION: change the owner working emitter to drop the band floor, emitting the modulo arm alone. CLAUSE: acceptance clause 1. WHY THE RED IS REACHABLE: the fixture carries a LEGACY row strictly below SCALE that the floor excludes and the floorless form admits, so the two row-id sets diverge for every working-form site. The query still runs and the fixture is untouched, so nothing dies at setup.",
+    "FALSIFIER 2, RUN AND OBSERVED RED. MUTATION: restore the angle-bracket inequality spelling by hand at crates/hylla-storage-libsql/src/reads.rs:721. CLAUSE: acceptance clause 3. WHY REACHABLE: clause 3 instrument is the source scan, and the mutation reintroduces the predicate shape in the spelling the clause exists to recognise, on a line the shared classifier reports as production. A scan written only from the owner emitted spelling stays GREEN, which is the discrimination.",
+    "FALSIFIER 3, RUN AND OBSERVED RED, and it is the mutation a single-scope fixture cannot detect. MUTATION: strip the parentheses from the owner committed-or-legacy emitter. CLAUSE: acceptance clause 1. WHY REACHABLE: with a SECOND artifact-and-branch pair seeded, the unparenthesised disjunction re-associates past the scope prefix and the query returns the other scope rows, so the row-id sets differ. With one scope they would not, which is why the two-scope half is stated as load-bearing rather than as fixture generosity.",
+    "FALSIFIER 4, RUN AND OBSERVED RED. MUTATION: fold the non-modulo negative-sentinel disjunct at crates/hylla-storage-libsql/src/artifact_mutation.rs:62 into the owner. CLAUSE: acceptance clause 1. WHY REACHABLE: the fixture carries a NEGATIVE-snapshot row, and the folded form and the site-local form disagree about it because SQLite truncates toward zero, so the row-id sets differ on exactly that row. The source scan stays GREEN under this mutation by construction, which is why the coverage limit in DC-B6 clause 4 says the property is over the modulo TEXT.",
+    "RE-RUN THE DC-B3 CLASSIFIER CONTROLS as part of this droplet green: the reads.rs production-line assertion must still name :634, :720, :721, :770 and :787 AFTER conversion, since the conversion moves those lines.",
+    "DO NOT CO-SCHEDULE. MUTATES crates/hylla-storage-libsql and EXTENDS the shared test file. Ordered strictly after DC-B4 and before DC-B6. May not run beside DC-B1 or DC-B2, whose commands build this crate through crates/hylla-mcp/Cargo.toml:49."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

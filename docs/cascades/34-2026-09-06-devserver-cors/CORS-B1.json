@@ -12,7 +12,8 @@
   "blocked_by": [],
   "paths": [
     "crates/hylla-fe-api/src/bin/devserver.rs",
-    "app/tests/e2e/cors.spec.ts"
+    "app/tests/e2e/cors.spec.ts",
+    "app/tests/e2e/settled-summary.spec.ts"
   ],
   "crates": [
     "hylla-fe-api"
@@ -207,6 +208,11 @@
       "ts": "2026-09-07T00:12:12Z",
       "author": "orchestrator",
       "body": "UNBLOCKED FROM CORS-SEAL under the DL-237 build exit recorded on the seal. The builder may dispatch. WHAT THE BUILDER MUST KNOW ABOUT THIS RECORD'S HISTORY, because it changes how much to trust the text: this droplet has been through TWO plan-QA rounds and TWO repairs, and the SECOND repair exists because the FIRST one - written by the orchestrator by hand, pasting a lens's proposed replacement text verbatim into acceptance - introduced two of the three BLOCKING findings round 2 then raised. The current text was authored by a planner against both round-2 lens records. Treat every clause as load-bearing and every line number in it as a hint to RE-DERIVE. THE ONE HOLE THAT MATTERED is closed and is the clause to protect: a foreign-Origin POST to a route that does not exist must answer 403, never 404 or 405, because that single request is what kills a path-keyed implementation - and a path-keyed implementation passes every other clause in this array while leaving the droplet's whole purpose unmet."
+    },
+    {
+      "ts": "2026-09-07T00:30:30Z",
+      "author": "orchestrator",
+      "body": "PATH SCOPE WIDENED, and the builder was right to stop rather than reach for it. app/tests/e2e/settled-summary.spec.ts holds a LEDGER that must name EVERY file in the spec directory, so creating a new spec mechanically entails one registration line there - it is the SAME seam as adding the spec, not a second one, which is why this is a widened path rather than a successor droplet. Inventing a droplet for one mechanically-entailed line would be exactly the added complexity the developer has twice ruled against. THE BUILDER'S CONDUCT HERE IS THE STANDARD: it hit a red tier caused by a file outside its declared paths, VERIFIED the remedy - rg for a readiness marker in cors.spec.ts returns exit 1, so the correct disposition is not-readiness - and reported it instead of editing out of scope. Editing it would have destroyed the attribution the parallel model depends on. The planner defect is mine to record: a droplet minting a new e2e spec must carry this path from the start, since in this repo the LEDGER entry is entailed by the spec's existence."
     }
   ],
   "outcome": null,

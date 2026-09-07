@@ -1,0 +1,174 @@
+{
+  "id": "DC-B",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "architecture: the seams the GDD ingest-edit-commit loop rests on",
+  "objective": "Ported from cascade 32 RM-F, the ONE repair in that cascade that landed a SUPPORTED proof verdict, and re-cut against DC clause 2 (product-observable membership) and DC clause 3 (no refuted clause ported unchanged). THREE OF THE NINE SOURCE DROPLETS DO NOT PORT, each for a stated reason rather than a silent drop. RM-F2, the xtask storage-impl gate, is BUILD TOOLING - its only observable is a checker report, which DC clause 2 names as belonging in the tooling cascade - and it separately carries an unclosed round-3 MAJOR-6 (a rustfmt-wrapped multi-line impl header escapes a line-based matcher, and the gate universal is over method NAMES only, so a forwarder that is PRESENT but fabricates passes it completely - which is the exact bug DC-B1 exists to close). RM-F3, the ContributionShare unit type, is entirely fusion and audit contribution percentage, and DC clause 1 puts workflows and fusion OUT of scope and keeps them out. RM-F9, the git-plumbing move into hylla-gdd, is DEFERRED WHOLE - the argument is in the segment comment, and it is the only source droplet whose findings are closed by NOT porting it. WHAT PORTS: six droplets plus one NEW droplet minted from a round-3 falsification MAJOR the source segment recorded but never planned. THE SEGMENT IS ONE STRICT TOTAL ORDER, not two lanes. The source records claim the hylla-mcp lane and the hylla-storage-libsql lane are disjoint by command. That is FALSE and the warrant is crates/hylla-mcp/Cargo.toml:49, which declares hylla-storage-libsql as a DEV-dependency, so cargo nextest run -p hylla-mcp BUILDS hylla-storage-libsql and no droplet MUTATING that crate may be co-scheduled with either mcp droplet. Derived from the manifest, not from intent.",
+  "status": "in_progress",
+  "risky": false,
+  "blocked_by": [
+    "DC-A9"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs",
+    "crates/hylla-mcp/src/tools/gdd.rs",
+    "crates/hylla-storage-libsql/src/schema.rs",
+    "crates/hylla-storage-libsql/src/reconcile.rs",
+    "crates/hylla-storage-libsql/src/reads.rs",
+    "crates/hylla-storage-libsql/src/search.rs",
+    "crates/hylla-storage-libsql/src/mapping.rs"
+  ],
+  "crates": [
+    "hylla-mcp",
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "MEMBERSHIP, and it is checked per child against DC clause 2. Every child names, in its own objective, the thing a developer driving the ingest-edit-commit loop loses if it does not land. DC-B1 and DC-B2 are DIRECT: an ingest that fabricates a clean stranded-row sweep, and a commit that validates one band while promoting another. STATED COVERAGE LIMIT, AND IT IS A FORK THE ORCHESTRATOR OWNS: DC-B3 through DC-B7 are DIVERGENCE PREVENTION, and their oracles assert that NOTHING changes - byte-identity, row-set equivalence, a source scan. Under a literal reading of DC clause 2 a developer notices nothing if they do not land, so their membership rests on the band predicate being the mechanism that already lost a committed HEAD once (crates/hylla-storage-libsql/src/reconcile.rs:74-77 records it) and losing a HEAD being exactly the dogfood loop failure. I did not silently pick: if the orchestrator reads DC clause 2 strictly, DC-B3 through DC-B7 move to the tooling cascade as a block and DC-B1 and DC-B2 stand alone.",
+    "SERIALIZATION. The seven children form ONE STRICT TOTAL ORDER - DC-B1, DC-B2, DC-B3, DC-B4, DC-B5, DC-B6, DC-B7 - and no two are ever co-scheduled. The warrant is a manifest, not an intent: crates/hylla-mcp/Cargo.toml:49 declares hylla-storage-libsql as a DEV-dependency, so cargo nextest run -p hylla-mcp builds it, and a droplet MUTATING crates/hylla-storage-libsql/src may not run beside a droplet whose validation builds that crate. The source segment claimed these were two disjoint lanes; that claim is refuted here. Within the storage run DC-B3 additionally mints crates/hylla-storage-libsql/tests/band_source_scan.rs which DC-B4, DC-B5, DC-B6 and DC-B7 all extend, so the shared file is a serial resource on top of the crate collision.",
+    "NO CHILD IS BLOCKED BY A NODE IN CASCADE 32, satisfying DC clause 4. Two enabling conditions are recorded rather than silently assumed, each with a stop-and-report. (a) The source RM-F1 was blocked_by RM-E2, RM-E5, RM-E6 and RM-E7 because those nodes edit crates/hylla-mcp/src/tools/ingest.rs, lib.rs, filter.rs and registry.rs. (b) The source RM-F8 was blocked_by RM-D10, which edits crates/hylla-mcp/src/tools/gdd.rs. If the remediation cascade is still live on those files when DC-B1 or DC-B2 is dispatched, the builder STOPS AND REPORTS the collision; it does not merge around it. A discovered unavoidable dependency is a finding against DC clause 4 and against the split premise, not a detail to absorb.",
+    "EVERY ROUND-3 BLOCKING AND MAJOR AGAINST A PORTED DROPLET IS CLOSED IN THAT DROPLET RECORD, WHICH CITES THE FINDING AND HOW. The three BLOCKINGs all landed on RM-F9 and are closed by DEFERRING it - the nondeterministic commit-hash oracle, the seven-variant syntax scan that crates/hylla-mcp/src/tools/gdd.rs:4790 evades via orig.into(), and the byte-false no-self warrant refuted by :4779-4781 - and the deferral argument is in the segment comment, not in an unminted node. The six MAJORs are closed as follows: MAJOR-1 and its unstated propagation into RM-F7 change the fix SHAPE in DC-B3 and the exemption table in DC-B6; MAJOR-2 adds a negative control to DC-B3; MAJOR-3 gives DC-B2 the classification model it never had; MAJOR-4 becomes the new droplet DC-B7; MAJOR-5 rewrites the DC-B6 stated limit; MAJOR-6 lands on RM-F2, which does not port."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/Cargo.toml:49",
+      "anchor_state": "existing",
+      "anchor_text": "hylla-storage-libsql = { path = \"../hylla-storage-libsql\" }",
+      "importance": "critical",
+      "kind": "config",
+      "label": "the DEV-dependency that makes the two lanes ONE serial chain"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:145",
+      "anchor_state": "existing",
+      "anchor_text": "struct StorageAdapter(std::sync::Arc<dyn Storage>);",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the forwarder DC-B1 deletes"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:4264",
+      "anchor_state": "existing",
+      "anchor_text": "let session_pin = self.enforce_write_session(&artifact).await?;",
+      "importance": "critical",
+      "kind": "code",
+      "label": "commit takes the session pin before the guard - DC-B2 red set"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:4790",
+      "anchor_state": "existing",
+      "anchor_text": "return Err(orig.into());",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the into() edge that refutes the RM-F9 seven-variant syntax scan"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/gdd.rs:5431",
+      "anchor_state": "existing",
+      "anchor_text": "let secs = std::time::SystemTime::now()",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the clock that makes the RM-F9 commit-hash oracle nondeterministic"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:53",
+      "anchor_state": "existing",
+      "anchor_text": "const SCHEMA_SQL: &str = r#\"",
+      "importance": "critical",
+      "kind": "code",
+      "label": "SCHEMA_SQL is a const - why SCALE interpolation is not constructible"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/mapping.rs:337",
+      "anchor_state": "existing",
+      "anchor_text": "if snapshot < 0 || (snapshot >= Snapshot::SCALE && snapshot % Snapshot::SCALE != 0) {",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the THIRD Rust band predicate the source segment missed - DC-B7"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:662",
+      "anchor_state": "existing",
+      "anchor_text": "pub(crate) fn is_gdd_working_band(s: Snapshot) -> bool {",
+      "importance": "high",
+      "kind": "code",
+      "label": "the Rust predicate owner"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reconcile.rs:74",
+      "anchor_state": "existing",
+      "anchor_text": "START and END",
+      "importance": "high",
+      "kind": "code",
+      "label": "the recorded lost-HEAD incident this segment exists to prevent recurring"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T00:05:00Z",
+      "author": "cascade-planner-opus",
+      "body": "RM-F9 IS DEFERRED WHOLE, AND HERE IS THE ARGUMENT, made explicitly as the brief requires rather than by omission. RM-F9 moves 14 symbols and 585 production lines of git plumbing out of crates/hylla-mcp/src/tools/gdd.rs into hylla-gdd and drops the gix dependency. FOUR REASONS, in order of weight. ONE, ITS OUTCOME IS INVISIBLE TO THE DEVELOPER AND DC CLAUSE 2 IS THE MEMBERSHIP TEST. Its own oracle asserts that the commit produces the SAME hash and the abandon restores the SAME tree - the droplet succeeds precisely when nothing changes. Nothing in the ingest-edit-commit loop needs gix to live in hylla-gdd. TWO, TWO OF THE THREE ROUND-3 BLOCKINGS ARE DEFECTS OF THE MOVE ORACLE, NOT OF THE CODE, WHICH MEANS THE MOVE AT THIS SIZE CANNOT BE GIVEN ONE. BLOCKING-1: the only oracle is a commit-hash equality, and crates/hylla-mcp/src/tools/gdd.rs:5431 mints the committer time from SystemTime::now, re-verified at bytes this session, with no clock seam anywhere in the moved block; two runs a second apart differ, and the pre-change code is deleted by the same droplet so its hash cannot be held. The only landable form is that a hash is produced, which an inert change satisfies. BLOCKING-2: the EXACTLY SEVEN VARIANTS claim was derived by scanning for the text GddToolError:: and is refuted by an into() edge - :4790 is a bare return of orig.into() where orig is a CoordinatorError, and impl From at :1105-1119 mints RegionConflict, Drift, Exists, NotFound or Session, FOUR of which are outside the named seven. Both re-verified this session. That is the tier-2 failure the method names outright: a source scan is a syntax recogniser, not semantics. THREE, BLOCKING-3 REFUTES THE SIZING AS WELL AS THE WARRANT. The objective and clause 6 BOTH assert that verify_abandon_undisturbed uses no self. Bytes at :4779-4781 are a match on self.gdd().verify_raw_hash - it is coupled to the server, and the demotion needs a Coordinator threaded in and its call site re-typed, which is production work in none of the objective, the clause, or the 14/585/300/5 sizing. A false warrant inside a STATED SCOPE clause, asserted twice so a builder does not re-derive it, is worse than a missing one. FOUR, IT IS THE ONLY RISKY DROPLET, IT OWES AN EXECUTED PROBE AND A CROSS-FAMILY SOL HIGH LENS THAT IT HAS NEVER HAD, AND A READING LENS FOUND THREE INDEPENDENT DEFECTS ON IT IN ONE PASS. WHAT A SUCCESSOR WOULD NEED, recorded so the deferral is not a dead end: a clock seam in the moved commit path so the hash is reproducible, which is production work to be sized; a variant set DERIVED from every construction AND every into or From edge reachable from the moved bodies rather than from a text scan; a re-sized plan that carries the Coordinator threading; and a decision about whether the move belongs in this cascade at all given reason one. I did NOT mint a node for it, because DC clause 5 makes a node with an objective and no acceptance a NOTE that does not count as minted, and I hold no acceptance array for it that is not refuted."
+    },
+    {
+      "ts": "2026-09-06T00:06:00Z",
+      "author": "cascade-planner-opus",
+      "body": "THE TWO OTHER NON-PORTS, and the ONE FORK the orchestrator owns. RM-F2, the xtask storage-impl gate, does NOT port: DC clause 2 names a droplet whose only observable is a checker report as belonging in the tooling cascade, and this is one. It separately carries an unclosed round-3 MAJOR-6 with two halves, both real: a rustfmt-wrapped multi-line impl header defeats the line-based matcher it lifts from crates/hylla-mcp/src/tools/skill.rs:2108, and the gate universal is over method NAMES ONLY, so a forwarder that is PRESENT but FABRICATES - which is exactly the reconcile_working_band bug DC-B1 closes - passes it completely. It should be re-cut in the tooling cascade against that finding, not carried. RM-F3, the ContributionShare unit type, does NOT port: it is entirely fusion and audit contribution percentage, and DC clause 1 puts workflows and fusion OUT of scope and keeps them out. Its round-2 work was verified and should move rather than be rewritten - and its proof lens MINOR-B, that crates/hylla-harness/src/promote.rs:33, :101 and :180 hold hylla_audit Contribution in production while hylla-harness is absent from its crates list, travels with it. THE FORK, stated because HYLLA section 5 forbids silently picking. DC-B3 through DC-B7 are DIVERGENCE PREVENTION and their oracles assert that NOTHING changes - byte-identity, executed row-set equivalence, source scans, a derived boundary partition. Under a strict reading of DC clause 2 a developer notices nothing if they do not land, and they would move to the tooling cascade as a block, leaving DC-B1 and DC-B2 as the whole segment. I minted them here because the brief named the classifier and the four-row-class fixture as things to verify and port, because four rounds of lens work would be lost by dropping them, and because the band predicate is the mechanism that already lost a committed HEAD once, which is the dogfood loop own failure mode. Re-parenting them is cheap; re-planning them is not. THE ORCHESTRATOR DECIDES, and DC-B acceptance clause 1 carries the fork so the decision is not lost."
+    },
+    {
+      "ts": "2026-09-06T00:07:00Z",
+      "author": "cascade-planner-opus",
+      "body": "PROCESS AND RESIDUALS. GRAPHIFY-FIRST performed: graph_stats returned 19456 nodes and 50558 edges before any other work. Every coordinate written into these seven records was RE-DERIVED at bytes this session by Read or rg, never taken from a source record - including the ones the source records got right. THE ONE CLAIM I CORRECTED IN THE SOURCE THAT NO LENS RAISED: RM-F and both its round-2 and round-3 comments assert that the hylla-mcp lane and the hylla-storage-libsql lane are DISJOINT BY COMMAND and may start concurrently. That is FALSE. crates/hylla-mcp/Cargo.toml:49 declares hylla-storage-libsql as a DEV-dependency, so cargo nextest run -p hylla-mcp BUILDS it, and no droplet MUTATING that crate may be co-scheduled with either mcp droplet. The segment is therefore ONE STRICT TOTAL ORDER, DC-B1 through DC-B7, derived from the manifest rather than from intent. RESIDUALS THE ORCHESTRATOR OWNS. (1) NEXTEST FILTERS ARE STILL UNRUN - the brief forbids cargo with a full workspace gate live and two sibling planners working, so no -E expression in any DC-B validation_plan has been executed once. Every child carries a RUN THE FILTER FIRST line requiring the selected count before a green is trusted, and every union is spelled test(a) + test(b) because the alternation form selects ZERO literally. DC-B3, DC-B4, DC-B5, DC-B6 and DC-B7 all name band_source_scan, a binary that does not exist yet, so those terms select zero until DC-B3 mints it and the builder must say so. (2) NO PROBE WAS RUN and no droplet here is marked RISKY - the one RISKY source droplet is the one that does not port. If the orchestrator restores RM-F9 in any form it is RISKY and owes an executed probe plus a Sol HIGH cross-family lens. (3) CROSS-CASCADE COLLISION SWEEP IS OWED. DC-B1 and DC-B2 carry stop-and-report conditions against cascade 32 RM-E2, RM-E5, RM-E6, RM-E7 and RM-D10 rather than blocked_by edges, because DC clause 4 forbids the edge. Someone must check whether those nodes are still live on crates/hylla-mcp before either is dispatched. (4) I DID NOT AUTHOR ANY QA NODE. NO shell-read or heredoc-preferring instruction block was delivered to me at any point in this session - I never saw one, so there was nothing to refuse. Zero cargo, zero pnpm, zero git mutation, no grep (rg only), no python3 -c in any spelling, all writes through node.py. One command was DENIED by the gate: an accidental sed invocation inside an otherwise read-only compound command; I dropped it and re-spelled the read through the Read tool, and attempted no workaround."
+    },
+    {
+      "ts": "2026-09-06T00:10:00Z",
+      "author": "cascade-planner-opus",
+      "body": "CHECKER STATE and OWED NON-WRITABLE FIELD EDITS. check_nodes.py over docs/cascades/35-2026-09-06-dogfood-cockpit reports ZERO remaining content failures against DC-B or any of its seven children - every ambiguous bare filename is qualified, every cited coordinate is covered by a context_block whose anchor_text was byte-verified this session, every child carries non-empty acceptance, paths, crates, validation_plan and measured sizing, and DC-B1 through DC-B7 are transitively blocked_by DC-SEAL. TWO FAILURES REMAIN AGAINST DC-B AND NEITHER IS MINE TO CLEAR: the MISSING plan-QA twins DC-B-plan-qa-proof and DC-B-plan-qa-falsification, and the DC-SEAL blocked_by list, which is missing those two plus the four A and C twins. A planner does not author QA nodes (METHODOLOGY section 4.6). OWED EDIT 1, on DC-SEAL, which I do not own: add DC-B-plan-qa-proof and DC-B-plan-qa-falsification to its blocked_by, alongside the A and C twins the sibling planners owe. OWED EDIT 2, for the orchestrator to RECONSIDER rather than to apply blindly: I set DC-B blocked_by DC-A9 and DC-B2 blocked_by DC-A9, because the checker found both DC-B and DC-B2 sharing crates/hylla-mcp/src/tools/gdd.rs with DC-A9 and no ordering between them. The DC-B2 edge is correct and should stay - two droplets on one file need an order. The DC-B edge is a SEGMENT blocked by a DROPLET in a sibling segment, which is structurally odd and exists only because DC-B paths are a rollup of its children; if the orchestrator prefers, drop crates/hylla-mcp/src/tools/gdd.rs from DC-B paths and remove that one edge instead, and the DC-B2 edge alone carries the real ordering. I did not pick between those two silently and I state that I do not know which the sibling planner intends for DC-A9 scope."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T00:00:00Z",
+      "by": "cascade-planner-opus",
+      "basis": "Segment aggregate, summed from the seven child records: prod_symbols 2+2+0+2+0+0+0, prod_loc 12+20+6+125+95+115+12, test_loc 70+195+190+120+200+190+80, prod_files 1+1+1+3+2+4+1. Against the SOURCE RM-F round-3 aggregate of 25/1297/1520/31 the fall is almost entirely the three droplets that do NOT port: RM-F2 at 2/195/175/2, RM-F3 at 2/110/160/11 and RM-F9 at 14/585/300/5, which together are 18 symbols, 890 prod lines, 635 test lines and 18 files. The remaining moves are four, each traceable to a finding. DC-B2 test_loc 165 to 195 for the classification model round-3 MAJOR-3(b) found missing. DC-B3 prod_loc 20 to 6 and test_loc 150 to 190, because MAJOR-1 refuted the SCALE-interpolation fix shape - SCHEMA_SQL is a const at schema.rs:53 - so the production edit collapses to a why-comment and the binding moves into a derived test, plus MAJOR-2 negative control. DC-B4 prod_loc 130 to 125 and test_loc 130 to 120, because the DECIMAL placeholder token is struck: its only consumer was the schema routing DC-B3 refutes. DC-B6 prod_files 5 to 4 and prod_loc 130 to 115 for the same reason, with test_loc 170 to 190 for the two-entry exemption table and the rewritten stated limit. DC-B7 is NEW at 0/12/80/1, minted from round-3 MAJOR-4. Telemetry per DL-241, never a veto.",
+      "derived": {
+        "prod_symbols": 4,
+        "prod_loc": 385,
+        "test_loc": 1045,
+        "prod_files": 13
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 4
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 385
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 1045
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 13
+        }
+      }
+    }
+  ]
+}

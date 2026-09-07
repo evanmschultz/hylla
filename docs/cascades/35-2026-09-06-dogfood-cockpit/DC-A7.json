@@ -1,0 +1,124 @@
+{
+  "id": "DC-A7",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "M2d: the allow_dirty consent cannot survive a reload - the non-stickiness lock",
+  "objective": "DC-A6 proves the checkbox reaches the wire. THIS droplet owns the safety property: allow_dirty is per-run opt-in and NEVER sticky. THE ORACLE IS RE-DERIVED, NOT ADJUSTED, because TWO previous attempts failed on the SAME mechanism and a third variation of either would fail the same way. Attempt one was a Playwright reload; it is blind because app/src/lib/hylla/transport.ts:109 makes isTauriRuntime false in a Chromium page, so a write through the @tauri-apps/plugin-store LazyStore idiom this app persists through is inert there. Attempt two was a jsdom egress-set assertion; it is blind for the SAME reason - jsdom is also a non-Tauri host - and the SHIPPED idiom in this app GATES the persistence call on that probe, at app/src/modules/theme/ThemeProvider.tsx:188. Under that implementation the branch is never taken, the recorded egress set is empty, and a sticky desktop checkbox passes both instruments. THE ROOT CAUSE IS THE HOST SHAPE, NOT THE CHANNEL LIST, so the new oracle ranges over the host shape: it runs the SAME scenario under BOTH values isTauriRuntime can return, and it asserts the END property - a fresh mount comes up unchecked - rather than watching an enumerated set of channels.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "DC-A6"
+  ],
+  "paths": [
+    "app/src/features/graph/GraphPage.tsx",
+    "app/src/features/graph/IngestLauncher.rehydration.test.tsx",
+    "app/tests/e2e/ingest-dirty-nonsticky.spec.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "IngestLauncher becomes a NAMED export from app/src/features/graph/GraphPage.tsx so the consent control can be mounted in isolation. Behaviour unchanged. NO new dependency: the testing-library react package at version 16.3.3 is declared at app/package.json:125 and jsdom 30.0.1 at :131, both already dev-only, and app/vite.config.ts:27-29 declares only a test.exclude with no global environment, so the new file selects jsdom with a per-file vitest-environment docblock. This would be the FIRST jsdom test under app/src - no file there imports the testing-library react package today - so there is no setupFiles and no automatic cleanup, and the test unmounts explicitly rather than relying on one.",
+    "ONE ORACLE in app/src/features/graph/IngestLauncher.rehydration.test.tsx, and it RANGES over the host shape rather than over a channel list. isTauriRuntime returns a boolean, so its production codomain is exactly TWO values and the test runs the SAME scenario under BOTH. BROWSER SHAPE: __TAURI_INTERNALS__ absent, as in a Chromium page and as in plain vitest. DESKTOP SHAPE: __TAURI_INTERNALS__ installed on globalThis with a FAITHFUL in-memory handler for the plugin store commands, so isTauriRuntime is TRUE and a LazyStore call actually reads and writes instead of throwing. SCENARIO, identical in both: mount IngestLauncher, CHECK the box, unmount, then mount a FRESH instance with the module registry reset and the ambient host state - jsdom Web Storage, cookies, location, and the stubbed IPC store - left INTACT, which is what a reload does. ASSERTION: the consent control on the fresh mount reads UNCHECKED. This is an END-PROPERTY assertion, so it does not care WHICH mechanism a persist used; the gated idiom that defeated both previous attempts turns the DESKTOP arm red here because that arm makes the gate true.",
+    "POSITIVE CONTROL ON THE INSTRUMENT, in the same file, and the oracle is not accepted without it: a StickyProbe component that DELIBERATELY persists a value through its arm own channel and rehydrates on mount - localStorage in the browser arm, LazyStore in the desktop arm - is put through the SAME mount, unmount, fresh-mount cycle, and its fresh mount MUST read the value back. If the stubbed IPC is not faithful, or the module reset also wipes the ambient host state, the control fails and the run is RED. Without it the desktop arm could pass because nothing in it works, which is exactly the failure shape of the two previous oracles.",
+    "STATED COVERAGE LIMIT, and it is the true one rather than a claim of totality. The oracle observes any mechanism that jsdom or the stubbed Tauri IPC actually implements: Web Storage, document.cookie, location and the URL, module-level state, and every Tauri plugin write, since the core invoke function is the single chokepoint all of them route through. jsdom implements NO indexedDB, NO CacheStorage and NO BroadcastChannel, so a persist through one of those, written so it does not throw when the API is missing, is invisible to BOTH vitest arms. The Playwright reload guard below covers that class for the BROWSER shape in real Chromium. NOTHING in this segment covers a persist reachable only inside a real Tauri webview through an API jsdom lacks and the stub does not emulate - that residual is stated, not closed.",
+    "GUARD, app/tests/e2e/ingest-dirty-nonsticky.spec.ts against the LIVE devserver, and it exists precisely to cover the browser APIs jsdom lacks: grant trust, CHECK the box, submit, wait for the request to settle, then call page.reload() ON THE POST-SUBMIT URL - never a fresh goto of a url the spec constructs, which discards a query parameter the app may have appended and would let url-carried stickiness pass - and assert the checkbox reads unchecked. This guard is BLIND to a Tauri store by construction, because isTauriRuntime is false in a Chromium page; that blindness is why it is a guard and not the oracle, and it is what the first failed attempt got wrong by making it the oracle.",
+    "GUARD, same spec, same instrument: the reload assertion also holds after a submit the backend REFUSED, provoked with a granted-trust repository path that does not exist, which the backend answers with the ingest-root-missing arm while mutating nothing and which surfaces in the existing role=alert data-tone=error element. A failed run must not leave consent latched on, and the refusal path is the one most likely to skip a reset.",
+    "The spec runs its non-mutating arms at 375x667, 768x1024 and 1280x800 with zero console errors collected at each, and gates its one mutating submit to a single project with test.skip on testInfo.project.name, provisioning its own artifact with a literal id unique to this spec at a version from the shared app/tests/e2e/unique-version.ts helper, against a target smaller than the seeded fixture, with scope pinned by artifact_id and branch query parameters on GRAPH_URL.",
+    "pnpm -C app exec vitest run src/features/graph/IngestLauncher.rehydration.test.tsx passes, pnpm -C app exec playwright test tests/e2e/ingest-dirty-nonsticky.spec.ts passes, and pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json is clean."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src/features/graph/GraphPage.tsx:31-124",
+      "anchor_state": "existing",
+      "anchor_text": "function IngestLauncher",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the launcher that gains a named export; its consent state must stay component-local"
+    },
+    {
+      "ref": "app/src/lib/hylla/transport.ts:109",
+      "anchor_state": "existing",
+      "anchor_text": "isTauriRuntime",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the runtime probe whose BOOLEAN codomain the oracle ranges over; it reads __TAURI_INTERNALS__ off globalThis at :111"
+    },
+    {
+      "ref": "app/src/modules/theme/ThemeProvider.tsx:188",
+      "anchor_state": "existing",
+      "anchor_text": "isTauriRuntime() ?",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the SHIPPED gated-persistence idiom that defeated both previous oracles; falsifier A reproduces it"
+    },
+    {
+      "ref": "app/src/modules/settings/store.ts:344",
+      "anchor_state": "existing",
+      "anchor_text": "new LazyStore",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the Tauri IPC store this app persists through - inert in a browser page, which is why the reload guard cannot be the oracle"
+    },
+    {
+      "ref": "app/package.json:125",
+      "anchor_state": "existing",
+      "anchor_text": "@testing-library/react",
+      "importance": "high",
+      "kind": "config",
+      "label": "RTL and jsdom at :131 are already devDependencies so this droplet adds no package"
+    },
+    {
+      "ref": "app/vite.config.ts:27-29",
+      "anchor_state": "existing",
+      "anchor_text": "exclude",
+      "importance": "high",
+      "kind": "config",
+      "label": "no global test environment is declared, so the new file selects jsdom per-file and there is no setupFiles and no RTL auto-cleanup"
+    },
+    {
+      "ref": "app/src/features/trust/TrustDialog.tsx",
+      "anchor_state": "existing",
+      "importance": "medium",
+      "kind": "code",
+      "label": "mounted by the launcher and performs no mount-time egress, so a correct implementation records nothing on mount"
+    },
+    {
+      "ref": "app/src/features/graph/IngestLauncher.rehydration.test.tsx",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "test",
+      "label": "new vitest holding the two-host-shape oracle and its positive control"
+    },
+    {
+      "ref": "app/tests/e2e/ingest-dirty-nonsticky.spec.ts",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "test",
+      "label": "new spec holding the real-Chromium reload guard"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 6,
+    "test_loc": 245,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "pnpm -C app exec vitest run src/features/graph/IngestLauncher.rehydration.test.tsx",
+    "pnpm -C app exec playwright test tests/e2e/ingest-dirty-nonsticky.spec.ts",
+    "pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json",
+    "FALSIFIER A, THE DISCRIMINATOR, run and observed RED (builder, who holds Edit): implement the SHIPPED gated idiom - persist the checkbox through @tauri-apps/plugin-store LazyStore behind an isTauriRuntime() check and rehydrate on mount, exactly as app/src/modules/theme/ThemeProvider.tsx:188 gates its own load. The DESKTOP arm of the vitest oracle must go RED because that arm makes the gate TRUE, while the BROWSER arm and the Playwright reload guard both STAY GREEN because the branch is never taken there. That divergence is the whole reason this oracle exists: it is the exact implementation that passed both previous instruments. Restore, GREEN.",
+    "FALSIFIER B, run and observed RED: persist the checkbox to localStorage UNGATED and rehydrate on mount, KEEPING the post-submit reset. BOTH vitest arms and the Playwright reload guard must go RED, while the in-page post-submit reset stays correct - which shows the oracle is not merely re-testing the reset DC-A6 already owns. Restore, GREEN.",
+    "FALSIFIER C, run and observed RED, and it targets the INSTRUMENT rather than the product: make the stubbed plugin-store get handler always return null while leaving set intact. The POSITIVE CONTROL must FAIL while the oracle stays GREEN, proving the desktop arm is capable of observing a rehydration and is not passing because nothing in it works. Restore, GREEN.",
+    "SERIALIZER: the vitest half binds no port and names a file disjoint from the DC-A2 and DC-A12 filters. The Playwright half requires exactly ONE Playwright agent at a time and NO cargo agent building; it is blocked_by DC-A6 for GraphPage.tsx and for the tier, and DC-A13 follows it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

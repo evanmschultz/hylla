@@ -1,0 +1,31 @@
+{
+  "id": "DC-plan-qa-falsification",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on DC",
+  "objective": "Attack the dogfood-cockpit cascade to refute it. DECLARE YOUR LENS FAMILY IN THE FIRST LINE; if Sol is unavailable you are the Opus fallback and DL-140 independence is not obtained, which DL-293 says counts anyway. PRIZE TARGET ONE, and it is the whole reason this cascade exists: ATTACK THE SPLIT ITSELF. Cascade 32 was split because its tooling half generated new defects every round while holding the product half hostage. So construct the case that the split moved the DEFECTS rather than leaving them behind - a ported droplet whose refuted clause survived under new wording, a dependency on the tooling half that is real but unrecorded, or a partition line that puts a tooling droplet on the product side because it happens to touch a product crate. PRIZE TWO: after every droplet here completes exactly as written, is the developer actually driving Hylla from the app? Name concretely what would still be missing. Four previous attempts at cascade-32-scale work each believed they were the fix. PRIZE THREE: attack the named inherited defects for survival under rewording - the non-deterministic commit-hash oracle, the syntax scan an into conversion evades, the sticky-toggle oracle that passes over the shipped isTauriRuntime-gated idiom after two repairs, the literal artifact ids against three fullyParallel projects. PRIZE FOUR: attack every composition node for an empty or vacuous acceptance, and every universal for a missing or FALSE coverage limit. PRIZE FIVE: attack scope growth - this cascade exists to be SMALLER than what it came from, and a segment that reaches workflows, fusion or the kanban vertical has already failed. Label reading-only conclusions SUSPECTED.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DC",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

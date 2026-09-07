@@ -1,0 +1,31 @@
+{
+  "id": "DC-A-plan-qa-falsification",
+  "cascade": "35-2026-09-06-dogfood-cockpit",
+  "parent": "DC",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification on DC-A",
+  "objective": "Attack the cockpit segment to refute it. DECLARE YOUR LENS FAMILY IN THE FIRST LINE; if Sol is unavailable you are the Opus fallback, DL-140 independence is not obtained, and DL-293 counts the round anyway. PRIZE ONE: DC-A7's oracle is the third attempt at a property two instruments already passed over. ATTACK THE NEW HOST-SHAPE DIAGNOSIS ITSELF - is installing __TAURI_INTERNALS__ with an in-memory store handler a FAITHFUL host, or does it differ from the real Tauri runtime in a way that lets the gated idiom pass again? A faithful-looking double that is not faithful is how this defect survived twice. PRIZE TWO: after all fourteen droplets land, is the developer actually driving Hylla from the app - open, ingest, see the graph, make a GDD edit, commit through Hylla's own tools? Name concretely what would still be missing. PRIZE THREE: the M3 corpus leg was DROPPED and DC-A15 owns the residual. Attack whether the cockpit loop genuinely renders and commits identically on the dim-8 fixture corpus, or whether something in the loop depends on real embeddings. PRIZE FOUR: attack the Playwright validation plans against the CORS gate that SHIPPED tonight - devserver.rs now refuses foreign-Origin mutating requests with 403 before routing. PRIZE FIVE: attack scope - this cascade exists to be smaller than what it came from. Label reading-only conclusions SUSPECTED. Apply the three tiers now in your persona - prefer UNCONSTRUCTIBLE, accept RANGES, reject ENUMERATES - and require a STATED COVERAGE LIMIT on every universal, where a FALSE limit is the same defect as none. Verify every falsifier names a mutation whose predicted RED is reachable by THAT CLAUSE'S OWN INSTRUMENT; a mutation that reds a precondition is collateral, not detection. Verify every node carries a non-empty acceptance, paths, validation_plan, context_blocks with resolving anchor_state, and measured sizing - a node with an objective and no acceptance is a NOTE and four such shipped in the cascade this one was split from. Re-derive sizing independently. Line numbers are hints to RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DC-A",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
