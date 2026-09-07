@@ -8,7 +8,7 @@
 //! declaration is a fail-loud error, NEVER a compiled-in default.
 //!
 //! Admission is separate from execution: this handler returns the resolved
-//! [`WorkflowDef`] and spawns nothing. Engine assembly lives in
+//! [`WorkflowDefinition`] and spawns nothing. Engine assembly lives in
 //! `hylla-runtime`, so an unadmitted, undeclared or malformed workflow fails
 //! before a run dir exists or any authority is spent.
 //!
@@ -22,7 +22,7 @@ use clap::builder::NonEmptyStringValueParser;
 use hylla_audit::AuditDb;
 use hylla_model::ArtifactRef;
 use hylla_runtime::admission::admit;
-use hylla_settings::WorkflowDef;
+use hylla_workflow::WorkflowDefinition;
 
 use crate::cmd::common;
 
@@ -61,9 +61,16 @@ pub struct WorkflowArgs {
 }
 
 /// Admits the presented capability, then resolves `args.workflow_id` to its
-/// declared [`WorkflowDef`] under the `settings.db` that `hylla-config`'s
+/// declared [`WorkflowDefinition`] under the `settings.db` that `hylla-config`'s
 /// cascade (via [`common::open_settings_db`], the SOLE env/config reader —
 /// never `std::env` here) locates.
+///
+/// Resolution goes through [`WorkflowDefinition::load`], never the raw
+/// `workflow_defs` row: the row's indexed `id`/`schema_version` columns are
+/// UNVERIFIED against the serialized body, so a naive read would hand the caller
+/// a declaration whose envelope and content disagree. The typed
+/// [`hylla_workflow::WorkflowPersistError`] survives the `anyhow` context, so a
+/// caller can branch on WHY rather than string-match.
 ///
 /// Validates the authority tuple FIRST: [`ArtifactRef::new`] rejects an empty
 /// `artifact_id`/`branch` before any db is opened, so a malformed scope can
@@ -80,12 +87,13 @@ pub struct WorkflowArgs {
 ///
 /// # Errors
 /// Empty/invalid `--artifact-id`/`--branch`, audit-db resolution/open failure,
-/// a refused capability, settings-db open/read failure, or no definition
-/// declared under `workflow_id`.
+/// a refused capability, settings-db open failure, a stored declaration that
+/// fails the envelope/schema-version/validation gates, or no definition declared
+/// under `workflow_id`.
 pub async fn run(
     config_path: Option<&Utf8Path>,
     args: WorkflowArgs,
-) -> anyhow::Result<WorkflowDef> {
+) -> anyhow::Result<WorkflowDefinition> {
     let artifact = ArtifactRef::new(args.artifact_id, args.branch)
         .context("construct ArtifactRef from --artifact-id/--branch")?;
     let id = args.workflow_id;
@@ -112,7 +120,7 @@ pub async fn run(
         )
     })?;
     let db = common::open_settings_db(config_path).await?;
-    db.workflow_get(&id)
+    WorkflowDefinition::load(&db, &id)
         .await
         .with_context(|| format!("read declared workflow {id} from settings.db"))?
         .with_context(|| {
@@ -128,6 +136,7 @@ mod tests {
     use clap::Parser;
     use hylla_runtime::admission::{AdmissionError, mint_and_record_root};
     use hylla_settings::SettingsDb;
+    use hylla_workflow::{DEFINITION_SCHEMA_VERSION, Graph, Inputs, Node, WorkflowPersistError};
 
     use super::*;
 
@@ -270,6 +279,25 @@ mod tests {
         rendered
     }
 
+    /// A declaration that passes every write gate, so a later refusal is
+    /// attributable to the tampering alone and not to a fixture that never
+    /// validated.
+    fn declared(id: &str, name: &str) -> WorkflowDefinition {
+        WorkflowDefinition {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            schema_version: DEFINITION_SCHEMA_VERSION,
+            graph: Graph {
+                nodes: vec![Node::Agent {
+                    id: "a".into(),
+                    agent_type: "enrichment".into(),
+                    inputs: Inputs::new(),
+                }],
+                edges: vec![],
+            },
+        }
+    }
+
     fn args(capability: &str) -> WorkflowArgs {
         WorkflowArgs {
             workflow_id: WF_ID.to_owned(),
@@ -300,8 +328,8 @@ mod tests {
         let settings = SettingsDb::open(&settings_path)
             .await
             .expect("open the real settings.db");
-        settings
-            .workflow_upsert(WF_ID, "Declared", 1, &serde_json::json!({ "nodes": [] }))
+        declared(WF_ID, "Declared")
+            .persist(&settings)
             .await
             .expect("declare the workflow");
         drop(settings);
@@ -346,5 +374,80 @@ mod tests {
             .expect("the minted capability admits and the declaration resolves");
         assert_eq!(def.id, WF_ID);
         assert_eq!(def.name, "Declared");
+    }
+
+    /// THE ORACLE. A `workflow_defs` row whose stored body's `schema_version`
+    /// disagrees with its indexed envelope column is REFUSED, and the typed
+    /// [`WorkflowPersistError`] survives the `anyhow` context that carries it.
+    ///
+    /// The POSITIVE CONTROL runs FIRST, on the SAME db and the SAME capability:
+    /// the untampered declaration resolves and reports its id. A resolution that
+    /// refused every row would satisfy the refusal arm and fail the control, so
+    /// only a gate that actually reads the envelope passes both.
+    ///
+    /// Only the ENVELOPE column is rewritten — the body is byte-identical to the
+    /// one the control resolved — so the sole difference between the two arms is
+    /// the disagreement itself.
+    #[tokio::test]
+    async fn workflow_run_refuses_a_row_whose_envelope_disagrees_with_its_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = pinned_config(dir.path());
+        let state = dir.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let settings_path =
+            camino::Utf8PathBuf::from_path_buf(state.join("settings.db")).expect("utf8 path");
+
+        let settings = SettingsDb::open(&settings_path)
+            .await
+            .expect("open the real settings.db");
+        declared(WF_ID, "Declared")
+            .persist(&settings)
+            .await
+            .expect("declare the workflow through the write gates");
+        drop(settings);
+
+        let audit = AuditDb::open(state.join("audit.db").to_str().unwrap())
+            .await
+            .expect("open the real audit.db");
+        let minted = mint_and_record_root(&audit, WF_ID, WF_ID, ARTIFACT, BRANCH, SNAPSHOT, 7)
+            .await
+            .expect("mint and record the grant both arms are admitted under");
+        drop(audit);
+
+        let def = run(Some(&config), args(&minted.token))
+            .await
+            .expect("CONTROL: the well-formed declaration resolves");
+        assert_eq!(def.id, WF_ID);
+
+        // Implausible as a real version, so an envelope read that happened to
+        // agree could not be a coincidence.
+        const TAMPERED_ENVELOPE_VERSION: i64 = 9_001;
+        assert_ne!(TAMPERED_ENVELOPE_VERSION, DEFINITION_SCHEMA_VERSION);
+        let body = serde_json::to_value(declared(WF_ID, "Declared")).expect("serialize the body");
+        let settings = SettingsDb::open(&settings_path)
+            .await
+            .expect("reopen the real settings.db");
+        settings
+            .workflow_upsert(WF_ID, "Declared", TAMPERED_ENVELOPE_VERSION, &body)
+            .await
+            .expect("write the row whose envelope disagrees with its body");
+        drop(settings);
+
+        let err = run(Some(&config), args(&minted.token))
+            .await
+            .expect_err("a row whose envelope disagrees with its body must be refused");
+        let cause = err
+            .downcast_ref::<WorkflowPersistError>()
+            .expect("the typed WorkflowPersistError survives the anyhow context");
+        assert!(
+            matches!(
+                cause,
+                WorkflowPersistError::EnvelopeMismatch {
+                    field: "schema_version",
+                    ..
+                }
+            ),
+            "the refusal names why: {cause:?}"
+        );
     }
 }

@@ -32,6 +32,9 @@ hylla-config = { path = "../hylla-config" }
 # and this host is the one that may not log on stdout.
 hylla-log = { path = "../hylla-log" }
 hylla-settings = { path = "../hylla-settings" }
+# `WorkflowDefinition::load` is the ONLY gated read of a `workflow_defs` row;
+# resolving the raw row instead would trust an envelope nothing checked.
+hylla-workflow = { path = "../hylla-workflow" }
 # `hylla capability mint` — the CLI is the ONLY mint surface, because DL-186 rests
 # unforgeability on the tool allowlist and an MCP-reachable mint would dissolve it.
 hylla-runtime = { path = "../hylla-runtime" }
