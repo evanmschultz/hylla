@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use hylla_config::{models, resolve_data_dirs, Cascade, Layer};
 use hylla_fe_api::{
     resolve_content_embedding_runtime, ArtifactSummary, EnrichmentCoverage, FeApi, FeError,
@@ -197,39 +197,99 @@ pub async fn hylla_enrichment_coverage(
     enrichment_coverage_impl(&state, artifact).await
 }
 
-/// Builds the ONE env-only cascade (`Layer::from_env`) governing BOTH of this
-/// shell's startup resolutions: the on-disk data paths AND the
-/// `models.embed_content` vector-width probe.
+/// The BOOTSTRAP cascade: shipped definitions < the process environment.
 ///
-/// For PATHS a defaults/TOML layer is genuinely unneeded — [`resolve_data_dirs`]
-/// reads only `data_dir` + `storage.db_path`, both optional (absence = fall
-/// through to the fed base / platform default), so the `HYLLA_DATA_DIR` /
-/// `HYLLA_STORAGE__DB_PATH` escape hatches HYLLA.md §1's persistence split
-/// promises are the whole authority.
-///
-/// For WIDTH the same absence is NOT neutral: until Em5C wires the
-/// settings-aware consumer cascade, the desktop shell has NO settings.db or
-/// TOML width source at all, so absence of the `HYLLA_MODELS__EMBED_CONTENT__*`
-/// env keys means the corpus opens honestly vector-less — a real capability
-/// consequence of this layer stack, not a fallback to some other source.
+/// `data_dir` / `storage.db_path` are the chicken-and-egg keys — settings.db
+/// cannot supply the path to itself — so path resolution runs on this stack
+/// alone, before [`build_cascade_with_settings`] can read a row.
 fn build_cascade() -> Cascade {
     let mut cascade = Cascade::new();
-    // Rank tuning has no settings.db/TOML source in this shell yet, so the
-    // shipped weights layer is what `HYLLA_WEIGHTS__*` overrides; without it
-    // every startup would be a loud MissingKey.
+    push_shipped_defaults(&mut cascade);
+    cascade.push(Layer::from_env());
+    cascade
+}
+
+/// The shipped-definition layers, least specific in every cascade this shell
+/// builds.
+///
+/// `resolve_weights_config` and `resolve_max_batch_tokens` both compile no
+/// fallback, so a stack missing these fails a startup that would otherwise
+/// serve an ingest.
+fn push_shipped_defaults(cascade: &mut Cascade) {
     cascade.push(
         Layer::defaults(hylla_config::WEIGHTS_DEFAULTS_TOML)
             .expect("WEIGHTS_DEFAULTS_TOML is a valid defaults layer (hylla-config)"),
     );
-    // `resolve_max_batch_tokens` compiles no fallback, so an ingest this shell
-    // serves cannot plan a request at all unless the shipped batch definition is
-    // in the stack. Below `from_env` so a declared bound still wins.
     cascade.push(
         Layer::defaults(hylla_config::EMBED_BATCH_DEFAULTS_TOML)
             .expect("EMBED_BATCH_DEFAULTS_TOML is a valid defaults layer (hylla-config)"),
     );
+}
+
+/// Projects every `models.<algo_id>` row of an open `settings.db` onto the exact
+/// config keypaths [`models::resolve_algo_model`] reads.
+///
+/// Deserialization and projection both fail LOUD, naming the row: a row written
+/// through a settings surface is a DECLARATION, so one that cannot be read back
+/// is a broken declaration the operator must be told about — skipping it would
+/// silently restore the vector-less startup the row exists to replace.
+async fn settings_model_layer(db: &SettingsDb) -> Result<Layer, Box<dyn std::error::Error>> {
+    // Limit-less: cursor-drained, never a silent cap on how many algorithms an
+    // operator may declare.
+    let rows = db.setting_list(None).await?;
+    let mut projected = Vec::new();
+    for entry in rows.items {
+        let Some(algo_id) = hylla_settings::strip_model_setting_prefix(&entry.key) else {
+            continue;
+        };
+        let setting: models::AlgoModelSetting = serde_json::from_value(entry.value)
+            .map_err(|err| format!("settings.db model row {} is unreadable: {err}", entry.key))?;
+        let pairs = setting.to_layer_pairs(algo_id).map_err(|err| {
+            format!(
+                "settings.db model row {} does not project onto its config keypaths: {err}",
+                entry.key
+            )
+        })?;
+        projected.push((entry.key, pairs));
+    }
+    Ok(Layer::from_settings_rows(projected.into_iter()))
+}
+
+/// The GOVERNING startup cascade: shipped defaults < settings.db `models.*`
+/// rows < the process environment.
+///
+/// PRECEDENCE is the correctness question. A settings row is a PERSISTED
+/// declaration; the environment is PER-LAUNCH operator input and must outrank
+/// it, or a bad stored width becomes unfixable by anyone who cannot reach the
+/// db. Above the shipped defaults, the row beats what Hylla compiled in and
+/// loses to what the operator says now.
+///
+/// A Finder-launched app inherits no `HYLLA_*` environment, so the row layer is
+/// the only route by which such a launch resolves `models.embed_content` at all
+/// — without it the corpus opens vector-less and DL-161 makes ingest refuse.
+///
+/// An absent settings.db contributes an EMPTY layer and is not created:
+/// resolving config must not mint state, and a file that does not exist
+/// provably holds no declarations.
+async fn build_cascade_with_settings(
+    app_data_dir: Option<&Utf8Path>,
+) -> Result<Cascade, Box<dyn std::error::Error>> {
+    let bootstrap = build_cascade();
+    let dirs = resolve_data_dirs(&bootstrap, app_data_dir)?;
+    let path = &dirs.settings_db.path;
+
+    let settings_layer = if path.is_file() {
+        let db = SettingsDb::open(path).await?;
+        settings_model_layer(&db).await?
+    } else {
+        Layer::default()
+    };
+
+    let mut cascade = Cascade::new();
+    push_shipped_defaults(&mut cascade);
+    cascade.push(settings_layer);
     cascade.push(Layer::from_env());
-    cascade
+    Ok(cascade)
 }
 
 /// PERSISTENT-SEAM entry point (INV-010 / HYLLA.md §1 persistence split):
@@ -250,7 +310,8 @@ fn build_cascade() -> Cascade {
 async fn build_state_with(
     app_data_dir: Option<Utf8PathBuf>,
 ) -> Result<HyllaState, Box<dyn std::error::Error>> {
-    build_state_from(&build_cascade(), app_data_dir).await
+    let cascade = build_cascade_with_settings(app_data_dir.as_deref()).await?;
+    build_state_from(&cascade, app_data_dir).await
 }
 
 /// [`build_state_with`] with the governing [`Cascade`] INJECTED — the seam that
@@ -276,7 +337,7 @@ async fn build_state_from(
     if embedding_dim.is_none() {
         // `log` (not `tracing`) — the terax shell's logging facade.
         log::info!(
-            "hylla: no models.{EMBED_CONTENT_ALGO} model/dimension key resolved from the app cascade (probed models.{EMBED_CONTENT_ALGO} plus {}); settings.db model rows are not consulted by app startup; vector capability will not be configured",
+            "hylla: no models.{EMBED_CONTENT_ALGO} model/dimension key resolved from the app cascade (probed models.{EMBED_CONTENT_ALGO} plus {}); no shipped default, settings.db model row or HYLLA_ environment declaration supplied one; vector capability will not be configured",
             models::MODEL_ENTRY_LEAF_FIELDS.join(", ")
         );
     }
@@ -774,6 +835,90 @@ mod tests {
                 .dim()
                 .get(),
             16
+        );
+    }
+
+    /// THE ACCEPTANCE: a model declaration written through the shipped settings
+    /// write path is HONOURED by app startup — the corpus index is built at that
+    /// width — with no `HYLLA_MODELS__EMBED_CONTENT__*` variable set, which is
+    /// the environment a Finder launch actually gets.
+    ///
+    /// Provenance is asserted, so a width arriving from any other layer fails
+    /// this test rather than passing it. The width itself is read back off DISK
+    /// through the production reopen guard: a mismatched reopen names the
+    /// persisted width in its typed refusal, and a vector-less startup would
+    /// have persisted no index for that reopen to collide with.
+    #[tokio::test]
+    async fn a_settings_db_model_row_is_honoured_at_app_startup() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
+
+        // The SAME canonical key + serialized DTO `hylla_settings_model_set`
+        // writes; nothing here is a test-only storage shape.
+        std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("create the data root");
+        let db = SettingsDb::open(&dirs.settings_db.path)
+            .await
+            .expect("open real settings.db");
+        db.setting_set(
+            &hylla_settings::model_setting_key(EMBED_CONTENT_ALGO),
+            &serde_json::to_value(models::AlgoModelSetting {
+                model: "openai/text-embedding-3-small".to_owned(),
+                reasoning_effort: None,
+                max_input_tokens: None,
+                max_batch_tokens: None,
+                embedding_dim: Some(8),
+                tokenizer: None,
+                fallback_policy: None,
+                margin: None,
+            })
+            .expect("serialize the write DTO"),
+        )
+        .await
+        .expect("write the model declaration");
+        drop(db);
+
+        let cascade = build_cascade_with_settings(Some(base.as_path()))
+            .await
+            .expect("compose the startup cascade");
+        let resolved = models::resolve_optional_embedding_dim(&cascade, EMBED_CONTENT_ALGO)
+            .expect("the declared width resolves")
+            .expect("the settings.db row supplies a width");
+        assert_eq!(
+            resolved.provenance,
+            hylla_config::Provenance::Settings("models.embed_content".to_owned()),
+            "the width came from the settings.db row, not a defaults or env layer"
+        );
+
+        drop(
+            build_state_with(Some(base))
+                .await
+                .expect("startup honours the declared width"),
+        );
+
+        let reopened = LibsqlStorage::open_local(&dirs.corpus_db.path)
+            .await
+            .expect("reopen corpus");
+        reopened
+            .configure_embedding_dim(std::num::NonZeroU32::new(16).expect("nonzero"))
+            .expect("configure at a mismatched width");
+        let err = Storage::ensure_schema(&reopened)
+            .await
+            .expect_err("a width-16 reopen must collide with the persisted width-8 index");
+        let source = match &err {
+            hylla_storage::StorageError::Backend(source) => source,
+            other => panic!("expected StorageError::Backend, got {other}"),
+        };
+        assert!(
+            matches!(
+                source.downcast_ref::<LibsqlError>(),
+                Some(LibsqlError::VectorDimMismatch {
+                    existing: 8,
+                    configured: 16
+                })
+            ),
+            "the on-disk index was built at the settings-declared width, got {source}"
         );
     }
 
