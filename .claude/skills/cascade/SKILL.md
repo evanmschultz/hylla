@@ -314,6 +314,31 @@ nothing — and matters doubly for fusion, where it discards an arm of a compari
 invariant). Read them there.** `failed` is first-class: failed nodes stay visible in position with
 ancestors marked — never delete a node to make a tree look clean.
 
+**THE REPAIR ROUND IS THE MOST DEFECTIVE PHASE IN THIS METHOD — authority is §9.1, and these four
+steps are YOURS, not a planner's.** Measured across three cascades: 74%, then 79-82%, then **100%**
+of round-2 BLOCKING findings landed on text the round-1 REPAIR created or half-applied. Before you
+dispatch a repair, and again before you re-grade:
+
+1. **RECONCILE THE TWO VERDICTS FIRST.** Proof and falsification land in separate arrays and nothing
+   compares them, so a round can close with one lens's false SUPPORTED cancelling the other's true
+   BLOCKING. Enumerate every oppositely-asserted claim, adjudicate AT BYTES, record it. Both
+   contradictions measured so far had one shape: **a lens sampling one call path and asserting a
+   universal.**
+2. **REQUIRE THE REPAIR TO RANGE OVER EVERY FIELD, not the field the lens quoted** — `title`,
+   `objective`, `acceptance`, `validation_plan`, every `context_blocks[].label`, in that record AND
+   every record naming the same symbol. State this in the repair brief.
+3. **A REPAIR-MINTED DROPLET GETS ITS OWN LENS ROUND** against a brief that knows it exists. It is
+   new material, and the two defect classes no checker can catch — byte-false PREMISES — landed on
+   exactly these droplets both times.
+4. **RE-DERIVE CROSS-SEGMENT EDGES FROM THE TREE AFTER EVERY REPAIR, never from a planner's edge
+   list** — a concurrently-repairing sibling can mint a droplet the list predates, and you inherit
+   the gap silently.
+
+**AND CHECK THE `-rN` BRIEF BEFORE DISPATCHING IT.** `node.py rerun` historically copied the failed
+twin's `objective` and `acceptance` wholesale, so every round-2 lens graded against a round-1 brief
+that did not know what the repair had changed. Whatever the tool does today, **read the minted `-rN`
+record and confirm its brief describes the CURRENT tree** — the tool is not your oracle for this.
+
 ## 7. Close
 
 1. `cas_closeout` per coherent unit — intent match, clean tree, real `cargo xtask ci` re-run,

@@ -1112,6 +1112,52 @@ When a node `A` fails, gets edited, and finally completes:
 Re-QA costs real tokens. It is the price of in-place edits with audit retention; full-subtree
 rebuild on every failure is strictly more expensive.
 
+## 9.1 THE REPAIR ROUND — the most defective phase in the method, measured three times
+
+**MEASURED, THREE CASCADES, RISING: 74% (cascade 32), 79-82% (cascade 35), 100% (cascade 36) of
+round-2 BLOCKING findings landed on text the round-1 REPAIR created or left half-applied.** In
+cascade 36 the figure is 9 of 9 — **zero** round-2 BLOCKING findings landed on original material.
+A phase whose output is more defective than its input is a METHOD defect, not a run of bad planners.
+Evidence: `docs/evidence/CASCADE_36_CAP_AUDIT.md`.
+
+**THE REPAIR IS SCOPED TO THE FIELDS THE LENSES CITED, AND EVERY UNCITED FIELD IS LEFT BEHIND.**
+That is the mechanism, and its direction varies, so a habit cannot cover it: one record had its
+`acceptance` repaired and its `objective` left; another the reverse; a third had its falsifier
+repaired and its `objective` and `context_blocks` left. **A withdrawal applied to one field and not
+its siblings is worse than no withdrawal**, because the `objective` is the field a builder reads
+first — one record was left directing a builder at a function no sibling ships, and could not have
+been built.
+
+**FOUR RULES, all cheap, all owed on every repair:**
+
+1. **REPAIR EVERY FIELD, NOT THE ONE THE LENS QUOTED.** A lens cites where it happened to look. When
+   a claim is withdrawn, the withdrawal ranges over `title`, `objective`, `acceptance`,
+   `validation_plan` and every `context_blocks[].label` of that record AND of every record naming
+   the same symbol. *In cascade 36 a seventh site survived both round-2 lenses because both
+   enumerated the records their predecessors named and neither ranged over `title` across the
+   segment — the lenses reproduced, on the very defect they found, the enumeration failure they
+   exist to catch.*
+2. **RECONCILE THE TWO VERDICTS BEFORE DISPATCHING THE REPAIR.** Proof and falsification land in
+   separate arrays and nothing compares them, so **a round can close with one lens's false SUPPORTED
+   silently cancelling the other's true BLOCKING.** Enumerate every claim the two assert oppositely,
+   adjudicate each AT BYTES, and record the adjudication. Cascade 36 had exactly two and one of them
+   would have shipped a droplet that locked a silent windowless GUI failure. **Both contradictions
+   had ONE shape: a lens sampling a single call path or a single function and asserting a universal.**
+3. **A REPAIR-MINTED DROPLET IS NEW MATERIAL AND GETS ITS OWN LENS ROUND.** Not the segment's next
+   round — its own, against a brief that knows it exists. *The variable is LATENESS OF MINTING, not
+   absence of a lens: cascade 36's mid-repair droplets drew both round-2 BLOCKING findings in one
+   segment and one in the other, and the two defects a checker cannot catch — byte-false PREMISES —
+   were both on the droplet minted last.*
+4. **RE-DERIVE EVERY CROSS-SEGMENT EDGE AFTER A REPAIR, FROM THE TREE, NEVER FROM A PLANNER'S EDGE
+   LIST.** A sibling segment repairing concurrently can mint a droplet the list was written before,
+   and the orchestrator placing edges from that list inherits the gap silently. *Measured: an
+   unordered cargo/Playwright pair released by the same blocker, invisible to the file-based
+   collision rule because the two droplets write different files.*
+
+**WHAT A CHECKER CAN AND CANNOT CLOSE — do not conflate them.** A mechanical post-repair re-check
+closes **4 of 6** unique defect classes above; the remaining 2 are byte-false PREMISES and need a
+lens. Shipping only the checker buys an instrument that reads as if it closed everything.
+
 ## 10. Agents and models
 
 Agents carry the `cas_` prefix and live in `main/.claude/agents/` (DL-144). Per-agent `tools:`
