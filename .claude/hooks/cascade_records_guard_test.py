@@ -59,9 +59,27 @@ def _cases(root: Path) -> list[tuple[str, int, str | None, list[str]]]:
     midflight = _cascade(root, "midflight", {"D1": _node(id="D1")})
     dup = _cascade(root, "dup", {"D1": _node(id="D1"), "D2": _node(id="D1")})
     dangling = _cascade(root, "dangling", {"D1": _node(id="D1", blocked_by=["NOPE"])})
-    terminal = _cascade(root, "terminal", {
+    # THE SPLIT THIS FIX EXISTS FOR. Both trees carry the identical checker FAIL;
+    # only the presence of the replacement record separates them.
+    capped = _cascade(root, "capped", {
         "D1": _node(id="D1", status="failed"),
         "D2": _node(id="D2", blocked_by=["D1"]),
+    })
+    stale = _cascade(root, "stale", {
+        "D1": _node(id="D1", status="failed"),
+        "D1-r2": _node(id="D1-r2"),
+        "D2": _node(id="D2", blocked_by=["D1"]),
+    })
+    # The round-suffixed chain: `-rN` is superseded by `-r(N+1)`, never by `-r2`.
+    # A cascade stopped at the two-round plan-QA cap is exactly the left case.
+    capped_round = _cascade(root, "cappedround", {
+        "D1-r2": _node(id="D1-r2", status="failed"),
+        "D2": _node(id="D2", blocked_by=["D1-r2"]),
+    })
+    stale_round = _cascade(root, "staleround", {
+        "D1-r2": _node(id="D1-r2", status="failed"),
+        "D1-r3": _node(id="D1-r3"),
+        "D2": _node(id="D2", blocked_by=["D1-r2"]),
     })
     broken = _cascade(root, "broken", {"D1": "{not json"})
     return [
@@ -73,8 +91,20 @@ def _cases(root: Path) -> list[tuple[str, int, str | None, list[str]]]:
         ("duplicate id denies", guard.DENY, "DUPLICATE id D1", dup),
         ("duplicate id is named as such", guard.DENY, "a duplicate node id", dup),
         ("dangling blocker denies", guard.DENY, "DANGLING blocked_by -> NOPE", dangling),
-        ("terminal blocker denies", guard.DENY, "which is FAILED", terminal),
         ("unreadable record denies", guard.DENY, "INVALID JSON", broken),
+        # TERMINAL, ARM ONE: nothing supersedes the dead record, so the cascade is
+        # capped or awaiting a decision. Allowed, and said out loud.
+        ("unsuperseded terminal is allowed", guard.ALLOW, "terminal blocker allowed", capped),
+        ("unsuperseded terminal names the dead record", guard.ALLOW,
+         "D2 names D1, and nothing supersedes it (D1-r2 does not exist)", capped),
+        ("unsuperseded -rN terminal is allowed", guard.ALLOW,
+         "D2 names D1-r2, and nothing supersedes it (D1-r3 does not exist)", capped_round),
+        # TERMINAL, ARM TWO: the replacement is on disk and the holder still points
+        # at the dead record — a repoint that was missed or hand-rolled.
+        ("superseded terminal denies", guard.DENY,
+         "D2 still names D1, which is terminal and already superseded by D1-r2", stale),
+        ("superseded -rN terminal denies", guard.DENY,
+         "D2 still names D1-r2, which is terminal and already superseded by D1-r3", stale_round),
         # GUARD: a commit touching no cascade record pays nothing at all.
         ("no staged paths is silent", guard.ALLOW, None, []),
         ("non-cascade paths are silent", guard.ALLOW, None,
@@ -109,7 +139,25 @@ def main() -> int:
         finally:
             guard.CHECKER = real
 
-    total = len(cases) + 1
+        # THE DENY TABLE MATCHES PROSE. A reworded checker message would demote a
+        # DENY to a print silently, so a class matching nothing must not look like
+        # a clean tree. Both directions of the coupling are exercised.
+        live = guard.evaluate(str(root), ["docs/cascades/capped/D1.json"])[1]
+        if "DEAD DENY PATTERN" in live or "is gone from" in live:
+            failures.append(f"deny table reports drift against the real checker:\n{live}")
+
+        real_classes, guard.DENY_CLASSES = guard.DENY_CLASSES, (
+            (guard.re.compile(r"NO SUCH MESSAGE"), "invented", "NO SUCH MESSAGE"),)
+        try:
+            text = guard.evaluate(str(root), ["docs/cascades/capped/D1.json"])[1]
+            if "DEAD DENY PATTERN 'NO SUCH MESSAGE'" not in text:
+                failures.append(f"a pattern matching no known shape must be named:\n{text}")
+            if "'NO SUCH MESSAGE' is gone from check_nodes.py" not in text:
+                failures.append(f"a literal absent from the checker must be named:\n{text}")
+        finally:
+            guard.DENY_CLASSES = real_classes
+
+    total = len(cases) + 4
     if failures:
         for line in failures:
             print(line)

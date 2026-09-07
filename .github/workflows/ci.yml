@@ -190,5 +190,79 @@ jobs:
             - name: biome lint
               run: node_modules/.bin/biome lint ./src ./tests
 
+    # Cascade record tier: `check_nodes.py` over EVERY directory under
+    # docs/cascades/. It holds ~38 rules and, until the commit-time and
+    # SubagentStop hooks landed, had no automated caller at all — every rule was
+    # optional by construction. Those hooks live in .claude/, which a fresh
+    # clone gets only for this worktree (HYLLA.md §6: the bare orchestration
+    # root's settings.json is not version controlled). THIS JOB IS THE ONLY
+    # LAYER THAT TRAVELS WITH THE REPOSITORY.
+    #
+    # REPORT-ONLY ON RECORD CONTENT, DELIBERATELY. A cascade under construction
+    # is LEGITIMATELY red: plan-QA twins are not minted yet and the seal is not
+    # yet blocked on all of them. Gating on RED would put this job red on
+    # arrival, and a job that is red on arrival is ignored — which is the exact
+    # failure being fixed. The per-directory verdicts and the counts are
+    # printed, and the always-wrong classes (invalid JSON, duplicate id,
+    # dangling blocked_by, a missed repoint) are gated where they can still be
+    # acted on: .claude/hooks/cascade_records_guard.py DENIES the commit.
+    #
+    # WHAT DOES FAIL THE JOB is the checker not speaking: a directory that
+    # produced no RESULT: token, or zero directories checked. A validation tier
+    # that silently checks nothing reports green, and that is worse than absent.
+    # Python is the runner's own — no dependencies, no lockfile, no cache.
+    cascade-records:
+        name: cascade records (check_nodes.py)
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        steps:
+            - name: Checkout
+              uses: actions/checkout@v5
+
+            - name: Install Python
+              uses: actions/setup-python@v5
+              with:
+                  python-version: "3.12"
+
+            # Invoked directly rather than through a wrapper script, for the
+            # same reason frontend-static skips `pnpm <script>`: one less
+            # indirection able to mask an exit status.
+            - name: check_nodes.py over every cascade directory
+              run: |
+                  set -u
+                  checker=.claude/skills/cascade/check_nodes.py
+                  if [ ! -f "$checker" ]; then
+                      echo "MISSING: $checker — the tier cannot check anything"
+                      exit 1
+                  fi
+                  dirs=0; green=0; red=0; empty=0; silent=0
+                  for d in docs/cascades/*/; do
+                      [ -d "$d" ] || continue
+                      dirs=$((dirs + 1))
+                      echo "=== $d ==="
+                      out=$(python3 -B "$checker" "$d" 2>&1) || true
+                      printf '%s\n' "$out" | grep -E '^(nodes=|problems=|RESULT:)|FAIL:' || true
+                      verdict=$(printf '%s\n' "$out" | grep -m1 '^RESULT:' || true)
+                      case "$verdict" in
+                          *GREEN*) green=$((green + 1)) ;;
+                          *EMPTY*) empty=$((empty + 1)) ;;
+                          "")
+                              silent=$((silent + 1))
+                              echo "NO RESULT: token — the checker died on this directory:"
+                              printf '%s\n' "$out" | tail -20
+                              ;;
+                          *) red=$((red + 1)) ;;
+                      esac
+                  done
+                  echo "CASCADE_RECORDS: dirs=$dirs green=$green red=$red empty=$empty silent=$silent"
+                  if [ "$dirs" -eq 0 ]; then
+                      echo "zero cascade directories were checked — this tier proved nothing"
+                      exit 1
+                  fi
+                  if [ "$silent" -ne 0 ]; then
+                      echo "the checker produced no verdict for $silent directory/ies"
+                      exit 1
+                  fi
+
     # Coverage: see .github/workflows/coverage.yml (own workflow + concurrency
     # group so nightly and push CI can't starve each other; DL-37).

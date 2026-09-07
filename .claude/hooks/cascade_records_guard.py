@@ -9,10 +9,17 @@ only actor permitted to commit, without anyone remembering to ask.
 DENY NARROW, PRINT WIDE. A cascade tree under construction is LEGITIMATELY red:
 plan-QA twins are not minted yet, the seal is not yet blocked on all of them. A
 guard denying those would fire on nearly every commit and be switched off, so
-they are printed and allowed. Denial is reserved for the four conditions that
-are wrong at EVERY phase — unreadable JSON, a duplicate id, a blocker naming no
-record in the directory, and a blocker naming a `failed` record, which can never
-run and so strands its dependant forever.
+they are printed and allowed. Denial is reserved for conditions that are wrong
+at EVERY phase — unreadable JSON, a duplicate id, and a blocker naming no record
+in the directory.
+
+A TERMINAL BLOCKER IS NOT UNCONDITIONALLY WRONG, and treating it as such would
+deny every commit to a capped cascade. At the DL-237/DL-292 two-round plan-QA
+cap there is no round 3, so a seal blocking on terminal `-rN` twins is the
+correct state until the cascade is re-cut — exactly the window where audit
+findings most need committing. The defect is a MISSED REPOINT: a replacement
+exists on disk and the holder still names the dead record. So supersession, not
+terminality, decides — replacement present denies, replacement absent prints.
 
 Same failure posture as `commit_fmt_guard.py`: if the checker cannot be run or
 its output cannot be read, ALLOW and print the real error. Denying on a cause
@@ -44,14 +51,31 @@ CASCADE_ROOT = ("docs", "cascades")
 ALLOW, DENY = 0, 2
 
 # Matched against a `FAIL:` line the checker printed. Each names a condition no
-# cascade phase makes legitimate, paired with the wording a committer needs.
+# cascade phase makes legitimate, paired with the wording a committer needs and
+# with the literal the checker's own source must still carry.
 DENY_CLASSES = (
-    (re.compile(r"INVALID JSON"), "a record that is not valid JSON"),
-    (re.compile(r"^DUPLICATE id "), "a duplicate node id"),
-    (re.compile(r"DANGLING blocked_by ->"), "a blocked_by naming no record in the directory"),
-    (re.compile(r"which is FAILED and therefore terminal"),
-     "a blocked_by naming a failed record, which can never run"),
+    (re.compile(r"INVALID JSON"), "a record that is not valid JSON", "INVALID JSON"),
+    (re.compile(r"^DUPLICATE id "), "a duplicate node id", "DUPLICATE id "),
+    (re.compile(r"DANGLING blocked_by ->"), "a blocked_by naming no record in the directory",
+     "DANGLING blocked_by -> "),
 )
+
+# Conditional, not a deny class: the holder and the dead blocker must both be
+# recovered from the line, because whether this denies depends on a third record.
+TERMINAL = re.compile(
+    r"^(?P<holder>.+?): blocked_by '(?P<dep>[^']+)', which is FAILED and therefore terminal")
+TERMINAL_SOURCE = "blocked_by {dep!r}, which is FAILED and therefore terminal"
+
+# One line per class, in the shape the checker emits after its `FAIL: ` prefix.
+SAMPLES = (
+    "x.json: INVALID JSON — Expecting value: line 1 column 1 (char 0)",
+    "DUPLICATE id D1",
+    "D1: DANGLING blocked_by -> NOPE",
+    "D2: blocked_by 'D1', which is FAILED and therefore terminal — this node can never start. "
+    "Block on the replacement rerun, not the failed record",
+)
+
+ROUND = re.compile(r"-r(\d+)$")
 
 
 def _log(message: str) -> None:
@@ -133,19 +157,101 @@ def _reportable(lines: list[str]) -> list[str]:
             if line.startswith(("nodes=", "RESULT:")) or line.lstrip().startswith("FAIL:")]
 
 
-def _denials(lines: list[str]) -> list[tuple[str, str]]:
-    """(label, failing line) for every FAIL matching an always-wrong class."""
+def _record_ids(directory: Path) -> set[str]:
+    """Every id declared by a record in <directory>.
+
+    Read from the `id` field rather than the filename: the filename is the
+    checker's own separate rule, and a mismatch there must not silently change
+    what this hook believes exists. Unreadable records are skipped — the JSON
+    deny class already speaks for them.
+    """
+    ids: set[str] = set()
+    for path in directory.glob("*.json"):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict) and isinstance(record.get("id"), str):
+            ids.add(record["id"])
+    return ids
+
+
+def _successor(nid: str) -> str:
+    """The id a `node.py rerun` of <nid> would mint: `X`->`X-r2`, `X-rN`->`X-r(N+1)`."""
+    match = ROUND.search(nid)
+    return f"{nid[:match.start()]}-r{int(match.group(1)) + 1}" if match else f"{nid}-r2"
+
+
+def _pattern_drift() -> list[str]:
+    """Warnings for a deny class that has stopped matching the shape it targets.
+
+    The table matches the checker's PROSE, so a reworded message would demote a
+    DENY to a print with nothing to notice — fail-open in the direction that
+    looks fine. Two directions are checked: each pattern against a sample of the
+    shape it was written for, and that shape's literal against the checker's own
+    source. Weaker than a structural fix; only machine-readable codes emitted by
+    the checker would close it. What this buys is that a dead class no longer
+    looks identical to a clean tree.
+    """
+    warnings: list[str] = []
+    for pattern, _label, _literal in DENY_CLASSES:
+        if not any(pattern.search(sample) for sample in SAMPLES):
+            warnings.append(f"cascade-records-guard: DEAD DENY PATTERN {pattern.pattern!r} — "
+                            f"it matches no known message shape and now denies nothing.")
+    if not any(TERMINAL.match(sample) for sample in SAMPLES):
+        warnings.append(f"cascade-records-guard: DEAD DENY PATTERN {TERMINAL.pattern!r} — "
+                        f"terminal blockers can no longer be attributed and never deny.")
+    try:
+        source = CHECKER.read_text(encoding="utf-8")
+    except OSError as exc:
+        warnings.append(f"cascade-records-guard: could not read {CHECKER} to confirm the deny "
+                        f"table still tracks its wording: {exc}")
+        return warnings
+    for _pattern, _label, literal in DENY_CLASSES:
+        if literal not in source:
+            warnings.append(f"cascade-records-guard: {literal!r} is gone from {CHECKER.name} — "
+                            f"the deny class built on it may match nothing.")
+    if TERMINAL_SOURCE not in source:
+        warnings.append(f"cascade-records-guard: {TERMINAL_SOURCE!r} is gone from {CHECKER.name} "
+                        f"— terminal-blocker attribution may match nothing.")
+    return warnings
+
+
+def _denials(lines: list[str], ids: set[str]) -> tuple[list[tuple[str, str]], list[str]]:
+    """(denials, notes) for the FAIL lines in <lines>, given the directory's <ids>.
+
+    A denial is (label, failing line). A note is a condition surfaced and
+    ALLOWED — a terminal blocker nothing supersedes, which is what a cascade
+    stopped at the plan-QA cap looks like until it is re-cut.
+    """
     out: list[tuple[str, str]] = []
+    notes: list[str] = []
     for line in lines:
         stripped = line.lstrip()
         if not stripped.startswith("FAIL:"):
             continue
         text = stripped[len("FAIL:"):].strip()
-        for pattern, label in DENY_CLASSES:
+        matched = False
+        for pattern, label, _literal in DENY_CLASSES:
             if pattern.search(text):
                 out.append((label, text))
+                matched = True
                 break
-    return out
+        if matched:
+            continue
+        terminal = TERMINAL.match(text)
+        if terminal is None:
+            continue
+        holder, dep = terminal.group("holder"), terminal.group("dep")
+        replacement = _successor(dep)
+        if replacement in ids:
+            out.append((f"{holder} still names {dep}, which is terminal and already superseded "
+                        f"by {replacement} — the repoint was missed", text))
+        else:
+            notes.append(f"  terminal blocker allowed: {holder} names {dep}, and nothing "
+                         f"supersedes it ({replacement} does not exist) — a capped or "
+                         f"undecided cascade, not a missed repoint.")
+    return out, notes
 
 
 def evaluate(project: str, staged: list[str]) -> tuple[int, str]:
@@ -158,7 +264,9 @@ def evaluate(project: str, staged: list[str]) -> tuple[int, str]:
     if not directories:
         return ALLOW, ""
 
-    report: list[str] = []
+    # Only once the hook is speaking anyway: a commit touching no cascade record
+    # must stay silent, and drift is a property of this file, not of that commit.
+    report: list[str] = _pattern_drift()
     denials: list[tuple[str, str]] = []
     for directory in directories:
         lines, error = _run_checker(directory)
@@ -168,7 +276,9 @@ def evaluate(project: str, staged: list[str]) -> tuple[int, str]:
             continue
         report.append(f"cascade-records-guard: {directory}")
         report.extend(f"  {line.strip()}" for line in _reportable(lines))
-        denials.extend(_denials(lines))
+        found, notes = _denials(lines, _record_ids(directory))
+        denials.extend(found)
+        report.extend(notes)
 
     if not denials:
         report.append(
@@ -176,7 +286,7 @@ def evaluate(project: str, staged: list[str]) -> tuple[int, str]:
             "construction reports red here and is allowed.")
         return ALLOW, "\n".join(report)
 
-    report.append("DENIED: these are wrong at every cascade phase, not mid-flight red.")
+    report.append("DENIED: no cascade phase makes these legitimate — not mid-flight red.")
     for label, text in denials:
         report.append(f"  {label}: {text}")
     return DENY, "\n".join(report)
