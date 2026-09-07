@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "node.py withdraw: discharge a standing sealer without reopening it or deleting it",
-  "objective": "A SPLIT VERDICT is unresolvable with the verbs that exist. The split rule fires when a target has any refuting lens AND any sealing lens whose status is not the refutation status. A supporting lens lands its own outcome as complete, complete is terminal with an empty successor row so it can never become failed, outcome is write-once so the verdict cannot be amended, and the rerun verb refuses any node that is not failed. The target is then permanently red and its cascade can never seal. MEASURED, supplied by the orchestrator and not re-derived here: 356 split verdicts exist in the corpus, 355 of them have a refuter carrying the refutation status so the rerun verb already discharges them today, and exactly ONE - the EV-1-FIX target in the endpoint-validity cascade - does not. FIX: a one-way WITHDRAW verb moving a record from a TERMINAL status to withdrawn, requiring a stated reason, refusing every non-terminal source because a live record is amended in place. Once RM-B1 has landed, the sealer test treats withdrawn as DEAD, so a withdrawn round-1 sealer stops standing and the split discharges. This satisfies both prohibitions: complete does NOT become non-terminal, and NO record is deleted - the round-1 verdict, its evidence and its timestamp stay on disk and stay readable, which is the audit trail the method rests on. EDITS THE ONE WRITE PATH: QUIESCED WINDOW, alone. PATHS ARE OWED - see the comment on this node.",
+  "objective": "A terminal record whose CONTRACT no longer exists has no retirement. The writer has two terminal values today and both are wrong for it: failed means a lens REFUTED the work, complete means it passed. A superseded round, a re-cut droplet, and the abandoned toolgate twins are none of those - the premise was retired, never graded - and recording them as failed is what inflates every failed count and makes the method read as 1426 broken builds when the true build-failure population is 164. FIX: a one-way WITHDRAW verb moving a record to withdrawn, requiring a stated reason, going THROUGH the same transition table RM-B2 extends rather than beside it, so LEGAL_NEXT stays the single authority and there is no third rule about how withdrawn is reached. Because withdrawn own outgoing row is EMPTY, a withdraw of an already-withdrawn record is refused BY THE TABLE and not by a hand-written carve-out - which is how the round-2 mutual contradiction between the biconditional clause and the no-re-stamp clause is dissolved rather than patched. The set verb is NARROWED to refuse withdrawn as a destination so the stated reason cannot be bypassed: a refusal added, never an authority widened. NO record is deleted - the verdict, its evidence and its timestamp stay on disk and stay readable. ROUND-3 SCOPE CORRECTION, which retires the round-2 premise rather than the droplet: this verb does NOT discharge a split verdict, and applying it to the one instance the round-2 objective named would have WITHDRAWN THE SOUND LENS. Byte-verified at HEAD: for the EV-1-FIX target the refuting twin carries verdict refuted at status complete - itself a DL-212 violation sitting on disk - while the only STANDING sealer is the CORRECT proof twin, because the split rule filters sealers on status and does not filter refuters at all. Withdrawing a sealer there discards the instrument and clears the red for the wrong reason. THIS VERB THEREFORE CARRIES THE OPPOSITE GUARD: a withdraw of a record holding a SEALING verdict is REFUSED unless a later round of that same lens family exists, mirroring the successor logic the checker already uses. The EV-1-FIX split is NOT this droplet work - it needs a fresh round of the falsification lens, and its malformed complete-refuted record is an orchestrator repair. EDITS THE ONE WRITE PATH EVERY PLANNER AND QA PERSONA EXECUTES: QUIESCED WINDOW, alone.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -18,31 +18,45 @@
   ],
   "crates": [],
   "acceptance": [
-    "For every status in the writer own published set, a withdraw call is accepted if and only if that status has an EMPTY outgoing row in the transition table - the sources are derived by reading the table rather than enumerated in the test, so a status whose terminality changes later moves the covered set without editing the test - and an accepted call leaves the record at withdrawn with the stated reason recorded and every other field of the record byte-identical, outcome included.",
-    "A withdraw of a sealing QA lens whose target also carries a refuting lens clears that target SPLIT VERDICT problem from the checker, and the checker run over the same directory reports no NEW problem introduced by the withdrawal, so the discharge is proven by the red it removes rather than by the field it writes.",
-    "A withdraw call carrying no stated reason is refused with no byte written, and a withdraw of a record already withdrawn is refused, so the verb is one-way and never silently re-stamps."
+    "For every status in the writer OWN published set, a withdraw call is accepted if and only if withdrawn is present in that status outgoing row in the transition table - the sources are derived by READING the table, never enumerated, so a status whose terminality changes later moves the covered set with no test edit, and withdrawn own EMPTY outgoing row is what refuses a second withdraw, rather than a hand-written carve-out. An accepted call leaves the record at withdrawn with the stated reason recorded and every other field byte-identical, outcome included.",
+    "A withdraw of a record whose outcome verdict is a SEALING one is REFUSED with no byte written, naming the record and why, UNLESS a later round of that same lens family is present in the directory - and it is ACCEPTED once that successor exists. The sealing set and the round derivation are the ones the writer already holds, not a second copy, and the two fixtures differ ONLY in whether the successor file is present, so a guard that always refuses and a guard that never refuses are both red. This is what stops a withdraw from clearing a split verdict by discarding the SOUND lens.",
+    "A withdraw carrying no stated reason is refused with no byte written, and the set verb REFUSES withdrawn as a destination from every source in the published status set - so the withdraw verb is the only writer of that value and the stated reason cannot be bypassed by a bare status write."
   ],
   "context_blocks": [
-    {
-      "ref": ".claude/skills/cascade/check_nodes.py:1614",
-      "anchor_state": "existing",
-      "kind": "code",
-      "anchor_text": "SEALING_VERDICTS",
-      "label": "the sealer test that must read withdrawn as DEAD for this verb to discharge anything"
-    },
     {
       "ref": ".claude/skills/cascade/node.py:34",
       "anchor_state": "existing",
       "kind": "code",
       "anchor_text": "complete",
-      "label": "the empty terminal rows that make this the only route out"
+      "label": "the empty terminal rows. Withdrawn is added to those rows by RM-B2 so this verb goes THROUGH the table rather than beside it"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:72",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "SEALING",
+      "label": "the sealing-verdict set the guard reads - already in the writer, do NOT mint a second copy"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:530",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "LENS_ID = re.compile",
+      "label": "the lens-family derivation the successor check reuses - the round chain is derived from the id"
+    },
+    {
+      "ref": ".claude/skills/cascade/node.py:292",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "elif a.field",
+      "label": "the set verb status arm that must be NARROWED to refuse withdrawn, so the stated reason cannot be bypassed"
     },
     {
       "ref": ".claude/skills/cascade/node.py:555",
       "anchor_state": "existing",
       "kind": "code",
       "anchor_text": "def cmd_rerun",
-      "label": "the verb that already discharges the other 355 splits and refuses this one"
+      "label": "the verb that already discharges 355 of the 356 splits. This droplet does NOT compete with it and does not discharge the 356th"
     }
   ],
   "sizing": {
@@ -52,8 +66,8 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "the suite .claude/skills/cascade/node_test beside its module, run under the exempt bare-interpreter spelling, never cargo and never the workspace. The split-verdict clause runs the checker over a MINTED fixture directory carrying one split target, never the real corpus",
-    "FALSIFIER, must be RUN and observed RED. ONE: allow withdraw from a non-terminal status - clause 1 must go RED for every non-terminal source, and it must name them from the table rather than from a hardcoded list. TWO: have withdraw clear the record outcome while it moves the status - clause 1 byte-identity half must go RED, because destroying the verdict is exactly the repair the orchestrator forbade. THREE: leave the sealer test comparing the bare refutation literal, which is the pre-RM-B1 state - clause 2 must go RED because the withdrawn sealer still stands and the split problem does not clear, which is what makes the RM-B1 blocker real rather than conventional."
+    "the suite .claude/skills/cascade/node_test.py beside its module, run under the exempt bare-interpreter spelling, never cargo and never the workspace. Every fixture is a minted directory under a temporary root, never the real corpus.",
+    "FALSIFIER, must be RUN and observed RED, FIVE mutations. ONE: accept a withdraw from a source whose table row does not contain withdrawn - clause 1 must go RED, and it must name the sources from the table rather than from a hardcoded list. TWO: have withdraw clear the record outcome while it moves the status - the clause 1 byte-identity half must go RED, because destroying the verdict is the repair the orchestrator forbade. THREE: delete the sealing-lens guard and withdraw a supported twin that has no successor round - clause 2 must go RED. A green here means the verb can clear a split verdict by discarding the sound lens, which is exactly the round-2 blocking finding. FOUR: make the guard refuse unconditionally, successor present or not - the second half of clause 2 must go RED, so the guard is proven to DISCRIMINATE rather than merely to refuse. FIVE: leave the set verb able to write withdrawn - clause 3 must go RED, because the stated reason is then bypassable."
   ],
   "unknowns": [],
   "seams": [],
@@ -65,7 +79,64 @@
       "ts": "2026-09-06T23:30:30Z",
       "author": "cascade-planner",
       "body": "OWED NON-WRITABLE FIELD EDIT - paths. Orchestrator, run the writer replace verb on this dir with --id RM-B9 --field paths and two values: the cascade writer module under .claude/skills/cascade named node, and its suite in the same directory named node_test, both with the script suffix. QUIESCED WINDOW REQUIRED. WHY THE BLOCKER ON RM-B1 IS SEMANTIC AND NOT JUST FILE ORDER: this verb discharges a split verdict only because the checker sealer test at line 1614 stops counting a withdrawn sealer, and that site is one of the fourteen RM-B1 routes through the DEAD predicate. Falsifier mutation THREE reverts that site specifically, so the dependency is proven by a red rather than asserted. The chain reaches RM-B1 transitively through RM-B8, RM-B4, RM-B3 and RM-B2. SCOPE NOTE the builder must not exceed: this verb does NOT bulk-repair the corpus. 355 of the 356 measured split verdicts already discharge through the existing rerun verb because their refuter carries the refutation status. This verb exists for the one that does not, the EV-1-FIX target in the endpoint-validity cascade, and for every future case where the sealer landed complete before the refutation arrived."
+    },
+    {
+      "ts": "2026-09-06T00:20:07Z",
+      "author": "cascade-planner",
+      "body": "ROUND-3. THE PREMISE IS RE-SCOPED, NOT KILLED, and the round-2 SCOPE NOTE in the comment above is WITHDRAWN in its entirety.\n\nCLOSED, the finding that applying this verb to its own named instance WITHDRAWS THE SOUND LENS. Byte-verified: for the EV-1-FIX target the refuting twin carries verdict refuted at status complete - a DL-212 violation sitting on disk - while the only STANDING sealer is the CORRECT proof twin, because the split rule filters sealers on status and does not filter refuters at all. So the sanctioned repair would have retired the half that was right. THE VERB NOW CARRIES THE OPPOSITE GUARD: a withdraw of a record holding a SEALING verdict is REFUSED unless a later round of that lens family exists. It reuses the writer own sealing set at line 72 and the lens-family regexes at 529 and 530 rather than minting copies, and the two acceptance fixtures differ ONLY in whether the successor file is present, so falsifier mutations THREE and FOUR force the guard to DISCRIMINATE rather than merely to refuse. The EV-1-FIX split is explicitly NOT this droplet work: it needs a fresh round of the falsification lens, and its malformed record is an orchestrator repair.\n\nCLOSED, the MUTUAL UNSATISFIABILITY of the old clauses 1 and 3. Dissolved rather than patched: the verb goes THROUGH the transition table, so withdrawn own EMPTY outgoing row is what refuses a second withdraw. No biconditional over terminality, no hand-written carve-out, no rival rule about how withdrawn is reached.\n\nNEW, and it is what makes the stated reason unbypassable: the set verb is NARROWED to refuse withdrawn as a destination, so this verb is the only writer of that value. A refusal added, never an authority widened. Falsifier mutation FIVE provokes it.\n\nCLOSED, the unnamed reason SINK. Clause 1 requires every other field byte-identical, which forces the reason into the append-only comments rather than into a new top-level field no checker validates.\n\nOWED, ORCHESTRATOR ONLY: the sizing FIELD is create-only. Re-derived block is prod_symbols 2, prod_loc 45, test_loc 105, prod_files 1, recorded in sizing_rederived on this node."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T00:10:03Z",
+      "by": "cascade-planner-r3",
+      "basis": "Re-derived after the round-3 re-scope. The withdraw verb plus its argparse wiring is one symbol, the sealing-successor guard is the second - the guard reuses the writer own SEALING set at 72 and the lens-family regexes at 529 and 530 rather than minting copies. The set verb narrowing is a two-line refusal in the existing status arm. Test growth is the table-derived source sweep plus the discriminating fixture pair for the guard, which differ only in whether the successor round file exists.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 45,
+        "test_loc": 105,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 38,
+          "measured": 45
+        },
+        "test_loc": {
+          "recorded": 80,
+          "measured": 105
+        }
+      }
+    },
+    {
+      "ts": "2026-09-07T00:06:27Z",
+      "by": "orchestrator",
+      "basis": "planner re-derived during the round-3 repair; orchestrator writing it because sizing is create-only",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 45,
+        "test_loc": 105,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 38,
+          "measured": 45
+        },
+        "test_loc": {
+          "recorded": 80,
+          "measured": 105
+        }
+      }
+    }
+  ]
 }

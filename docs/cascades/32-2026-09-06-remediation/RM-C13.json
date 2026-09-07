@@ -6,11 +6,12 @@
   "kind": "build",
   "lens": null,
   "title": "ranging admission test for the exempt-suite group: a member writes nothing into the repository",
-  "objective": "The gate exempt-suite tuple grants STRICTLY MORE authority than the validator pin - those scripts WRITE - and the ONLY justification recorded for membership is that each builds its fixtures under its own mkdtemp root and creates nothing in the repo. Nothing enforces that justification today, and this repo has a MEASURED exempt-path-plus-symlink bypass, so a member writing through a link into the tree satisfies every existing test. Add ONE test to the gate suite that RANGES over the tuple rather than enumerating it: for every member, take a content-hashed inventory of the repository, execute the member, and require the inventory to be unchanged. A later addition to the tuple is then admitted by this test automatically or fails it, which is what turns the RM-C9 widening from asserted into proven. Test-only: it adds no production line and grants no authority.",
+  "objective": "The gate exempt-suite tuple grants STRICTLY MORE authority than the validator pin - those scripts WRITE - and the ONLY justification recorded for membership is that each builds its fixtures under its own mkdtemp root and creates nothing in the repo. Nothing enforces that justification today. Add ONE test to the gate suite that RANGES over the tuple rather than enumerating it: for every member, take a content-hashed inventory, execute the member, and require the inventory to be unchanged. A later addition to the tuple is then admitted by this test automatically or fails it, which is what turns the RM-C9 widening from asserted into proven. SCOPE, CORRECTED IN ROUND 3 AND STATED NARROWLY BECAUSE THE ROUND-2 OBJECTIVE OVERCLAIMED IT: this covers the WRITE class only. It does NOT cover the measured exempt-path-plus-symlink bypass, which is an EXECUTION class - an exempt script located a sibling through an unresolved __file__, so invoking it through a planted link executed a persona-written file - and a member that does that produces an IDENTICAL inventory and passes here. That class is RM-C15 and this droplet must not claim it. THE SELF-MEMBER IS A FORK BOMB UNLESS GUARDED: the third member of the tuple IS this suite, and this suite has no main guard and runs top-level, so a test that executes every member re-runs itself without bound. The guard is an environment marker, and it is acceptance clause 5 rather than builder discretion. CONCURRENCY, DECLARED: a repo-wide inventory diff is sensitive to any concurrent write anywhere in the tree, so a co-scheduled agent produces a FALSE RED. That direction is loud and safe; there is no false-green direction. THIS EDIT NEEDS A QUIESCED WINDOW, and so does every later run of this suite. Test-only: it adds no production line and grants no authority.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "RM-SEAL"
+    "RM-SEAL",
+    "RM-C8"
   ],
   "paths": [
     ".claude/hooks/subagent_gate_test.py"
@@ -18,10 +19,14 @@
   "crates": [],
   "acceptance": [
     "The test iterates the exempt-suite tuple itself rather than a literal list of names: adding a member to the tuple adds a case with no edit to the test, and the number of cases the run reports equals the length of the tuple.",
-    "For each member the repository inventory taken before execution and after execution is identical, where an inventory entry pairs a path with a content hash, so a write through a planted symlink changes an entry and fails that case.",
-    "The inventory walks the repository excluding only version-control internals and the build-output roots named in a single constant in the test, so dot-directories such as .claude and every other tracked and untracked file are covered rather than skipped case by case.",
+    "For each member the inventory taken before execution and after execution is identical, where an inventory entry pairs a path with a content hash, so any created, deleted or modified file fails that case naming the path.",
+    "The inventory walks the repository excluding only the build-output roots named in a single constant in the test: dot-directories such as .claude are covered, and so are the version-control paths a hook rewrite would target - .git/hooks and .git/config are inventoried entries rather than skipped.",
+    "The inventory additionally covers a named constant list of out-of-repo user configuration paths, each hashed when present and recorded as absent when not, so a member writing outside the repository fails its case rather than passing green.",
+    "The test is re-entrancy guarded by a DEPTH marker carried in the child environment: the marker records how deep this run already is, this one test reports SKIP whenever the depth it reads is not zero, and the case that executes the self-member records a maximum observed depth of exactly 1 while the child still exits zero and the case count still equals the tuple length.",
+    "Every child invocation carries a bounded wall-clock timeout and a member whose child exceeds it fails its case naming the member, so no defect in the depth marker can turn this test into an unbounded process spawn on the developer machine.",
     "A member that exits non-zero fails its case with the member named and its output shown, so a suite that could not run is never read as a suite that wrote nothing.",
-    "FALSIFIER, run and observed RED: add a temporary member to the tuple that creates one file under docs/cascades. That case reports the new path as an added inventory entry and goes RED while every existing member stays green."
+    "FALSIFIER, run and observed RED: add a temporary member to the tuple that creates one file under docs/cascades. That case reports the new path as an added inventory entry and goes RED while every existing member stays green.",
+    "SECOND FALSIFIER, ON THE GUARD ITSELF, run and observed RED and bounded by the timeout clause: delete the depth-is-not-zero SKIP branch while leaving the marker set. The self-member case then observes a maximum depth of 2 or more, or trips the timeout, and the depth-of-exactly-1 clause goes RED - which distinguishes a guard that FIRES from a guard that is merely present."
   ],
   "context_blocks": [
     {
@@ -53,6 +58,31 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-07T00:26:30Z",
+      "author": "cas_rs_plan",
+      "body": "ROUND-3 REPAIR. FORK BOMB CLOSED, and it was real at bytes: subagent_gate.py EXEMPT_SUITES is a four-member tuple whose third member is .claude/hooks/subagent_gate_test.py, re-derived this session at the constant near line 1138; rg for __main__ over that file returns ZERO matches, so it runs top-level and executing it as a child re-runs everything in it. Round-2 clause 1 forbade skipping the self-member and round-2 clause 4 required every member EXECUTED, so a builder following the record literally spawned children without bound. The guard is now clause 5 and it is a DEPTH marker rather than a boolean, because a boolean cannot be falsified without running the recursion it prevents: the depth-of-exactly-1 observable distinguishes a guard that fires from one that is present, and clause 6 bounds every child by a wall-clock timeout so even a broken marker terminates. The second falsifier is written to trip that timeout rather than to exhaust the machine. THREAT SCOPE CORRECTED. The round-2 objective claimed this covers the measured exempt-path-plus-symlink class. It does not, and the correction is not cosmetic: that class is EXECUTION through an unresolved __file__, and a member doing it produces a byte-identical inventory. The class now has its own droplet, RM-C15, and RM-C9 clause 6 cites both. TWO ORACLE HOLES CLOSED WHILE HERE: .git/hooks and .git/config were excluded by round-2 clause 3 and are the highest-value write targets in the tree, so they are inventoried; and a member writing ~/.claude or the harness config escaped a repo-scoped inventory entirely, so clause 4 adds a named out-of-repo constant. ORDERING ADDED: blocked_by RM-C8. The gate suite EXECUTES check_nodes_test.py as a member, so this droplet transitively runs the suite RM-C8 rewrites - a file-overlap-free pair that still collides at EXECUTION time, which is the who-executes-it-while-the-edit-is-in-flight hazard."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-07T00:26:00Z",
+      "by": "cas_rs_plan",
+      "basis": "round 3: added the depth marker and its SKIP branch, the per-child timeout, the widened inventory including .git/hooks and .git/config, and the out-of-repo user-config constant. Still test-only, no production line.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 110,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 70,
+          "measured": 110
+        }
+      }
+    }
+  ]
 }

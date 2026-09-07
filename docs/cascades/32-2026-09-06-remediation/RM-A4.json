@@ -18,8 +18,8 @@
   ],
   "crates": [],
   "acceptance": [
-    "MOVED, not copied and not trimmed: every line that left HYLLA.md arrived in docs/reference/GOTCHAS.md, and no line of GOTCHAS.md survives anywhere in HYLLA.md. Set equality between the departed set and the arrived set, named line by line when it fails - so a dropped procedure bullet is reported BY NAME rather than by a count that a drop-one-add-one edit passes.",
-    "GUARD: HYLLA.md section 11 body after the edit is a pointer paragraph naming when to read docs/reference/GOTCHAS.md and carries no top-level bullet, where section 11 is measured at HEAD as HYLLA.md:889 to :1061 carrying 15 top-level bullets."
+    "VERBATIM AND CONTIGUOUS AND IN ORDER: the body of HYLLA.md section 11 at the parent commit - the span between its own heading and the section 12 heading, both located by rg at run time - is byte-identical to the corresponding contiguous run in docs/reference/GOTCHAS.md, compared with diff over the whole span so that a dropped bullet, a trimmed dated measurement, a reordered bullet and a single changed character are each reported BY NAME. The instrument is a DIFF and not a line-set or substring comparison, and RM-A12 is why: the same rg -F -f construction printed 6 false collisions there against a byte-perfect move. Section 11 happens to carry no code fence today, so that command returns zero here at HEAD - which makes this record LUCKY rather than sound under the old instrument, and luck is not an oracle.",
+    "GUARD: HYLLA.md section 11 after the edit is a pointer paragraph naming when to read docs/reference/GOTCHAS.md and carries no top-level bullet - measured at HEAD as HYLLA.md:889 to :1061 carrying 15 top-level bullets, to be re-derived. A copy leaves the bullets standing and this guard fires on it, so no separate does-it-survive-in-place search is needed. A guard can only refuse."
   ],
   "context_blocks": [
     {
@@ -53,9 +53,11 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "NOTHING DEPARTED IS LOST, run before the edit is committed so HEAD is the pre-edit tree: comm -23 <(git show HEAD:HYLLA.md | sort -u) <(sort -u HYLLA.md) | comm -23 - <(sort -u docs/reference/GOTCHAS.md) must print NOTHING. Every line it prints left HYLLA.md and never arrived, and is printed BY NAME - which is the set containment the clause asks for and which the old rg -c count could not produce, both because rg -c yields a number and because rg takes no line range so the section-11-scoped count it named was not producible by the command it named.",
-    "NOTHING ARRIVED SURVIVES IN PLACE: rg -F -f <(sort -u docs/reference/GOTCHAS.md | rg -v '^[[:space:]]*$') HYLLA.md must print NOTHING.",
-    "FALSIFIER, run and observed RED: drop one gotcha bullet from docs/reference/GOTCHAS.md; command 1 must print that bullet line verbatim. A comparison that answers with a number cannot name it."
+    "DERIVE THE SPAN FIRST and never from a remembered number: rg -n '^## 1[12]\\.' HYLLA.md at the parent commit yields the section 11 heading line S and the section 12 heading line E. The moved body is S+1 through E-1. Re-derived at HEAD as S=889 and E=1062; both are hints to re-derive, and RM-A12 lands first so S and E WILL have moved.",
+    "VERBATIM ARRIVAL: diff <(git show HEAD:HYLLA.md | head -n <E minus 1> | tail -n +<S plus 1>) <(tail -n +<the line after the moved-block heading this droplet writes> docs/reference/GOTCHAS.md) must print NOTHING. An empty diff is the only pass, and it is the same instrument RM-A12 uses - deliberately, so one refutation of the oracle refutes both records rather than one of them silently surviving.",
+    "GUARD COMMAND: rg -c '^- ' HYLLA.md restricted to the section 11 span after the edit must find no match. A hit is a bullet the pointer paragraph was supposed to replace.",
+    "FALSIFIER, run and observed RED: drop one gotcha bullet from docs/reference/GOTCHAS.md; the diff must print that bullet line verbatim. A comparison that answers with a number cannot name it, which is why rg -c was removed from this record in round 2.",
+    "FALSIFIER, run and observed RED: trim one dated measurement narrative sentence out of a moved bullet. The diff must print it. That mutation is invisible to a bullet count and is exactly the lossy move the VERBATIM requirement exists to catch."
   ],
   "unknowns": [],
   "seams": [],
@@ -67,6 +69,11 @@
       "ts": "2026-09-06T22:17:00Z",
       "author": "planner-opus-r2",
       "body": "SINGLE ORACLE. THE ORACLE IS: the section 11 text exists in exactly ONE place after the edit, and that place is docs/reference/GOTCHAS.md. Clause 2 is a guard and can only refuse. ROUND-2 CHANGES, each closing a named round-1 finding: (a) the instrument is now set containment printing the missing line BY NAME, not rg -c, closing proof MAJOR-4 and falsification MAJOR-9 - and MAJOR-9's second half, that rg takes no line range so the section-11-scoped count was not producible at all, is closed by comparing HYLLA.md against ITSELF at the parent commit, which needs no range; (b) the sub-80000 byte clause is DELETED, closing falsification BLOCKING-4, which showed it unreachable once the authored judgement is preserved; (c) the move is VERBATIM, closing the trap where a correct fix that dropped dated narrative failed the containment clause. This droplet catches nothing by itself and the objective says so."
+    },
+    {
+      "ts": "2026-09-07T00:02:00Z",
+      "author": "planner-opus-r3",
+      "body": "ROUND-3 REPAIR closing falsification MINOR-3 and MINOR-4 and the latent half of BLOCKING-2. MINOR-3 was that clause 1 said set equality while the command tested one-direction containment only, and that true set equality fails on blank lines because sort -u keeps a blank the source still carries. Both die with the set: the oracle is now an ORDERED DIFF, which is equality by construction, handles blanks and duplicates positionally, and needs no direction to be chosen. MINOR-4 was an unpinned LC_ALL on a comm chain over non-ASCII prose; there is no comm and no sort left on this record, so the collation hazard has no surface here. THE LATENT BLOCKING-2: proof measured this record instrument as CLEAN today - section 11 patterns against the rest of HYLLA.md printed ZERO - and said in terms that the record was lucky rather than sound, because section 11 carries no code fence while section 10 does. The luck is not kept. Both move records now run the same diff, so a future refutation of the instrument refutes both instead of leaving one quietly passing. SINGLE ORACLE unchanged: the section 11 text exists in exactly ONE place after the edit and that place is docs/reference/GOTCHAS.md. This droplet catches nothing by itself - it buys blast radius and read-first cost - and the objective says so."
     }
   ],
   "outcome": null,

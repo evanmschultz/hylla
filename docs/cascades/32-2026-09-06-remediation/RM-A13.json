@@ -20,7 +20,7 @@
   ],
   "crates": [],
   "acceptance": [
-    "cargo xtask prose-anchors reports ZERO UNANCHORED for HYLLA.md, and the citation total it reports for HYLLA.md is not less than the count of path-colon-line bearing lines an independent rg pass finds in the same file - measured at HEAD as 31, to be re-derived before landing. The second half is what makes the first mean something: without it, a recognizer that under-reports satisfies zero-unanchored by construction, which round-1 falsification named as the open hole.",
+    "cargo xtask prose-anchors reports ZERO UNANCHORED for HYLLA.md, and the citation total it reports for HYLLA.md is not less than the count an independent rg pass finds IN THE SAME TREE THIS DROPLET LANDS ON - re-derived at run time, after RM-A12 and RM-A4 have removed sections 10 and 11, and NEVER against a figure written into this record. Any pinned number is stale by construction here: 31 citation-bearing lines at HEAD, of which 16 live in the two departing sections, so a correct sequence lands on roughly 15 and a clause pinning 31 would go RED on it. The independent-pass half is what makes zero-unanchored mean anything: a recognizer that under-reports satisfies zero-unanchored by construction, which round-1 falsification named as the open hole.",
     "Inserting four blank lines above any cited symbol in a source file HYLLA.md cites turns cargo xtask ci non-zero at the prose-anchors step, and the message names the HYLLA.md line the now-stale citation lives on and prints what the cited lines actually say. Removing the blank lines turns ci green.",
     "GUARD: the same two properties hold for docs/reference/CRATE_NOTES.md and docs/reference/GOTCHAS.md, so the anchoring covers the governed set rather than the one file that was measured."
   ],
@@ -64,9 +64,10 @@
   },
   "validation_plan": [
     "cargo xtask prose-anchors",
-    "INDEPENDENT RECALL CROSS-CHECK: rg -c '[A-Za-z0-9_./-]+[.](rs|toml|md|ts|tsx|py|json|yml):[0-9]+' HYLLA.md gives a lower bound on citations - 31 at HEAD - and the prose-anchors reported total for HYLLA.md must not be below it. A second instrument is used on purpose: a recall figure the same scanner produces cannot refute that scanner.",
+    "INDEPENDENT RECALL CROSS-CHECK, RE-DERIVED AT RUN TIME: rg -c '[A-Za-z0-9_./-]+[.](rs|toml|md|ts|tsx|py|json|yml):[0-9]+' HYLLA.md on the tree as it stands when this droplet runs gives the lower bound, and the prose-anchors reported total for HYLLA.md must not be below THAT number. Do NOT carry a figure forward: the same command gives 31 at HEAD and about 15 after RM-A12 and RM-A4 land, and both of those droplets are upstream in this record blocked_by chain. A second instrument is used on purpose - a recall figure the same scanner produces cannot refute that scanner.",
     "cargo xtask ci",
-    "FALSIFIER, run and observed RED: insert four blank lines above a cited symbol in a source file HYLLA.md cites - the exact plus-four shift measured in round-1 research - and re-run cargo xtask prose-anchors. It MUST go red naming the HYLLA.md line. Green there means the anchors resolve to nothing and the whole mechanism is decorative."
+    "FALSIFIER, run and observed RED: insert four blank lines above a cited symbol in a source file HYLLA.md cites - the exact plus-four shift measured in round-1 research - and re-run cargo xtask prose-anchors. It MUST go red naming the HYLLA.md line. Green there means the anchors resolve to nothing and the whole mechanism is decorative.",
+    "FALSIFIER, run and observed RED: make the citation recognizer skip a construct the independent rg pass finds. The recall cross-check must FAIL. Green there means zero-unanchored was true by construction and the coverage figure meant nothing."
   ],
   "unknowns": [],
   "seams": [],
@@ -78,6 +79,11 @@
       "ts": "2026-09-06T22:25:00Z",
       "author": "planner-opus-r2",
       "body": "SINGLE ORACLE. THE ORACLE IS: a citation in governed prose either still points at bytes containing its anchor, or the gate says so and prints what those bytes actually are. Clause 1 is the coverage position of that observable, clause 2 is the drift position, clause 3 extends the same two positions across the governed set rather than one measured file. HONEST LIMIT, stated because it must not be discovered later: this reaches only citations that CARRY an anchor and only claims that HAVE a line to anchor to. It cannot touch an absence claim, which has no citation, nor a count or size assertion, which needs RM-A1 generation instead - and no child of RM-AR claims otherwise."
+    },
+    {
+      "ts": "2026-09-07T00:09:00Z",
+      "author": "planner-opus-r3",
+      "body": "ROUND-3 REPAIR closing falsification MAJOR-3. The pinned recall floor of 31 was stale BY CONSTRUCTION OF THIS RECORD OWN BLOCKERS, which is what made it a trap rather than a mere staleness: RM-A12 and RM-A4 both sit upstream in this blocked_by chain and both delete a section, and 16 of the 31 citation-bearing lines measured at HEAD live in exactly those two sections. Read literally, a CORRECT sequence lands on about 15 and missed the clause by half. The escape phrase to-be-re-derived was in the clause while the validation command repeated 31 as the bound, so the executable half carried the trap. Both halves now re-derive at run time and the record states the two figures only as the reason NOT to pin one. Round-2 MAJOR-3 also flagged the objective sentence carrying 31 as a measured motivation; that sentence stays, because it describes the tree the motivation was measured on and is not an oracle - but the acceptance array no longer inherits it. A second falsifier is added for the recall half: an under-reporting recognizer must turn the cross-check red, since without that the zero-unanchored clause is satisfiable by a scanner that finds nothing."
     }
   ],
   "outcome": null

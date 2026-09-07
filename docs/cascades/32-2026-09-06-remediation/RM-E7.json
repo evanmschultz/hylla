@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "delete the confirmed dead duplicates and test-helpers - NEEDS ORCHESTRATOR APPROVAL",
-  "objective": "DELETION - DO NOT DISPATCH WITHOUT EXPLICIT ORCHESTRATOR APPROVAL. FIVE symbols, not six: tool_doc_parity was REMOVED from this droplet in round 2 and is NOT to be touched. hylla-mcp filter.rs filter_visible near line 54 is a naive earlier version of tunnel_visible near line 83, which is what tools/link.rs calls near line 237; filter.rs own comments describe the flat linear scan as deliberately NOT used, so wiring filter_visible anywhere would be a correctness regression. hylla-mcp registry.rs wire_names near line 458 has exactly ONE reference, its own uniqueness test - its docstring points at a crate::view doc-drift test that does not reference it. hylla-model edge.rs carries_relation_kind near line 74 has zero references of any kind, and its no-wildcard compile-forcing property is duplicated by the sibling below it that Edge validate and the remove_edge leg do use. hylla-enrich plan.rs level_of near line 134 and max_level near line 139 are two unused ACCESSORS - and NOT the level machinery, which is live: ready.rs near line 101 copies unit.level into ReadyUnit.level in PRODUCTION. Two accessors go; every assertion that rode on them is REWRITTEN against units() and stays. WHY tool_doc_parity STAYS: registry.rs near line 536, with WARNING_MARKER near :483 and ParityReport near :503, is the ONLY workspace check that the DL-250 ingest WARNING - ingestion runs language servers which EXECUTE code - survives from the registry into the routed tool catalogue an agent actually reads. Three tests depend on it including a synthetic-route positive control. It is test support that lives in a production module, which is a placement question, not residue.",
+  "objective": "DELETION - DO NOT DISPATCH WITHOUT EXPLICIT ORCHESTRATOR APPROVAL. FIVE named symbols plus one field they orphan; tool_doc_parity was REMOVED from this droplet in round 2 and is NOT to be touched. hylla-mcp filter.rs filter_visible near line 54 is a naive earlier version of tunnel_visible near line 83, which is what tools/link.rs calls near line 237; filter.rs own comments describe the flat linear scan as deliberately NOT used, so wiring filter_visible anywhere would be a correctness regression. hylla-mcp registry.rs wire_names near line 458 has exactly ONE reference, its own uniqueness test - and a plain rg for it also matches the KEPT test wire_names_are_unique near line 613, so the absence check MUST be rg -w. hylla-model edge.rs carries_relation_kind near line 74 has zero references of any kind. hylla-enrich plan.rs level_of near line 134 and max_level near line 139 are two unused ACCESSORS - NOT the level machinery, which is live: ready.rs near line 101 copies unit.level into ReadyUnit.level in PRODUCTION. THE FIELD GOES WITH THE ACCESSOR, and this is the round-2 finding: EnrichmentPlan.node_unit at plan.rs:73 has exactly one reader, level_of at :135, so deleting level_of makes it a never-read field that clippy -D warnings reports, and the map plus its construction at :106 :110 and its move at :123 come out with it. That is residue and not machinery - re-derived at bytes, rg -w node_unit hits ONLY plan.rs and Unit.level at :118 is untouched - but it means this droplet removes a HashMap and the only NodeId-to-unit index in the crate, which the sizing now accounts for and which any rewritten assertion must therefore not depend on. WHY tool_doc_parity STAYS: registry.rs near line 536, with WARNING_MARKER near :483 and ParityReport near :503, is the ONLY workspace check that the DL-250 ingest WARNING - ingestion runs language servers which EXECUTE code - survives from the registry into the routed tool catalogue an agent actually reads. Three tests depend on it including a synthetic-route positive control. It is test support living in a production module, a placement question rather than residue.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -24,11 +24,11 @@
     "hylla-enrich"
   ],
   "acceptance": [
-    "Each of filter_visible, wire_names, carries_relation_kind, level_of and max_level is ABSENT: an rg over crates and app returns zero hits for each name, checked PER NAME rather than as one aggregate so a survivor cannot hide behind a sibling. Use rg and never grep - grep on this machine is ugrep, it rejects --no-ignore, and its zero is indistinguishable from a clean result.",
-    "clippy over the three affected crates with all targets and all features is clean under -D warnings and no allow attribute was added anywhere in the diff - the deletion is complete rather than silenced.",
-    "NO INVARIANT LEAVES WITH ITS ACCESSOR. The registry wire-name uniqueness assertion still exists and still fails on a duplicated wire_name, rewritten to iterate REGISTRY directly. The enrich chain assertion still asserts leaf 0 mid 1 root 2 and the highest level 2, and the SCC assertion still asserts both mutually recursive members share a level, both rewritten against units() and the unit a node belongs to. Each rewritten assertion is proven to still FIRE, by the mutation named in the validation plan - a rewrite that quietly stops asserting is the failure mode this clause exists to catch.",
+    "Each of filter_visible, wire_names, carries_relation_kind, level_of, max_level and node_unit is ABSENT: an rg -w over crates and app returns zero hits for each name, checked PER NAME rather than as one aggregate so a survivor cannot hide behind a sibling. The -w is load-bearing and not a style note: a plain rg for wire_names also matches the KEPT test wire_names_are_unique near crates/hylla-mcp/src/registry.rs:613 and would put this clause in direct conflict with the preservation clause below. Use rg and never grep - grep on this machine is ugrep, it rejects --no-ignore, and its zero is indistinguishable from a clean result.",
+    "clippy over the three affected crates with all targets and all features is clean under -D warnings and no allow attribute was added anywhere in the diff - the deletion is complete rather than silenced. This is the clause that forces node_unit out: with level_of gone it is a never-read field and dead_code reports it, so leaving the map behind is not an option the builder has.",
+    "NO INVARIANT LEAVES WITH ITS ACCESSOR, and each survivor is proven to still FIRE by the mutation named in the validation plan. (a) The registry wire-name uniqueness assertion still exists and still fails on a duplicated wire_name, rewritten to iterate REGISTRY directly. (b) The enrich chain assertion still asserts leaf 0 mid 1 root 2 and a highest level of 2, rewritten to build the node-to-level map from units() inside the test - the subject of that assertion was always from_graph and compute_levels, never the one-line index lookup, so the rewrite exercises exactly what it always did. (c) The SCC test keeps its two real claims - units() has length 1 and the member set is exactly the two mutually recursive nodes - and DROPS the level-equality line outright as implied by a single unit rather than rewriting it into a tautology no mutation can redden.",
     "tool_doc_parity, WARNING_MARKER, ParityReport and their three tests in crates/hylla-mcp/src/registry.rs are UNTOUCHED - present by rg after the diff, byte-identical - and tunnel_visible with its four named tests is likewise untouched and still passes. Scope filtering on nav hops and the DL-250 ingest-warning catalogue check are both proven intact rather than assumed.",
-    "FALSIFIER, RUN and observed RED: re-add a one-line pub fn filter_visible stub. The per-name absence assertion goes RED naming filter_visible while the other four stay green, proving the check ranges over each name rather than aggregating them."
+    "FALSIFIER, RUN and observed RED: re-add a one-line pub fn filter_visible stub. The per-name absence assertion goes RED naming filter_visible while the other five stay green, proving the check ranges over each name rather than aggregating them."
   ],
   "context_blocks": [
     {
@@ -84,8 +84,8 @@
     "cargo nextest run -p hylla-mcp -p hylla-model -p hylla-enrich - the three suites the deletion reaches; run as ONE command because the crates are interdependent through the workspace and a per-crate green would not see a downstream break.",
     "cargo check --workspace --all-targets --all-features - required because a pub item removed from a crate the devserver consumes is invisible to a per-crate green and the devserver bin builds only under all-features.",
     "FALSIFIER ONE, RUN and observed RED: re-add a one-line pub fn filter_visible stub. The per-name absence assertion goes RED naming filter_visible.",
-    "FALSIFIER TWO, RUN and observed RED, on the rewritten assertions: give two REGISTRY entries the same wire_name, and separately change the level compute_levels feeds units so the chain is flat. The rewritten uniqueness assertion and the rewritten chain assertion must each go RED - a rewrite that compiles but no longer asserts is exactly what an absence-plus-clippy acceptance cannot see.",
-    "rg -n tool_doc_parity crates/hylla-mcp/src/registry.rs before and after the diff, same hits - the untouched-scope check, run because this droplet was cut BACK in round 2 and a builder working from the old objective would delete a load-bearing check while every other clause stayed green."
+    "FALSIFIER TWO, RUN and observed RED, on the rewritten assertions: give two REGISTRY entries the same wire_name, and separately change the level compute_levels feeds units so the chain is flat. The rewritten uniqueness assertion and the rewritten chain assertion must each go RED - a rewrite that compiles but no longer asserts is exactly what an absence-plus-clippy acceptance cannot see. No third mutation is named for the SCC test because its level-equality line is DELETED rather than rewritten; its surviving claims are covered by the units-length and member-set assertions that already exist.",
+    "rg -nw tool_doc_parity crates/hylla-mcp/src/registry.rs before and after the diff, same hits - the untouched-scope check, run because this droplet was cut BACK in round 2 and a builder working from the old objective would delete a load-bearing check while every other clause stayed green."
   ],
   "unknowns": [],
   "seams": [],
@@ -97,6 +97,11 @@
       "ts": "2026-09-06T18:27:00Z",
       "author": "planner-RM-E-r2",
       "body": "ROUND-2, closing BLOCKING-1 MAJOR-9 and MINOR-12. THE SINGLE ORACLE, named because prod_symbols is 5 across 4 files: no name in the deletion set survives anywhere in crates or app, while every invariant those names carried still fails on its own violation. That is ONE claim with two halves and both halves are falsified by the same instrument - re-introduce a name and the absence half goes red, weaken an invariant and the preservation half goes red. Five symbols is not five seams: they are five instances of one property, dead accessor removal, and splitting them would give five droplets with the identical oracle. tool_doc_parity is CUT from the set on the developer ruling - it is the only workspace check that the DL-250 ingest warning reaches the routed catalogue, and the round-1 acceptance stayed fully green while deleting it, which is precisely the acceptance-cannot-fail-on-the-harm shape. level_of and max_level are re-scoped rather than dropped: the ACCESSORS are dead, the level DATA is live at ready.rs near line 101, and the two tests that used them are rewritten against units() so from_graph wiring compute_levels into Unit.level stays asserted. wire_names likewise - the uniqueness invariant is real and is repointed at REGISTRY. MINOR-12 is closed by naming the filter.rs test explicitly in the context block and by re-deriving test_loc as rewrite rather than removal."
+    },
+    {
+      "ts": "2026-09-06T22:54:00Z",
+      "author": "planner-RM-E-r3",
+      "body": "ROUND-3, closing MAJOR-4 MAJOR-5 and MINOR-13. THE SINGLE ORACLE, named because prod_symbols is now 6: no name in the deletion set survives anywhere in crates or app, while every invariant those names carried still fails on its own violation. One claim, two halves, one instrument - re-introduce a name and the absence half reddens, weaken an invariant and the preservation half reddens. MAJOR-4 was byte-true and is now IN the record rather than discovered by the builder mid-diff: rg -w node_unit hits exactly four sites, all in plan.rs - the field at :73, the inserts at :106 and :110, the move at :123 - and exactly one reader, level_of at :135. Deleting level_of makes it a never-read field that the clippy clause then forces out. It is residue and not the level machinery: Unit.level at :118 and ready.rs near :101 are untouched, so the assertion in the objective that this deletion removes accessors and not machinery still holds - but the droplet now says out loud that a HashMap and the only NodeId-to-unit index in the crate leave with it, and the sizing accounts for it. MAJOR-5 was two findings and both are accepted. The SCC rewrite is UNIMPLEMENTABLE against production once node_unit is gone, and it was also VACUOUS - plan.rs:206 already asserts units().len() is 1, from which shared level follows trivially - so the level-equality line is DELETED rather than rewritten, and no mutation is named for it because a tautology cannot be reddened. The chain rewrite STANDS: building the node-to-level map from units() inside the test is not a local reimplementation standing in for production, because the subject of that assertion was always from_graph condense and compute_levels, never the one-line index lookup, and falsifier two reddens it by flattening compute_levels. MINOR-13 closed: clause 1 now says rg -w and says WHY - a plain rg for wire_names also matches the KEPT wire_names_are_unique near registry.rs:613 and would put clause 1 in direct conflict with the preservation clause."
     }
   ],
   "outcome": null,
@@ -119,6 +124,31 @@
         "test_loc": {
           "recorded": 60,
           "measured": 40
+        }
+      }
+    },
+    {
+      "ts": "2026-09-06T22:35:00Z",
+      "by": "planner-RM-E-r3",
+      "basis": "REMOVED magnitude re-derived at bytes for round 3. prod_symbols rises 5 to 6: EnrichmentPlan.node_unit at plan.rs:73 has exactly one reader - level_of at :135 - so it leaves with it, taking its HashMap construction at :106 :110 and its move at :123. prod_loc rises 45 to 60 for that field its with_capacity its insert loop and the struct-literal field. test_loc falls 40 to 35 because the SCC level-equality line is DELETED rather than rewritten - two assertions repointed at units() and REGISTRY, not three.",
+      "derived": {
+        "prod_symbols": 6,
+        "prod_loc": 60,
+        "test_loc": 35,
+        "prod_files": 4
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 5,
+          "measured": 6
+        },
+        "prod_loc": {
+          "recorded": 120,
+          "measured": 60
+        },
+        "test_loc": {
+          "recorded": 60,
+          "measured": 35
         }
       }
     }

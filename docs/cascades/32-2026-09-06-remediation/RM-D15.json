@@ -16,7 +16,8 @@
     "app/src-tauri/Cargo.toml",
     "app/src-tauri/src/gdd.rs",
     "app/src-tauri/src/lib.rs",
-    "app/src/lib/hylla/client.ts"
+    "app/src/lib/hylla/client.ts",
+    "app/src/lib/hylla/client.test.ts"
   ],
   "crates": [
     "hylla-mcp"
@@ -24,8 +25,8 @@
   "acceptance": [
     "app/src-tauri gains hylla-mcp as a workspace-internal path dependency, a gdd.rs command module beside hylla.rs and trust.rs, and hylla_gdd_commit plus hylla_gdd_abandon registered in the tauri generate_handler list. The commands take repo_path as an explicit caller-supplied field, exactly as the devserver route does, and delegate to RM-D10 pub methods over the SAME storage handle the shell already holds - no second Storage, no re-implemented gate, no derived or defaulted path.",
     "ONE oracle, a NAMED assertion in the app/src-tauri test tier, not a suite: driving the command layer against a real fixture with no open working band returns the typed GddToolError discriminant unchanged, and driving it with the SAME params through RM-D10 pub gdd_commit directly returns the same discriminant. The assertion compares the two, so a command wrapper that flattens the error to a string, or swallows a gate, turns it RED, and a refusal variant added later is covered without editing it.",
-    "GUARD: the TS client gains gddCommit and gddAbandon dispatching on transport kind exactly as its siblings do, so the same GddPanel call reaches the Tauri command in the desktop and the HTTP route in the browser. Removing the invoke arm leaves the desktop silently falling through to HTTP, which is caught by the client dispatch test the siblings already carry.",
-    "cargo nextest run --manifest-path app/src-tauri/Cargo.toml -E 'test(gdd_command)' passes, and cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets is clean. The workspace gate is blind to this manifest, so these two commands are the only evidence for this host."
+    "GUARD carrying its OWN named assertion, NOT a claim about existing coverage: the TS client gains the TAURI arm of gddCommit and gddAbandon dispatching on transport kind exactly as its siblings do, and app/src/lib/hylla/client.test.ts gains an assertion that under the tauri transport gddCommit reaches the Tauri command and under the http transport it reaches the route RM-D11 built. Written HERE because nothing existing reaches it: client.test.ts enumerates one it() per method per arm - workflowEvents, modelSettings list, upsert, create and delete, harness upsert - and carries NO test that ranges over the client method table or over transport dispatch, so a NEW method is covered by nothing at HEAD. Removing the invoke arm leaves the desktop silently falling through to HTTP and must turn this RED.",
+    "cargo nextest run --manifest-path app/src-tauri/Cargo.toml -E 'test(gdd_command)' passes, cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets is clean, and pnpm -C app exec vitest run src/lib/hylla/client.test.ts passes. The workspace gate is blind to this manifest, so these commands are the only evidence for this host."
   ],
   "context_blocks": [
     {
@@ -60,6 +61,14 @@
       "anchor_state": "new",
       "importance": "high",
       "label": "new command module"
+    },
+    {
+      "ref": "app/src/lib/hylla/client.test.ts:355-430",
+      "anchor_state": "existing",
+      "anchor_text": "tauri list invokes hylla_model_settings_list",
+      "importance": "critical",
+      "kind": "test",
+      "label": "the ENUMERATED per-method-per-arm shape - there is no ranging dispatch test so a new method is uncovered at HEAD"
     }
   ],
   "sizing": {
@@ -71,8 +80,11 @@
   "validation_plan": [
     "cargo nextest run --manifest-path app/src-tauri/Cargo.toml -E 'test(gdd_command)'",
     "cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets",
+    "pnpm -C app exec vitest run src/lib/hylla/client.test.ts",
     "pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json",
-    "FALSIFIER, run and observed RED: map the GddToolError to a plain String in the command wrapper; the discriminant-parity assertion must FAIL. Restore, GREEN."
+    "FALSIFIER A, run and observed RED (builder, who holds Edit): map the GddToolError to a plain String in the command wrapper; the discriminant-parity assertion must FAIL. Restore, GREEN.",
+    "FALSIFIER B, run and observed RED: delete the invoke arm from gddCommit so the tauri transport falls through to HTTP; the new client dispatch assertion must FAIL. This is the falsifier the round-2 record wrongly attributed to coverage that does not exist. Restore, GREEN.",
+    "SERIALIZER: app/src-tauri is workspace-EXCLUDED, so these cargo commands use CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri and do NOT collide with a sibling running the workspace suite. The vitest filter is disjoint from RM-D2 and RM-D14 filters."
   ],
   "unknowns": [],
   "seams": [],
@@ -80,5 +92,24 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T23:52:00Z",
+      "by": "fe-planner-r3",
+      "basis": "re-derived round 3. Prod unchanged: gdd.rs module with two command wrappers, the manifest dep, the two generate_handler entries, and the tauri arm of gddCommit and gddAbandon in client.ts - four prod files. test_loc rises from 90 to 130 because the client dispatch assertion is now an explicit deliverable of this droplet rather than a false claim about existing coverage; client.test.ts is TEST so prod_files stays 4.",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 85,
+        "test_loc": 130,
+        "prod_files": 4
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 90,
+          "measured": 130
+        }
+      }
+    }
+  ]
 }

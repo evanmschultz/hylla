@@ -22,9 +22,12 @@
   ],
   "acceptance": [
     "Seeding a real on-disk settings.db through seed_default_harness_profiles and reading every row back through harness_list with NO limit - harness_list takes an Option limit and passing Some would silently cap a fourth shipped default out of the range - then lowering each row with hylla_runtime routes to_harness_profile and handing each lowered tuple to the real adapter config-seed materialisation, produces Ok for EVERY row the listing returns, the assertion ranging over that list and never over a named subset.",
+    "A LISTED ROW THAT REACHES NO ADAPTER IS A FAILURE, NEVER A SKIP. There is no production mapping from a profile row to a HarnessKind - re-derive it: adapter_for at crates/hylla-harness/src/adapters/mod.rs:252 takes an already-known kind and HarnessKind appears nowhere in hylla-harness profile.rs or hylla-runtime routes.rs - so the test must map the row NAME to a kind itself. That hand-written match ends in an arm that FAILS the assertion naming the row, so a fourth shipped default named outside the three kinds cannot ship unmaterialisable behind a green test. Without this the range clause above silently skips exactly the row it exists to catch.",
     "The same test run against a row whose mcp_seed is forced back to None fails with AdapterError MissingMcpSeed, so the oracle is proven to fire rather than passing vacuously.",
     "The seeded ROW carries the seed, not merely the constructor: reading the mcp_seed column back out of the file for every seeded row yields a non-null value, which is what distinguishes fixing default_profiles alone from fixing the hardcoded Value::Null bind at the seed site as well.",
-    "The existing hylla-runtime test that patches row.mcp_seed by hand no longer needs the patch: the hand-written Some(json) assignment is deleted and that test still passes against the row as seeded."
+    "The existing hylla-runtime test that patches row.mcp_seed by hand no longer needs the patch: the hand-written Some(json) assignment is deleted and that test still passes against the row as seeded.",
+    "NO SURVIVING COMMENT DESCRIBES THE DEFECT AS A FEATURE. crates/hylla-settings/src/harness.rs near lines 730-733 states that what this seed isolates is the harness configuration root plus a clean MCP seed, naming mcp_seed None - re-derive the lines. That sentence becomes byte-false the moment this droplet lands, and a WHY that contradicts the code beside it is what stops the next reader looking for the defect. An rg for the phrase clean MCP seed over crates returns zero after the diff.",
+    "FALSIFIER, RUN and observed RED: set mcp_seed back to None on the codex row alone. The ranging assertion goes RED naming codex and MissingMcpSeed - a run that stays green proves the oracle samples rather than ranges."
   ],
   "context_blocks": [
     {
@@ -85,7 +88,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-06T22:56:00Z",
+      "author": "planner-RM-E-r3",
+      "body": "ROUND-3, closing MAJOR-8 and MINOR-14, and recording MINOR-15 as an unproven residual. MAJOR-8 re-derived at bytes this session and confirmed: adapter_for at crates/hylla-harness/src/adapters/mod.rs:252 takes an already-known HarnessKind, the enum at :89 has three variants, and rg over crates and app for a name-to-kind route - from_name, FromStr for HarnessKind, harness_kind, kind_for - returns nothing, with HarnessKind absent from hylla-harness profile.rs and hylla-runtime routes.rs. So the clause-1 test MUST hand-write the mapping to reach an adapter at all, and the old clause neither permitted nor governed that. The gap it left is precise: a fourth shipped default named outside the three kinds is SKIPPED, the clause stays green, and the default ships unmaterialisable - which is exactly the target the clause exists to close. New clause 2 makes an unmapped row a FAILURE naming the row. MINOR-14 closed: harness.rs:730-733 says what this seed isolates is the harness configuration root plus a clean MCP seed, naming mcp_seed None - byte-verified at :731-732 - and this droplet makes that sentence false while leaving it beside the corrected code, which is the stop-the-next-reader-looking failure mode. New final clause requires it gone, checked by rg. OWED NON-WRITABLE FIELD EDIT - node.py cannot write unknowns. Set RM-E1.unknowns to exactly this one string: MINOR-15 from round-2 falsification, UNPROVEN rather than dismissed. This droplet mutates seeded harness rows consumed by two production callers outside its validation plan - app/src-tauri/src/hylla.rs near :351 and crates/hylla-fe-api/src/bin/devserver.rs near :535, the two surfaces HYLLA.md section 2.1 names as blind to the workspace gate - and it validates only -p hylla-runtime. No assertion pinning seeded mcp_seed was found in either tree and app/src-tauri/src/settings_cmds.rs near :741 destructures it as an ignored binding, so the risk is that a seeded non-null mcp_seed changes behaviour on a surface no command in this plan runs. Re-derive those lines. A data change is invisible to cargo check, so widening the validation plan would not close it either; the orchestrator decides whether the wave gate blind-surface tier covers it."
+    }
+  ],
   "outcome": null,
   "sizing_rederived": [
     {
@@ -110,6 +119,31 @@
         "test_loc": {
           "recorded": 70,
           "measured": 85
+        }
+      }
+    },
+    {
+      "ts": "2026-09-06T22:42:00Z",
+      "by": "planner-RM-E-r3",
+      "basis": "round-2 derivation plus the round-3 clauses: TWO production sites still change - the hardcoded Value::Null bind in seed_default_harness_profiles near harness.rs:370 and the three mcp_seed declarations at :741 :757 :773 - and prod_loc rises 10 to 14 for the stale WHY comment at :730-733 that this droplet makes byte-false. test_loc rises 85 to 100 for the no-adapter-kind failure arm the range clause now requires.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 14,
+        "test_loc": 100,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 8,
+          "measured": 14
+        },
+        "test_loc": {
+          "recorded": 70,
+          "measured": 100
         }
       }
     }

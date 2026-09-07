@@ -1,0 +1,100 @@
+{
+  "id": "RM-E9",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-E",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "give the MCP ingest tool the operator config file its CLI sibling already reads",
+  "objective": "BLOCKING finding from round-2 falsification, verified at bytes and RULED IN SCOPE. crates/hylla-mcp/src/tools/ingest.rs:703 is Cascade::standard with a LITERAL None second argument and crates/hylla-config/src/cascade.rs:36 pushes a file layer ONLY when that argument is Some - so on the hylla_ingest MCP path the operator hylla.toml is never in the cascade at all and only defaults and env are consulted. The module doc at :8-14 DECLARES this as intentional - this crate has no --config file of its own to thread through - but the premise is byte-false: crates/hylla-cli/src/cmd/serve.rs:115 build_server already holds config_path and already threads it into every other resolver it builds. Today the divergence costs one key. RM-E6 makes it cost SEVEN, which is a declared doc.pdf_gate value honoured by hylla ingest and silently ignored by hylla serve ingest with no fail-loud - the ENFORCE-THE-DECLARATION invariant. Thread it: HyllaServer takes the declared config path through the same builder shape with_weights and with_audit use, build_server passes the path it was already given, and resolve_doc_loader takes Option of a path exactly as its CLI sibling at crates/hylla-cli/src/cmd/ingest.rs:568 already does. This lands BEFORE RM-E5 so no later droplet ever pushes a defaults layer into a constructor that cannot read the operator file.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-E2"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/serve.rs",
+    "crates/hylla-mcp/src/lib.rs",
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-cli",
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "THE ORACLE with its own control in one run: a doc.pdfium_lib_path declared ONLY in an operator TOML handed to the resolver - naming a directory that holds no native library - makes the MCP resolve_doc_loader return the typed DocLoaderBind error naming that directory, while the SAME resolver called with NO config path returns Ok(None). A threading that never reads the file fails the first half and a resolver that errors unconditionally fails the second, so neither an inert change nor a blanket failure passes. No vendored pdfium is needed: bind_at goes through Pdfium bind_to_library which fails on a directory holding no library - re-derive crates/hylla-doc/src/loader.rs:155.",
+    "The winning layer is the FILE and not the environment: the assertion runs with the doc pdfium env var asserted UNSET rather than forced, so the file layer is the only layer that could have supplied the path and the observable cannot be satisfied by the env layer the constructor already had.",
+    "The PRODUCTION call site carries it and not just the helper: the server built by crates/hylla-cli/src/cmd/serve.rs build_server resolves the file-declared path, while a HyllaServer built WITHOUT the declared config path resolves Ok(None) against the same TOML on disk. That is what distinguishes a threaded parameter from a builder method nothing calls.",
+    "The module doc at the head of crates/hylla-mcp/src/tools/ingest.rs no longer states that this crate has no --config file to thread through and that the cascade here is env-only. That sentence is the WHY the current shape rests on and it becomes byte-false the moment this droplet lands; an rg for the phrase env-only in that file returns zero.",
+    "FALSIFIER, RUN and observed RED: pass None at the production call site inside run_ingest while leaving the builder method and the resolver parameter in place. The file-declared-path assertion goes RED returning Ok(None) - a wired parameter that nothing passes is exactly the shape this droplet exists to prevent."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "resolve_doc_loader near line 702 calling Cascade::standard with a literal None file argument; its production call site inside run_ingest near line 640; the module doc near lines 8-14 declaring the env-only cascade"
+    },
+    {
+      "ref": "crates/hylla-config/src/cascade.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "Cascade::standard near line 33 pushes a file layer ONLY when the second argument is Some - the byte that makes the operator TOML unreadable on this path"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "the CLI sibling resolve_doc_loader near line 568 ALREADY takes an optional path; this droplet makes the MCP one match a shape that already ships rather than inventing one"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "with_weights near line 504 and with_audit near line 552 - the builder shape the declared config path follows exactly"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/serve.rs",
+      "anchor_state": "existing",
+      "importance": "primary",
+      "kind": "code",
+      "label": "build_server near line 115 already holds config_path and already threads it into every other resolver it builds"
+    },
+    {
+      "ref": "crates/hylla-doc/src/loader.rs",
+      "anchor_state": "existing",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "bind_at near line 155 delegating to Pdfium bind_to_library - it fails on a directory holding no native library which is why this oracle needs no vendored pdfium and no ignored tier"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 20,
+    "test_loc": 70,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -E 'test(doc_loader)' - the resolver half against the real production fn; its tests live in the existing cfg(test) module in crates/hylla-mcp/src/tools/ingest.rs.",
+    "cargo nextest run -p hylla-cli -E 'test(serve)' - the build_server pass-through half; the same seam RM-E2 uses for the audit attach and the reason this droplet is ordered behind it.",
+    "cargo check --workspace --all-targets --all-features - a new pub builder method lands on HyllaServer which the devserver bin consumes and that bin builds only under all-features.",
+    "FALSIFIER, RUN and observed RED: pass None at the production call site inside run_ingest while leaving the builder method and the resolver parameter in place; the file-declared-path assertion must go RED returning Ok(None)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T22:47:00Z",
+      "author": "planner-RM-E-r3",
+      "body": "MINTED IN ROUND 3 to close BLOCKING-2, which was verified at bytes before it was scoped. EXECUTED THIS SESSION: crates/hylla-mcp/src/tools/ingest.rs:703 is Cascade::standard with a literal None; crates/hylla-config/src/cascade.rs:36 pushes a file layer only when that argument is Some; the module doc at ingest.rs:8-14 declares the env-only design and rests on the premise that this crate has no --config file to thread through; crates/hylla-cli/src/cmd/serve.rs:96 and :115 show build_server already HOLDS config_path and already threads it into open_corpus_with_cascade resolve_gdd_wal_dir resolve_weights open_settings_db and resolve_commit_identity. The premise is therefore byte-false and the fix is a thread, not a redesign. SCOPE DECISION, stated because the brief asked for it: IN SCOPE HERE, not deferred. Two reasons. (1) RM-E6 is what makes it harmful: today the divergence costs ONE key and no acceptance in this segment can see it; after RM-E6 it costs SEVEN, and a declared doc.pdf_gate value honoured by hylla ingest and silently ignored by hylla serve ingest with no fail-loud is the ENFORCE-THE-DECLARATION invariant, not a cosmetic gap. Shipping RM-E6 over an unfixed RM-E9 means this segment CAUSES the harm rather than inheriting it. (2) It is small and it is precedented: the CLI sibling resolve_doc_loader at cmd/ingest.rs:568 already takes the optional path, so this makes the two match rather than inventing a shape. THE SINGLE ORACLE: a doc declaration made ONLY in an operator TOML changes what the MCP resolver returns. The control rides in the same run - the same resolver with no config path returns Ok(None) - so neither an unread parameter nor a blanket failure passes. NO NATIVE PDFIUM IS NEEDED and no ignored tier is involved: bind_at at crates/hylla-doc/src/loader.rs:155 delegates to Pdfium bind_to_library which fails on a directory holding no library, and that typed DocLoaderBind failure IS the observable. DESIGN ARM TAKEN, with the rejected ones named so plan-QA attacks them rather than guesses. TAKEN: thread the declared config PATH and let resolve_doc_loader build its own cascade, matching the CLI sibling. REJECTED (a): inject the whole serve-time Cascade - it hands the MCP crate a broad config authority for one key and diverges from the with_weights precedent, which injects RESOLVED values. REJECTED (b): resolve the caps and the path on the CLI side and inject them as values, the strict with_weights mirror - it is defensible and it would force pdfium binding decisions earlier in startup, and it restructures RM-E5 and RM-E6 rather than leaving them intact, which at round 3 is the larger risk. If the orchestrator prefers (b) this droplet is re-cut; it is NOT a builder choice. ORDERING: blocked_by RM-E2 because both mutate crates/hylla-mcp/src/lib.rs and crates/hylla-cli/src/cmd/serve.rs and both validate -p hylla-cli -E test(serve). RM-E5 is now blocked_by this node so no later droplet pushes a defaults layer into a constructor that cannot read the operator file."
+    }
+  ],
+  "outcome": null
+}

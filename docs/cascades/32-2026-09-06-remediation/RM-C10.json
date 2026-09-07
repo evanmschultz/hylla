@@ -65,7 +65,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-07T00:38:00Z",
+      "author": "cas_rs_plan",
+      "body": "ROUND-3 NOTE, no clause changed here. A cross-family lens confirmed the confinement itself cannot be EVADED - a differently-named type is not write-confined but IS on the mechanism arm, so its shell writes into the repo are still refused, and the type comes from the harness payload rather than from the persona, so it is not self-selectable. The exposure is the opposite direction and is silent: if the delivered type is not byte-identical to the literal added here, membership lapses, this persona lands on the mechanism arm, and its refusal directs it to a tool it does not hold - a DEAD persona - while clause 1 and clause 2 both still pass, because clause 2 constructs its own payload. That is a SECOND falsifiable observable and therefore a second droplet, not a clause bolted on here: RM-C16 ranges over the persona directory and requires every stem to sit in exactly one of the two agent sets and no confined member to name Write or Edit, which closes the rename hazard and the re-tooling hazard together. RM-C16 is blocked_by this droplet so it ranges over the finished state. Verified this session for the record: the agents directory holds 13 persona files and the two sets hold 6 and 7, consistent today, so RM-C16 lands green and earns its keep entirely through its falsifier."
+    }
+  ],
   "outcome": null,
   "sizing_rederived": [
     {

@@ -50,12 +50,44 @@
       "label": "the canonical FRACTION site"
     },
     {
+      "ref": "crates/hylla-audit/src/model.rs:195",
+      "anchor_state": "existing",
+      "anchor_text": "pub pct: f64,",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the FRACTION field itself"
+    },
+    {
+      "ref": "crates/hylla-audit/src/lib.rs:1176",
+      "anchor_state": "existing",
+      "anchor_text": "if !(0.0..=1.0).contains(&c.pct) {",
+      "importance": "critical",
+      "kind": "code",
+      "label": "range validator one - the FRACTION range"
+    },
+    {
       "ref": "crates/hylla-workflow/src/fusion/mod.rs:274",
       "anchor_state": "existing",
       "anchor_text": "pub fn audit_fraction(&self) -> f64 {",
       "importance": "critical",
       "kind": "code",
       "label": "PERCENT site one and its converter"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/fusion/mod.rs:70",
+      "anchor_state": "existing",
+      "anchor_text": "pub struct Contribution {",
+      "importance": "high",
+      "kind": "code",
+      "label": "PERCENT struct one"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/fusion/mod.rs:79",
+      "anchor_state": "existing",
+      "anchor_text": "pub pct: f64,",
+      "importance": "high",
+      "kind": "code",
+      "label": "PERCENT field one"
     },
     {
       "ref": "crates/hylla-workflow/src/audit_agent.rs:1053",
@@ -66,13 +98,6 @@
       "label": "PERCENT site two and its duplicate converter"
     },
     {
-      "ref": "crates/hylla-model/src/contribution.rs",
-      "anchor_state": "new",
-      "importance": "critical",
-      "kind": "code",
-      "label": "the new value type"
-    },
-    {
       "ref": "crates/hylla-workflow/src/audit_agent.rs:1040",
       "anchor_state": "existing",
       "anchor_text": "pub pct: f64,",
@@ -81,12 +106,11 @@
       "label": "PERCENT field two"
     },
     {
-      "ref": "crates/hylla-workflow/src/fusion/mod.rs:70",
-      "anchor_state": "existing",
-      "anchor_text": "pub struct Contribution {",
-      "importance": "high",
+      "ref": "crates/hylla-model/src/contribution.rs",
+      "anchor_state": "new",
+      "importance": "critical",
       "kind": "code",
-      "label": "PERCENT struct one"
+      "label": "the new value type"
     }
   ],
   "sizing": {

@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "M2b-2: allow_dirty consent cannot survive a reload - the non-stickiness lock",
-  "objective": "RM-D5 proves the checkbox reaches the wire. THIS droplet owns the safety property the segment objective actually names: allow_dirty must be per-run opt-in and NEVER sticky. Round 1 stated that as a duty - nothing writes it to the settings store or to localStorage - with no observable, and no clause anywhere reloaded the page and re-read the control. An implementation that persists the flag AND resets it after submit satisfies a post-submit-reset assertion while the consent still leaks across runs, which is exactly the cross-run leak this segment exists to prevent. The falsifiable claim here is RELOAD-SURVIVAL, not post-submit reset.",
+  "objective": "RM-D5 proves the checkbox reaches the wire. THIS droplet owns the safety property the segment objective names: allow_dirty must be per-run opt-in and NEVER sticky. The falsifiable claim is that the consent NEVER LEAVES THE COMPONENT, and the oracle is a jsdom egress-set assertion rather than a page reload. WHY the reload is not the oracle: Playwright runs a plain Chromium page at http://localhost:1420 where isTauriRuntime is false (app/src/lib/hylla/transport.ts probes __TAURI_INTERNALS__), so a write through LazyStore - the @tauri-apps/plugin-store idiom app/src/modules/settings/store.ts and five siblings actually persist through - is INERT in the browser and a reload observes nothing. A builder persisting the checkbox there would pass a reload assertion and ship a STICKY checkbox in the desktop app, which is precisely the surface this segment exists to fix. The reload survives as a GUARD, which can only say NO.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -14,43 +14,88 @@
   ],
   "paths": [
     "app/src/features/graph/GraphPage.tsx",
+    "app/src/features/graph/GraphPage.test.tsx",
     "app/tests/e2e/ingest-dirty-nonsticky.spec.ts"
   ],
   "crates": [],
   "acceptance": [
-    "The checkbox state is component state ONLY. No write reaches the settings store, localStorage, sessionStorage, or any URL parameter, so no reload path can restore it.",
-    "ONE oracle in app/tests/e2e/ingest-dirty-nonsticky.spec.ts against the LIVE devserver on port 4952: grant trust, CHECK the box, submit, wait for the request to settle, then RELOAD GRAPH_URL with the same pinned scope and assert the checkbox reads unchecked. Persisting the flag to any storage the page re-reads on mount turns this RED, and a post-submit reset alone does NOT rescue it because the reload happens after that reset would have run.",
-    "GUARD, same spec, same reload instrument: the reload assertion also holds after a submit the backend REFUSED. A failed run must not leave consent latched on, and the refusal path is the one most likely to skip a reset. The refusal surfaces in the existing role=alert element carrying data-tone=error.",
-    "GUARD: within a single page life the box also reads unchecked after a settled submit. This is the weaker in-page property; it is a guard here rather than the oracle precisely because it cannot detect persistence.",
+    "IngestLauncher becomes a NAMED export from app/src/features/graph/GraphPage.tsx so the consent control can be mounted in isolation. Behaviour unchanged. NO new dependency: @testing-library/react 16.3.3 and jsdom 30.0.1 are already devDependencies in app/package.json, and app/vite.config.ts declares only a test.exclude and no global environment, so the new test file selects jsdom with a per-file vitest-environment docblock.",
+    "ONE oracle in app/src/features/graph/GraphPage.test.tsx, a jsdom vitest that mounts IngestLauncher, toggles the checkbox on, off and on again, then unmounts, WITHOUT ever submitting, and asserts the recorded EGRESS SET is EMPTY. Egress means anything that leaves the module: a call through @tauri-apps/api/core invoke, a call through @tauri-apps/plugin-store, a write to localStorage, sessionStorage, document.cookie or indexedDB, and any fetch or XMLHttpRequest. The assertion is that the recorded set is EMPTY, not that a named store is untouched, so a persistence mechanism this clause never anticipated still fails. A value that never leaves the module cannot survive a reload in EITHER host, so that set is the whole egress boundary of a browser page and of a webview.",
+    "GUARD, app/tests/e2e/ingest-dirty-nonsticky.spec.ts against the LIVE devserver on port 4952: grant trust, CHECK the box, submit, wait for the request to settle, then call page.reload() on the POST-SUBMIT url - never a fresh goto of a url the spec constructs, which discards a query parameter the app may have appended and would let url-carried stickiness pass - and assert the checkbox reads unchecked. This guard is BLIND to a Tauri store by construction: Playwright runs a plain Chromium page at http://localhost:1420 where isTauriRuntime is false, so a LazyStore write is inert and a reload observes nothing. That blindness is why it is a guard and not the oracle.",
+    "GUARD, same spec, same reload instrument: the reload assertion also holds after a submit the backend REFUSED. The refusal is PROVOKED by submitting a repository path that does not exist, which the backend answers with the ingest-root-missing arm while mutating nothing; it surfaces in the existing [role=alert] element carrying data-tone=error. A failed run must not leave consent latched on, and the refusal path is the one most likely to skip a reset.",
+    "GUARD: within a single page life the box also reads unchecked after a settled submit. This is the weaker in-page property; it is a guard rather than the oracle precisely because it cannot detect persistence.",
     "The spec grants trust first, provisions its own artifact with a LITERAL id unique to this spec, at a genuinely unique version, against a target smaller than the seeded fixture, and pins scope with artifact_id and branch query parameters on GRAPH_URL. It runs at 375x667, 768x1024 and 1280x800 with zero console errors collected at each.",
-    "pnpm -C app exec playwright test tests/e2e/ingest-dirty-nonsticky.spec.ts passes and pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json is clean."
+    "pnpm -C app exec vitest run src/features/graph/GraphPage.test.tsx passes, pnpm -C app exec playwright test tests/e2e/ingest-dirty-nonsticky.spec.ts passes, and pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json is clean."
   ],
   "context_blocks": [
     {
       "ref": "app/src/features/graph/GraphPage.tsx:31-124",
       "anchor_state": "existing",
       "anchor_text": "function IngestLauncher",
-      "importance": "high",
-      "label": "the launcher whose checkbox state must stay component-local"
+      "importance": "critical",
+      "kind": "code",
+      "label": "the launcher whose checkbox state must stay component-local and which gains a named export"
     },
     {
-      "ref": "app/src/features/graph/GraphPage.tsx:111-120",
+      "ref": "app/src/features/graph/GraphPage.tsx:117",
       "anchor_state": "existing",
       "anchor_text": "AlertTitle",
       "importance": "high",
+      "kind": "code",
       "label": "the existing error surface the refusal arm asserts on"
+    },
+    {
+      "ref": "app/src/modules/settings/store.ts:344",
+      "anchor_state": "existing",
+      "anchor_text": "new LazyStore",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the Tauri IPC store idiom this app persists through - inert in a browser page and therefore invisible to a Playwright reload"
+    },
+    {
+      "ref": "app/src/lib/hylla/transport.ts:109",
+      "anchor_state": "existing",
+      "anchor_text": "isTauriRuntime",
+      "importance": "critical",
+      "kind": "code",
+      "label": "why a Playwright page is not the desktop runtime"
+    },
+    {
+      "ref": "app/package.json:125",
+      "anchor_state": "existing",
+      "anchor_text": "@testing-library/react",
+      "importance": "high",
+      "kind": "config",
+      "label": "RTL and jsdom are already devDependencies so this droplet adds no package"
+    },
+    {
+      "ref": "app/vite.config.ts:27-29",
+      "anchor_state": "existing",
+      "anchor_text": "exclude",
+      "importance": "high",
+      "kind": "config",
+      "label": "no global test environment is declared so the new file selects jsdom per-file"
     },
     {
       "ref": "app/tests/e2e/ingest-dirty.spec.ts",
       "anchor_state": "new",
       "importance": "medium",
+      "kind": "test",
       "label": "RM-D5 sibling spec; this one must not read its artifact"
     },
     {
       "ref": "app/tests/e2e/ingest-dirty-nonsticky.spec.ts",
       "anchor_state": "new",
       "importance": "high",
-      "label": "new spec file"
+      "kind": "test",
+      "label": "new spec file holding the reload guard"
+    },
+    {
+      "ref": "app/src/features/graph/GraphPage.test.tsx",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "test",
+      "label": "new vitest holding the egress-set oracle"
     }
   ],
   "sizing": {
@@ -60,9 +105,12 @@
     "prod_files": 1
   },
   "validation_plan": [
+    "pnpm -C app exec vitest run src/features/graph/GraphPage.test.tsx",
     "pnpm -C app exec playwright test tests/e2e/ingest-dirty-nonsticky.spec.ts",
     "pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json",
-    "FALSIFIER, run and observed RED: persist the checkbox to localStorage on change and rehydrate it on mount, AND keep the post-submit reset. The reload assertion must FAIL while the in-page guard stays GREEN - that divergence is the proof the oracle catches persistence and the guard cannot. Restore, GREEN."
+    "FALSIFIER A, THE DISCRIMINATOR, run and observed RED (builder, who holds Edit): persist the checkbox through @tauri-apps/plugin-store LazyStore on change and rehydrate on mount - the idiom app/src/modules/settings/store.ts and five siblings under app/src/modules use. The vitest egress-set oracle must go RED, and the Playwright reload guard must STAY GREEN, because a LazyStore write is inert in a plain Chromium page. That divergence is the proof the oracle detects the persistence a reload cannot see. Restore, GREEN.",
+    "FALSIFIER B, run and observed RED: persist the checkbox to localStorage on change and rehydrate on mount, KEEPING the post-submit reset. Both the vitest oracle and the Playwright reload guard must go RED while the in-page guard stays GREEN. Restore, GREEN.",
+    "SERIALIZER for the Playwright half: one Playwright agent at a time - it binds :4952 and :1420 and shares one corpus - and no cargo agent may be building, or the self-built devserver blocks on the package-cache lock and the tier times out as a false red. The vitest half binds no port and shares no state with RM-D2 vitest run, which filters a disjoint file."
   ],
   "unknowns": [],
   "seams": [],
@@ -70,5 +118,28 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T23:50:00Z",
+      "by": "fe-planner-r3",
+      "basis": "re-derived round 3 after the oracle moved from the Playwright reload to a jsdom egress-set vitest. Prod is one named export plus the component-local state and post-submit reset in GraphPage.tsx; GraphPage.test.tsx and ingest-dirty-nonsticky.spec.ts are TEST so prod_files stays 1. test_loc = about 80 vitest (egress recorder over invoke plus plugin-store plus the four storage globals plus fetch and XHR, mount-toggle-unmount) plus about 95 spec (three breakpoints, trust grant, own artifact, reload arm, refusal arm).",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 22,
+        "test_loc": 175,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 18,
+          "measured": 22
+        },
+        "test_loc": {
+          "recorded": 95,
+          "measured": 175
+        }
+      }
+    }
+  ]
 }

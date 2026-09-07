@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "convert the remaining write paths and tighten the band guard to the whole crate with no file list",
-  "objective": "The last restatements of the band predicate live in the write and checkpoint paths. Re-derived at bytes, excluding comments and test modules: crates/hylla-storage-libsql/src/advance.rs 5 sites at :280, :284, :288, :292, :295 (all committed-boundary-only); promote.rs 6 at :269, :273, :278, :283 (working) and :346, :422 (committed-or-legacy); artifact_mutation.rs 9 at :62, :190 (working, wrapped in a negative-sentinel disjunct the call site keeps) and :212, :217, :221, :226, :230, :255, :260 (committed-or-legacy with the operands in the REVERSED order); ingest_checkpoint.rs 4 at :783, :786, :794, :797 (working). Twenty-four sites. Converting them lets the guard stop naming files. Until it ranges over the whole crate it is an enumeration wearing a universal clothes: a NEW file restating the predicate would pass a per-file allowlist. This droplet removes the allowlist, so the property becomes there is exactly ONE owner of this predicate in this crate. Re-derived closure, which is what makes that property reachable: exactly seven files in crates/hylla-storage-libsql/src carry a parameterised modulo today - reconcile.rs (RM-F5), reads.rs and search.rs (RM-F6), and these four - plus schema.rs, whose two CHECK-constraint DDL fragments carry a LITERAL and are declared exempt for the reason RM-F4 gives.",
+  "objective": "The last restatements of the band predicate live in the write and checkpoint paths. Re-derived at bytes, excluding comments and test modules: crates/hylla-storage-libsql/src/advance.rs 5 sites at :280, :284, :288, :292, :295 (all committed-boundary-only); promote.rs 6 at :269, :273, :278, :283 (working) and :346, :422 (committed-or-legacy); artifact_mutation.rs 9 at :62, :190 (working, wrapped in a NON-MODULO negative-sentinel disjunct the call site keeps) and :212, :217, :221, :226, :230, :255, :260 (committed-or-legacy with the operands in the REVERSED order); ingest_checkpoint.rs 4 at :783, :786, :794, :797 (working). Twenty-four sites. ROUND 3 ADDS A TWENTY-FIFTH AND TWENTY-SIXTH: crates/hylla-storage-libsql/src/schema.rs:193 and :199 are NO LONGER EXEMPT. The round-2 warrant - that routing them through the owner would change the persisted CHECK-constraint DDL text - is refuted by RM-F5 clause 3, which makes the owner take a caller-supplied placeholder TOKEN: called with the column candidate_snapshot and the decimal token 1000000 it emits candidate_snapshot % 1000000 = 0, byte-identical to what schema.rs types today. So schema.rs converts like every other file and the exemption table is EMPTY. Converting them all lets the guard stop naming files. Until it ranges over the whole crate it is an enumeration wearing universal clothes: a NEW file restating the predicate would pass a per-file allowlist. This droplet removes the allowlist, so the property becomes there is exactly ONE OWNER OF THE MODULO TEXT in this crate - the modulo TEXT, not the band predicate, because the non-modulo snapshot < 0 arm at artifact_mutation.rs:62 and :190 is invisible to a modulo-keyed scan by construction and is covered behaviourally by the negative-snapshot fixture row instead. Re-derived closure: exactly seven files in crates/hylla-storage-libsql/src carry a parameterised modulo - reconcile.rs (RM-F5), reads.rs and search.rs (RM-F6), and these four - plus schema.rs, whose only two modulo occurrences are the DDL literals converted here.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -16,16 +16,19 @@
     "crates/hylla-storage-libsql/src/advance.rs",
     "crates/hylla-storage-libsql/src/promote.rs",
     "crates/hylla-storage-libsql/src/artifact_mutation.rs",
-    "crates/hylla-storage-libsql/src/ingest_checkpoint.rs"
+    "crates/hylla-storage-libsql/src/ingest_checkpoint.rs",
+    "crates/hylla-storage-libsql/src/schema.rs",
+    "crates/hylla-storage-libsql/tests/band_source_scan.rs"
   ],
   "crates": [
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "For every converted site, the query built from the owner selects EXACTLY the same rows as the pre-change predicate, over real in-process embedded libsql seeded with a fixture containing a committed row on a SCALE boundary, a LEGACY row strictly below SCALE and a working row at or above SCALE and off the boundary, in open and closed windows. The pre-change predicate text is pinned verbatim in the test and both queries run; equality of the two row-id sets is the observable. This replaces byte-identity, which is unsatisfiable here: artifact_mutation.rs:212 onward writes the complement operands in the reverse order to the canonical form the owner emits.",
-    "GUARD: the band guard discovers its file set by WALKING every production source file under crates/hylla-storage-libsql/src rather than from a file list, and finds zero hand-typed band predicate outside the owner module. Adding a new file that restates the predicate makes it red, asserted by running the guard over a synthetic source containing one such restatement. It is red against the pre-change tree at exactly the 24 lines enumerated in the objective.",
-    "GUARD: the ONE exemption is DECLARED, not implicit. crates/hylla-storage-libsql/src/schema.rs:193 and :199 emit the band predicate into persisted CHECK-constraint DDL whose text RM-F4 acceptance requires to stay byte-identical, so they cannot be re-emitted in the owner canonical form. The guard carries a declared exemption table naming exactly those two sites with that reason, and the test asserts SET-EQUALITY between the table and the measured exempt set, so a future exemption cannot be added silently.",
-    "STATED COVERAGE LIMIT: the guard matches the modulo operator adjacent to a snapshot or version column in one string literal, in non-comment production bytes. It does NOT catch a predicate split across a concatenation boundary, one generated by a macro that does not contain the text, or one written in a comment."
+    "ORACLE. For every converted site, the query built from the owner selects EXACTLY the same rows as the pre-change predicate, over real in-process embedded libsql seeded with the SAME four-class two-scope fixture RM-F6 establishes - committed on a SCALE boundary, LEGACY strictly below SCALE, working at or above SCALE and off the boundary, and a NEGATIVE snapshot, each in open and closed windows, across TWO distinct (artifact_id, branch) pairs. The pre-change predicate text is pinned verbatim and both queries run; equality of the two row-id sets is the observable. The two-scope half is what detects a lost parenthesis on the committed-or-legacy kind, which is the shape nine of this droplet twenty-four sites use; the negative row is what detects a fold of the non-modulo snapshot < 0 arm at crates/hylla-storage-libsql/src/artifact_mutation.rs:62 and :190. Byte-identity is unsatisfiable here because artifact_mutation.rs:212 onward writes the complement operands in the reverse order to the owner canonical form.",
+    "GUARD: the band guard discovers its file set by WALKING every production source file under crates/hylla-storage-libsql/src rather than from a file list, classifying production versus test through the SHARED item-extent classifier RM-F4 mints, and finds zero hand-typed band predicate outside the owner module. Adding a new file that restates the predicate makes it red, asserted by running the guard over a synthetic source containing one such restatement. It is red against the pre-change tree at exactly the 24 lines enumerated in the objective PLUS crates/hylla-storage-libsql/src/schema.rs:193 and :199.",
+    "GUARD: THE EXEMPTION TABLE IS EMPTY, and the test asserts SET-EQUALITY between the empty declared table and the measured exempt set, so a first exemption cannot appear silently. The round-2 schema.rs exemption is STRUCK because its warrant was false: RM-F5 owner takes a caller-supplied placeholder TOKEN, so band_committed_boundary called with the column candidate_snapshot and the DECIMAL token emits candidate_snapshot % 1000000 = 0, byte-identical to crates/hylla-storage-libsql/src/schema.rs:193, and the same for base_snapshot at :199. schema.rs therefore ROUTES THROUGH THE OWNER like every other file, its emitted CHECK-constraint DDL stays byte-identical to the persisted text (asserted here as well as in RM-F4, because this droplet is what changes how it is built), and no schema migration is needed. A set-equality assertion over an empty table is the strongest form of this clause: it can only ever go red.",
+    "STATED LIMIT, AND IT IS THE PROPERTY THIS SEGMENT ACTUALLY BUYS: the guard establishes ONE OWNER OF THE MODULO TEXT, not one owner of the band predicate. Two arms discriminate the band WITHOUT a modulo and stay hand-typed, invisible to a modulo-keyed scan BY CONSTRUCTION - the non-modulo disjunct snapshot < 0 at crates/hylla-storage-libsql/src/artifact_mutation.rs:62 and :190. They are covered BEHAVIOURALLY by the negative-snapshot fixture row in clause 1, never textually. Do not read ONE OWNER semantically; a future band arm written without a modulo is an accepted residual and is named as such.",
+    "STATED COVERAGE LIMIT: the walk matches the modulo operator adjacent to a snapshot or version column inside one string literal, in production bytes. It does NOT catch a predicate split across a concatenation boundary, one generated by a macro that does not contain the text, one in a comment, a Rust-level modulo outside a string literal (crates/hylla-storage-libsql/src/ingest_checkpoint.rs:1212 and crates/hylla-storage-libsql/src/apply.rs:664 are production and correct as they stand), or the alternative operator spellings RM-F6 clause 5 enumerates."
   ],
   "context_blocks": [
     {
@@ -55,6 +58,100 @@
       "importance": "high",
       "kind": "code",
       "label": "checkpoint restatements"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/advance.rs:280",
+      "anchor_state": "existing",
+      "anchor_text": "AND version_start % ?1 = 0",
+      "importance": "high",
+      "kind": "code",
+      "label": "committed-boundary-only write path restatements (5 sites 280-295)"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/promote.rs:346",
+      "anchor_state": "existing",
+      "anchor_text": "AND (version_start % ?6 = 0 OR version_start < ?6)",
+      "importance": "high",
+      "kind": "code",
+      "label": "promotion complement in the CANONICAL operand order"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/artifact_mutation.rs:212",
+      "anchor_state": "existing",
+      "anchor_text": "AND (version_start < ?3 OR version_start % ?3 = 0)",
+      "importance": "critical",
+      "kind": "code",
+      "label": "complement in the REVERSED order - why byte-identity is unsatisfiable here"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/artifact_mutation.rs:62",
+      "anchor_state": "existing",
+      "anchor_text": "AND (snapshot < 0 OR (snapshot >= ?3 AND snapshot % ?3 != 0))",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the NON-MODULO band arm the scan cannot see"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/artifact_mutation.rs:190",
+      "anchor_state": "existing",
+      "anchor_text": "AND (snapshot < 0 OR (snapshot >= ?3 AND snapshot % ?3 != 0))",
+      "importance": "high",
+      "kind": "code",
+      "label": "the second non-modulo band arm"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/ingest_checkpoint.rs:783",
+      "anchor_state": "existing",
+      "anchor_text": "(version_start >= ?3 AND version_start % ?3 != 0)",
+      "importance": "high",
+      "kind": "code",
+      "label": "checkpoint restatements (4 sites 783-797)"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:193",
+      "anchor_state": "existing",
+      "anchor_text": "AND candidate_snapshot % 1000000 = 0",
+      "importance": "critical",
+      "kind": "code",
+      "label": "NO LONGER EXEMPT - routes through the owner with a decimal token, byte-identically"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:199",
+      "anchor_state": "existing",
+      "anchor_text": "AND base_snapshot % 1000000 = 0",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the second formerly-exempt DDL fragment"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/ingest_checkpoint.rs:1212",
+      "anchor_state": "existing",
+      "anchor_text": "if value < 0 || value % Snapshot::SCALE != 0 {",
+      "importance": "high",
+      "kind": "code",
+      "label": "RUST modulo in production - correct as it stands, must not be swept"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:664",
+      "anchor_state": "existing",
+      "anchor_text": "v >= Snapshot::SCALE && v % Snapshot::SCALE != 0",
+      "importance": "high",
+      "kind": "code",
+      "label": "the second Rust modulo the whole-crate walk must leave alone"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/tests/band_source_scan.rs",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the shared classifier and whole-crate walk"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/band_sql.rs",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the owner RM-F5 introduces"
     }
   ],
   "sizing": {
@@ -64,8 +161,10 @@
     "prod_files": 4
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-storage-libsql -E 'test(band_sql)'",
-    "FALSIFIER, RUN AND OBSERVED RED, TWO MUTATIONS: (a) change the owner committed-or-legacy emitter to drop the legacy disjunct - the row-set equivalence assertion must go RED on the legacy row for the artifact_mutation.rs and promote.rs arms; (b) add a new source file under crates/hylla-storage-libsql/src that hand-types the predicate and is reachable from lib.rs - the whole-crate walk must go RED naming it, which is the property a per-file allowlist could never have."
+    "cargo nextest run -p hylla-storage-libsql -E test(band_sql) + test(band_source_scan) + test(schema)",
+    "RUN THE FILTER FIRST and report the selected count. The union spelling is test(a) + test(b); the alternation form test(a|b) selects ZERO literally.",
+    "FALSIFIER, RUN AND OBSERVED RED, FOUR MUTATIONS: (a) change the owner committed-or-legacy emitter to drop the legacy disjunct - row-set equivalence must go RED on the legacy row for the artifact_mutation.rs and promote.rs arms; (b) add a new source file under crates/hylla-storage-libsql/src that hand-types the predicate and is reachable from lib.rs - the whole-crate walk must go RED naming it, which is the property a per-file allowlist could never have; (c) add ONE entry to the exemption table without a matching measured exemption - the set-equality assertion must go RED, which is what makes an empty table an assertion rather than a formality; (d) fold the snapshot < 0 disjunct at crates/hylla-storage-libsql/src/artifact_mutation.rs:62 into the owner - the scan STAYS GREEN by construction and only the negative-snapshot row catches it, which is why clause 4 states the property is over the modulo TEXT.",
+    "RE-ASSERT the RM-F4 DDL byte-identity after schema.rs is routed through the owner: the emitted ingest_checkpoints CHECK-constraint text must equal the pre-RM-F4 persisted string byte for byte. This droplet changes HOW that string is built, so RM-F4 assertion alone is not sufficient evidence for it."
   ],
   "unknowns": [],
   "seams": [],
@@ -77,6 +176,11 @@
       "ts": "2026-09-06T18:21:00Z",
       "author": "cascade-planner-opus",
       "body": "ROUND-2 REPAIR. THE SINGLE ORACLE: for every converted site the owner-built query selects the SAME ROW SET as the pre-change predicate, over one fixture spanning committed, legacy-below-SCALE and working rows. Clauses 2, 3 and 4 are GUARDS. BLOCKING-1 CLOSED here as it is in RM-F6: the whole-crate walk recognises both != 0 and <> 0, and clause 4 states plainly what it does not cover instead of leaving the guard to be read as total. NEW, and it is what makes the whole-crate walk actually landable: schema.rs would otherwise trip the guard, because after RM-F4 it still emits candidate_snapshot % SCALE = 0 as DDL text and RM-F4 clause 2 requires that text to stay byte-identical to the persisted CHECK constraint. Routing it through the owner would change the emitted string and force a schema migration nobody planned. So the exemption is DECLARED with its reason and asserted by SET-EQUALITY, which is the RM-F2 instrument applied here - a second exemption cannot appear without the test going red. CLOSURE RE-DERIVED at bytes: rg for a parameterised modulo over crates/hylla-storage-libsql/src returns exactly seven files - reconcile.rs, reads.rs, search.rs, advance.rs, promote.rs, artifact_mutation.rs, ingest_checkpoint.rs - so F5 plus F6 plus F7 is the complete conversion set and apply.rs, vector.rs, lib.rs and mapping.rs carry none. That closure is what lets clause 2 claim ONE OWNER rather than fewer owners."
+    },
+    {
+      "ts": "2026-09-06T22:47:00Z",
+      "author": "cascade-planner-opus",
+      "body": "ROUND-3 REPAIR. BLOCKING-2 CLOSED BY STRIKING THE EXEMPTION, not by rewording its reason. The round-2 warrant said schema.rs:193 and :199 cannot be re-emitted in the owner canonical form without changing the persisted CHECK-constraint text. RM-F5 clause 3 refutes that: the owner takes a caller-supplied placeholder TOKEN, so the committed-boundary emitter called with the column candidate_snapshot and the decimal token 1000000 produces candidate_snapshot % 1000000 = 0. Read of crates/hylla-storage-libsql/src/schema.rs:191-201 this session confirms that is EXACTLY the byte sequence at :193, and base_snapshot % 1000000 = 0 at :199. rg confirms those are the ONLY two modulo occurrences in schema.rs, both production. So schema.rs is converted like every other file, the exemption table is EMPTY, and set-equality over an empty table can only ever go red - which is strictly stronger than a one-entry table locked by set-equality, and removes the round-2 hazard that a false reason became permanent in the one place (persisted DDL) where divergence from Snapshot::SCALE is least visible. RM-F5 clause 3 now requires the decimal token case explicitly so this is not left to the builder. MINOR-1 CLOSED, and it is the negative result worth keeping: I re-derived all modulo occurrences across the seven files plus schema.rs and found NO fourth fragment shape - every production site is one of the three kinds plus site-local conjuncts. But the band discrimination has a NON-MODULO arm, snapshot < 0 at artifact_mutation.rs:62 and :190, which a modulo-keyed scan cannot see by construction. Clause 4 now STATES that the property is ONE OWNER OF THE MODULO TEXT, not one owner of the band predicate, and falsifier (d) makes the point executable: folding that arm into the owner leaves the scan GREEN and is caught only by the negative-snapshot fixture row. MAJOR-1 and MAJOR-2 inherited: this droplet uses the same four-class two-scope fixture RM-F6 establishes, and nine of its twenty-four sites are the committed-or-legacy shape whose lost parenthesis only a second scope detects."
     }
   ],
   "outcome": null,
@@ -95,6 +199,31 @@
         "test_loc": {
           "recorded": 100,
           "measured": 150
+        }
+      }
+    },
+    {
+      "ts": "2026-09-06T22:46:00Z",
+      "by": "cascade-planner-opus",
+      "basis": "Round 3. schema.rs joins the conversion set because its exemption warrant was refuted, so prod_files 4 to 5 and prod_loc 115 to 130 for the two DDL fragments now built through the owner. All 24 pre-existing sites re-derived by rg this session: advance.rs 280/284/288/292/295, promote.rs 269/273/278/283/346/422, artifact_mutation.rs 62/190/212/217/221/226/230/255/260, ingest_checkpoint.rs 783/786/794/797. test_loc 150 to 170: the exemption table went from one entry to EMPTY with a set-equality assertion plus a false-entry falsifier, and the DDL byte-identity assertion is re-made here because this droplet changes how that string is built.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 130,
+        "test_loc": 170,
+        "prod_files": 5
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 115,
+          "measured": 130
+        },
+        "test_loc": {
+          "recorded": 100,
+          "measured": 170
+        },
+        "prod_files": {
+          "recorded": 4,
+          "measured": 5
         }
       }
     }

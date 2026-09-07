@@ -18,11 +18,12 @@
   ],
   "crates": [],
   "acceptance": [
-    "A fixture where every live node sits transitively behind a failed record prints a stranded line reporting 100 percent, and the run still exits 0 with a final line reading HEALTH_RESULT: OK.",
+    "A fixture where every live node sits transitively behind a failed record, and where every failed blocker also carries a later round of its lens family so the dead-blocker check classifies SUPERSEDED-UNMOVED rather than DEAD-BLOCKER, prints a stranded line reporting 100 percent and the run still exits 0 with a final line reading HEALTH_RESULT: OK.",
     "Each stranded and wedge-root line is printed under the same ADVISORY marker the advisory sink already uses, so a reader can separate them from the blocking reports by the marker alone.",
     "A live node two blocker hops behind a failed record is counted as stranded, and a node blocked only by a complete record is not.",
     "Wedge roots are printed ordered by descending count of live nodes blocked, and the printed count for a root equals the size of its reverse closure intersected with the live set.",
-    "FALSIFIER, run and observed RED: append the stranded finding to the blocking sink instead of the advisory sink. The 100 percent fixture then exits 1 with WEDGED and the exit-0 clause goes RED."
+    "The exit code and the verdict token are a function of the blocking sink alone, over EVERY counter this check emits rather than the stranded share alone: the test derives its case list from the counter names the run actually prints, and for each such counter drives a fixture to that counter extreme with the blocking sink empty and requires exit 0 with HEALTH_RESULT: OK, so a counter added to this check later gets a case with no edit to the test and the number of cases the run reports equals the number of counters printed.",
+    "FALSIFIER, run and observed RED: gate on a counter other than the stranded share - append the wedge-root count to the blocking sink when it exceeds three. The per-counter case for that counter goes RED while the 100 percent stranded fixture still passes, which is what shows the ranging clause catches a threshold the sampled clause misses."
   ],
   "context_blocks": [
     {
@@ -54,6 +55,31 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-07T00:24:30Z",
+      "author": "cas_rs_plan",
+      "body": "ROUND-3 REPAIR. TWO findings closed. FIRST, the round-2 deletion of the ranging clause left every counter except the stranded share free to gate: a threshold on wedge_roots or on the stranded absolute count passes all four surviving clauses, because the 100 percent fixture plausibly holds one wedge root and few nodes. The replacement is clause 5, which RANGES rather than restating a universal in prose - the case list is derived from the counter names the run PRINTS, so a counter added later is covered with no edit, and the case count equals the counter count so a silently dropped case is visible. The falsifier is re-aimed to match: it now gates on the wedge-root count, which the old falsifier could not have caught. SECOND, the round-2 clause 1 fixture was unsatisfiable against RM-C1 clause 2: a fixture where every live node sits behind a failed record contains nodes DIRECTLY blocked by that failed record, which is the DEAD-BLOCKER condition and sets WEDGED. The fixture shape is now stated in the clause - every failed blocker also carries a later round of its lens family, so RM-C1 classifies SUPERSEDED-UNMOVED - so a builder hitting the contradiction repairs the fixture rather than weakening the wrong clause."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-07T00:24:00Z",
+      "by": "cas_rs_plan",
+      "basis": "round 3: production unchanged - the ranging clause constrains what the check may do, not what it computes. Test grows by the counter-derived case list and one fixture per counter.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 40,
+        "test_loc": 105,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 70,
+          "measured": 105
+        }
+      }
+    }
+  ]
 }

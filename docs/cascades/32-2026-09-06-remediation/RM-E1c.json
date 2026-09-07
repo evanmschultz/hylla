@@ -16,6 +16,9 @@
     "crates/hylla-harness/src/defaults.rs",
     "crates/hylla-harness/src/lib.rs",
     "crates/hylla-harness/src/settings_boundary.rs",
+    "crates/hylla-harness/src/adapters/omp.rs",
+    "crates/hylla-harness/src/adapters/codex.rs",
+    "crates/hylla-harness/src/adapters/claude.rs",
     "crates/hylla-harness/tests/isolation_live.rs",
     "crates/hylla-harness/tests/workflow_spawner_live_binary.rs"
   ],
@@ -23,9 +26,11 @@
     "hylla-harness"
   ],
   "acceptance": [
-    "The names default_claude, default_codex, default_omp, default_ingestion, to_settings_json and from_settings_json are ABSENT from crates and app - an rg over both trees returns zero hits for each - and clippy over hylla-harness with all targets and all features is clean under -D warnings, so nothing was left behind under an allow.",
+    "Every name in the deletion set is ABSENT, checked PER NAME with rg -w over crates and app so a survivor cannot hide behind a sibling: default_claude, default_codex, default_omp, default_ingestion, to_settings_json, from_settings_json. THE MODULE PATH GOES WITH THEM - an rg for the literal crate::defaults over crates and app returns zero. That second half is what covers the three intra-doc links in adapters/omp.rs, adapters/codex.rs and adapters/claude.rs, which would otherwise dangle silently because no rustdoc lint is denied anywhere in this workspace; re-derive their lines. Use rg and never grep: grep here is ugrep, it rejects --no-ignore, and its zero is indistinguishable from a clean result.",
+    "clippy over hylla-harness with all targets and all features is clean under -D warnings and no allow attribute appears anywhere in the diff, and cargo doc -p hylla-harness --no-deps emits no broken intra-doc link warning - the deletion is complete rather than silenced, and the doc graph is checked because nothing in this workspace denies that lint.",
     "hylla-harness carries exactly ONE compiled declaration of what a shipped default is, and that declaration is reachable only through the settings seed: an rg for the four profile-shaped literals inside crates/hylla-harness/src returns nothing.",
-    "The two live-binary integration tests still express the same profile they expressed before, constructed inline, and still pass in whatever tier they already run in - including their ignore attributes, which are preserved verbatim rather than converted into a silent skip."
+    "The two live-binary integration tests still express the same profile they expressed before, constructed inline, and still pass in whatever tier they already run in - including their ignore attributes, which are preserved verbatim rather than converted into a silent skip.",
+    "FALSIFIER, RUN and observed RED: re-add a one-line pub fn default_claude stub. The per-name absence assertion goes RED naming default_claude while the other five stay green, proving the check ranges over each name rather than aggregating them."
   ],
   "context_blocks": [
     {
@@ -65,14 +70,48 @@
   },
   "validation_plan": [
     "cargo nextest run -p hylla-harness - the whole crate, because the deletion reaches its integration tests as well as its unit modules.",
-    "cargo test --doc -p hylla-harness - the settings_boundary doctest is invisible to nextest and is one of the four call sites being rewired.",
-    "FALSIFIER for a deletion is the ABSENCE check itself, which an inert change fails by construction: re-add a one-line pub fn default_claude stub and confirm the per-name rg assertion goes RED. RUN it - a deletion droplet whose absence check cannot fail is checking nothing."
+    "cargo test --doc -p hylla-harness - the settings_boundary doctest is invisible to nextest and is one of the call sites being rewired.",
+    "cargo doc -p hylla-harness --no-deps - the three adapter intra-doc links to crate::defaults go dangling on deletion and NOTHING in this workspace denies broken_intra_doc_links, so neither nextest nor clippy would ever see them.",
+    "FALSIFIER for a deletion is the ABSENCE check itself, which an inert change fails by construction: re-add a one-line pub fn default_claude stub and confirm the per-name rg assertion goes RED naming it. RUN it - a deletion droplet whose absence check cannot fail is checking nothing."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-06T22:45:00Z",
+      "author": "planner-RM-E-r3",
+      "body": "ROUND-3, closing BLOCKING-3. THE SINGLE ORACLE, named because prod_symbols is 6 across 6 files: no name in the deletion set and no reference to the deleted MODULE PATH survives anywhere in crates or app, while hylla-harness still builds lints and doc-builds clean. That is ONE claim and the falsifier is one instrument - re-add any one name and the per-name absence check reddens for exactly it. Six symbols is not six seams: they are six instances of one property, a losing source of truth being removed, and splitting them would give six droplets with the identical oracle and a broken intermediate tree, since settings_boundary consumes defaults.rs. WHAT ROUND 3 ADDED: adapters/omp.rs:16 adapters/codex.rs:15 and adapters/claude.rs:3 each carry an intra-doc link to crate::defaults and codex.rs:508 carries the prose default_codex shape - all four EXECUTED via rg -w this session. The old paths list omitted all three files, so the droplet was unsatisfiable inside its own scope. The links additionally go DANGLING on deletion and NOTHING in this workspace denies broken_intra_doc_links - rg over crates xtask and the root manifest returns zero - so neither nextest nor clippy would see them, which is why cargo doc -p hylla-harness --no-deps is now a validation step and why clause 1 ranges over the module path and not only the six names."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T22:10:00Z",
+      "by": "planner-RM-E-r3",
+      "basis": "REMOVED magnitude re-derived at bytes for round 3: defaults.rs is 326 lines with its cfg(test) split near :205, so about 200 production lines go; settings_boundary.rs is 151 lines and loses its whole production half of about 88 once both fns go; lib.rs loses its two re-exports and two mod lines; the three adapter files lose one intra-doc link line each. prod_files rises from 3 to 6 because BLOCKING-3 added adapters/omp.rs adapters/codex.rs and adapters/claude.rs to paths. test_loc is the removed unit tests in both modules plus the inline reconstruction in the two live-binary integration tests.",
+      "derived": {
+        "prod_symbols": 6,
+        "prod_loc": 300,
+        "test_loc": 190,
+        "prod_files": 6
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 200,
+          "measured": 300
+        },
+        "test_loc": {
+          "recorded": 90,
+          "measured": 190
+        },
+        "prod_files": {
+          "recorded": 3,
+          "measured": 6
+        }
+      }
+    }
+  ]
 }

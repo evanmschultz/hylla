@@ -15,16 +15,18 @@
   "paths": [
     "crates/hylla-storage-libsql/src/band_sql.rs",
     "crates/hylla-storage-libsql/src/reconcile.rs",
-    "crates/hylla-storage-libsql/src/lib.rs"
+    "crates/hylla-storage-libsql/src/lib.rs",
+    "crates/hylla-storage-libsql/tests/band_source_scan.rs"
   ],
   "crates": [
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "For every one of the 28 converted fragments the owner emits SQL text BYTE-IDENTICAL to what reconcile.rs typed before the change, asserted fragment by fragment against the pre-change strings pinned verbatim in the test, so the conversion provably changes no query. Byte-identity is achievable here and only here: every crates/hylla-storage-libsql/src/reconcile.rs site already uses the numbered-placeholder form, the != 0 spelling and the (X % ph = 0 OR X < ph) operand order that the owner emits canonically.",
-    "GUARD: a test that RANGES over crates/hylla-storage-libsql/src/reconcile.rs production bytes, excluding its test module (the cfg(test) at crates/hylla-storage-libsql/src/reconcile.rs:546) and excluding comment bytes, finds zero hand-typed band predicate outside a call to the owner. It names any survivor by line and is red against the pre-change file at exactly the 28 lines enumerated in the objective.",
-    "GUARD: the emitter takes the placeholder as a caller-supplied TOKEN string rather than an integer index, asserted by emitting the same fragment kind for the same column with the token ?4 and with the bare token ? and getting the two expected strings. Without this RM-F6 cannot convert crates/hylla-storage-libsql/src/reads.rs:720-721 or crates/hylla-storage-libsql/src/search.rs:297-298 at all, so the constraint belongs here where the owner is built.",
-    "STATED COVERAGE LIMIT: the scan matches the modulo operator adjacent to a snapshot or version column name in one string literal. It does NOT catch a predicate whose column name and modulo operator are split across a concatenation boundary, nor one produced by a macro that does not contain the text, nor one written inside a comment - and comments are excluded deliberately, because crates/hylla-storage-libsql/src/reads.rs:725, :727, :728 and crates/hylla-storage-libsql/src/search.rs:302, :304, :305 carry the predicate in trailing parameter-ordering comments that are useful and must survive."
+    "ORACLE. For every one of the 28 converted fragments the owner emits SQL text BYTE-IDENTICAL to what reconcile.rs typed before the change, asserted fragment by fragment against the pre-change strings pinned verbatim in the test, so the conversion provably changes no query. Byte-identity is achievable here and only here: every crates/hylla-storage-libsql/src/reconcile.rs site already uses the numbered-placeholder form, the != 0 spelling and the (X % ph = 0 OR X < ph) operand order the owner emits canonically.",
+    "GUARD: a test that RANGES over crates/hylla-storage-libsql/src/reconcile.rs production bytes finds zero hand-typed band predicate outside a call to the owner, naming any survivor by line, and is red against the pre-change file at exactly the 28 lines enumerated in the objective. It classifies production versus test bytes through the SHARED item-extent classifier RM-F4 mints in crates/hylla-storage-libsql/tests/band_source_scan.rs - not through a per-file first-attribute boundary. reconcile.rs happens to carry a single cfg(test) at crates/hylla-storage-libsql/src/reconcile.rs:546, so the two models agree HERE; the classifier is used anyway, because RM-F6 converts a file where they do not agree and a second classifier would put the model back under two owners.",
+    "GUARD: the emitter takes the placeholder as a caller-supplied TOKEN string rather than an integer index, asserted by emitting the same fragment kind for the same column with the token ?4, with the bare token ? and with the DECIMAL token 1000000, and getting the three expected strings. Without the first two RM-F6 cannot convert crates/hylla-storage-libsql/src/reads.rs:720 and :721 or crates/hylla-storage-libsql/src/search.rs:297 and :298 at all; without the third RM-F7 cannot route the crates/hylla-storage-libsql/src/schema.rs CHECK-constraint DDL through the owner, which is what lets its exemption table be EMPTY. The constraint belongs here, where the owner is built.",
+    "GUARD: any fragment the owner emits that contains a top-level OR is SELF-PARENTHESISED - the returned string is one balanced parenthesised group - while a conjunction-only fragment is not, because crates/hylla-storage-libsql/src/reconcile.rs:270 conjoins the working form unparenthesised and byte-identity would otherwise be unsatisfiable. Asserted by emitting each of the three kinds and checking the committed-or-legacy string both starts with an open paren and has no top-level OR outside it. This is not cosmetic: every call site conjoins the fragment behind a scope prefix (artifact_id and branch equality), so an unparenthesised disjunction turns prefix AND (A OR B) into (prefix AND A) OR B and returns rows from OTHER artifacts and branches. The parens are exactly what a naive conversion removes, since they are written AT THE SITE today at crates/hylla-storage-libsql/src/reconcile.rs:99, crates/hylla-storage-libsql/src/promote.rs:346, crates/hylla-storage-libsql/src/artifact_mutation.rs:212 and crates/hylla-storage-libsql/src/reads.rs:787.",
+    "STATED COVERAGE LIMIT: the scan matches the modulo operator adjacent to a snapshot or version column name inside ONE string literal. It does NOT catch a predicate whose column name and modulo operator are split across a concatenation boundary, one produced by a macro that does not contain the text, one written inside a comment, or a Rust-level modulo outside a string literal - and all three exclusions are deliberate. Comments must survive because crates/hylla-storage-libsql/src/reads.rs:725 and crates/hylla-storage-libsql/src/search.rs:302 head trailing parameter-ordering comment runs that are useful. Rust-level modulo must survive because crates/hylla-storage-libsql/src/ingest_checkpoint.rs:1212 and crates/hylla-storage-libsql/src/apply.rs:664 already compute against Snapshot::SCALE and are not restatements."
   ],
   "context_blocks": [
     {
@@ -33,7 +35,7 @@
       "anchor_text": "AND (c.version_start % ?4 = 0 OR c.version_start < ?4)",
       "importance": "critical",
       "kind": "code",
-      "label": "the complement form"
+      "label": "the complement form, parenthesised at the site"
     },
     {
       "ref": "crates/hylla-storage-libsql/src/reconcile.rs:270",
@@ -41,7 +43,23 @@
       "anchor_text": "AND version_start >= ?1 AND version_start % ?1 != 0",
       "importance": "critical",
       "kind": "code",
-      "label": "the working form"
+      "label": "the working form, UNPARENTHESISED - why the parens rule is asymmetric"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reconcile.rs:546",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "high",
+      "kind": "code",
+      "label": "this file single test boundary"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reconcile.rs:74",
+      "anchor_state": "existing",
+      "anchor_text": "(`% SCALE = 0 OR < SCALE`, START and END)",
+      "importance": "high",
+      "kind": "code",
+      "label": "the recorded lost-HEAD incident"
     },
     {
       "ref": "crates/hylla-storage-libsql/src/apply.rs:662",
@@ -52,6 +70,102 @@
       "label": "the Rust owner the SQL must agree with"
     },
     {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:664",
+      "anchor_state": "existing",
+      "anchor_text": "v >= Snapshot::SCALE && v % Snapshot::SCALE != 0",
+      "importance": "high",
+      "kind": "code",
+      "label": "RUST modulo - production, correct, must not be swept"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/ingest_checkpoint.rs:1212",
+      "anchor_state": "existing",
+      "anchor_text": "if value < 0 || value % Snapshot::SCALE != 0 {",
+      "importance": "high",
+      "kind": "code",
+      "label": "second Rust modulo the scan must leave alone"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:634",
+      "anchor_state": "existing",
+      "anchor_text": "AND succ.version_start % ? = 0 \\",
+      "importance": "high",
+      "kind": "code",
+      "label": "committed-boundary-only kind, and a site below the fourth cfg(test) attribute"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:720",
+      "anchor_state": "existing",
+      "anchor_text": "(version_end IS NULL OR (version_end > ? AND version_end % ? = 0) \\",
+      "importance": "high",
+      "kind": "code",
+      "label": "BARE placeholder site - why the owner takes a token, not an index"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:725",
+      "anchor_state": "existing",
+      "anchor_text": "params.push(Value::Integer(Snapshot::SCALE)); // version_end % ? = 0",
+      "importance": "high",
+      "kind": "code",
+      "label": "parameter-ordering COMMENT that must survive the scan"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:787",
+      "anchor_state": "existing",
+      "anchor_text": "clauses.push(\"(version_start < ? OR version_start % ? = 0)\".to_string());",
+      "importance": "high",
+      "kind": "code",
+      "label": "complement parenthesised at the site, REVERSED order"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/search.rs:297",
+      "anchor_state": "existing",
+      "anchor_text": "(n.version_end IS NULL OR (n.version_end > ? AND n.version_end % ? = 0) \\",
+      "importance": "high",
+      "kind": "code",
+      "label": "second bare-placeholder site"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/search.rs:302",
+      "anchor_state": "existing",
+      "anchor_text": "params.push(Value::Integer(Snapshot::SCALE)); // n.version_end % ? = 0",
+      "importance": "high",
+      "kind": "code",
+      "label": "second comment run that must survive"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/advance.rs:280",
+      "anchor_state": "existing",
+      "anchor_text": "AND version_start % ?1 = 0",
+      "importance": "high",
+      "kind": "code",
+      "label": "committed-boundary-only kind - the third fragment, distinct from the complement"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/promote.rs:346",
+      "anchor_state": "existing",
+      "anchor_text": "AND (version_start % ?6 = 0 OR version_start < ?6)",
+      "importance": "high",
+      "kind": "code",
+      "label": "complement in the CANONICAL order"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/artifact_mutation.rs:212",
+      "anchor_state": "existing",
+      "anchor_text": "AND (version_start < ?3 OR version_start % ?3 = 0)",
+      "importance": "high",
+      "kind": "code",
+      "label": "complement in the REVERSED order"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:193",
+      "anchor_state": "existing",
+      "anchor_text": "AND candidate_snapshot % 1000000 = 0",
+      "importance": "high",
+      "kind": "code",
+      "label": "the DECIMAL-token case RM-F7 needs from this owner"
+    },
+    {
       "ref": "crates/hylla-storage-libsql/src/band_sql.rs",
       "anchor_state": "new",
       "importance": "critical",
@@ -59,12 +173,11 @@
       "label": "the new fragment owner"
     },
     {
-      "ref": "crates/hylla-storage-libsql/src/reconcile.rs:74",
-      "anchor_state": "existing",
-      "anchor_text": "(`% SCALE = 0 OR < SCALE`, START and END)",
-      "importance": "high",
+      "ref": "crates/hylla-storage-libsql/tests/band_source_scan.rs",
+      "anchor_state": "new",
+      "importance": "critical",
       "kind": "code",
-      "label": "the recorded lost-HEAD incident"
+      "label": "the shared classifier RM-F4 mints and this droplet extends"
     }
   ],
   "sizing": {
@@ -74,8 +187,9 @@
     "prod_files": 3
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-storage-libsql -E 'test(reconcile) + test(band_sql)'",
-    "FALSIFIER, RUN AND OBSERVED RED, TWO MUTATIONS: (a) hand-type one band fragment back into a reconcile.rs query - the ranging scan must go RED naming that line; (b) change the owner committed-or-legacy emitter to drop the legacy disjunct, emitting X % ph = 0 alone - the fragment-by-fragment byte-identity assertion must go RED. Mutation (b) is the exact defect crates/hylla-storage-libsql/src/reconcile.rs:74-77 records as having lost a committed HEAD, so it is the one that must be observed."
+    "cargo nextest run -p hylla-storage-libsql -E test(reconcile) + test(band_sql) + test(band_source_scan)",
+    "RUN THE FILTER FIRST and report the selected count. The union spelling is test(a) + test(b); the alternation form test(a|b) selects ZERO literally.",
+    "FALSIFIER, RUN AND OBSERVED RED, THREE MUTATIONS: (a) hand-type one band fragment back into a reconcile.rs query - the ranging scan must go RED naming that line; (b) change the owner committed-or-legacy emitter to drop the legacy disjunct, emitting X % ph = 0 alone - the fragment-by-fragment byte-identity assertion must go RED, and this is the exact defect crates/hylla-storage-libsql/src/reconcile.rs:74-77 records as having lost a committed HEAD; (c) strip the outer parens from the committed-or-legacy emitter - byte-identity must go RED at reconcile.rs:99 and the parenthesisation guard must go RED independently, so the property is locked by a clause of its own and not only as a side effect of byte-identity."
   ],
   "unknowns": [],
   "seams": [],
@@ -87,7 +201,31 @@
       "ts": "2026-09-06T18:10:00Z",
       "author": "cascade-planner-opus",
       "body": "ROUND-2 REPAIR. BLOCKING-3 CLOSED at the design level: the owner now takes a PLACEHOLDER TOKEN, not a parameter index, and that is locked by its own acceptance guard rather than left to the builder. Re-derived at bytes this session, and this is the whole reason: reconcile.rs is uniformly ?N numbered, while crates/hylla-storage-libsql/src/reads.rs:634, :720, :721, :770, :787 and search.rs:297, :298, :346, :361, :395 use BARE ? with params pushed positionally. An index-taking emitter cannot emit a bare ?, so RM-F6 would have been unsatisfiable. BLOCKING-1 partially closed here and finished in RM-F6: the crate spells the same predicate BOTH ways - reconcile.rs and promote.rs write != 0 while reads.rs:721 and search.rs:298 write <> 0 - so a scan derived from one spelling misses the other. This droplet is spelling-uniform (all != 0) so byte-identity survives as its oracle; RM-F6 is not and its oracle changed. THIRD FRAGMENT KIND ADDED, re-derived: the crate uses committed-boundary-only (X % ph = 0) at reads.rs:634, :770, search.rs:346, :395 and advance.rs:280, :284, :288, :292, :295 - distinct from committed-or-legacy - and collapsing the two would silently include or exclude legacy rows below SCALE. OPERAND ORDER DIVERGES and is recorded here for RM-F6: reconcile.rs and promote.rs:346, :422 write (X % ph = 0 OR X < ph) while artifact_mutation.rs:212, :217, :221, :226, :230, :255, :260 and reads.rs:787 write the operands the other way round. The owner emits ONE canonical order; that is why RM-F6 and RM-F7 cannot use byte-identity. sizing UNCHANGED at 2/130/100/3 - the token argument is not more code than an index argument."
+    },
+    {
+      "ts": "2026-09-06T22:37:00Z",
+      "author": "cascade-planner-opus",
+      "body": "ROUND-3 REPAIR, two findings landed here. MAJOR-1 (unparenthesised emission passes row-set equivalence on a single-artifact fixture) is closed at the SOURCE rather than at the fixture: the owner is now REQUIRED to self-parenthesise any fragment carrying a top-level OR, asserted by a clause of its own with its own falsifier, so the property does not depend on F6 and F7 seeding a second artifact. The fixture widening lands there as well, because two independent locks on a catastrophic scope-leak is the right number. Re-derived at bytes this session: every current committed-or-legacy site is parenthesised AT THE SITE - reconcile.rs:99, promote.rs:346 and :422, artifact_mutation.rs:212, :217, :221, :226, :230, :255, :260, reads.rs:787 - so the parens are exactly what a naive conversion removes. The conjunction-only carve-out is forced, not stylistic: reconcile.rs:270 writes AND version_start >= ?1 AND version_start % ?1 != 0 with no parens, so a blanket parenthesise-everything rule makes byte-identity unsatisfiable in the one droplet where byte-identity is the oracle. BLOCKING-2 support: the token guard now covers THREE tokens - ?4, bare ? and the DECIMAL 1000000 - because RM-F7 needs the decimal form to route schema.rs:193 and :199 through the owner byte-identically, which is what lets its exemption table be empty. Verified by Read of schema.rs:191-201: the DDL text is candidate_snapshot % 1000000 = 0, exactly the committed-boundary kind with a decimal token. CLASSIFIER: this droplet no longer carries its own production-versus-test model. It consumes the shared item-extent classifier RM-F4 mints. reconcile.rs has a single cfg(test) at :546 so both models agree here, but a second classifier would put the model back under two owners and F6 converts a file where they disagree. STATED LIMIT WIDENED to name Rust-level modulo explicitly - ingest_checkpoint.rs:1212 and apply.rs:664 are production, compute against Snapshot::SCALE already, and must not be swept."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T22:36:00Z",
+      "by": "cascade-planner-opus",
+      "basis": "Round 3. prod unchanged at 2 symbols and 130 lines over band_sql.rs, reconcile.rs and lib.rs - a decimal token is not more code than a numbered one, and the parenthesisation rule is one branch in the committed-or-legacy emitter. prod_files stays 3: the fourth path, crates/hylla-storage-libsql/tests/band_source_scan.rs, is TEST bytes minted by RM-F4 and extended here. test_loc rises 100 to 130 for the third token case (decimal, which RM-F7 needs) and the standalone parenthesisation assertion.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 130,
+        "test_loc": 130,
+        "prod_files": 3
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 100,
+          "measured": 130
+        }
+      }
+    }
+  ]
 }

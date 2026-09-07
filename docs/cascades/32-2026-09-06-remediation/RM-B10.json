@@ -12,22 +12,134 @@
   "blocked_by": [
     "RM-B1"
   ],
-  "paths": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
   "crates": [],
-  "acceptance": [],
-  "context_blocks": [],
+  "acceptance": [
+    "Every blocker id naming a QA lens family that has MORE THAN ONE round present in the directory resolves, for the purpose of deciding whether that blocker can ever clear, to the HIGHEST round present - and the resolved set is derived by the checker from the ids on disk, never enumerated in the test, so adding a round to any family moves the resolved set with no test edit. The collapse is the SAME code path the split-verdict rule already runs, extracted and shared, so a change to it moves BOTH rules and a second private copy is red.",
+    "A seal blocked_by a failed lens round that HAS a higher round on disk is reported LIVE, and a seal blocked_by a failed lens round with NO higher round is still reported DEAD with the message naming that exact record - the two fixtures differ ONLY in whether the successor file exists, so a repair that merely stops reporting terminal blockers is red and an inert change leaves the first fixture red.",
+    "Over every existing cascade directory under docs/cascades the checker writes no byte to any record, and every problem line whose presence differs from the pre-change run belongs to a blocker id in a MULTI-ROUND lens family - the changed set is computed by differencing the two runs and keyed on the ids the checker itself resolved, so a resolution reaching a single-round blocker, a non-lens id, or a record in an archival subdirectory is red."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:1605",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "latest = {}",
+      "label": "the round-collapse this droplet EXTRACTS and shares rather than re-implements - already trusted by the split-verdict rule"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:575",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "def rule_blocker_is_not_terminal",
+      "label": "the rule whose blocker now resolves to the latest round before terminality is judged"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:497",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "dead = {t for t in plan_twins",
+      "label": "the seal rule already excludes a terminal twin from missing - this droplet makes the SAME edge live again when a higher round exists"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:508",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "still_open",
+      "label": "the complete-seal open-blocker check - a superseded round must stop counting here too or a withdrawn or failed round leaves an unclearable red"
+    },
+    {
+      "ref": "docs/evidence/DEAD_SEALS_2026-09-06.md",
+      "anchor_state": "existing",
+      "kind": "evidence",
+      "label": "the measured wedge this droplet ends - 15 of 34 cascades held by terminal seal blockers"
+    }
+  ],
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,
     "test_loc": 0,
     "prod_files": 0
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "the suite .claude/skills/cascade/check_nodes_test.py alone, run under the exempt bare-interpreter spelling. NO cargo, NO package manager, NO workspace. This droplet also RUNS the checker read-only over every cascade directory for clause 3, and the PRE-CHANGE baseline for that comparison must be captured BEFORE the module is edited - reading the previous bytes back out of git afterwards is a read and is permitted, but capturing first is the intended order.",
+    "FALSIFIER, must be RUN and observed RED, four mutations. ONE: resolve to the round the edge NAMES instead of the highest present - clause 2 first half must go RED for the fixture whose successor exists. TWO: report a blocker LIVE whenever any round of its family exists - clause 2 second half must go RED, because the no-successor fixture must stay DEAD. THREE: make the shared collapse pick the LOWEST round - clause 1 must go RED naming a family, and the split-verdict rule must go RED at the same time, which is what proves the code path is shared rather than copied. FOUR: let the resolution follow ids into an archival subdirectory - clause 3 must go RED naming a changed problem whose blocker family is single-round at the top level.",
+    "SCOPE BOUND, and exceeding it is a BLOCKED report not a judgement call: this droplet changes WHICH RECORD a blocker resolves to. It does NOT make failed non-terminal, does not delete or rewrite any record, does not touch the writer module, and does not change the membership of any verdict set - that last is RM-B11."
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-06T00:20:02Z",
+      "author": "cascade-planner",
+      "body": "ROUND-3 PLANNER FILL, minted by the orchestrator with fields empty. THE SINGLE ORACLE: which RECORD the blocker-liveness decision reads. Clause 1 makes the resolution total and derived, clause 2 is the discriminating fixture pair - successor present means LIVE, successor absent means still DEAD - and clause 3 bounds the blast radius over the real corpus. An inert change leaves clause 2 first half red.\n\nSCOPE, and the builder reports BLOCKED rather than exceeding it: this changes WHICH RECORD a blocker resolves to. It does NOT make failed non-terminal, does not delete or rewrite any record, does not touch the writer module, and does not change any verdict-set membership - that last is RM-B11.\n\nINTEGRATION. Against RM-B1: B1 changes what a STATUS MEANS, this changes WHICH RECORD is read. They meet at exactly one site, the complete-seal open-blocker check at 508 and 509, which B1 is now explicitly forbidden to touch and which this droplet owns - that is why B1 carries a context_block saying DO NOT CONVERT IT. Against RM-B9: no overlap. This droplet never reads withdrawn specially, and a withdrawn round with no successor resolves to itself and still reads DEAD, which is the correct answer.\n\nOWED, ORCHESTRATOR ONLY: the sizing FIELD is create-only and still reads zeros. Re-derived block is prod_symbols 1, prod_loc 32, test_loc 110, prod_files 1, recorded in sizing_rederived on this node."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T00:10:00Z",
+      "by": "cascade-planner-r3",
+      "basis": "Measured against HEAD bytes: one shared helper extracted from the split-verdict collapse at check_nodes 1605-1611, roughly 12 lines, plus resolution wiring at the three blocker-liveness decisions - the dead-blocker rule at 575, the complete-precedes-blocker rule at 565, and the complete-seal open-blocker check at 508 - and the split rule re-pointed at the extracted helper. Test growth is two fixture directories differing only in whether a successor round file exists, plus the corpus differential over every cascade directory.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 32,
+        "test_loc": 110,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 32
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 110
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    },
+    {
+      "ts": "2026-09-07T00:06:27Z",
+      "by": "orchestrator",
+      "basis": "planner re-derived during the round-3 repair; orchestrator writing it because sizing is create-only",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 32,
+        "test_loc": 110,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 32
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 110
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

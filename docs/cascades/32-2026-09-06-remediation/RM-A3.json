@@ -19,9 +19,10 @@
     "xtask"
   ],
   "acceptance": [
-    "With HYLLA.md section 10 present and unmodified, deleting one row from docs/reference/CRATES.md turns cargo xtask doc-counts non-zero naming that crate, and restoring the row turns it green - so the gate reads the generated artifact.",
-    "With docs/reference/CRATES.md correct, deleting a row from the HYLLA.md section 10 table leaves cargo xtask doc-counts GREEN - so the gate no longer reads HYLLA.md. This is the control half: reformatting the same prose, which is the inert change round-1 falsification found satisfying the old clause, moves neither result.",
-    "GUARD: git diff reports HYLLA.md unchanged by this droplet. A builder that edits it has done work HYLLA.md section 5 assigns elsewhere."
+    "With HYLLA.md section 10 present and unmodified, deleting one row from docs/reference/CRATES.md turns cargo xtask doc-counts non-zero naming that crate, and restoring the row turns it green - so the gate reads the generated artifact. STATED SO IT IS NOT MISREAD: this clause ALONE is inert-satisfiable, because RM-A2 clause 2 already makes a missing CRATES.md row exit non-zero naming the name, so it is RED even if the repoint never happens. Clause 2 is the half that discriminates and the two are graded as one pair.",
+    "With docs/reference/CRATES.md correct, deleting a row from the HYLLA.md section 10 table leaves cargo xtask doc-counts GREEN - so the gate no longer reads HYLLA.md. This is the control half, and the inert reformat that round-1 falsification found satisfying the old clause moves neither result.",
+    "GUARD: git diff reports HYLLA.md unchanged by this droplet. A builder that edits it has done work HYLLA.md section 5 assigns elsewhere.",
+    "GUARD: after the repoint no string anywhere in xtask/src/doc_counts.rs names HYLLA.md as the gated file - rg -c 'HYLLA' xtask/src/doc_counts.rs finds no match. The check RANGES over the file rather than naming the sites, because there are at least five at HEAD - the module docstring at :1, the read-context string, the success line and both failure lines - and all three behavioural clauses above pass with every one of them unchanged, leaving a docstring that contradicts its own implementation. That is a MAJOR under HYLLA.md section 8, and an objective naming the docstring is not an oracle."
   ],
   "context_blocks": [
     {
@@ -65,14 +66,22 @@
   "validation_plan": [
     "cargo nextest run -p xtask -E 'test(doc_counts)'",
     "cargo xtask doc-counts",
-    "FALSIFIER, run and observed RED: leave the read target pointed at HYLLA.md. The artifact-mutation test in clause 1 must fail. Green there means the repoint never happened and the gate still reads the prose, which is the state this droplet exists to leave behind."
+    "rg -c 'HYLLA' xtask/src/doc_counts.rs must find no match - no output and a non-zero exit from rg. Re-derived at HEAD before the edit this finds five or more hits including the module docstring at :1.",
+    "FALSIFIER, run and observed RED: leave the read target pointed at HYLLA.md. The artifact-mutation test in clause 1 must fail. Green there means the repoint never happened and the gate still reads the prose, which is the state this droplet exists to leave behind.",
+    "FALSIFIER, run and observed RED: repoint the read target correctly but leave the module docstring and the failure messages naming HYLLA.md. The rg guard must find hits. A gate whose own messages send the reader to the wrong file is the drift this segment exists to end."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-09-07T00:12:00Z",
+      "author": "planner-opus-r3",
+      "body": "ROUND-3 REPAIR closing falsification MAJOR-4 and MINOR-2. MAJOR-4: no acceptance clause locked the prose the repoint invalidates. xtask/src/doc_counts.rs names HYLLA.md section 10 in its module docstring at :1, in the read-context string, in the success line and in both failure lines, and all three behavioural clauses passed with every one of them unchanged. A new GUARD clause ranges over the file with rg rather than enumerating the sites, so a message added later is covered too - enumerating them would have been the same defect one level down. MINOR-2: clause 1 alone is inert-satisfiable because RM-A2 clause 2 already reddens on a missing CRATES.md row, so the clause now says so and names clause 2 as the discriminating half. The pair was sound; the record now states which half is load-bearing rather than leaving a reader to work it out. SINGLE ORACLE, unchanged: which FILE the key-set gate reads, observed by mutating each candidate and watching only one of them move the result. The two guards can only refuse."
+    }
+  ],
   "outcome": null,
   "sizing_rederived": [
     {

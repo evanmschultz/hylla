@@ -90,9 +90,11 @@
   "validation_plan": [
     "pnpm -C app exec playwright test tests/e2e/gdd-panel.spec.ts",
     "pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json",
-    "FALSIFIER, run and observed RED: swallow the commit rejection into a console.error instead of the alert surface; the role=alert assertion must FAIL. Restore, GREEN.",
+    "FALSIFIER A, run and observed RED (builder, who holds Edit): swallow the commit rejection into a console.error instead of the alert surface; the role=alert assertion must FAIL. Restore, GREEN.",
     "FALSIFIER B, run and observed RED: replace the alert body with a fixed string such as commit failed; the discriminant-equals-the-wire assertion must FAIL while the role=alert presence assertion stays GREEN, proving the oracle catches flattening and not merely absence. Restore, GREEN.",
-    "FALSIFIER C, run and observed RED: fire Commit directly on click with no confirm step; the zero-requests-before-confirmation guard must FAIL. Restore, GREEN."
+    "FALSIFIER C, run and observed RED: fire Commit directly on click with no confirm step; the zero-requests-before-confirmation guard must FAIL. Restore, GREEN.",
+    "FALSIFIER D, run and observed RED: default the repository-path field to a non-empty value so the controls are never disabled; the disabled-while-blank assertion must FAIL. This is the arm that discriminates an explicit trust anchor from a defaulted one at the surface, and it is the FE half of the same duty RM-D11 falsifier D covers at the route. Restore, GREEN.",
+    "SERIALIZER: exactly one Playwright agent at a time (it binds :4952 and :1420 and shares one mutable corpus) and NO cargo agent may be building. This droplet is the TAIL of the Playwright chain RM-D6 then RM-D5 then RM-D14 then RM-D12, which is why RM-D8 blocks on it."
   ],
   "unknowns": [],
   "seams": [],

@@ -1,0 +1,81 @@
+{
+  "id": "CORS-B2",
+  "cascade": "34-2026-09-06-devserver-cors",
+  "parent": "CORS",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "devserver: stop a foreign page READING the trusted-path inventory and private-code summaries",
+  "objective": "OWNS THE RESIDUAL CORS-B1 DECLARED AND DELIBERATELY LEFT UNLOCKED. CORS-B1 refuses foreign-Origin MUTATIONS and keeps every GET wide, and it states in acceptance that two reads on crates/hylla-fe-api/src/bin/devserver.rs remain cross-origin readable by any page open in the developer browser: the GET route served by the handler named trust_list, which returns the inventory of TRUSTED FILESYSTEM PATHS, and the GET route served by node_detail, which returns absolute locators plus generated summaries of private code. Neither is widened by CORS-B1 and neither is fixed by it. THIS DROPLET IS WHY THAT RESIDUAL CANNOT EVAPORATE FROM THE RECORD: an unowned declared disclosure is how a real exposure disappears. SCOPE, narrow: extend the existing (method, origin) verdict with a DECLARED SENSITIVE-READ SET so a safe-method request to a member of that set is refused when an Origin header is present and not allowed, exactly as a mutation is. Everything outside the set stays wide - GET /artifacts and the rest are unchanged, because the ergonomic win of the wide dev policy is the reason the policy exists. THE SET IS AN ENUMERATION AND THAT IS STATED, NOT HIDDEN: unlike the method rule it cannot range, so its guard is that every member resolves to a route actually registered on the router, and a member naming no route FAILS LOUD rather than sitting inert.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CORS-B1"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "app/tests/e2e/cors.spec.ts"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ORACLE (request level, e2e). A GET carrying Origin http://evil.invalid to the route served by trust_list answers 403, and so does the same GET to the route served by node_detail. The IDENTICAL request carrying an ALLOWED origin, and the identical request carrying NO Origin header at all, both answer the same non-403 status below 500 - the same three-arm differential CORS-B1 uses on the mutating routes, so no per-route status literal is pinned and an axum bump cannot red a correct gate. NEITHER RESPONSE BODY MAY LEAK ON THE REFUSED ARM: the 403 body names only the expected origins, never a path from the inventory and never a summary.",
+    "THE WIDE READ SURFACE IS NOT COLLATERALLY NARROWED. GET /artifacts carrying Origin http://evil.invalid still answers 200 and still carries an access-control-allow-origin response header, and so does at least one further non-sensitive GET on the router. That is the regression lock: it proves the sensitive-read set is what changed, not the safe-method arm CORS-B1 shipped.",
+    "THE SENSITIVE SET IS AN ENUMERATION, THE LIMIT IS STATED, AND THE GUARD IS THAT EVERY MEMBER IS LIVE. Unlike the method rule this cannot range over routes that do not exist yet, so no clause here claims a route added later is covered. GUARD (may only say NO): a test asserts every member of the declared sensitive set resolves to a path registered on the devserver router, so a rename that strands a member fails loudly instead of leaving an inert entry that reads as protection. STATED RESIDUAL: a NEW sensitive read added later is NOT covered by this droplet and must be added to the set by whoever adds the route."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:906-918",
+      "anchor_state": "existing",
+      "anchor_text": "async fn trust_list(",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the trusted-path inventory - cross-origin readable today and the residual this droplet owns"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:340-352",
+      "anchor_state": "existing",
+      "anchor_text": "async fn node_detail(",
+      "importance": "critical",
+      "kind": "code",
+      "label": "absolute locators plus generated summaries of private code - the second half of the declared residual"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:552-585",
+      "anchor_state": "existing",
+      "anchor_text": "Router::new()",
+      "importance": "high",
+      "kind": "code",
+      "label": "the one router - every set member must resolve to a registration here"
+    },
+    {
+      "ref": "app/tests/e2e/cors.spec.ts",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "test",
+      "label": "extended by this droplet - CORS-B1 mints it first, hence the blocked_by"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "RUST UNIT: cargo nextest run -p hylla-fe-api --all-features -E test(cors). --all-features is REQUIRED - the devserver bin is required-features devserver. SERIALIZED BEHIND CORS-B1 by blocked_by: both droplets edit crates/hylla-fe-api/src/bin/devserver.rs and app/tests/e2e/cors.spec.ts and both run this exact command, so they are never concurrent.",
+    "DEVSERVER-BIN BLINDNESS: cargo check --workspace --all-targets --all-features.",
+    "PLAYWRIGHT: env -C app pnpm exec tsc --noEmit -p tsconfig.e2e.json, then env -C app pnpm exec playwright test tests/e2e/cors.spec.ts, then env -C app pnpm test:e2e ONCE. SERIALIZER: one Playwright agent at a time (binds 4952 and 1420, one shared corpus) and no cargo agent building concurrently. THE FE ITSELF READS THESE ROUTES from the 1420 page, which is an ALLOWED origin - if any spec newly fails, the allowlist and not the narrowing is the suspect and the builder reports that rather than widening the set.",
+    "FALSIFIER 1, MUST BE RUN AND OBSERVED RED (builder, who holds Edit). Remove one member from the sensitive set. Its 403 assertion must go RED while the other member and the wide-read lock stay GREEN, proving the oracle observes per-route refusal and not a blanket read gate.",
+    "FALSIFIER 2, MUST BE RUN AND OBSERVED RED. Apply the refusal to EVERY safe-method route rather than the declared set. The wide-read regression lock must go RED (foreign-Origin GET /artifacts becomes 403), proving the narrowing is bounded.",
+    "FALSIFIER 3, MUST BE RUN AND OBSERVED RED. Point one member of the set at a path the router does not register. The member-is-live guard must go RED, proving an inert entry cannot pass as protection."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

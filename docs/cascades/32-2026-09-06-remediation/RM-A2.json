@@ -21,7 +21,7 @@
     "xtask"
   ],
   "acceptance": [
-    "For EVERY crate name the derivation yields and EVERY one of the five derived fields, changing that field value in the committed docs/reference/CRATES.md makes the bare doc-counts task exit non-zero naming that crate and that field. The test iterates the full derived key set and the full field set rather than sampling either, so a renderer that omits one field, or emits it for a subset of crates, is RED - a self-consistent artifact missing a field is the wrong-artifact-by-design failure this clause exists to close.",
+    "For EVERY crate name the derivation yields and EVERY field RM-A1 derives for it - the crate name is the KEY and the four value fields are source line count, test-function count, source file count and the dependent set - changing that value in the committed docs/reference/CRATES.md makes the bare doc-counts task exit non-zero naming that crate and that field. The test iterates the full derived key set crossed with the full field set rather than sampling either, so a renderer that omits one field, or emits it for a subset of crates, is RED. Field arity is spelled out because a renderer shipping four of five could otherwise argue compliance against the phrase all five derived fields while dropping a value field and counting the key.",
     "A row present for a name the derivation does not yield, or a name the derivation yields with no row, exits non-zero naming that name - so the artifact carries exactly one row per derived key, no more and no fewer.",
     "Re-running cargo xtask doc-counts --write on the same tree restores the artifact and the bare task exits zero, and with docs/reference/CRATES.md absent the bare task exits non-zero telling the operator to run --write rather than passing on a missing target."
   ],
@@ -83,6 +83,11 @@
       "ts": "2026-09-06T22:10:00Z",
       "author": "planner-opus-r2",
       "body": "ROUND-2 REPAIR closing round-1 falsification MAJOR-8. The oracle is unchanged - committed artifact versus re-derived facts - but it now RANGES over the full derived key set crossed with all five fields instead of over whatever the renderer happened to emit. That was the defect: an oracle defined as artifact-versus-derivation is satisfied by ANY self-consistent pair, including a pair that is wrong about the workspace. Clause 2 closes the key-set half; clause 3 keeps the absent-artifact boundary. Still ONE oracle: every clause is a position on the drifted-versus-agreeing axis."
+    },
+    {
+      "ts": "2026-09-07T00:18:00Z",
+      "author": "planner-opus-r3",
+      "body": "ROUND-3 REPAIR closing proof MINOR-P3. Clause 1 said all five derived fields while RM-A1 enumerates five ITEMS of which the crate name is the KEY, leaving four value fields - so a renderer shipping four could argue compliance by counting the key. The clause now names the key and the four value fields explicitly. The oracle is unchanged and the ranging is unchanged: the full derived key set crossed with the full field set, never a sample."
     }
   ],
   "outcome": null,

@@ -17,7 +17,7 @@
   "acceptance": [
     "Every record RM-A10 mints is free of checker problems: the cascade checker output filtered to the ids RM-A10 mints prints nothing. GLOBAL checker state is explicitly OUT OF SCOPE - round-1 falsification ran the checker at HEAD and found it RED on two records RM-A10 neither mints nor controls, so a clause demanding directory-wide GREEN can never be honestly graded by this node.",
     "No live item is dropped in conversion: the set of item numbers converted, plus the set explicitly classified RESOLVED or ruling-owed or probe-owed, equals the full set of item numbers present in section 4 - iterated over the numbers actually found in the bytes, never against the hinted census in this objective.",
-    "EVERY minted build record carries at least one context_block whose ref is a source file under crates/, app/ or xtask/ with anchor_state existing and an anchor_text the checker resolves - iterated over the full set of minted build records, not sampled. A record anchored only at docs/HANDOFF.md prose stays GREEN while the code it describes changes, which is the exact rot this conversion exists to end."
+    "EVERY minted build record carries at least one context_block whose ref names a source file under crates/, app/ or xtask/ with anchor_state existing and an anchor_text the checker resolves, AND that source file is one the converted HANDOFF item ITSELF CITES or one the record names in its own paths - iterated over the full set of minted build records, never sampled. THE FILE-BINDING HALF IS WHAT MAKES THIS CLAUSE ABOUT TRUTH RATHER THAN ABOUT ANCHORING, and round-1 falsification supplied the counterexample it exists to reject: a record for a hylla-enrich defect carrying ref xtask/src/main.rs with anchor_text fn main satisfies the unbound version, because check_nodes.py resolves an anchor by SUBSTRING against the cited lines and applies only a non-blank floor. Any file resolves something; only the cited file resolves the DEFECT."
   ],
   "context_blocks": [
     {
@@ -54,8 +54,9 @@
   "validation_plan": [
     "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/32-2026-09-06-remediation",
     "SCOPE THE VERDICT TO WHAT THIS NODE OWNS: pipe that checker output through rg restricted to the minted id prefix; it must print nothing. The unfiltered RESULT line is NOT the oracle - it was RED at HEAD over two records this node does not own.",
+    "FILE-BINDING CROSS-CHECK, iterated over every minted build record rather than sampled: for each minted record, the set of source files named in its context_block refs must intersect the set of source files cited by the HANDOFF item it converts, taken from the item text itself, or the set in its own paths. An empty intersection is a FAIL naming the record, and it is the only thing separating an anchored record from a TRUE one.",
     "FALSIFIER, run and observed RED: alter one minted anchor_text by a single character; the checker must FAIL naming that record and printing what the cited lines actually say. An anchor nothing compares is prose with extra syntax.",
-    "FALSIFIER, run and observed RED: point one minted build record only at docs/HANDOFF.md and remove its source-file anchor; the code-anchor clause must reject it. A record that survives a change to the code it describes is the rot, not the fix."
+    "FALSIFIER, run and observed RED, in the shape the unbound clause could not detect: leave one minted build record fully anchored and checker-green but point its only source anchor at a file the converted item never cites and the record never touches - xtask/src/main.rs with anchor_text fn main is the measured counterexample. The file-binding cross-check must reject it. A record that survives a change to the code it describes is the rot, not the fix."
   ],
   "unknowns": [],
   "seams": [],

@@ -12,22 +12,128 @@
   "blocked_by": [
     "RM-B10"
   ],
-  "paths": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
   "crates": [],
-  "acceptance": [],
-  "context_blocks": [],
+  "acceptance": [
+    "Parsing the checker module, the set of module-scope names bound MORE THAN ONCE is computed from the parse and asserted EMPTY - the set is derived, never a list of names written into the test, so a future re-shadowing of any constant is red and not only this one.",
+    "The QA-outcome rule and the split-verdict rule each read a DIFFERENT name, neither name is defined in terms of the other by any subset, superset, union or difference expression, and each name carries a membership byte-identical to the binding it replaces - so unifying the two memberships in either direction is red, and an edit to one membership cannot silently move the other.",
+    "Over every existing cascade directory under docs/cascades the checker output is byte-identical to the pre-change run in BOTH sinks and in the summary counts line - the rename changes no behaviour, so any corpus-wide report movement is red."
+  ],
+  "context_blocks": [
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:432",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "SEALING_VERDICTS",
+      "label": "the FIRST binding - four members - asking whether a QA node closed properly"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:442",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "if v not in SEALING_VERDICTS",
+      "label": "the reader of the four-member set - the DL-212 refuting-verdict rule"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:1578",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "SEALING_VERDICTS",
+      "label": "the SECOND binding of the same name - six members - asking whether two lenses disagree. It silently shadows the first for every reader below it"
+    },
+    {
+      "ref": ".claude/skills/cascade/check_nodes.py:1612",
+      "anchor_state": "existing",
+      "kind": "code",
+      "anchor_text": "refuters = sorted(b for b",
+      "label": "the reader of the six-member set - a record counts as sealing here and not at 442"
+    }
+  ],
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,
     "test_loc": 0,
     "prod_files": 0
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "the suite .claude/skills/cascade/check_nodes_test.py alone, run under the exempt bare-interpreter spelling. NO cargo, NO package manager, NO workspace. The corpus differential also RUNS the checker read-only over every cascade directory, and its PRE-CHANGE baseline must be captured BEFORE the module is edited.",
+    "FALSIFIER, must be RUN and observed RED, three mutations. ONE: point the split-verdict rule at the four-member constant - the corpus differential must go RED, which is the evidence the two memberships are NOT interchangeable and the split was necessary rather than cosmetic. TWO: point the QA-outcome rule at the six-member constant - the differential must go RED again, in the other direction. THREE: re-introduce the shadowing by binding either name a second time further down the module - the parse clause must go RED naming that name, and it must do so for a name the test did not hardcode.",
+    "SCOPE BOUND, developer-agreed and not the builder to reopen: DO NOT UNIFY THE MEMBERSHIPS. Unifying up makes the hypothesis verdicts seal, unifying down makes the split rule refuse more, and nobody currently knows which rule the extra two members were added for. The writer module also holds a four-member mirror of the smaller set - do NOT touch it here, this droplet is the checker only."
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-06T00:20:03Z",
+      "author": "cascade-planner",
+      "body": "ROUND-3 PLANNER FILL, minted by the orchestrator with fields empty. THE SINGLE ORACLE: which membership each rule reads. Verified at HEAD - the name is bound at 432 with four members, read at 442 and 448, and bound AGAIN at 1578 with six members, the extra two being the hypothesis verdicts, read at 1612 and 1614. The second binding silently shadows the first for every reader below it.\n\nDEVELOPER-AGREED AND NOT THE BUILDER TO REOPEN: do NOT unify the memberships. Clause 1 is deliberately broader than this one constant - it asserts the set of module-scope names bound more than once is EMPTY, derived from the parse, so a future re-shadowing of any constant is caught and not just this one. Clause 3 is the no-behaviour-change guard and the falsifier proves the two memberships are not interchangeable in EITHER direction.\n\nThe writer module carries a four-member mirror of the smaller set at line 72. It is NOT touched here - this droplet is the checker only, and RM-B9 reuses that mirror as it stands.\n\nRISKY is false: the rename changes no behaviour and clause 3 is the proof of that. The risk in this area lives in RM-B10, which this droplet blocks on because both edit the same module under the same quiesced window.\n\nOWED, ORCHESTRATOR ONLY: the sizing FIELD is create-only and still reads zeros. Re-derived block is prod_symbols 2, prod_loc 10, test_loc 45, prod_files 1, recorded in sizing_rederived on this node."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T00:10:01Z",
+      "by": "cascade-planner-r3",
+      "basis": "Two module constants where one name is bound twice today at check_nodes 432 four members and 1578 six members, plus re-pointing the two reader sites at 442 and 448 and the two at 1612 and 1614. Test growth is a module-parse assertion that no module-scope name is bound twice plus a corpus differential proving the rename changes nothing.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 10,
+        "test_loc": 45,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 10
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 45
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    },
+    {
+      "ts": "2026-09-07T00:06:27Z",
+      "by": "orchestrator",
+      "basis": "planner re-derived during the round-3 repair; orchestrator writing it because sizing is create-only",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 10,
+        "test_loc": 45,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 10
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 45
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

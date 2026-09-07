@@ -11721,3 +11721,55 @@ summary line, or `rg -c`, which returns one number and is immune.
 
 *Additionally falsifiable: any restatement of §6.3's rule outside §6.3 that omits the SUSPECTED
 labelling obligation; any count over `docs/cascades/` recorded without the SHA it was measured at.*
+
+## DL-292 · THE TWO-ROUND CAP IS A SYSTEMIC-DEFECT DETECTOR THAT MUST BLOCK, AND `failed` MEANS AUDIT-THEN-RERUN — NEVER UNRECOVERABLE (dev-ruled 2026-09-06)
+
+**THE RULING, verbatim, both halves.** On what the cap is for: *"The cap is supposed to block it. Then
+it goes to orch who sends agents to investigate. Best probably an auditor or something of the like.
+And then finds out what is going on and fixes it or asks me. That is the idea of the two round cap.
+It is to find when things like docs or system are messing up what the agents see or think should be
+done. So we find those things and fix them before agents run in circles endlessly without doing
+anything meaningful."* On what `failed` means: *"Failed isn't supposed to mean can't be rerun. It
+means that two rounds ran and didn't work so what I just said in the last question happens."*
+
+**WHAT THIS SUPERSEDES.** DL-237's cap stands and KEEPS ITS TEETH. What is repealed is the
+orchestrator's reading of it — that a third round needs a per-cascade developer exception, which made
+the developer the bottleneck and produced exactly the circling the cap exists to stop. **A cap firing
+is not a scheduling obstacle to be excepted around; it is EVIDENCE that something upstream is wrong.**
+The obligation it creates is an INVESTIGATION, and that investigation is the orchestrator's to
+dispatch, not the developer's to authorise.
+
+**THE MECHANISM, in three parts.** **(1) The cap BLOCKS the third round.** **(2) The block obliges a
+ROOT-CAUSE AUDIT** whose subject is not the plan — two lens rounds already graded that — but the
+SYSTEM: what in the docs, the records, the briefs, the personas, or the tooling gave the authors a
+false picture. The audit either fixes that cause or escalates a stated question. **(3) Only then does
+the work resume**, through the ordinary supersede path.
+
+**`failed` IS NOT A TERMINAL SINK, AND THE TOOLING MAKING IT ONE IS A DEFECT.** `LEGAL_NEXT["failed"]`
+is empty and `cmd_rerun` accepts only QA kinds, so a `failed` seal, plan node or droplet is
+unrecoverable by any sanctioned write path. **That was never the intent and it has real cost,
+measured 2026-09-06: 16 of 34 cascades hold a wedged seal, six seals are `failed` outright, and two
+cascades (26, 27) cannot be reached by `rerun` at all** — evidence in
+`docs/evidence/DEAD_SEALS_2026-09-06.md` and `docs/evidence/DEAD_SEAL_CLOSURE_PLAN.md`. The fix is to
+extend the SUPERSEDE path to every node kind, never to add `failed -> pending`: superseding keeps the
+failed record visible for audit and stops it participating in scheduling, whereas reopening in place
+erases the fact that it ever failed, which is the audit trail every acceptance decision rests on.
+
+**WHY THE DISTINCTION IS LOAD-BEARING AND NOT PEDANTRY.** A gate that depends on a state with no exit
+deadlocks silently, and the orchestrator walked into it three times in one session while building the
+cascade whose purpose was to fix it. **Every terminal state and every cap owes a DEFINED EXIT.
+"Escalate to a human" is a legitimate exit but it must be a MODELLED STATE with an owner — the
+absence of one is not an exit.** Under this ruling the exit from `failed` is: audit, fix the systemic
+cause or ask, then supersede.
+
+**THE ADVISORY/BLOCKING SPLIT THIS SETTLES.** The developer separately rejected a seeded pardon list
+for the 416 historical over-cap records as invented complexity. The two rulings are consistent
+because they govern DIFFERENT INSTRUMENTS: the historical INVENTORY is reported advisory, since
+adjudicating it is not a shipping precondition; the CAP ITSELF blocks a third-round dispatch, and its
+gate is derivable from the records with no new artefact — a family at round three or beyond requires
+an audit node targeting it. **Nothing here authorises a baseline file, a waiver set, or a pardon.**
+
+*Falsifiable: a third plan-QA round dispatched with no root-cause audit node targeting that lens
+family; a node of any kind left `failed` with no sanctioned supersede path; any implementation of
+this ruling that adds `failed -> pending` to `LEGAL_NEXT`, or that introduces a baseline or waiver
+file.*

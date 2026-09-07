@@ -5,13 +5,12 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "pin prose-state to a real governed file and wire it into ci",
-  "objective": "Add docs/reference/CRATE_NOTES.md to the prose-state governed set and wire cargo xtask prose-state into the ci step list. THIS RECORD EXISTS BECAUSE ROUND-1 FALSIFICATION FOUND RM-A7 PINNED BY NO ACCEPTANCE ANYWHERE - a lint whose governed set is fixtures only ships green while governing nothing, which is the eight-prose-sweep failure rebuilt in Rust. CRATE_NOTES.md is the chosen target because RM-A12 places every implementation-status assertion in it inside a per-crate STATUS slot, so the file is dense in exactly the shape this lint detects and a pass over it is a real result. HYLLA.md is deliberately NOT governed here and this record does not defer that, it declines it: round-1 measured that HYLLA.md surviving judgement is status prose outside any slot, so governing it would make the gate permanently red. docs/reference/GOTCHAS.md is likewise out - RM-A4 moves section 11 verbatim including its dated measurement narrative, which is status-shaped by construction. Widening the governed set past CRATE_NOTES.md is a later seam with its own oracle. Re-derived at HEAD: xtask/src/main.rs:74 fn ci, :79 the doc-counts step, :63 the usage string.",
+  "title": "point prose-state at the real prose universe, advisory",
+  "objective": "Set the prose-state governed set to the files where state actually rots and leave the report ADVISORY. THE GOVERNED SET IS HYLLA.md, docs/HANDOFF.md and every markdown file directly under docs/ - re-derived at HEAD as nine files, HANDOFF.md among them - plus docs/reference/ once it exists, because this segment MOVES state there and a universe a relocation can escape is the hole again. It is spelled as an inclusion glob; there is no exclusion list. THIS RECORD IS THE ROUND-2 REPAIR OF ITS OWN PREVIOUS SELF, and the previous self is the finding: it governed docs/reference/CRATE_NOTES.md, a file that does not exist yet, and it DECLINED HYLLA.md in terms on the ground that governing it would make the gate permanently red. That was the ninth failed prose sweep in embryo - a lint whose universe is one nonexistent file governs nothing, and the two files where state actually rots were declined precisely because they are the problem. Developer ruling 2026-09-06 resolves it: report ADVISORY, never blocking, over the real universe, with NO baseline file, NO waiver list and NO seeded pardon set. An advisory over the real files is worth incomparably more than a blocking gate over an empty set, and it cannot wedge a directory. TWO THINGS THE RULING DELETES FROM THIS RECORD: the ci wiring, because an advisory has nothing to gate - and cargo xtask ci is not the gate anyone runs anyway, xtask/src/main.rs:73 says so in terms and .github/workflows/ci.yml runs env-guard at :91 and test-doubles-guard at :94 and no other xtask task - and the blocked_by on RM-A12, because the governed files exist today and nothing has to be created first.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "RM-A7",
-    "RM-A12"
+    "RM-A7"
   ],
   "paths": [
     "xtask/src/prose_state.rs",
@@ -21,40 +20,49 @@
     "xtask"
   ],
   "acceptance": [
-    "cargo xtask prose-state reports a NON-ZERO examined-line count for docs/reference/CRATE_NOTES.md and exits zero - so the lint is pointed at a real file whose content it can see. A governed set that is empty, or that silently shrank to fixtures, reports zero examined lines and FAILS on the count rather than passing, which is the exact way round-1 found the instrument shipping green over nothing.",
-    "Moving any ONE implementation-status sentence in docs/reference/CRATE_NOTES.md out of its STATUS slot turns cargo xtask ci non-zero at the prose-state step, naming the file and the line, and moving that same sentence back turns ci green - the same sentence, so the rule is shown to constrain WHERE state lives and never whether the sentence may exist.",
-    "GUARD: cargo xtask ci exits non-zero when prose-state does, so the lint reaches the merge gate rather than being a task nobody invokes."
+    "cargo xtask prose-state on the real tree reports a NON-ZERO examined-line count for HYLLA.md and a NON-ZERO examined-line count for docs/HANDOFF.md, and every markdown file the governed glob resolves to appears among the files it lists as EXAMINED - iterated over the glob resolution, never a sample, so a set that silently shrank to a fixture directory reports zero on the two named files and FAILS. Those two files are named individually because they are the ones the previous cut declined.",
+    "Taking one implementation-status sentence that the report already names in docs/HANDOFF.md and moving it inside a slot removes it from the report, and moving it back restores it - the SAME sentence, so the rule is shown to constrain WHERE state lives and never whether the sentence may exist. This is RM-A7 discrimination re-run against the real corpus instead of a fixture, which is the difference between an instrument and a governed universe.",
+    "GUARD: the run over the real tree exits ZERO while reporting findings, and the number of findings it reports is NOT compared against any stored figure - rg over xtask/src/prose_state.rs and over the repository for a prose-state baseline, waiver or pardon artifact finds no match. A guard can only refuse more: this one refuses a blocking exit and refuses the stored-figure machinery, which is the invented complexity the ruling rejected and which is what makes a wide governed set unwedgeable."
   ],
   "context_blocks": [
     {
-      "ref": "xtask/src/main.rs:74",
+      "ref": "HYLLA.md:1",
       "anchor_state": "existing",
-      "anchor_text": "fn ci() -> Result<()> {",
+      "anchor_text": "HYLLA.md \u2014 the constitution",
       "importance": "high",
-      "kind": "code",
-      "label": "the gate step list prose-state must join"
+      "kind": "doc",
+      "label": "governed file one - declined in terms by the previous cut of this record"
     },
     {
-      "ref": "xtask/src/main.rs:79",
+      "ref": "docs/HANDOFF.md:11",
       "anchor_state": "existing",
-      "anchor_text": "doc_counts::check(&workspace_root())",
-      "importance": "medium",
-      "kind": "code",
-      "label": "the ci step idiom to copy"
+      "anchor_text": "### START HERE \u2014 THE NEXT UNIT OF WORK",
+      "importance": "high",
+      "kind": "doc",
+      "label": "governed file two - measured at 66 percent STATE"
     },
     {
       "ref": "xtask/src/prose_state.rs",
       "anchor_state": "new",
       "importance": "high",
       "kind": "code",
-      "label": "RM-A7 builds the instrument; this droplet gives it a real governed file"
+      "label": "RM-A7 builds the instrument; this droplet sets its universe"
     },
     {
-      "ref": "docs/reference/CRATE_NOTES.md",
-      "anchor_state": "new",
+      "ref": "xtask/src/main.rs:63",
+      "anchor_state": "existing",
+      "anchor_text": "usage: cargo xtask",
+      "importance": "medium",
+      "kind": "code",
+      "label": "the task is reachable by name and is NOT wired into ci - an advisory has nothing to gate"
+    },
+    {
+      "ref": "xtask/src/main.rs:73",
+      "anchor_state": "existing",
+      "anchor_text": "root hosted CI does not invoke this command",
       "importance": "high",
-      "kind": "doc",
-      "label": "RM-A12 creates it with per-crate STATUS slots; it is the governed target"
+      "kind": "code",
+      "label": "why the deleted ci wiring bought nothing - the local aggregate gate is not the push-path gate"
     }
   ],
   "sizing": {
@@ -64,11 +72,11 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "cargo xtask prose-state",
+    "cargo xtask prose-state on the real tree, then echo the exit status. Exit must be 0 and the report must be NON-EMPTY. Both halves matter: a zero exit with an empty report is a governed set that resolved to nothing, and a non-zero exit is the blocking variant.",
     "cargo nextest run -p xtask -E 'test(prose_state)'",
-    "cargo xtask ci",
-    "FALSIFIER, run and observed RED: reduce the governed set back to fixtures only and re-run. The non-zero examined-line assertion for docs/reference/CRATE_NOTES.md must FAIL. Zero examined lines passing is the inert instrument this droplet exists to make impossible.",
-    "FALSIFIER, run and observed RED: move one real STATUS sentence out of its slot in docs/reference/CRATE_NOTES.md and run cargo xtask ci. It must go red at the prose-state step. A detector tuned only to a synthetic fixture proves nothing about the corpus it governs."
+    "GOVERNED-SET CROSS-CHECK with a second instrument, because a count the same walker produces cannot refute that walker: ls -1 HYLLA.md docs/*.md gives the file list the report must cover, re-derived at HEAD as ten files. Every one must appear in the EXAMINED list.",
+    "FALSIFIER, run and observed RED: narrow the governed glob back to a fixture directory and re-run. The non-zero examined-line assertions for HYLLA.md and docs/HANDOFF.md must FAIL. Zero examined lines passing is the vacuity this record exists to make impossible, and it is exactly what the previous cut of this record shipped.",
+    "FALSIFIER, run and observed RED: make the task exit non-zero when it reports a finding. The advisory guard must FAIL. Green there means the segment rebuilt the blocking gate the ruling refused."
   ],
   "unknowns": [],
   "seams": [],
@@ -80,7 +88,35 @@
       "ts": "2026-09-06T22:31:00Z",
       "author": "planner-opus-r2",
       "body": "SINGLE ORACLE. THE ORACLE IS: one and the same status sentence fails outside its slot and passes inside it, IN A REAL GOVERNED FILE. RM-A7 owns that discrimination against fixtures; this record owns it against docs/reference/CRATE_NOTES.md, which is the difference between an instrument and a gate. Clause 1 is the positive control on the governed set - a lint examining zero lines passes every discrimination vacuously - and clause 3 is a guard that can only refuse. WHY THIS IS A SEPARATE DROPLET AND NOT A CLAUSE ON RM-A7: RM-A7 lands before RM-A12 creates the file, so RM-A7 has nothing real to point at; and RM-A14 blocks on RM-A12 for exactly that reason. HONEST LIMIT: governing one file is governing one file. The four-to-one shape-detector blindness RM-A7 records applies here unchanged, and nothing in this record claims coverage of the corpus."
+    },
+    {
+      "ts": "2026-09-06T23:55:00Z",
+      "author": "planner-opus-r3",
+      "body": "SINGLE ORACLE. THE ORACLE IS: one and the same status sentence is REPORTED outside its slot and not reported inside it, over the REAL prose universe. Clause 1 is the positive control on that universe - a report examining zero lines satisfies the discrimination vacuously, which is precisely what the previous cut of this record shipped. Clause 3 is a guard and can only refuse: it refuses a blocking exit and refuses stored-figure machinery. ROUND-2 REPAIR, closing the root falsification finding that this segment was about to become the ninth failed doc sweep. The finding was exact and this record was the evidence for it: the governed universe was one file that does not exist yet, while this objective declined HYLLA.md in terms. Developer ruling 2026-09-06 applied - advisory over the real files, no baseline, no waiver, no pardon set - which is the same ruling already carried by RM-C5 and RM-C8 on the DL-237 round-cap check and for the same stated reason. WHAT THE RULING DELETED HERE: the ci wiring and its GUARD clause, the RM-A12 blocked_by edge, and the decline sentence itself. WHAT IT DID NOT BUY, stated so it is not discovered later: an advisory nobody reads governs nothing either. The answer to that is that the report is CHEAP and WIDE rather than narrow and enforced, and the four-to-one shape-detector blindness RM-A7 records applies here unchanged - this reports a status sentence carrying a number, a citation or a status verb, and is blind to a declarative state sentence carrying none of the three."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T23:56:00Z",
+      "by": "planner-r3",
+      "basis": "Re-cut under the advisory ruling. The ci step line is GONE - an advisory gates nothing - and a governed-set inclusion glob over HYLLA.md plus docs/*.md plus docs/reference/*.md replaces the single fixture path constant. Net about 14 production lines across xtask/src/prose_state.rs and the task-name arm in xtask/src/main.rs; test load carries the glob-resolution assertion and the exit-zero-with-findings assertion. Was 1/12/15/2.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 14,
+        "test_loc": 20,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 14
+        },
+        "test_loc": {
+          "recorded": 15,
+          "measured": 20
+        }
+      }
+    }
+  ]
 }

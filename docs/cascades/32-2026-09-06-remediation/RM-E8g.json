@@ -1,0 +1,45 @@
+{
+  "id": "RM-E8g",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-E",
+  "structural_type": "droplet",
+  "kind": "human-verify",
+  "lens": null,
+  "title": "rule the three unruled forks RM-E8 would otherwise pick silently",
+  "objective": "RM-E8 wires apply_token_budget on the developer ruling, but three questions it must answer are DESIGN FORKS with no ruling in any record, and a builder picking any of them silently is the failure this node exists to prevent. Bytes re-derived this session in crates/hylla-mcp/src/tools/search.rs and crates/hylla-search/src/rank.rs. FORK ONE - VECTOR MODE. k is a REQUIRED plain u32 with no serde default at crates/hylla-mcp/src/tools/search.rs:253 precisely because a defaulted one would be the silent cap SPEC 1.1.22 forbids, and the vector_refusals macro at crates/hylla-mcp/src/tools/search.rs:300 with its seven-variant inventory exists so that anything vector mode cannot honour becomes a TYPED REFUSAL rather than a silent drop. A character budget cutting an explicit k is budget-versus-caller-bound precedence. The vector arm also produces no truncated flag and no cursor - the keyword arm gets both from the storage page at crates/hylla-mcp/src/tools/search.rs:547 - so a budget-cut vector result is unrecoverable by any means. ARM A: cut in both modes and report the elision. ARM B: refuse in vector mode with a new typed refusal, matching the inventory precedent. FORK TWO - WHAT THE BUDGET MEASURES. apply_token_budget costs hit.name.len plus hit.kind.len only at crates/hylla-search/src/rank.rs:276, while the emitted SearchHitDto is built at crates/hylla-mcp/src/tools/search.rs:583 and also carries id language and score. So a declared character budget bounds NEITHER the response bytes NOR the agent context window. ARM A: ship that narrow cost and say so in the key name and every docstring. ARM B: widen apply_token_budget to cost what is actually emitted. Picking A while describing it as bounding agent context would replace one false-guarantee docstring with another, which is the exact defect RM-E8 exists to retire. FORK THREE - RECOVERABILITY. In keyword mode next_cursor comes from the storage page and is untouched by the cut, so a response can carry truncated false, a non-zero elided count and next_cursor None, and a caller can reasonably read it as complete-and-final. ARM A: elision is reported but not recoverable. ARM B: an elided response must expose a way to reach the cut hits. RULE ALL THREE. RM-E8 objective acceptance and validation_plan are then amended to the ruled shape before dispatch. Every line number here is a hint to re-derive.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-SEAL"
+  ],
+  "paths": [
+    "docs/cascades/32-2026-09-06-remediation/RM-E8.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Each of the three forks is RULED by name with the losing arm stated, and the ruling is recorded on this node as a comment before RM-E8 is dispatched.",
+    "RM-E8 objective acceptance and validation_plan are amended to the ruled shape, so the builder never chooses between arms. An RM-E8 dispatched while clause 3 still mandates that the cut reach vector mode - a question this node exists to decide - is the failure this node exists to prevent.",
+    "If FORK TWO is ruled ARM A, the ruling names the key so the DECLARATION itself carries the narrow meaning, and RM-E8 gains a clause that no docstring on the wired path claims the budget bounds response bytes or agent context. Retiring one false guarantee by shipping another is the specific harm."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-09-06T23:57:28Z",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR RULINGS ON ALL THREE FORKS, PROVISIONAL AND OVERRULABLE, recorded so RM-E8 is not stalled behind a question the ratified record already answers. Escalating was the right instinct - a builder picking any of these silently is exactly the failure this node exists to prevent - but HYLLA.md resolves each, and the standing order is to stop only for a fork the docs CANNOT resolve. FORK ONE, VECTOR MODE: ARM B, refuse with a new typed refusal. NO SILENT CAPS is one of the SEVEN INVARIANTS, and the vector arm produces neither a truncated flag nor a cursor, so a budget cut there is both unreportable and unrecoverable - the definition of a silent cap. The precedent is already built and exhaustive: VectorRefusal::ALL carries seven variants and refused_vector_filter matches it with no wildcard, so a new variant fails to COMPILE rather than becoming a refusal nothing raises. Adding an eighth variant is the cheap, established move; cutting silently is the one thing the invariant forbids. FORK TWO, WHAT THE BUDGET MEASURES: ARM A, ship the narrow cost, WITH A HARD CONDITION - the key name, the function name and every docstring must state exactly which fields are costed, and MUST NOT claim to bound response bytes or agent context. The planner is right that picking A while describing it as bounding context replaces one false-guarantee docstring with another, and false-guarantee docstrings are a named recurring defect class here: a docstring claiming coverage it lacks stops the search for the defect it names. The condition is what makes A legitimate, not a softening of it. If the builder finds widening to the emitted DTO genuinely cheap, ARM B is PERMITTED - it is strictly more honest - but it is not required, because a narrow cost that says so is not a defect while a wide cost that lies would be. FORK THREE, RECOVERABILITY: ARM A, reported but not recoverable, PLUS ONE MANDATORY CLAUSE - the truncated flag MUST be true whenever the elided count is non-zero. The ratified rule is that truncation is ALWAYS REPORTED; it does not mandate recoverability. What it does forbid is the shape the planner found, where truncated reads false and next_cursor reads None while hits were cut, because that response reads as complete-and-final and is therefore a silent cap wearing a report. Coupling the flag to the elision closes that without inventing a cursor the storage page does not supply. WHY THESE ARE PROVISIONAL: they are orchestrator rulings from ratified principles, not developer rulings. Each is surfaced to the developer for override. If any is overruled, RM-E8 is re-cut against the new arm before dispatch."
+    }
+  ],
+  "outcome": null
+}

@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "RM-SEAL"
+    "RM-SEAL",
+    "RM-D4"
   ],
   "paths": [
     "app/src-tauri/src/lib.rs",
@@ -67,9 +68,10 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "cargo nextest run --manifest-path app/src-tauri/Cargo.toml -E 'test(graph_window)'",
-    "cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets",
-    "FALSIFIER, run and observed RED: delete the graph label from the windows array in app/src-tauri/capabilities/default.json and re-run the nextest command; the capability-agreement test must FAIL. Restore, re-run, GREEN."
+    "env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml -E 'test(graph_window)'",
+    "env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets",
+    "FALSIFIER, run and observed RED (builder, who holds Edit): delete the graph label from the windows array in app/src-tauri/capabilities/default.json and re-run the nextest command; the capability-agreement test must FAIL. Restore, re-run, GREEN.",
+    "SERIALIZER: these commands compile hylla-fe-api as a path dependency (app/src-tauri/Cargo.toml declares it twice, once plain and once as a test-doubles dev-dep), so this droplet is blocked_by RM-D4, which MUTATES that crate. It also holds the shared package-cache lock, so it must NOT run concurrently with any Playwright droplet in this segment - a self-built devserver blocked on that lock times out and reads as a one-viewport FE defect."
   ],
   "unknowns": [],
   "seams": [],

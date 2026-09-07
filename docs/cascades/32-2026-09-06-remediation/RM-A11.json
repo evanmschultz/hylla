@@ -18,7 +18,8 @@
   ],
   "crates": [],
   "acceptance": [
-    "Every record id named in the replacement pointer resolves to a file in docs/cascades/32-2026-09-06-remediation, checked as containment that prints by name any id which does not - so the pointer cannot name a record that was never minted, and a defect cannot be pointed at nothing.",
+    "Every record id named in the replacement pointer resolves to a file in docs/cascades/32-2026-09-06-remediation, checked as containment that prints by name any id which does not, over an id pattern that admits interior hyphens - so a pointer naming a nonexistent compound id cannot be graded as the shorter existing id it starts with. Round-2 MINOR-1 was exactly that truncation, and it made the declared falsifier capable of going green.",
+    "POSITIVE CONTROL: the set of ids the pointer names is NON-EMPTY. Measured at HEAD docs/HANDOFF.md carries zero such tokens, so an empty set means the pointer was never written rather than that every id resolved.",
     "GUARD: docs/HANDOFF.md contains no section 4 heading and no item-numbered defect entry after the edit."
   ],
   "context_blocks": [
@@ -38,9 +39,10 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "comm -23 <(rg -oN 'RM-[A-Za-z0-9]+' docs/HANDOFF.md | sort -u) <(ls docs/cascades/32-2026-09-06-remediation | rg -oN '^RM-[A-Za-z0-9]+' | sort -u) must print NOTHING - every record id the pointer names has a file, named if it does not.",
+    "LC_ALL=C comm -23 <(rg -oN 'RM-[A-Za-z0-9-]+' docs/HANDOFF.md | LC_ALL=C sort -u) <(find docs/cascades/32-2026-09-06-remediation -name '*.json' -print0 | xargs -0 -n1 basename -s .json | LC_ALL=C sort -u) must print NOTHING - every record id the pointer names has a file, named if it does not. THE CHARACTER CLASS INCLUDES THE HYPHEN and that is round-2 MINOR-1 closed: the old class stopped at the second hyphen, so a pointer naming a nonexistent RM-A10-D7 was graded as the existing RM-A10 and passed, and the declared falsifier could go green. LC_ALL=C is pinned on both sides because BSD comm does not warn on a collation mismatch and the left input is prose.",
+    "POSITIVE CONTROL: the left set must be NON-EMPTY after the edit. Measured at HEAD, docs/HANDOFF.md carries ZERO RM- tokens, so an empty left set means the pointer was never written and the containment passed over nothing.",
     "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/32-2026-09-06-remediation",
-    "FALSIFIER, run and observed RED: name a record id in the pointer that does not exist; the containment command must print it. A pointer at nothing is how a defect list is lost."
+    "FALSIFIER, run and observed RED, in the shape the old pattern could not detect: name a record id in the pointer that does not exist AND that shares a prefix with one that does - RM-A10-D7 against the real RM-A10. The containment command must print it. A pointer at nothing is how a defect list is lost, and a truncating extractor is how a pointer at nothing reads as a pointer at something."
   ],
   "unknowns": [],
   "seams": [],

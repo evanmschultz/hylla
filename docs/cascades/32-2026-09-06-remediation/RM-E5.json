@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "RM-E2"
+    "RM-E2",
+    "RM-E9"
   ],
   "paths": [
     "crates/hylla-config/src/pdf_gate.rs",
@@ -24,12 +25,12 @@
     "hylla-mcp"
   ],
   "acceptance": [
-    "The six-key range comes from ONE published list, not a hand-enumeration: the KEYS array in crates/hylla-config/src/pdf_gate.rs near line 74 becomes pub and is re-exported from hylla-config lib.rs beside PDF_GATE_DEFAULTS_TOML, and the assertion iterates THAT array resolving each key against the cascade the production site built. A seventh cap added to PDF_GATE_DEFAULTS_TOML and to KEYS is then covered without touching the test; a seventh added to only one of them is a length mismatch the same assertion catches.",
-    "Against the cascade crates/hylla-cli/src/cmd/common.rs build_cascade actually returns for a run with no operator TOML and no env, every key in KEYS resolves and each carries DEFAULTS provenance rather than file or env provenance.",
-    "Against the cascade crates/hylla-mcp/src/tools/ingest.rs resolve_doc_loader actually builds - hylla_config Cascade standard with an EMPTY defaults string near line 703, a DIFFERENT constructor with a DIFFERENT MissingKey mode from the cli half - every key in KEYS likewise resolves with defaults provenance. Asserted separately from the cli half, because a change that fixes build_cascade and forgets the empty-string argument passes the cli assertion.",
-    "An operator TOML declaring ONE doc.pdf_gate key wins over the folded defaults layer for that key with file provenance while the other five stay at defaults - the accept-vs-control that distinguishes a real cascade layer from a hardcoded struct.",
-    "FALSIFIER ONE, run and observed RED: remove the PDF_GATE_DEFAULTS_TOML push from build_cascade. The cli six-key resolution goes RED with MissingKey naming the first absent key.",
-    "FALSIFIER TWO, run and observed RED and DISTINCT from falsifier one: leave build_cascade fixed and remove the defaults from the mcp Cascade standard argument alone. The mcp assertion goes RED while the cli one stays GREEN, proving the two constructors are covered separately rather than one standing in for both."
+    "THE ORACLE: resolve_pdf_gate_caps returns Ok against the cascade a production pdfium-binding site ACTUALLY builds. The RANGE comes from the resolver itself - it enumerates its own KEYS internally at crates/hylla-config/src/pdf_gate.rs:113-118 - so a seventh cap added to KEYS turns this RED until PDF_GATE_DEFAULTS_TOML declares it too, with no test edit. The assertion names NO individual cap and does NOT call cascade.resolve key by key: hand-resolving the keys bypasses resolve_pdf_gate_caps and would leave the resolver under test unexercised.",
+    "THE OTHER DIRECTION of that range, asserted once inside hylla-config where Layer entries are reachable: the key set PDF_GATE_DEFAULTS_TOML declares equals the KEYS array AS A SET. Without it a seventh default declared in the TOML and absent from KEYS is silently never resolved - a declared input nothing reads. KEYS becomes pub and is re-exported from hylla-config lib.rs beside PDF_GATE_DEFAULTS_TOML so the two ship as one published pair rather than a constant and a private list that can drift.",
+    "Asserted SEPARATELY for the two production sites, because they are two different constructors with two different failure modes: crates/hylla-cli/src/cmd/common.rs build_cascade near line 69 folding a defaults layer, and crates/hylla-mcp/src/tools/ingest.rs resolve_doc_loader near line 703 passing a defaults STRING to Cascade::standard. A change that fixes build_cascade and forgets the mcp string passes the cli assertion.",
+    "An operator TOML declaring ONE doc.pdf_gate key wins over the folded defaults for that key with File provenance while the other five still resolve - the accept-vs-control that distinguishes a real cascade layer from a hardcoded struct. Asserted for BOTH sites: RM-E9 is what makes the mcp half reachable at all, and satisfying this on the cli alone while the mcp path silently ignores the operator file is exactly what the round-2 refutation caught.",
+    "FALSIFIER ONE, run and observed RED: remove the PDF_GATE_DEFAULTS_TOML push from build_cascade. The cli resolve_pdf_gate_caps assertion goes RED with MissingKey naming the first absent key.",
+    "FALSIFIER TWO, run and observed RED and DISTINCT from falsifier one: leave build_cascade fixed and revert the mcp Cascade::standard defaults argument to the empty string alone. The mcp assertion goes RED while the cli one stays GREEN, proving the two constructors are covered separately rather than one standing in for both."
   ],
   "context_blocks": [
     {
@@ -76,6 +77,11 @@
       "ts": "2026-09-06T18:17:00Z",
       "author": "planner-RM-E-r2",
       "body": "ROUND-2, closing MAJOR-6 and MAJOR-7. THE SINGLE ORACLE, named because prod_files is now 4: every doc.pdf_gate key in the published KEYS array resolves with defaults provenance against the cascade a production pdfium-binding site ACTUALLY builds. One claim; the two sites are two INSTANCES of it, not two claims, which is why each gets its own falsifier rather than its own droplet - a shared oracle over two constructors is one seam. The hylla-config edit is not a second concern either: KEYS becoming pub is what makes the one oracle RANGE instead of ENUMERATE, and without it clause 1 is unimplementable inside the old paths - the builder would hand-enumerate six named fields, which is the fake oracle the refutation caught. Alternative rejected: iterating keys parsed out of the TOML and calling cascade.resolve directly bypasses resolve_pdf_gate_caps and therefore never exercises the resolver under test."
+    },
+    {
+      "ts": "2026-09-06T22:52:00Z",
+      "author": "planner-RM-E-r3",
+      "body": "ROUND-3, closing MAJOR-6 and MAJOR-7 and re-ordering behind RM-E9. THE SINGLE ORACLE is unchanged: every doc.pdf_gate key resolves against the cascade a production pdfium-binding site actually builds. MAJOR-6 said clauses 1 and 2 mandated the exact fake oracle the ratifying comment rejected, and its premise was HALF right - per-key provenance is NOT only obtainable by bypassing the resolver, because PdfGateCaps at pdf_gate.rs:58-71 carries a Resolved per field with its provenance. But reading six named fields IS the hand-enumeration clause 1 forbade, so the contradiction was real either way. RESOLVED by moving the range INTO the resolver: resolve_pdf_gate_caps enumerates KEYS itself at :113-118, so calling it once ranges over the whole cap set with the test naming nothing, and a seventh cap added to KEYS reddens it with no test edit. The provenance clause is CUT rather than repaired - against a cascade with no operator TOML and no env, Default is the only provenance possible, so it discriminated nothing; the discriminating control is clause 4, an operator TOML winning with File provenance for one key while the rest stay. MAJOR-7 said the range covered one direction only, and that is byte-true: a seventh key in PDF_GATE_DEFAULTS_TOML and absent from KEYS is silently never resolved. Closed by a set-equality assertion between the TOML key set and KEYS, placed in hylla-config because Layer.entries is pub(crate) at layers.rs:39 and is not reachable from hylla-cli or hylla-mcp - that suite is already in the validation plan. RE-ORDERED: blocked_by now carries RM-E9, so by the time this droplet pushes a defaults string into the mcp Cascade::standard call, that constructor can read the operator file and clause 4 is assertable on both sites instead of on the cli alone."
     }
   ],
   "outcome": null,
@@ -102,6 +108,35 @@
         "test_loc": {
           "recorded": 65,
           "measured": 90
+        },
+        "prod_files": {
+          "recorded": 2,
+          "measured": 4
+        }
+      }
+    },
+    {
+      "ts": "2026-09-06T22:20:00Z",
+      "by": "planner-RM-E-r3",
+      "basis": "unchanged from the round-2 re-derivation on the production side - the defaults push is two sites plus KEYS gaining pub at pdf_gate.rs:74 and a re-export line in hylla-config lib.rs near :46; test_loc rises from 90 for the added KEYS-versus-TOML set-equality assertion in hylla-config and for clause 4 now being asserted on both sites rather than one",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 18,
+        "test_loc": 100,
+        "prod_files": 4
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 18
+        },
+        "test_loc": {
+          "recorded": 65,
+          "measured": 100
         },
         "prod_files": {
           "recorded": 2,

@@ -36,6 +36,14 @@
       "label": "the forwarder to delete"
     },
     {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:16",
+      "anchor_state": "existing",
+      "anchor_text": "[`StorageAdapter`] exists because [`hylla_ingest::IngestPipeline`] is",
+      "importance": "high",
+      "kind": "code",
+      "label": "the module docstring warrant that must go with it"
+    },
+    {
       "ref": "crates/hylla-ingest/src/pipeline.rs:509",
       "anchor_state": "existing",
       "anchor_text": "pub fn from_shared(storage: Arc<S>, doc_loader: Option<L>, blobs: B) -> Self {",
@@ -74,6 +82,14 @@
       "importance": "high",
       "kind": "code",
       "label": "the second fabricating default"
+    },
+    {
+      "ref": "docs/MVP_DECISIONS_LOG.md:8050",
+      "anchor_state": "existing",
+      "anchor_text": "DL-234 \u00b7 SUPERSEDES DL-232 \u2014 ingest REFUSES on GDD working rows",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the ruling the acceptance clause rests on"
     }
   ],
   "sizing": {

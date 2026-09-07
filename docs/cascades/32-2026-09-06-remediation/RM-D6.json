@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "RM-SEAL"
+    "RM-SEAL",
+    "RM-D4"
   ],
   "paths": [
     "app/src/features/graph/GraphPage.tsx",
@@ -68,7 +69,8 @@
   "validation_plan": [
     "pnpm -C app exec playwright test tests/e2e/ingest-fields.spec.ts",
     "pnpm -C app exec tsc --noEmit -p tsconfig.e2e.json",
-    "FALSIFIER, run and observed RED: restore the submit to send basename of the path as artifact_id, ignoring the field; the spec assertion that the typed literal id appears in GET /artifacts and the basename does not must FAIL. Restore, GREEN."
+    "FALSIFIER, run and observed RED (builder, who holds Edit): restore the submit to send basename of the path as artifact_id, ignoring the field; the spec assertion that the typed literal id appears in GET /artifacts and the basename does not must FAIL. Restore, GREEN.",
+    "SERIALIZER: playwright.config.ts starts the devserver with cargo run -p hylla-fe-api --features devserver, so this droplet COMPILES the crate RM-D4 mutates - hence blocked_by RM-D4 - and it takes the shared package-cache lock. Exactly one Playwright agent at a time (it binds :4952 and :1420 and shares one corpus) and NO cargo agent may be building concurrently, including RM-D1 and RM-D9, or the self-built devserver blocks and the tier times out as a false red."
   ],
   "unknowns": [],
   "seams": [],

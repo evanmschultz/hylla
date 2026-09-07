@@ -23,9 +23,9 @@
   ],
   "acceptance": [
     "IngestRequest gains allow_dirty: bool with serde default, so an absent key means false - the ratified default-reject - and every existing caller including the devserver seed keeps compiling. The TS mirror in app/src/lib/hylla/types.ts gains allow_dirty as an OPTIONAL field so the existing GraphPage call site is untouched by this droplet.",
-    "ENABLING CONDITION for the oracle below, and the reason crates/hylla-fe-api/Cargo.toml is in paths: hylla-fe-api today has NO git capability - rg gix over crates/hylla-fe-api/src returns zero and its dev-dependencies carry no git crate - so the accept-vs-control cannot be written without one. Add gix to [dev-dependencies] ONLY, as workspace = true against the pin already declared in the root Cargo.toml workspace table (gix 0.85.0, default-features off), with the feature set the mint needs. It is dev-only: cargo check -p hylla-fe-api with no features must still link no git crate, and the test-doubles guard and env-guard stay clean. NO new external dependency is acquired, no version is chosen, no ledger row is owed. If the orchestrator has not cleared this manifest edit, STOP and report BLOCKED rather than shelling out to the git binary, which no crate in this workspace does.",
-    "ONE oracle, an accept-vs-control pair in crates/hylla-fe-api/src/api.rs against a real on-disk libsql store and a REAL dirty git work tree minted in the test with gix::init plus an untracked source file, mirroring crates/hylla-ingest/src/pipeline.rs dirty_git_tree_without_allow_dirty_is_rejected_before_any_write: the SAME request with allow_dirty false is refused with the typed dirty-tree error and writes zero nodes, and with allow_dirty true it returns an IngestSummary with nodes_written above zero. Deleting the routing branch so both arms call ingest_with_publication turns the accept arm RED.",
-    "GUARD on that same oracle, reading the same store: after the allow_dirty true arm succeeds, the artifact has NO snapshot-to-version mapping row for the ingested snapshot. Routing allow_dirty true through ingest_with_publication with the mapping still attached would record one and turns this clause RED. This is F11 and it is why ingest_allow_dirty, not a new pipeline entry point, is the correct call. The request still carries a mandatory version and api.rs still parses it on this arm; that the value is not recorded is a DECLARED consequence surfaced to the user by RM-D5, not a silent drop.",
+    "ENABLING CONDITION for the oracle below, and the reason crates/hylla-fe-api/Cargo.toml is in paths: hylla-fe-api today has NO git capability - rg gix over crates/hylla-fe-api returns zero and its dev-dependencies carry no git crate - so the accept-vs-control cannot be written without one. Add gix to [dev-dependencies] ONLY, as workspace = true against the pin already declared in the root Cargo.toml workspace table (gix 0.85.0, default-features off), taking the SAME feature set the in-tree consumer already resolves: crates/hylla-ingest/Cargo.toml declares gix = { workspace = true, features = [revision, status, sha1] }, so that union is already in the lock and a no-features spelling risks a link failure the builder would discover rather than read. It is dev-only: cargo check -p hylla-fe-api with no features must still link no git crate, and the test-doubles guard and env-guard stay clean. NO new external dependency is acquired, no version is chosen, no ledger row is owed. If the orchestrator has not cleared this manifest edit, STOP and report BLOCKED rather than shelling out to the git binary, which no crate in this workspace does.",
+    "ONE oracle, an accept-vs-control pair in crates/hylla-fe-api/src/api.rs against a real on-disk libsql store and a REAL dirty git work tree minted in the test with gix::init plus an untracked source file, mirroring the dirty-tree control and accept tests in crates/hylla-ingest/src/pipeline.rs: the SAME request with allow_dirty false is refused with the typed dirty-tree error and writes zero nodes, and with allow_dirty true it returns an IngestSummary with nodes_written above zero. Deleting the routing branch so both arms call ingest_with_publication turns the accept arm RED.",
+    "GUARD on that same oracle, reading the same store: after the allow_dirty true arm succeeds, the artifact has NO snapshot-to-version mapping row for the ingested snapshot. This is F11 and it is why ingest_allow_dirty, not a new pipeline entry point, is the correct call. The request still carries a mandatory version and api.rs still parses it on this arm; that the value is not recorded is a DECLARED consequence surfaced to the user by RM-D5, not a silent drop.",
     "GUARD: the refusal reaching an FE caller still names allow_dirty as the remedy, unchanged - the existing message text is the product surface a user reads and this droplet does not reword it.",
     "cargo nextest run -p hylla-fe-api --all-features -E 'test(allow_dirty)' passes, and because the devserver bin is the only exhaustive consumer of these types, cargo check --workspace --all-targets --all-features is clean."
   ],
@@ -78,6 +78,14 @@
       "anchor_text": "export interface IngestRequest",
       "importance": "high",
       "label": "TS mirror of the wire shape"
+    },
+    {
+      "ref": "crates/hylla-ingest/Cargo.toml:35",
+      "anchor_state": "existing",
+      "anchor_text": "gix = { workspace = true",
+      "importance": "high",
+      "kind": "config",
+      "label": "the in-tree gix feature set to copy - revision status sha1 - so no new feature is resolved"
     }
   ],
   "sizing": {
@@ -89,8 +97,9 @@
   "validation_plan": [
     "cargo nextest run -p hylla-fe-api --all-features -E 'test(allow_dirty)'",
     "cargo check --workspace --all-targets --all-features",
-    "FALSIFIER A, run and observed RED: in ingest_start_inner route BOTH arms through ingest_with_publication, ignoring allow_dirty; the accept arm must FAIL with the dirty-tree refusal. Restore, GREEN.",
-    "FALSIFIER B, run and observed RED: route the allow_dirty true arm through ingest_with_publication carrying the mapping; the F11 guard clause asserting no snapshot-to-version row must FAIL. Restore, GREEN."
+    "FALSIFIER A, run and observed RED (builder, who holds Edit): in ingest_start_inner route BOTH arms through ingest_with_publication, ignoring allow_dirty; the accept arm must FAIL with the dirty-tree refusal. Restore, GREEN.",
+    "FALSIFIER B, run and observed RED, and it MUST DISCRIMINATE: KEEP the allow_dirty true arm on ingest_allow_dirty so the dirty tree is still accepted, and additionally record the snapshot-to-version mapping that arm deliberately drops - the same mapping crates/hylla-fe-api/src/api.rs builds at the exact_release_mapping call and hands to ingest_with_publication on the refusing arm. The F11 guard clause asserting no snapshot-to-version row must go RED while the accept clause STAYS GREEN. If the accept clause dies instead, the mutation killed the test at setup and falsifies nothing - re-cut it. Restore, GREEN.",
+    "SERIALIZER: this droplet MUTATES crates/hylla-fe-api. No agent may run the hylla-fe-api suite, compile app/src-tauri, or run a Playwright droplet while it is in flight - RM-D1 and RM-D6 are blocked_by this droplet for exactly that reason, and CORS-B1 in cascade 34 edits the same crate."
   ],
   "unknowns": [],
   "seams": [],

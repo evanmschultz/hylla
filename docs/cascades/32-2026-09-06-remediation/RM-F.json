@@ -13,7 +13,64 @@
   "paths": [],
   "crates": [],
   "acceptance": [],
-  "context_blocks": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:148",
+      "anchor_state": "existing",
+      "anchor_text": "impl Storage for StorageAdapter {",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the hand-forwarding impl - 24 of 38 methods, 14 defaults inherited"
+    },
+    {
+      "ref": "crates/hylla-storage/src/traits.rs:2194",
+      "anchor_state": "existing",
+      "anchor_text": "async fn reconcile_working_band(",
+      "importance": "critical",
+      "kind": "code",
+      "label": "a default that FABRICATES success - returns an empty report"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:862",
+      "anchor_state": "existing",
+      "anchor_text": ".reconcile_working_band(&artifact, head.map_or(0, Snapshot::band))",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the production caller that gets the fabricated clean sweep"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:472",
+      "anchor_state": "existing",
+      "anchor_text": "pub struct IngestPipeline<S, L, B>",
+      "importance": "high",
+      "kind": "code",
+      "label": "already generic over S: Storage + ?Sized - why no blanket impl is planned"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/fusion/mod.rs:66",
+      "anchor_state": "existing",
+      "anchor_text": "scales `audit_pct = fusion_pct / 100.0`; a verbatim insert would be a 100\u00d7",
+      "importance": "high",
+      "kind": "code",
+      "label": "the unit confusion this segment second item closes"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:193",
+      "anchor_state": "existing",
+      "anchor_text": "AND candidate_snapshot % 1000000 = 0",
+      "importance": "high",
+      "kind": "code",
+      "label": "the bare literal baked into persisted CHECK-constraint DDL"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/reads.rs:440",
+      "anchor_state": "existing",
+      "anchor_text": "#[cfg(test)]",
+      "importance": "high",
+      "kind": "code",
+      "label": "round-3 finding - the file that refutes the one-boundary-per-file model"
+    }
+  ],
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,
@@ -51,6 +108,21 @@
       "ts": "2026-09-06T18:55:00Z",
       "author": "cascade-planner-opus",
       "body": "RESIDUALS THE ORCHESTRATOR OWNS, stated so they are not mistaken for closed. (1) NEXTEST FILTERS ARE UNRUN. The brief forbade cargo, so no -E expression in any RM-F validation_plan was executed once before being written. Three use the UNION form - RM-F5 test(reconcile) + test(band_sql), RM-F6 test(band_sql) + test(reads) + test(search), RM-F7 test(band_sql) - and the union spelling is the correct one only because the alternation form test(a|b) selects ZERO literally. Every builder should run its own filter and report the selected count before trusting a green. (2) THE SPLIT-VERDICT FAIL in check_nodes.py is expected and is not mine to clear: RM-F-plan-qa-falsification still stands refuted from round 1 and the round-2 twin records already exist as RM-F-plan-qa-falsification-r2 and RM-F-plan-qa-proof-r2. A planner does not author or land QA nodes. (3) CROSS-SEGMENT SEAL: I added RM-F1 to RM-E2 and RM-F1 to RM-E7 from the E-node records as they stand right now. Sibling planners are still repairing, so RE-RUN the collision sweep once all six segments are through round 2 - a later A-node or E-node touching crates/hylla-mcp, crates/hylla-model, crates/hylla-audit or crates/hylla-workflow needs another edge. (4) NO PROBE WAS RUN. RM-F9 is now RISKY and owes an executed probe plus a cross-family Sol HIGH lens per HYLLA section 5; the error seam it must cross was found by reading, not by compiling."
+    },
+    {
+      "ts": "2026-09-06T23:13:00Z",
+      "author": "cascade-planner-opus",
+      "body": "ROUND-3 REPAIR COMPLETE. Four BLOCKING and five MAJOR closed; SIX children repaired in place (RM-F2, RM-F4, RM-F5, RM-F6, RM-F7, RM-F8, RM-F9 - seven records touched); NO new children minted, because every finding was a defect in an existing record rather than a missing unit. Round-2 work is intact: the 24 forwarders, the trait total of 38, RM-F1 DL-234 clause and the lane structure are untouched. THE ONE STRUCTURAL CHANGE: the production-versus-test CLASSIFIER now has ONE OWNER. Round 2 let each of F4, F5, F6 and F7 carry its own first-cfg(test)-wins model, and crates/hylla-storage-libsql/src/reads.rs refutes that model at HEAD with four attributes at :423, :440, :452 and :459 and production resuming at :464. RM-F4 mints crates/hylla-storage-libsql/tests/band_source_scan.rs holding an ITEM-EXTENT classifier plus its own positive control - the reads.rs production-line set must contain :634, :720, :721, :770 and :787 - and F5, F6 and F7 consume it. They are chained F4 to F5 to F6 to F7 on -p hylla-storage-libsql, so the shared test file is a serial resource, not a collision. LANES UNCHANGED from round 2 and still disjoint by COMMAND: the storage chain runs -p hylla-storage-libsql; RM-F1, RM-F8, RM-F9 run -p hylla-mcp in strict order behind the E chain; RM-F2 runs -p xtask; RM-F3 runs -p hylla-model plus -p hylla-audit plus -p hylla-workflow and sits at the tail because it must RUN -p hylla-mcp. RM-F7 gained crates/hylla-storage-libsql/src/schema.rs, which RM-F4 also touches - covered by the existing F4 to F5 to F6 to F7 chain. NEGATIVE RESULT KEPT AND MADE EXECUTABLE: there is no fourth band-fragment shape at HEAD, but the non-modulo snapshot < 0 arm at artifact_mutation.rs:62 and :190 means the property is ONE OWNER OF THE MODULO TEXT, stated in RM-F7 clause 4 and locked behaviourally by the negative-snapshot fixture row rather than textually. PROCESS: zero cargo, zero pnpm, zero git mutation, no new node minted, all writes through node.py; no grep, only rg; no python3 -c in any spelling. NO shell-read or heredoc-preferring instruction block was delivered to me at any point in this session - I never saw one, so there was nothing to refuse."
+    },
+    {
+      "ts": "2026-09-06T23:14:00Z",
+      "author": "cascade-planner-opus",
+      "body": "RESIDUALS THE ORCHESTRATOR OWNS after round 3, stated so they are not mistaken for closed. (1) NEXTEST FILTERS STILL UNRUN. The brief forbids cargo, so no -E expression in any RM-F validation_plan has been executed once. Every child now carries an explicit RUN THE FILTER FIRST line requiring the builder to report the selected count before trusting a green, and every union spelling is test(a) + test(b) - the alternation form test(a|b) selects ZERO literally. RM-F4 and RM-F6 and RM-F7 name a NEW binary, band_source_scan, which does not exist yet, so those filters select zero until the file is minted; that is expected and the builder must say so. (2) RM-F9 REMAINS RISKY with NO probe and NO cross-family lens. The error seam was found by reading and the seventh variant, Drift at gdd.rs:4804, by reading a second time - which is itself evidence that a reading lens is not sufficient here. It owes an executed probe plus a Sol HIGH lens per HYLLA section 5. (3) CROSS-SEGMENT SEAL MUST BE RE-RUN. RM-F7 gained crates/hylla-storage-libsql/src/schema.rs and RM-F4, RM-F5, RM-F6 and RM-F7 now share crates/hylla-storage-libsql/tests/band_source_scan.rs; any sibling segment touching crates/hylla-storage-libsql needs an edge. RM-F2 no longer pins lines inside crates/hylla-mcp/src/tools/skill.rs or crates/hylla-storage-libsql/src/lib.rs, which REMOVES a class of false collision rather than adding one. (4) A DESIGN NOTE FOR RM-F5 THE BUILDER MUST NOT DECIDE ALONE: the owner self-parenthesises fragments carrying a top-level OR and does NOT parenthesise conjunction-only fragments. That asymmetry is forced by byte-identity at reconcile.rs:270, which conjoins the working form unparenthesised. If a builder finds any conjunction-only site where the parens matter, that is a BLOCKED report, not a local fix."
+    },
+    {
+      "ts": "2026-09-06T23:30:00Z",
+      "author": "cascade-planner-opus",
+      "body": "CHECKER STATE after round 3. check_nodes.py over docs/cascades/32-2026-09-06-remediation reports ONE remaining RM-F failure and it is the expected SPLIT VERDICT at plan-QA - RM-F-plan-qa-falsification stands refuted from round 1 while RM-F-plan-qa-proof-r2 came back supported. A planner does not author or land QA nodes; RM-F-plan-qa-falsification-r3 already exists as a pending twin for the orchestrator. EVERY OTHER RM-F FAILURE IS CLEARED, including three that pre-dated round 3 and were not in the brief: RM-F1 acceptance cited crates/hylla-mcp/src/tools/ingest.rs:16 and docs/MVP_DECISIONS_LOG.md:8050 unanchored, RM-F3 cited crates/hylla-audit/src/lib.rs:1176, crates/hylla-audit/src/model.rs:195 and crates/hylla-workflow/src/fusion/mod.rs:79 unanchored, and RM-F own objective cited six coordinates with NO context_blocks at all. All are anchored now with byte-verified anchor_text, and one bare ambiguous citation was qualified - promote.rs:346 resolves to two files in this workspace (crates/hylla-harness/src/promote.rs and crates/hylla-storage-libsql/src/promote.rs) and is now written in full. ONE ANCHOR CORRECTION worth recording because it is the kind of error anchors exist to catch: I first wrote crates/hylla-storage-libsql/src/apply.rs:664 anchor_text as s.value() % Snapshot::SCALE from memory of the function shape; Read of :662-665 shows the actual byte sequence is v >= Snapshot::SCALE && v % Snapshot::SCALE != 0, and the block was re-issued."
     }
   ],
   "outcome": null,
@@ -81,6 +153,35 @@
         "prod_files": {
           "recorded": 0,
           "measured": 30
+        }
+      }
+    },
+    {
+      "ts": "2026-09-06T23:12:00Z",
+      "by": "cascade-planner-opus",
+      "basis": "Round-3 aggregate, summed from the nine child records after repair: prod_symbols 2+2+2+1+2+0+0+2+14, prod_loc 12+195+110+20+130+95+130+20+585, test_loc 70+175+160+150+130+200+170+165+300, prod_files 1+2+11+1+3+2+5+1+5. Moves from the round-2 25/1232/1200/30, all four in test_loc or in the two records a finding re-scoped. RM-F2 grew 25 prod lines because its header matcher moved from a literal prefix to a trait-path final-segment match reaching generic and qualified headers. RM-F7 gained schema.rs once its exemption warrant was refuted, so prod_files 30 to 31 and 15 prod lines. RM-F9 gained 25 prod lines for a SEVENTH error variant the round-2 enumeration missed. test_loc rose 320 across the segment: RM-F4 now owns a shared cfg-aware classifier with its own positive control, RM-F6 and RM-F7 share a fixture widened from three row classes in one scope to four classes across two scopes, RM-F8 derives its population instead of naming it, RM-F9 adds injectivity plus two end-to-end failure legs, and RM-F2 adds two header-shape fixtures plus a cfg-feature table.",
+      "derived": {
+        "prod_symbols": 25,
+        "prod_loc": 1297,
+        "test_loc": 1520,
+        "prod_files": 31
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 0,
+          "measured": 25
+        },
+        "prod_loc": {
+          "recorded": 0,
+          "measured": 1297
+        },
+        "test_loc": {
+          "recorded": 0,
+          "measured": 1520
+        },
+        "prod_files": {
+          "recorded": 0,
+          "measured": 31
         }
       }
     }

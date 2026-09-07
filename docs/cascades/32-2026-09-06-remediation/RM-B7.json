@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "RM-B1"
+    "RM-B11"
   ],
   "paths": [
     "docs/cascades/09-2026-08-25-toolgate",

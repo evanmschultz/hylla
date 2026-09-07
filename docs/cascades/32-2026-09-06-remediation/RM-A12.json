@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "ORCHESTRATOR-ONLY: move the section 10 inventory and judgement out of HYLLA.md",
-  "objective": "Replace HYLLA.md section 10 with a pointer at docs/reference/CRATES.md for the generated inventory and docs/reference/CRATE_NOTES.md for the authored judgement, and move the per-crate judgement cells VERBATIM into CRATE_NOTES.md with every implementation-status assertion placed inside a per-crate STATUS slot. HYLLA.md is orchestrator-written per HYLLA.md section 5 so a builder must not make this edit; RM-A3 already landed the Rust half and this record carries no Rust at all - that split is the round-2 repair of a record HYLLA.md section 5 made unassignable to anyone. WHY THE JUDGEMENT MOVES RATHER THAN STAYING: round-1 falsification established that the five generated facts appear in NO section 10 column, so generation alone gates nothing that was ever wrong. What section 10 actually carries is authored status prose, and the mechanisms that reach THAT are the slot rule and prose-anchors - so the prose has to land somewhere those govern, which HYLLA.md itself cannot be without going permanently red. Re-derived at HEAD: HYLLA.md is 1103 lines and 113076 bytes; section 10 spans line 850 to 888; section 11 opens at 889.",
+  "objective": "Replace HYLLA.md section 10 with a pointer at docs/reference/CRATES.md for the generated inventory and docs/reference/CRATE_NOTES.md for the authored judgement, and move the per-crate judgement cells VERBATIM into CRATE_NOTES.md. HYLLA.md is orchestrator-written per HYLLA.md section 5 so a builder must not make this edit; RM-A3 already landed the Rust half and this record carries no Rust at all. WHY THE JUDGEMENT MOVES RATHER THAN STAYING: round-1 falsification established that the five generated facts appear in NO section 10 column, so generation alone gates nothing that was ever wrong; what section 10 actually carries is authored status prose, and moving it out of the always-loaded constitution is the read-first cost this buys. THE PER-CRATE STATUS SLOT REQUIREMENT IS GONE, and its removal is a round-2 repair of a real contradiction: a section 10 row is ONE physical line that xtask/src/doc_counts.rs row_key requires to be shaped two-spaces key comma quote, so splitting role prose from status assertions changes the line and fails a verbatim move - the two clauses could not both be satisfied by any correct fix. The slot rule no longer needs this file either: under the developer ruling of 2026-09-06 the prose-state lint is advisory over HYLLA.md and docs/, so RM-A14 no longer depends on a slotted destination existing. Re-derived at HEAD: HYLLA.md is 1103 lines; section 10 heading is at :850 and its body is :851 to :888, opening with a fenced toon block at :854; section 11 heading is at :889.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -18,9 +18,8 @@
   ],
   "crates": [],
   "acceptance": [
-    "MOVED, not copied and not reformatted: every line that left HYLLA.md arrived in docs/reference/CRATE_NOTES.md, and no line of CRATE_NOTES.md survives anywhere in HYLLA.md. A reformat of the same prose in place yields an empty departed set against a populated destination and FAILS the first half; a copy leaves the text in both files and FAILS the second. Round-1 falsification found the old clause satisfied by exactly that reformat.",
-    "For EVERY crate name docs/reference/CRATES.md lists, CRATE_NOTES.md carries a heading for that name and every implementation-status assertion under it sits inside that crate STATUS slot - iterated over the full CRATES.md key set, never a sample, so a file that slotted three crates and left twenty-five loose is RED.",
-    "GUARD: HYLLA.md contains no crates[N] toon header and no per-crate row after the edit."
+    "VERBATIM AND CONTIGUOUS AND IN ORDER: the body of HYLLA.md section 10 at the parent commit - the span between its own heading and the section 11 heading, both located by rg at run time - is byte-identical to the corresponding contiguous run in docs/reference/CRATE_NOTES.md, compared with diff over the whole span so that a reformat, a dropped line, a reordered row, a lost blank and a single changed character are each reported BY NAME. A LINE-SET OR SUBSTRING COMPARISON IS REFUSED HERE AND THE ROUND-1 LENS IS WHY: section 10 is a fenced toon block, HYLLA.md carries 8 fence lines of which only 2 are section 10, and rg -F -f over the destination line set printed 6 collisions against a byte-perfect move - all of them code fences - so the old instrument went RED on the correct fix. Set membership cannot see order, duplicates, or contiguity; diff sees all three, and it needs no exclusion list to do it.",
+    "GUARD: after the edit HYLLA.md contains no crates[N] toon header and no per-crate row, and the section 10 body is a pointer naming docs/reference/CRATES.md for the generated inventory and docs/reference/CRATE_NOTES.md for the authored judgement. THIS IS THE COPY DETECTOR: a copy leaves the table standing in HYLLA.md and this guard fires on it, which is why no separate does-it-survive-in-place search is needed and why the segment can stop trying to build one out of substring matching. A guard can only refuse."
   ],
   "context_blocks": [
     {
@@ -29,7 +28,15 @@
       "anchor_text": "## 10. Architecture map (per-crate; invariants inline)",
       "importance": "high",
       "kind": "doc",
-      "label": "the section being replaced by a pointer"
+      "label": "the section being replaced by a pointer - heading line S"
+    },
+    {
+      "ref": "HYLLA.md:855",
+      "anchor_state": "existing",
+      "anchor_text": "crates[28]{crate",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the toon table header inside the fenced block - the guard clause searches for this shape"
     },
     {
       "ref": "HYLLA.md:889",
@@ -37,21 +44,21 @@
       "anchor_text": "## 11. Known gotchas",
       "importance": "medium",
       "kind": "doc",
-      "label": "lower boundary of the span - section 11 belongs to RM-A4"
+      "label": "lower boundary line E - section 11 belongs to RM-A4"
     },
     {
       "ref": "docs/reference/CRATE_NOTES.md",
       "anchor_state": "new",
       "importance": "high",
       "kind": "doc",
-      "label": "the slotted destination for the authored judgement"
+      "label": "the destination for the authored judgement - moved verbatim"
     },
     {
       "ref": "docs/reference/CRATES.md",
       "anchor_state": "new",
-      "importance": "high",
+      "importance": "medium",
       "kind": "doc",
-      "label": "RM-A2 generates this; its key set is what the slot-coverage clause iterates"
+      "label": "RM-A2 generates it; the pointer paragraph names it"
     }
   ],
   "sizing": {
@@ -61,10 +68,11 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "NOTHING DEPARTED IS LOST, run before the edit is committed so HEAD is the pre-edit tree: comm -23 <(git show HEAD:HYLLA.md | sort -u) <(sort -u HYLLA.md) | comm -23 - <(sort -u docs/reference/CRATE_NOTES.md) must print NOTHING; anything it prints is a line that left HYLLA.md and never arrived, named.",
-    "NOTHING ARRIVED SURVIVES IN PLACE: rg -F -f <(sort -u docs/reference/CRATE_NOTES.md | rg -v '^[[:space:]]*$') HYLLA.md must print NOTHING. This is the command a reformat-in-place and a copy-not-move both fail.",
-    "SLOT COVERAGE RANGES OVER THE KEY SET: for every crate name in docs/reference/CRATES.md, rg -F that name docs/reference/CRATE_NOTES.md must hit, checked by iterating the CRATES.md rows rather than spot-checking.",
-    "FALSIFIER, run and observed RED, BOTH directions: (a) delete one departed judgement line from CRATE_NOTES.md - command 1 must print that line; (b) paste one CRATE_NOTES.md judgement line back into HYLLA.md unchanged - command 2 must print it. A pair of commands where neither can print is the inert reformat passing, which is what round-1 falsification demonstrated against the old clause."
+    "DERIVE THE SPAN FIRST and never from a remembered number: rg -n '^## 1[01]\\.' HYLLA.md at the parent commit yields the section 10 heading line S and the section 11 heading line E. The moved body is S+1 through E-1. Re-derived at HEAD as S=850 and E=889; both are hints to re-derive.",
+    "VERBATIM ARRIVAL: diff <(git show HEAD:HYLLA.md | head -n <E minus 1> | tail -n +<S plus 1>) <(tail -n +<the line after the moved-block heading this droplet writes> docs/reference/CRATE_NOTES.md) must print NOTHING. An empty diff is the only pass. Substitute the integers derived in step 1; do not carry 850 or 889 into the command without re-deriving them.",
+    "GUARD COMMAND: rg -c 'crates\\[' HYLLA.md must find no match after the edit - no output and a non-zero exit from rg. A hit is the copy that clause 2 exists to refuse.",
+    "FALSIFIER, run and observed RED, three mutations each of which a line-set or substring oracle MISSES: (a) change one character inside one moved judgement cell - diff must print that line; (b) swap two adjacent moved rows - diff must print both; (c) delete one blank line inside the moved span - diff must print it. The inert reformat that round-1 falsification found satisfying the old clause fails (a) and (b) together.",
+    "FALSIFIER, run and observed RED: copy the moved block back into HYLLA.md while leaving CRATE_NOTES.md intact. The guard command must print a hit. A move that leaves the original standing is the failure this pair is here to separate from a correct move - and the round-1 instrument could not separate them because it printed on both."
   ],
   "unknowns": [],
   "seams": [],
@@ -76,6 +84,11 @@
       "ts": "2026-09-06T22:15:00Z",
       "author": "planner-opus-r2",
       "body": "SINGLE ORACLE, named because this record carries three clauses. THE ORACLE IS: the section 10 judgement text exists in exactly ONE place after the edit, and that place is the slotted reference file. Clause 1 is that observable in both directions - nothing lost, nothing left behind. Clause 2 is the same move seen from the destination: relocation WITH SHAPE, because a move into an unslotted file cannot be governed and would leave the prose exactly as unreachable as it is today. Clause 3 is a guard and can only refuse. There is no second falsifier here: this record runs no code, builds no instrument and asserts nothing about whether any judgement sentence is TRUE."
+    },
+    {
+      "ts": "2026-09-06T23:58:00Z",
+      "author": "planner-opus-r3",
+      "body": "ROUND-2 REPAIR closing falsification BLOCKING-2 and BLOCKING-3, and proof BLOCKING-P2 and MINOR-P2. BLOCKING-2 was EXECUTED against HEAD by both lenses: rg -F -f is SUBSTRING matching over a line set, and section 10 patterns against the rest of HYLLA.md printed 6 hits, every one a markdown code fence, so a byte-perfect move made the command print and the clause went RED on the correct fix. THE REPAIR IS NOT AN EXCLUSION LIST - papering the six fences would leave the same oracle blind to order, to duplicates and to contiguity, and would fail again on the next short destination line. The oracle is now an ORDERED DIFF over the extracted span, which discriminates on all five failure shapes the clause names and needs no pardon for anything. MINOR-P2 dies with it: sort -u under-detection was a property of the set comparison and there is no set comparison left. BLOCKING-3 was the dilemma between clause 1 verbatim-move and clause 2 per-crate STATUS slots. Horn A was real - a section 10 row is one physical line whose shape doc_counts row_key requires - so the slot clause is DELETED rather than reconciled. Horn B, the slot swallowing the whole file so the lint can never fire on real content, dies with it and with the ruling: prose-state is now advisory over HYLLA.md and docs/, so nothing in the segment depends on this file being slot-dense. SINGLE ORACLE, restated for the new shape: the section 10 judgement text exists in exactly ONE place after the edit and that place is docs/reference/CRATE_NOTES.md. Clause 1 is arrival proved verbatim; clause 2 is departure proved by the absence of the toon table, and it is a guard that can only refuse. This record runs no code and asserts nothing about whether any judgement sentence is TRUE."
     }
   ],
   "outcome": null
