@@ -38,9 +38,12 @@ use crate::cursor::ResumeKey;
 use crate::page::build_page;
 use crate::{LibsqlError, LibsqlStorage, scope_columns};
 
+/// `content` is cast to BLOB because a node's content may legally contain
+/// U+0000 and the text path truncates there — see [`crate::text::blob_text`],
+/// which is the only thing permitted to read that position.
 const NODE_COLUMNS: &str = "scope_kind, artifact_id, branch, node_id, kind, name, \
-     locator_json, version_start, version_end, enrichment_json, content, veracity, \
-     embedding_rejected";
+     locator_json, version_start, version_end, enrichment_json, \
+     CAST(content AS BLOB) AS content, veracity, embedding_rejected";
 
 /// The id-only projection `node_ids` reads — named so the guard test can
 /// assert the select list rather than pattern-match a literal.
@@ -957,7 +960,7 @@ fn row_to_node(row: &Row) -> Result<Node, LibsqlError> {
     let version_start: i64 = row.get(7)?;
     let version_end: Option<i64> = row.get(8)?;
     let enrichment_json: Option<String> = row.get(9)?;
-    let content: Option<String> = row.get(10)?;
+    let content = crate::text::blob_text(row, 10, "content")?;
     // NULL veracity hydrates to `None` (no external fact asserted) — the
     // truthful legacy value for pre-veracity rows; `f64`→`f32` narrowing is
     // exact for the `[0.0, 1.0]` weights `apply` validates and writes.

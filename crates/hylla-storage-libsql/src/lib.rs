@@ -39,6 +39,7 @@ pub mod reads;
 pub mod reconcile;
 pub mod schema;
 pub mod search;
+mod text;
 pub mod vector;
 
 use std::collections::HashMap;

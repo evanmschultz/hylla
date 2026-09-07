@@ -1285,7 +1285,11 @@ impl LibsqlStorage {
         for write in writes {
             let mut rows = tx
                 .query(
-                    "SELECT version_start, locator_json, kind, name, content
+                    // `content` casts to BLOB so the fingerprint sees the bytes
+                    // that were written: a node's content may legally contain
+                    // U+0000, where the text path stops (`crate::text`).
+                    "SELECT version_start, locator_json, kind, name,
+                            CAST(content AS BLOB) AS content
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND version_end IS NULL",
@@ -1306,7 +1310,7 @@ impl LibsqlStorage {
                 .transpose()?;
             let kind: String = row.get(2)?;
             let name: String = row.get(3)?;
-            let content: Option<String> = row.get(4)?;
+            let content = crate::text::blob_text(&row, 4, "content")?;
             if rows.next().await?.is_some() {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
