@@ -8,6 +8,35 @@
 
 ## 0-START. READ FIRST — THIS IS THE ONLY HANDOFF FILE
 
+### ⏱ 2026-09-07 — TWO RULINGS THAT CHANGE WHAT IS IN SCOPE, AND ONE MEASUREMENT THAT CHANGES HOW TO WORK
+
+> **DL-294 — HYLLA IS A TERMINAL. THE APP IS NOT A "COCKPIT".** The developer drives a CLI harness
+> from an in-app terminal and the agent works over MCP. **The app needs NO GDD surface, and its
+> absence is CONFORMANCE, not a gap** — any record premised on the app performing graph or GDD
+> MUTATION is void. It also carries the LIGHT-TOUCH instruction: reuse terax, no renames, no second
+> store for a fact `trusted_paths` or `SpaceMeta` already holds; merging terax's spawn-root registry
+> into `trusted_paths` is REFUTED and forbidden. **This VOIDED cascade 35 (`dogfood-cockpit`), which
+> was cut on the dead premise.**
+>
+> **DL-295 — the kanban board is a TWO-WAY comms surface to running agents, and MCP must carry
+> long-lived bidirectional connections.** MVP-REQUIRED, DOGFOOD-DEFERRED. The transport is stdio
+> request/response today (`crates/hylla-mcp/src/lib.rs`), so this is a connection-model change, not a
+> tool. **A dogfood-era droplet that hardens the one-shot assumption into a persisted contract or a
+> `pub` type is a DEFECT against DL-295.** Deferral row: `docs/DEFERRED.md` AF58.
+>
+> **THE MEASUREMENT, and it governs how the next session should work
+> (`docs/evidence/PRODUCT_STATE_2026-09-07.md`):** over 30 days this repo ran at **5.89 process lines
+> per product line**, and on 2026-09-06 at **102:1** — 327 production lines against 33,458 process
+> lines. **76.4% of 1,995 commits touched no production code.** Droplet completion is **39.5%**, a
+> third of all nodes are terminal `failed`, there are **2.28 QA nodes per build node** and **9.85
+> records per production commit**. **Only 15 of 35 cascades ever produced production code.**
+> **63.6% of plan-QA verdicts never name a source file** — they grade prose, which drives a 62%
+> refutation rate and makes another planning round the default. The two-round cap is ADVISORY, so it
+> is violated 28% of the time and 267 nodes sit at round ≥5 with a tail at twelve.
+> **The best product work of that day — `devserver.rs` +229/-15 — had ZERO owning records.**
+> **Act on it: dispatch the builder before fixing the tool, take the DL-292/DL-265 exit by default
+> rather than by exception, and do not open a cascade whose subject is the cascade system.**
+
 ### START HERE — THE NEXT UNIT OF WORK
 
 > **⏱ CURRENT STATE — THIS BLOCK SUPERSEDES THE EB-CASCADE TEXT BELOW WHEREVER THEY DISAGREE.** The
