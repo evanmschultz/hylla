@@ -108,10 +108,12 @@ pub async fn run(config_path: Option<&Utf8Path>, args: &ServeArgs) -> anyhow::Re
 /// unit test cannot exercise without a live client). EVERY fallible resolution
 /// runs HERE, before a byte is served: the authority tuple, storage, WAL home,
 /// weights, the real settings.db (wired to BOTH the trust store and the
-/// orch-only settings-admin family), the git commit identity, and the
-/// content-embedding runtime — so any misconfiguration (partial authority,
-/// out-of-domain weight, partial/empty identity, unrecoverable WAL, undeclared
-/// or vector-less embedding) fails LOUD at construction, never mid-serve.
+/// orch-only settings-admin family), the git commit identity, the
+/// content-embedding runtime, and the `audit.db` the `hylla_audit_query_*` tools
+/// read — so any misconfiguration (partial authority, out-of-domain weight,
+/// partial/empty identity, unrecoverable WAL, undeclared or vector-less
+/// embedding, unopenable audit store) fails LOUD at construction, never
+/// mid-serve.
 async fn build_server(
     config_path: Option<&Utf8Path>,
     args: &ServeArgs,
@@ -172,8 +174,10 @@ async fn build_server(
     // partial/empty identity already failed LOUD inside `resolve_commit_identity`
     // (before serving a byte), never a silent half-signature.
     let commit_identity = common::resolve_commit_identity(config_path)?;
+    let audit = open_audit_db(config_path).await?;
     let server = HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal_dir, content_embedding)
         .with_weights(weights)
+        .with_audit(audit)
         .with_trust(TrustGate::new(settings.clone()))
         // Wire the orch-only settings-admin family (EM4B/DL-89) so the
         // `hylla_settings_model_*` tools this surface ADVERTISES actually reach
@@ -200,6 +204,31 @@ async fn build_server(
         .recover_gdd()
         .context("recover GDD edit-session WAL on startup")?;
     Ok(server)
+}
+
+/// Opens the `audit.db` read handle the `hylla_audit_query_*` tools resolve
+/// through, at the path [`hylla_config::DataDirs::audit_db`] puts under the data
+/// root — the THIRD db, deliberately outside any `storage.db_path` override.
+///
+/// FAIL-LOUD, never a silent `audit: None`: an unopenable audit store aborts the
+/// serve carrying the real driver error, because a server that quietly kept the
+/// unwired handle would answer `AuditNotConfigured` to an operator who believes
+/// auditing is on — strictly worse than refusing to start.
+///
+/// Creates the parent directory for the same reason a first serve creates
+/// `settings.db`: a fresh machine has no data root yet, and demanding the
+/// operator `mkdir` one is a failure with no cause.
+async fn open_audit_db(config_path: Option<&Utf8Path>) -> anyhow::Result<hylla_audit::AuditDb> {
+    let path = common::resolve_dirs(config_path)?.audit_db().path;
+    if let Some(parent) = path.parent()
+        && !parent.as_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create parent directory for audit db {path}"))?;
+    }
+    hylla_audit::AuditDb::open(&path)
+        .await
+        .with_context(|| format!("open audit db at {path}"))
 }
 
 #[cfg(test)]
@@ -459,6 +488,26 @@ mod tests {
             .await
             .expect("no-identity config still builds");
         assert!(dir.path().join("state").join("settings.db").is_file());
+    }
+
+    /// FAIL-LOUD guard on the audit store: an `audit.db` path that cannot be
+    /// opened aborts the build carrying the real driver error, never degrading to
+    /// the unwired handle. A directory occupying the path is the deterministic
+    /// unopenable case; the alternative — serving on — would answer
+    /// `AuditNotConfigured` to an operator who believes auditing is on.
+    #[tokio::test]
+    async fn unopenable_audit_db_fails_loud_rather_than_serving_unwired() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = write_serve_config(dir.path(), "");
+        std::fs::create_dir_all(dir.path().join("state").join("audit.db")).unwrap();
+
+        let err = build_server(Some(&config), &unrestricted_args())
+            .await
+            .expect_err("an unopenable audit store must not be served over");
+        assert!(
+            format!("{err:#}").contains("open audit db at"),
+            "expected the audit-open context on the failure chain, got {err:#}"
+        );
     }
 
     /// EMBEDDINGS REQUIRED at the serve surface: an otherwise-complete config
