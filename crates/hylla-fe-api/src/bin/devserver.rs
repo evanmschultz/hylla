@@ -28,7 +28,7 @@ use axum::extract::{FromRequest, Query, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use camino::Utf8PathBuf;
 use hylla_config::{AlgoModelSetting, Cascade, Resolved, models};
@@ -40,11 +40,12 @@ use hylla_ingest::ContentRuntimeError;
 use hylla_model::{ArtifactRef, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{
-    ApiAuthMode, EventRow, HarnessProfile, OutputMode, SettingsDb, SettingsError, TrustDecision,
-    TrustKind, model_setting_key, strip_model_setting_prefix,
+    AgentRouteRow, ApiAuthMode, EventRow, HarnessProfile, OutputMode, SettingsDb, SettingsError,
+    TrustDecision, TrustKind, model_setting_key, strip_model_setting_prefix,
 };
 use hylla_storage::{GraphHead, Storage};
 use hylla_storage_libsql::LibsqlStorage;
+use hylla_workflow::{ValidationError, WorkflowDefinition, WorkflowPersistError};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
@@ -654,7 +655,12 @@ async fn main() -> Result<(), BoxError> {
                 .post(model_settings_upsert)
                 .delete(model_settings_delete),
         )
-        .route("/routes", delete(routes_delete))
+        .route(
+            "/routes",
+            get(routes_list).post(routes_set).delete(routes_delete),
+        )
+        .route("/workflow", get(workflow_list).post(workflow_upsert))
+        .route("/workflow_def", get(workflow_get))
         .route("/workflow_events", get(workflow_events))
         .with_state(state)
         // TERMINAL call, and the state binding precedes it deliberately: a layer
@@ -1377,6 +1383,235 @@ async fn model_settings_delete(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Declaration doors — workflow definitions + agent routes.
+//
+// Mirrors the Tauri `hylla_workflow_*` / `hylla_routes_*` commands so a browser
+// FE and the desktop cannot decide the SAME declaration differently. Neither
+// shim screens anything itself: both go through the shared write doors
+// (`WorkflowDefinition::persist`, `SettingsDb::routes_set`), which own the
+// validate + schema-version gates and the env-NAME screen.
+// ---------------------------------------------------------------------------
+
+/// One `workflow_defs` row projected for a listing: identity and stamp only.
+///
+/// The DAG body is absent by design — a list screen renders names, and shipping
+/// bodies here would hand out definitions that never passed
+/// [`WorkflowDefinition::load`]'s read gates. `GET /workflow_def` is the gated
+/// door to a body.
+#[derive(Serialize)]
+struct WorkflowDefSummary {
+    id: String,
+    name: String,
+    schema_version: i64,
+    updated_at: i64,
+}
+
+/// Renders every violation as `Code at path: message`.
+///
+/// [`WorkflowPersistError::Invalid`]'s own `Display` renders a COUNT, which
+/// tells an author nothing about which node to fix. Byte-identical to the Tauri
+/// command's rendering, so one declaration yields one message on both
+/// transports.
+fn render_violations(violations: &[ValidationError]) -> String {
+    let detail = violations
+        .iter()
+        .map(|v| format!("{:?} at {}: {}", v.code, v.path, v.message))
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!(
+        "workflow definition failed validation ({} violations): {detail}",
+        violations.len()
+    )
+}
+
+/// [`WorkflowPersistError`] → the shim's typed error; branches on the variant,
+/// never a message substring.
+///
+/// A definition the caller supplied and the gates refused is a 400 the caller
+/// can act on. A stored envelope that no longer deserializes or disagrees with
+/// its indexed columns is corruption no request could have caused, so it joins
+/// the 500 group rather than blaming the client.
+fn workflow_http_error(err: WorkflowPersistError) -> SettingsHttpError {
+    match err {
+        WorkflowPersistError::Invalid(violations) => {
+            SettingsHttpError::Bad(render_violations(&violations))
+        }
+        e @ WorkflowPersistError::SchemaVersionMismatch { .. } => {
+            SettingsHttpError::Bad(e.to_string())
+        }
+        WorkflowPersistError::Settings(e) => SettingsHttpError::Settings(e),
+        e @ (WorkflowPersistError::Json(_) | WorkflowPersistError::EnvelopeMismatch { .. }) => {
+            SettingsHttpError::Settings(SettingsError::CorruptRow(e.to_string()))
+        }
+    }
+}
+
+/// `GET /workflow`: every declared definition, fully drained (definition sets
+/// are small — no `limit`, so no cap to report).
+async fn workflow_list(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<WorkflowDefSummary>>, SettingsHttpError> {
+    let listing = state.settings.workflow_list(None).await?;
+    Ok(Json(
+        listing
+            .items
+            .into_iter()
+            .map(|row| WorkflowDefSummary {
+                id: row.id,
+                name: row.name,
+                schema_version: row.schema_version,
+                updated_at: row.updated_at.unix_timestamp(),
+            })
+            .collect(),
+    ))
+}
+
+/// `POST /workflow`: declares a definition (upsert on its `id`).
+///
+/// Deserialization is its own step so a body that is not a DAG document at all
+/// is named as a shape error rather than reaching the DAG gates. A definition
+/// failing static validation or carrying a foreign `schema_version` is a 400
+/// naming the violating codes and paths, and NOTHING is written — the engine
+/// never sees a definition it cannot run.
+async fn workflow_upsert(
+    State(state): State<AppState>,
+    WireJson(body): WireJson<serde_json::Value>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let def: WorkflowDefinition = serde_json::from_value(body).map_err(|e| {
+        SettingsHttpError::Bad(format!(
+            "workflow definition is not a valid DAG document: {e}"
+        ))
+    })?;
+    // ENV-2: serialize settings.db writers (the shape 400 above stays lock-free).
+    let _write = state.write_lock.lock().await;
+    def.persist(&state.settings)
+        .await
+        .map_err(workflow_http_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `?id=<id>` for `GET /workflow_def`.
+#[derive(Deserialize)]
+struct WorkflowIdParam {
+    id: String,
+}
+
+/// `GET /workflow_def?id=<id>`: one definition, or JSON `null` on a miss —
+/// never a substituted default.
+///
+/// Reads through [`WorkflowDefinition::load`], so a stored body that no longer
+/// parses, agrees with its envelope, or validates is surfaced loud instead of
+/// handed back.
+async fn workflow_get(
+    State(state): State<AppState>,
+    Query(q): Query<WorkflowIdParam>,
+) -> Result<Json<Option<serde_json::Value>>, SettingsHttpError> {
+    let loaded = WorkflowDefinition::load(&state.settings, &q.id)
+        .await
+        .map_err(workflow_http_error)?;
+    let Some(def) = loaded else {
+        return Ok(Json(None));
+    };
+    let value = serde_json::to_value(&def).map_err(|e| {
+        SettingsHttpError::Settings(SettingsError::CorruptRow(format!(
+            "workflow definition {:?}: {e}",
+            q.id
+        )))
+    })?;
+    Ok(Json(Some(value)))
+}
+
+/// One `agent_routes` row on the wire (DL-188's declared `agent_type` binding);
+/// field shape identical to the Tauri `AgentRouteWire`.
+///
+/// `upstream_env_names` carries variable NAMES only. There is deliberately NO
+/// env-VALUE field: values live in the environment and are read at spawn time,
+/// and [`SettingsDb::routes_set`] refuses a non-NAME element ahead of
+/// serialization. `updated_at` (Unix seconds) is OUTPUT-only — the repo
+/// restamps it.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentRouteWire {
+    agent_type: String,
+    kind: String,
+    profile_name: String,
+    model: String,
+    base_policy_ref: String,
+    upstream_command: String,
+    #[serde(default)]
+    upstream_args: Vec<String>,
+    #[serde(default)]
+    upstream_env_names: Vec<String>,
+    #[serde(default)]
+    updated_at: i64,
+}
+
+impl AgentRouteWire {
+    /// [`AgentRouteRow`] → wire.
+    fn from_row(r: AgentRouteRow) -> Self {
+        AgentRouteWire {
+            agent_type: r.agent_type,
+            kind: r.kind,
+            profile_name: r.profile_name,
+            model: r.model,
+            base_policy_ref: r.base_policy_ref,
+            upstream_command: r.upstream_command,
+            upstream_args: r.upstream_args,
+            upstream_env_names: r.upstream_env_names,
+            updated_at: r.updated_at.unix_timestamp(),
+        }
+    }
+
+    /// Wire → [`AgentRouteRow`]. `updated_at` is copied from the
+    /// startup-captured `donor` (its type is un-nameable here, same workaround
+    /// as [`HarnessWire`]); `routes_set` restamps before the row lands.
+    fn into_row(self, donor: &HarnessProfile) -> AgentRouteRow {
+        AgentRouteRow {
+            agent_type: self.agent_type,
+            kind: self.kind,
+            profile_name: self.profile_name,
+            model: self.model,
+            base_policy_ref: self.base_policy_ref,
+            upstream_command: self.upstream_command,
+            upstream_args: self.upstream_args,
+            upstream_env_names: self.upstream_env_names,
+            updated_at: donor.updated_at,
+        }
+    }
+}
+
+/// `GET /routes`: every declared route ordered by `agent_type`, fully drained.
+async fn routes_list(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<AgentRouteWire>>, SettingsHttpError> {
+    let listing = state.settings.routes_list(None).await?;
+    Ok(Json(
+        listing
+            .items
+            .into_iter()
+            .map(AgentRouteWire::from_row)
+            .collect(),
+    ))
+}
+
+/// `POST /routes`: declares a route (upsert on `agent_type`).
+///
+/// An `upstream_env_names` element that is not a canonical variable NAME is a
+/// 400 raised before serialization, so a pasted secret VALUE never reaches
+/// disk; the refusal names the column and position and never the element. An
+/// `agent_type` that could not serve as a lookup key is the same 400 class.
+async fn routes_set(
+    State(state): State<AppState>,
+    WireJson(wire): WireJson<AgentRouteWire>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let row = wire.into_row(&state.harness_ts_donor);
+    // ENV-2: serialize settings.db writers.
+    let _write = state.write_lock.lock().await;
+    state.settings.routes_set(&row).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[cfg(test)]
 mod tests {
     //! Wire-mapping regression cover for the D2 shim. Router round-trips need a
@@ -1386,7 +1621,6 @@ mod tests {
     //! by the settings suite in `hylla-settings` + the curl round-trips.
 
     use super::*;
-    use hylla_settings::AgentRouteRow;
 
     /// Every known trust-kind token round-trips; an unknown token is a loud
     /// `Bad` (400), never a silent default.
@@ -2524,6 +2758,231 @@ mod tests {
             stmt[last_call..].contains("dev_cors"),
             "the terminal layer must be dev_cors, got: {}",
             &stmt[last_call..]
+        );
+    }
+
+    /// An `AppState` over a REAL in-memory `settings.db` (seeded, so the
+    /// `updated_at` donor exists) and a REAL in-memory corpus.
+    async fn declaration_state() -> AppState {
+        let db = SettingsDb::open_in_memory().await.expect("open settings");
+        db.seed_default_harness_profiles().await.expect("seed");
+        let donor = db
+            .harness_list(Some(1))
+            .await
+            .expect("list")
+            .items
+            .into_iter()
+            .next()
+            .expect("seeded row");
+        AppState {
+            api: Arc::new(LiveFeApi::new(Arc::new(
+                LibsqlStorage::open_in_memory().await.expect("corpus"),
+            ))),
+            settings: Arc::new(db),
+            harness_ts_donor: Arc::new(donor),
+            write_lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    /// Reads a handler response's `{"error":...}` / JSON body as text.
+    async fn body_text(response: Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        String::from_utf8(bytes.to_vec()).expect("utf8 body")
+    }
+
+    /// A single-agent definition at the current schema version; `id` and `name`
+    /// differ so a read-back that crossed the two is visible.
+    fn declaration(id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "name": format!("name-of-{id}"),
+            "schema_version": hylla_workflow::DEFINITION_SCHEMA_VERSION,
+            "graph": {
+                "nodes": [
+                    { "kind": "agent", "id": "a", "agent_type": "enrichment", "inputs": {} }
+                ],
+                "edges": []
+            }
+        })
+    }
+
+    /// The devserver's declaration gate, both directions in ONE observable: a
+    /// VALID definition POSTed to the devserver reads back through the
+    /// devserver's OWN read route, and an INVALID one is refused with a status
+    /// and a body naming the violating code AND path, storing nothing.
+    ///
+    /// Driven through the REAL handlers against a REAL `SettingsDb`, because the
+    /// status and body the browser FE sees are the subject — a
+    /// `WorkflowDefinition`-level check passes whatever the transport does.
+    ///
+    /// The valid arm is the positive control: a gate that refused everything
+    /// would fail here, so "refused" alone cannot pass this test.
+    #[tokio::test]
+    async fn a_workflow_declared_over_http_reads_back_and_an_invalid_one_is_refused() {
+        let state = declaration_state().await;
+
+        assert_eq!(
+            workflow_upsert(State(state.clone()), WireJson(declaration("wf-good")))
+                .await
+                .expect("a valid declaration must persist"),
+            StatusCode::NO_CONTENT
+        );
+        let Json(read) = workflow_get(
+            State(state.clone()),
+            Query(WorkflowIdParam {
+                id: "wf-good".to_owned(),
+            }),
+        )
+        .await
+        .expect("read");
+        assert_eq!(
+            read,
+            Some(declaration("wf-good")),
+            "the definition did not survive the devserver round trip"
+        );
+
+        let mut invalid = declaration("wf-bad");
+        let nodes = invalid["graph"]["nodes"]
+            .as_array_mut()
+            .expect("nodes array");
+        nodes.push(nodes[0].clone());
+
+        let refused = workflow_upsert(State(state.clone()), WireJson(invalid))
+            .await
+            .into_response();
+        assert_eq!(
+            refused.status(),
+            StatusCode::BAD_REQUEST,
+            "a definition the gates refuse is the caller's to fix"
+        );
+        let text = body_text(refused).await;
+        assert!(
+            text.contains("DuplicateId at graph/nodes/a"),
+            "the refusal must name the violating code AND path, got {text}"
+        );
+
+        let Json(missed) = workflow_get(
+            State(state.clone()),
+            Query(WorkflowIdParam {
+                id: "wf-bad".to_owned(),
+            }),
+        )
+        .await
+        .expect("read");
+        assert!(
+            missed.is_none(),
+            "a refused definition must leave no row for the engine to trip over"
+        );
+        let Json(listed) = workflow_list(State(state.clone())).await.expect("list");
+        let ids: Vec<&str> = listed.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["wf-good"],
+            "only the accepted declaration may be listed"
+        );
+        assert_eq!(listed[0].name, "name-of-wf-good");
+    }
+
+    /// A route whose every column carries a distinct value, so a read-back that
+    /// crossed two fields is visible rather than masked by shared content.
+    fn route_wire(agent_type: &str, profile_name: &str) -> AgentRouteWire {
+        AgentRouteWire {
+            agent_type: agent_type.to_owned(),
+            kind: "claude-code".to_owned(),
+            profile_name: profile_name.to_owned(),
+            model: "opus".to_owned(),
+            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            upstream_command: "claude".to_owned(),
+            // "b c" holds an embedded space: a join/split round trip would tear it.
+            upstream_args: vec!["-p".to_owned(), "b c".to_owned()],
+            upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
+            updated_at: 0,
+        }
+    }
+
+    /// An env element that is a VALUE rather than a NAME is refused by the
+    /// devserver for the SAME reason the desktop refuses it: the response body
+    /// carries the SHARED door's own rendered error, byte for byte, so the HTTP
+    /// shim is proven to add no screen and no second vocabulary of its own. A
+    /// status-and-shape check would pass a devserver that grew a private
+    /// look-alike refusal and then drifted from the IPC door.
+    ///
+    /// The valid arm is the positive control: a `routes_set` that refused
+    /// everything would fail it, so "refused" alone cannot pass this test.
+    #[tokio::test]
+    async fn a_route_env_value_is_refused_by_the_same_door_the_desktop_uses() {
+        let state = declaration_state().await;
+        let profile = state.harness_ts_donor.name.clone();
+
+        assert_eq!(
+            routes_set(
+                State(state.clone()),
+                WireJson(route_wire("enricher", &profile))
+            )
+            .await
+            .expect("a valid route must persist"),
+            StatusCode::NO_CONTENT
+        );
+        let Json(listed) = routes_list(State(state.clone())).await.expect("list");
+        assert_eq!(listed.len(), 1, "exactly the declared route");
+        assert_eq!(listed[0].agent_type, "enricher");
+        assert_eq!(
+            listed[0].upstream_args,
+            vec!["-p".to_owned(), "b c".to_owned()],
+            "argv crossed the wire as a list, never joined and re-split"
+        );
+        assert!(
+            listed[0].updated_at > 0,
+            "the repo must restamp, not carry the caller's 0"
+        );
+
+        // Name-illegal characters, so nothing here can be read as a variable NAME.
+        let pasted = "sk-synthetic/NOT+A+NAME=";
+        let mut leaky = route_wire("leaky", &profile);
+        leaky.upstream_env_names = vec![pasted.to_owned()];
+
+        // The SHARED door's own verdict on the identical row. It writes nothing
+        // (the screen runs ahead of serialization), so it cannot seed the
+        // zero-row assertion below.
+        let door = state
+            .settings
+            .routes_set(
+                &AgentRouteWire {
+                    upstream_env_names: vec![pasted.to_owned()],
+                    ..route_wire("leaky", &profile)
+                }
+                .into_row(&state.harness_ts_donor),
+            )
+            .await
+            .expect_err("the shared door must refuse an env VALUE");
+
+        let refused = routes_set(State(state.clone()), WireJson(leaky))
+            .await
+            .into_response();
+        assert_eq!(
+            refused.status(),
+            StatusCode::BAD_REQUEST,
+            "a malformed declaration is the caller's to fix, never a server fault"
+        );
+        let text = body_text(refused).await;
+        assert_eq!(
+            text,
+            serde_json::json!({ "error": door.to_string() }).to_string(),
+            "the HTTP body must be the SHARED door's error, not a look-alike"
+        );
+        assert!(
+            !text.contains(pasted),
+            "the refusal echoed the offending element: {text}"
+        );
+
+        let Json(after) = routes_list(State(state.clone())).await.expect("list");
+        let keys: Vec<&str> = after.iter().map(|r| r.agent_type.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec!["enricher"],
+            "a refused declaration must leave no row"
         );
     }
 }

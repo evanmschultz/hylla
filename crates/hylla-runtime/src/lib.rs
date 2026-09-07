@@ -276,6 +276,26 @@ pub enum RuntimeError {
         /// Projection that was loaded — a path, never its content.
         path: std::path::PathBuf,
     },
+    /// A route's declared `kind` names no harness adapter this build ships. Never substituted: an
+    /// agent spawned through the wrong harness runs its declaration under a contract it was not
+    /// written against. Carries the route key and the vocabulary LABEL — neither is caller content.
+    #[error("route {agent_type:?}: no harness adapter for declared kind {kind:?}")]
+    UnknownHarnessKind {
+        /// `agent_routes` primary key of the offending declaration.
+        agent_type: String,
+        /// The declared harness label this build has no adapter for.
+        kind: String,
+    },
+    /// A route's `profile_name` resolves to no `harness_profiles` row. The foreign key refuses a
+    /// dangling name at WRITE, so this is the read-side guard against a row lowered against a
+    /// different database — a substituted profile would spawn the wrong argv under the right key.
+    #[error("route {agent_type:?}: harness profile {profile_name:?} is not declared")]
+    UnknownProfile {
+        /// `agent_routes` primary key of the offending declaration.
+        agent_type: String,
+        /// The `harness_profiles` key that resolved to nothing — a row key, not user content.
+        profile_name: String,
+    },
     /// Declared `argv` was empty — no program to exec, so no split can be produced.
     #[error("harness profile {name:?}: declared argv is empty")]
     EmptyArgv {

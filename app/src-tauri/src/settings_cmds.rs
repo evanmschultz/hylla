@@ -1,5 +1,8 @@
 //! Tauri settings commands: `settings.db`'s harness-profile + prompt-template
-//! CRUD surfaces (INV-204's declared harness tuple, INV-101's prompt registry).
+//! CRUD surfaces (INV-204's declared harness tuple, INV-101's prompt registry),
+//! plus the DECLARATION doors for workflow definitions and agent routes — the
+//! product surfaces a user declares an orchestration through instead of
+//! hand-writing `settings.db`.
 //!
 //! Thin `#[tauri::command]` wrappers over [`hylla_settings::SettingsDb`],
 //! mirroring the HTTP shims in `hylla-fe-api`'s devserver so the Tauri app and
@@ -34,9 +37,10 @@ use camino::Utf8PathBuf;
 use hylla_config::AlgoModelSetting;
 use hylla_fe_api::{WorkflowEvent, WorkflowEventPage};
 use hylla_settings::{
-    model_setting_key, strip_model_setting_prefix, ApiAuthMode, EventRow, HarnessProfile,
-    OutputMode, SettingsDb,
+    model_setting_key, strip_model_setting_prefix, AgentRouteRow, ApiAuthMode, EventRow,
+    HarnessProfile, OutputMode, SettingsDb,
 };
+use hylla_workflow::{WorkflowDefinition, WorkflowPersistError};
 use tauri::State;
 
 use crate::hylla::HyllaState;
@@ -533,6 +537,247 @@ pub async fn hylla_model_settings_delete(
     algo_id: String,
 ) -> Result<bool, String> {
     model_settings_delete_impl(state.settings(), &algo_id).await
+}
+
+// --- workflow definitions ---------------------------------------------------
+
+/// One `workflow_defs` row projected for a listing: identity and stamp only.
+///
+/// The DAG body is deliberately absent — a list screen renders names, and
+/// shipping every body would hand the FE definitions that have not passed
+/// [`WorkflowDefinition::load`]'s gates. [`hylla_workflow_get`] is the gated
+/// door to a body.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct WorkflowDefSummaryWire {
+    /// Stable workflow id (`workflow_defs` primary key).
+    pub id: String,
+    /// Human-facing name.
+    pub name: String,
+    /// Definition-format schema version as STORED — a row at another version is
+    /// listed rather than hidden, so an operator can see what must be replaced.
+    pub schema_version: i64,
+    /// Last-write time (Unix seconds).
+    pub updated_at: i64,
+}
+
+/// [`WorkflowPersistError`] → an IPC message naming WHAT was wrong.
+///
+/// Branches on the typed variant (never a message substring): `Invalid` carries
+/// one [`hylla_workflow::ValidationError`] per violation and its own `Display`
+/// renders only a COUNT, which tells an author nothing about which node to fix.
+fn render_persist_error(err: WorkflowPersistError) -> String {
+    match err {
+        WorkflowPersistError::Invalid(violations) => {
+            let detail = violations
+                .iter()
+                .map(|v| format!("{:?} at {}: {}", v.code, v.path, v.message))
+                .collect::<Vec<_>>()
+                .join("; ");
+            format!(
+                "workflow definition failed validation ({} violations): {detail}",
+                violations.len()
+            )
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Off-Tauri core of [`hylla_workflow_upsert`]: typed-deserialize then
+/// [`WorkflowDefinition::persist`], which runs static `validate()` and the
+/// schema-version gate BEFORE any row is written.
+///
+/// Deserialization is its own step so an unparseable body is named as a shape
+/// error rather than reaching the DAG gates at all.
+async fn workflow_upsert_impl(
+    settings: &SettingsDb,
+    definition: serde_json::Value,
+) -> Result<(), String> {
+    let def: WorkflowDefinition = serde_json::from_value(definition)
+        .map_err(|e| format!("workflow definition is not a valid DAG document: {e}"))?;
+    def.persist(settings).await.map_err(render_persist_error)
+}
+
+/// Declares a workflow definition (upsert on its `id`).
+///
+/// A definition that fails static validation or carries a foreign
+/// `schema_version` is REFUSED with the violating codes and paths, and NOTHING
+/// is written — the engine never sees a definition it cannot run.
+#[tauri::command]
+pub async fn hylla_workflow_upsert(
+    state: State<'_, HyllaState>,
+    definition: serde_json::Value,
+) -> Result<(), String> {
+    workflow_upsert_impl(state.settings(), definition).await
+}
+
+/// Off-Tauri core of [`hylla_workflow_list`]: every declared definition, fully
+/// drained (definition sets are small — no `limit`, so no cap to report).
+async fn workflow_list_impl(settings: &SettingsDb) -> Result<Vec<WorkflowDefSummaryWire>, String> {
+    let listing = settings
+        .workflow_list(None)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(listing
+        .items
+        .into_iter()
+        .map(|row| WorkflowDefSummaryWire {
+            id: row.id,
+            name: row.name,
+            schema_version: row.schema_version,
+            updated_at: row.updated_at.unix_timestamp(),
+        })
+        .collect())
+}
+
+/// Lists every declared workflow definition ordered by id (fully drained).
+#[tauri::command]
+pub async fn hylla_workflow_list(
+    state: State<'_, HyllaState>,
+) -> Result<Vec<WorkflowDefSummaryWire>, String> {
+    workflow_list_impl(state.settings()).await
+}
+
+/// Off-Tauri core of [`hylla_workflow_get`]: reads through
+/// [`WorkflowDefinition::load`], so a stored body that no longer parses,
+/// agrees with its envelope, or validates is surfaced LOUD instead of handed
+/// back. Miss = `Ok(None)`.
+async fn workflow_get_impl(
+    settings: &SettingsDb,
+    id: &str,
+) -> Result<Option<serde_json::Value>, String> {
+    let Some(def) = WorkflowDefinition::load(settings, id)
+        .await
+        .map_err(render_persist_error)?
+    else {
+        return Ok(None);
+    };
+    serde_json::to_value(&def)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+/// Fetches one declared workflow definition by id; a miss is `null`, never a
+/// substituted default. A stored definition that fails the read gates is a
+/// typed IPC error.
+#[tauri::command]
+pub async fn hylla_workflow_get(
+    state: State<'_, HyllaState>,
+    id: String,
+) -> Result<Option<serde_json::Value>, String> {
+    workflow_get_impl(state.settings(), &id).await
+}
+
+// --- agent routes -----------------------------------------------------------
+
+/// One `agent_routes` row on the wire (DL-188's declared `agent_type` binding).
+///
+/// `upstream_env_names` carries variable NAMES only. There is deliberately NO
+/// env-VALUE field: values live in the environment and are read at spawn time
+/// (HYLLA.md §12), and [`SettingsDb::routes_set`] refuses a non-NAME element
+/// ahead of serialization.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRouteWire {
+    /// Declaration key a spawn resolves by.
+    pub agent_type: String,
+    /// Harness kind label, kept verbatim (no compiled vocabulary).
+    pub kind: String,
+    /// `harness_profiles.name` this route spawns through (live foreign key).
+    pub profile_name: String,
+    /// Model id handed to the harness.
+    pub model: String,
+    /// Reference to the lagom policy asset sealed at spawn.
+    pub base_policy_ref: String,
+    /// `argv[0]` of the upstream command.
+    pub upstream_command: String,
+    /// Upstream arguments, stored as declared. Crosses IPC as a JSON array and
+    /// is never joined/shell-split — a round trip would tear any element
+    /// containing a space.
+    #[serde(default)]
+    pub upstream_args: Vec<String>,
+    /// NAMES of the environment variables the upstream command needs.
+    #[serde(default)]
+    pub upstream_env_names: Vec<String>,
+    /// Last-write time (Unix seconds), OUTPUT-only (restamped on write).
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+/// Projects a stored [`AgentRouteRow`] to its wire form.
+fn to_wire_route(r: AgentRouteRow) -> AgentRouteWire {
+    AgentRouteWire {
+        agent_type: r.agent_type,
+        kind: r.kind,
+        profile_name: r.profile_name,
+        model: r.model,
+        base_policy_ref: r.base_policy_ref,
+        upstream_command: r.upstream_command,
+        upstream_args: r.upstream_args,
+        upstream_env_names: r.upstream_env_names,
+        updated_at: r.updated_at.unix_timestamp(),
+    }
+}
+
+/// Wire → [`AgentRouteRow`]. `updated_at` is copied from `donor` (the
+/// un-nameable `OffsetDateTime`, same workaround as the harness wire) and is
+/// overwritten by `routes_set`'s restamp before it reaches storage.
+fn from_wire_route(wire: AgentRouteWire, donor: &HarnessProfile) -> AgentRouteRow {
+    AgentRouteRow {
+        agent_type: wire.agent_type,
+        kind: wire.kind,
+        profile_name: wire.profile_name,
+        model: wire.model,
+        base_policy_ref: wire.base_policy_ref,
+        upstream_command: wire.upstream_command,
+        upstream_args: wire.upstream_args,
+        upstream_env_names: wire.upstream_env_names,
+        updated_at: donor.updated_at,
+    }
+}
+
+/// Off-Tauri core of [`hylla_routes_set`]. The env-NAME screen and the key
+/// screen both live in [`SettingsDb::routes_set`]; this path adds none of its
+/// own, so the IPC door and the devserver door cannot decide the same
+/// declaration differently.
+async fn routes_set_impl(
+    settings: &SettingsDb,
+    donor: &HarnessProfile,
+    wire: AgentRouteWire,
+) -> Result<(), String> {
+    settings
+        .routes_set(&from_wire_route(wire, donor))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Declares an agent route (upsert on `agent_type`).
+///
+/// An `upstream_env_names` element that is not a canonical variable NAME is
+/// REFUSED before serialization, so a pasted secret VALUE never reaches disk;
+/// the refusal names the column and position, never the offending element.
+#[tauri::command]
+pub async fn hylla_routes_set(
+    state: State<'_, HyllaState>,
+    route: AgentRouteWire,
+) -> Result<(), String> {
+    routes_set_impl(state.settings(), state.harness_ts_donor(), route).await
+}
+
+/// Off-Tauri core of [`hylla_routes_list`]: every route, fully drained.
+async fn routes_list_impl(settings: &SettingsDb) -> Result<Vec<AgentRouteWire>, String> {
+    let listing = settings
+        .routes_list(None)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(listing.items.into_iter().map(to_wire_route).collect())
+}
+
+/// Lists every declared agent route ordered by `agent_type` (fully drained).
+#[tauri::command]
+pub async fn hylla_routes_list(
+    state: State<'_, HyllaState>,
+) -> Result<Vec<AgentRouteWire>, String> {
+    routes_list_impl(state.settings()).await
 }
 
 #[cfg(test)]
@@ -1104,5 +1349,170 @@ mod tests {
             v["payload"]
         );
         assert_eq!(v["payload"]["nested"]["n"], serde_json::json!(1));
+    }
+
+    // --- declaration doors --------------------------------------------------
+
+    /// A single-agent definition at the current schema version, `id`/`name`
+    /// distinct so a read-back that crossed the two is visible.
+    fn declaration(id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "name": format!("name-of-{id}"),
+            "schema_version": hylla_workflow::DEFINITION_SCHEMA_VERSION,
+            "graph": {
+                "nodes": [
+                    { "kind": "agent", "id": "a", "agent_type": "enrichment", "inputs": {} }
+                ],
+                "edges": []
+            }
+        })
+    }
+
+    /// The declaration gate, both directions in one observable: a VALID
+    /// definition declared through the command reads back through the gated read
+    /// path, and an INVALID one (two nodes sharing id `a`) is refused with its
+    /// violating code and stores NOTHING.
+    ///
+    /// The valid arm is the positive control: a gate that refused everything
+    /// would fail here, so "refused" alone cannot pass this test.
+    #[tokio::test]
+    async fn a_declared_workflow_reads_back_and_an_invalid_one_is_refused() {
+        let db = db().await;
+
+        workflow_upsert_impl(&db, declaration("wf-good"))
+            .await
+            .expect("a valid declaration must persist");
+        let read = workflow_get_impl(&db, "wf-good")
+            .await
+            .expect("read")
+            .expect("the declared definition must be present");
+        assert_eq!(
+            read,
+            declaration("wf-good"),
+            "the definition did not survive the declaration round trip"
+        );
+
+        let mut invalid = declaration("wf-bad");
+        let nodes = invalid["graph"]["nodes"]
+            .as_array_mut()
+            .expect("nodes array");
+        nodes.push(nodes[0].clone());
+
+        let refusal = workflow_upsert_impl(&db, invalid)
+            .await
+            .expect_err("a duplicate-id definition must be refused");
+        assert!(
+            refusal.contains("DuplicateId"),
+            "the refusal must name what was wrong, got {refusal:?}"
+        );
+        assert!(
+            workflow_get_impl(&db, "wf-bad")
+                .await
+                .expect("read")
+                .is_none(),
+            "a refused definition must leave no row for the engine to trip over"
+        );
+
+        let listed = workflow_list_impl(&db).await.expect("list");
+        let ids: Vec<&str> = listed.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["wf-good"],
+            "only the accepted declaration may be listed"
+        );
+        assert_eq!(listed[0].name, "name-of-wf-good");
+    }
+
+    /// A body that is not a DAG document at all is named as a shape error before
+    /// it can reach the DAG gates, and stores nothing.
+    #[tokio::test]
+    async fn a_non_dag_body_is_refused_as_a_shape_error() {
+        let db = db().await;
+        let err = workflow_upsert_impl(&db, serde_json::json!({ "junk": 1 }))
+            .await
+            .expect_err("a non-DAG body must be refused");
+        assert!(err.contains("not a valid DAG document"), "got {err:?}");
+        assert!(workflow_list_impl(&db).await.expect("list").is_empty());
+    }
+
+    /// A route whose every column carries a distinct value, so a read-back that
+    /// crossed two fields is visible rather than masked by shared content.
+    fn route_wire(agent_type: &str) -> AgentRouteWire {
+        AgentRouteWire {
+            agent_type: agent_type.into(),
+            kind: "claude-code".into(),
+            profile_name: "claude".into(),
+            model: "opus".into(),
+            base_policy_ref: "packaging/lagom/researcher.toml".into(),
+            upstream_command: "claude".into(),
+            // "b c" holds an embedded space: a join/split round trip would tear it.
+            upstream_args: vec!["-p".into(), "b c".into()],
+            // Synthetic NAME outside the reserved `HYLLA_` prefix; no real
+            // credential appears here.
+            upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".into()],
+            updated_at: 0,
+        }
+    }
+
+    /// A declared route reads back column-for-column, and `updated_at` is the
+    /// repo's stamp rather than the caller's — the write door owns the clock.
+    #[tokio::test]
+    async fn a_declared_route_reads_back_every_column() {
+        let db = db().await;
+        let donor = seeded_with_donor(&db).await;
+
+        routes_set_impl(&db, &donor, route_wire("enricher"))
+            .await
+            .expect("a valid route must persist");
+
+        let listed = routes_list_impl(&db).await.expect("list");
+        assert_eq!(listed.len(), 1, "exactly the declared route");
+        let got = &listed[0];
+        assert_eq!(got.agent_type, "enricher");
+        assert_eq!(got.kind, "claude-code");
+        assert_eq!(got.profile_name, "claude");
+        assert_eq!(got.model, "opus");
+        assert_eq!(got.base_policy_ref, "packaging/lagom/researcher.toml");
+        assert_eq!(got.upstream_command, "claude");
+        assert_eq!(got.upstream_args, vec!["-p".to_owned(), "b c".to_owned()]);
+        assert_eq!(
+            got.upstream_env_names,
+            vec!["SYNTHETIC_TOKEN_NAME".to_owned()]
+        );
+        assert!(
+            got.updated_at > 0,
+            "the repo must restamp, not carry the caller's 0"
+        );
+    }
+
+    /// An env element that is a VALUE rather than a NAME is refused before
+    /// serialization: no row lands, and the refusal never renders the element —
+    /// it may BE the secret the screen exists to catch.
+    #[tokio::test]
+    async fn a_route_env_value_is_refused_and_never_echoed() {
+        let db = db().await;
+        let donor = seeded_with_donor(&db).await;
+
+        // Name-illegal characters, so nothing here can be read as a variable NAME.
+        let pasted = "sk-synthetic/NOT+A+NAME=";
+        let mut wire = route_wire("enricher");
+        wire.upstream_env_names = vec![pasted.into()];
+
+        let refusal = routes_set_impl(&db, &donor, wire)
+            .await
+            .expect_err("an env VALUE must be refused");
+        assert!(
+            !refusal.contains(pasted),
+            "the refusal echoed the offending element: {refusal:?}"
+        );
+        assert!(
+            refusal.contains("upstream_env_names"),
+            "the refusal must name the column, got {refusal:?}"
+        );
+        assert!(
+            routes_list_impl(&db).await.expect("list").is_empty(),
+            "a refused declaration must leave no row"
+        );
     }
 }

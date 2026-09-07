@@ -12,9 +12,13 @@
 
 use std::path::Path;
 
-use hylla_harness::{ApiConfig, AuthMode, ConfigSeed, HarnessProfile, OutputMode, Policy};
+use hylla_harness::{
+    AgentRoute, ApiConfig, AuthMode, ConfigSeed, ExtraSeedFile, HarnessKind, HarnessProfile,
+    OutputMode, Policy, SpawnCredentials, ToolDef, UpstreamCommand,
+};
 use hylla_settings::{
-    ApiAuthMode, HarnessProfile as DeclaredProfile, OutputMode as DeclaredOutputMode,
+    AgentRouteRow, ApiAuthMode, HarnessProfile as DeclaredProfile,
+    OutputMode as DeclaredOutputMode, SettingsDb,
 };
 
 use crate::RuntimeError;
@@ -124,6 +128,116 @@ pub fn load_base_policy(path: impl AsRef<Path>) -> Result<Policy, RuntimeError> 
         });
     }
     Ok(policy)
+}
+
+/// The spawn-scoped half of an [`AgentRoute`] — everything the `agent_routes` row deliberately
+/// does not hold (`migrate.rs` `DDL_V12` docs): identity and content that varies per SPAWN, not
+/// per route, so a column for it would be a second source of truth or compiled-in policy.
+///
+/// Taken as ONE argument rather than six so the lowering's row-derived half stays legible at the
+/// call site: the caller supplies this whole struct, and everything else comes off the row.
+#[derive(Debug, Clone)]
+pub struct SpawnInputs {
+    /// TRUSTED prompt text. Rendered by the caller from the prompt registry (per node-type ×
+    /// action × profile); never synthesized here, where a fallback would be compiled-in policy.
+    pub task_text: String,
+    /// Isolated agent identity recorded on the audit run — minted per spawn.
+    pub agent_id: String,
+    /// Live `tools/list` schemas the authority compiler reads. Probed from the upstream at spawn,
+    /// so it can only ever be caller-supplied.
+    pub pin_tools: Vec<ToolDef>,
+    /// Bind a fixed GDD write identity on the upstream.
+    pub bind_gdd_identity: bool,
+    /// Spawn-time auth. NEVER persisted: a credential has a home in the environment and none on
+    /// disk (HYLLA.md §12).
+    pub credentials: SpawnCredentials,
+    /// Extra opaque files seeded into the run tree before spawn (rendered usage skills).
+    pub extra_seed_files: Vec<ExtraSeedFile>,
+}
+
+/// Lowers a persisted `agent_routes` row into the spawnable [`AgentRoute`].
+///
+/// The missing half of DL-188: the table stores the DECLARATION, this resolves it. Five route
+/// fields come off the row (`kind`, the `profile_name` referent, `model`, the `base_policy_ref`
+/// asset, and the `upstream_command`/`upstream_args` pair); the other six are per-SPAWN and
+/// arrive in [`SpawnInputs`].
+///
+/// `policy_root` is the directory `base_policy_ref` is relative to (the row ships repo-relative
+/// refs such as `packaging/lagom/researcher.toml`). Caller-supplied because a compiled-in asset
+/// root is exactly the policy HYLLA.md §1 forbids.
+///
+/// **`upstream_env_names` IS NOT LOWERED, AND THAT IS THE POINT.** `UpstreamCommand::env` carries
+/// name→VALUE pairs and the whole command is serialized into the persisted `MintRecord`, where
+/// `persist_mint`'s `reject_persisted_env` refuses ANY env entry before a byte is written. So a
+/// value resolved here would either land on disk or hard-fail the mint; the declared NAMES stay on
+/// the row the caller already holds, resolved at spawn time exactly as
+/// [`crate::run::with_resolved_api_key`] resolves the profile's own key variable — onto a
+/// spawn-scoped clone that no write path sees.
+///
+/// Nothing is defaulted: an unresolvable referent is a typed refusal, never a partially-populated
+/// route, because a route that silently substituted a profile or an open ceiling would spawn an
+/// agent under authority its declaration never granted.
+///
+/// # Errors
+/// [`RuntimeError::UnknownHarnessKind`], [`RuntimeError::UnknownProfile`],
+/// [`RuntimeError::Settings`] from the profile read, whatever [`to_harness_profile`] refuses for
+/// the referenced profile, and whatever [`load_base_policy`] refuses for the referenced asset.
+pub async fn to_agent_route(
+    db: &SettingsDb,
+    row: &AgentRouteRow,
+    policy_root: &Path,
+    spawn: SpawnInputs,
+) -> Result<AgentRoute, RuntimeError> {
+    let kind = harness_kind(row)?;
+    let declared =
+        db.harness_get(&row.profile_name)
+            .await?
+            .ok_or_else(|| RuntimeError::UnknownProfile {
+                agent_type: row.agent_type.clone(),
+                profile_name: row.profile_name.clone(),
+            })?;
+    let profile = to_harness_profile(&declared)?;
+    let base_policy = load_base_policy(policy_root.join(&row.base_policy_ref))?;
+
+    Ok(AgentRoute {
+        kind,
+        profile,
+        task_text: spawn.task_text,
+        model: row.model.clone(),
+        agent_id: spawn.agent_id,
+        base_policy,
+        pin_tools: spawn.pin_tools,
+        upstream: UpstreamCommand {
+            command: row.upstream_command.clone(),
+            args: row.upstream_args.clone(),
+            env: Vec::new(),
+        },
+        bind_gdd_identity: spawn.bind_gdd_identity,
+        credentials: spawn.credentials,
+        extra_seed_files: spawn.extra_seed_files,
+    })
+}
+
+/// Resolves the row's declared `kind` label to the adapter that drives it.
+///
+/// The column is stored verbatim because no compiled vocabulary decides which kinds may be
+/// DECLARED (`routes.rs` column docs); [`HarnessKind`] is nevertheless the set this build ships
+/// adapters for, so a label outside it is a refusal rather than a substituted adapter — spawning
+/// the wrong harness would run the declaration under a contract it was never written against. The
+/// labels match the audit `harness` column, so a row and its audit rows read the same.
+///
+/// The rejected label is NAMED: it is a vocabulary token, not caller content, and a refusal that
+/// hides which spelling failed cannot be acted on.
+fn harness_kind(row: &AgentRouteRow) -> Result<HarnessKind, RuntimeError> {
+    match row.kind.as_str() {
+        "claude" => Ok(HarnessKind::Claude),
+        "codex" => Ok(HarnessKind::Codex),
+        "omp" => Ok(HarnessKind::Omp),
+        _ => Err(RuntimeError::UnknownHarnessKind {
+            agent_type: row.agent_type.clone(),
+            kind: row.kind.clone(),
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -393,6 +507,298 @@ mod tests {
                 assert_eq!(path, missing);
             }
             other => panic!("expected Policy(Io), got {other:?}"),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // to_agent_route — the persisted row → spawnable route lowering
+    // -----------------------------------------------------------------------
+
+    /// The `harness_profiles` referent every route below names.
+    const PROFILE: &str = "lowering-profile";
+    /// Synthetic env NAME the route declares, and a VALUE shaped so nothing real resembles it.
+    /// The variable is SET in-process by the secrets test, so a lowering that resolved it would
+    /// have something to leak — an unset variable would pass that test vacuously.
+    const ENV_NAME: &str = "SYNTHETIC_LOWERING_TOKEN";
+    const ENV_VALUE: &str = "synthetic-not-a-real-key-lowering";
+
+    /// Repo root: `base_policy_ref` is stored repo-relative (`packaging/lagom/…`), and nextest
+    /// gives no cwd guarantee, so the root is resolved from the manifest.
+    fn policy_root() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// A real ON-DISK settings.db. In-memory would not prove what `routes_set` persists.
+    async fn on_disk(dir: &tempfile::TempDir) -> hylla_settings::SettingsDb {
+        let path = dir.path().join("settings.db");
+        let path = path.to_str().expect("temp path is utf8").to_owned();
+        hylla_settings::SettingsDb::open(path.as_str())
+            .await
+            .expect("open settings.db")
+    }
+
+    /// The declared profile a route resolves to. `argv[2]` carries an embedded space so a
+    /// re-split is visible, and the program name is distinctive so a substituted default is too.
+    fn profile_row(name: &str, argv: Vec<String>) -> DeclaredProfile {
+        DeclaredProfile {
+            name: name.to_string(),
+            argv,
+            ..declared()
+        }
+    }
+
+    /// The declared route. EVERY row-derived field carries a value no default could produce:
+    /// `codex` is not the seeded default kind, `researcher.toml` is not the enrichment ceiling
+    /// the sibling tests load, and the model/upstream strings appear nowhere else in the crate.
+    fn route_row(agent_type: &str) -> AgentRouteRow {
+        AgentRouteRow {
+            agent_type: agent_type.to_owned(),
+            kind: "codex".to_owned(),
+            profile_name: PROFILE.to_owned(),
+            model: "declared-lowering-model".to_owned(),
+            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            upstream_command: "declared-upstream".to_owned(),
+            upstream_args: vec!["serve".to_owned(), "two words".to_owned()],
+            upstream_env_names: vec![ENV_NAME.to_owned()],
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
+    /// The caller half — values distinct from every row-derived one, so a lowering that crossed
+    /// the two halves is visible rather than masked.
+    fn spawn_inputs() -> SpawnInputs {
+        SpawnInputs {
+            task_text: "declared task text".to_string(),
+            agent_id: "agent-lowering-oracle".to_string(),
+            pin_tools: Vec::new(),
+            bind_gdd_identity: false,
+            credentials: SpawnCredentials::None,
+            extra_seed_files: Vec::new(),
+        }
+    }
+
+    /// Tool key SET of a loaded ceiling — the projection's identity, independent of ordering.
+    fn tool_names(policy: &Policy) -> std::collections::BTreeSet<String> {
+        policy.tools.keys().cloned().collect()
+    }
+
+    /// Persist the referent profile and the route, then read the route BACK. The lowering is
+    /// always driven from the read-back row: a hand-built row would prove nothing about what
+    /// `routes_set` actually stores.
+    async fn seeded(
+        db: &hylla_settings::SettingsDb,
+        argv: Vec<String>,
+        row: &AgentRouteRow,
+    ) -> AgentRouteRow {
+        db.harness_upsert(&profile_row(PROFILE, argv))
+            .await
+            .expect("persist the referent profile");
+        db.routes_set(row).await.expect("persist the route");
+        db.routes_get(&row.agent_type)
+            .await
+            .expect("read the route")
+            .expect("the route exists")
+    }
+
+    /// THE ORACLE: every row-derived field of the lowered route carries the DECLARED value.
+    ///
+    /// Each assertion is discriminating on its own — no asserted value is a default, a literal
+    /// this crate produces elsewhere, or equal to another field — so replacing any single
+    /// row-derived expression with a constant fails HERE rather than downstream.
+    ///
+    /// The ceiling is compared as a SET against the same asset loaded directly, with the OTHER
+    /// shipped projection as the discriminator: without that `assert_ne`, a hardcoded ref would
+    /// pass whenever the two projections happened to agree.
+    #[tokio::test]
+    async fn a_persisted_route_lowers_with_every_declared_value_carried() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        let declared_route = route_row("enricher");
+        let read = seeded(
+            &db,
+            vec![
+                "lowering-program".to_string(),
+                "--declared".to_string(),
+                "two words".to_string(),
+            ],
+            &declared_route,
+        )
+        .await;
+
+        let route = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+            .await
+            .expect("a declared route lowers");
+
+        assert_eq!(route.kind, HarnessKind::Codex);
+        assert_eq!(route.model, declared_route.model);
+        assert_eq!(route.upstream.command, declared_route.upstream_command);
+        assert_eq!(route.upstream.args, declared_route.upstream_args);
+        // The referent's OWN argv reached the tuple: `cmd` + `args`, embedded space intact.
+        assert_eq!(route.profile.cmd, "lowering-program");
+        assert_eq!(route.profile.args, vec!["--declared", "two words"]);
+
+        let expected = load_base_policy(policy_root().join(&declared_route.base_policy_ref))
+            .expect("the declared asset loads");
+        let other = load_base_policy(policy_root().join("packaging/lagom/enrichment.toml"))
+            .expect("the sibling asset loads");
+        assert_ne!(
+            tool_names(&expected),
+            tool_names(&other),
+            "the two shipped projections must differ, or the ref is untestable"
+        );
+        assert_eq!(tool_names(&route.base_policy), tool_names(&expected));
+        assert_eq!(
+            route.base_policy.default_presence,
+            Policy::sealed().default_presence
+        );
+
+        // The caller half is carried too, and is distinct from every row-derived value above.
+        assert_eq!(route.task_text, "declared task text");
+        assert_eq!(route.agent_id, "agent-lowering-oracle");
+    }
+
+    /// THE SECRET BOUNDARY: the row declares an env NAME, the variable IS set in this process,
+    /// and no value reaches the route or the database.
+    ///
+    /// `upstream.env` must stay EMPTY for a second reason beyond leakage: `persist_mint` refuses
+    /// a `MintRecord` carrying any env entry, so a populated leg would hard-fail every spawn.
+    #[tokio::test]
+    async fn a_declared_env_name_never_resolves_into_the_route_or_the_database() {
+        // SAFETY: nextest runs each test in its own process, so no other test observes this.
+        unsafe { std::env::set_var(ENV_NAME, ENV_VALUE) };
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        let read = seeded(
+            &db,
+            vec!["lowering-program".to_string()],
+            &route_row("enricher"),
+        )
+        .await;
+        assert_eq!(
+            read.upstream_env_names,
+            vec![ENV_NAME.to_string()],
+            "the NAME must persist, or the negative below is vacuous"
+        );
+
+        let route = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+            .await
+            .expect("a declared route lowers");
+
+        assert!(route.upstream.env.is_empty(), "{:?}", route.upstream);
+        let rendered = format!("{route:?}");
+        // Positive control: the rendering IS non-vacuous, so the negative cannot pass by the
+        // route rendering nothing at all. Anchored on the CALLER half — anchoring on a
+        // row-derived field would make this control fail as collateral whenever a mutation to
+        // that field is under test, reporting "vacuous" for a rendering that is nothing of the
+        // kind.
+        assert!(
+            rendered.contains("agent-lowering-oracle"),
+            "vacuous rendering: {rendered}"
+        );
+        assert!(!rendered.contains(ENV_VALUE), "value leaked: {rendered}");
+
+        drop(db);
+        let bytes = std::fs::read(tmp.path().join("settings.db")).expect("read raw settings.db");
+        assert!(
+            !bytes
+                .windows(ENV_VALUE.len())
+                .any(|window| window == ENV_VALUE.as_bytes()),
+            "the resolved value reached settings.db"
+        );
+        assert!(
+            bytes
+                .windows(ENV_NAME.len())
+                .any(|window| window == ENV_NAME.as_bytes()),
+            "positive control: the declared NAME must be on disk"
+        );
+    }
+
+    /// CONTROL: a referent that cannot lower fails LOUD with the profile's own typed error, never
+    /// a route holding a substituted or empty tuple. Reached through the real write door — an
+    /// empty `argv` is persistable, so this is a row a user can actually create.
+    #[tokio::test]
+    async fn a_referent_that_cannot_lower_refuses_instead_of_yielding_a_route() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        let read = seeded(&db, Vec::new(), &route_row("enricher")).await;
+
+        let err = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+            .await
+            .expect_err("an unlowerable referent must refuse");
+
+        match err {
+            RuntimeError::EmptyArgv { name } => assert_eq!(name, PROFILE),
+            other => panic!("expected EmptyArgv, got {other:?}"),
+        }
+    }
+
+    /// CONTROL: a `base_policy_ref` that does not load refuses by PATH. A route that fell back to
+    /// a default `Policy` would install passthrough as the ceiling an overlay may only narrow.
+    #[tokio::test]
+    async fn a_base_policy_ref_that_does_not_load_refuses_instead_of_defaulting() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        let mut declared_route = route_row("enricher");
+        declared_route.base_policy_ref = "packaging/lagom/no-such.toml".to_owned();
+        let read = seeded(&db, vec!["lowering-program".to_string()], &declared_route).await;
+
+        let err = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+            .await
+            .expect_err("an absent ceiling must refuse");
+
+        match err {
+            RuntimeError::Policy(lagom_config::ConfigError::Io { path, .. }) => {
+                assert_eq!(path, policy_root().join("packaging/lagom/no-such.toml"));
+            }
+            other => panic!("expected Policy(Io), got {other:?}"),
+        }
+    }
+
+    /// CONTROL: a declared `kind` this build ships no adapter for is refused BY LABEL, never
+    /// resolved to a nearest neighbour. `claude-code` is the near-miss spelling already used as a
+    /// sample in `hylla-settings`, so the refusal is not merely rejecting nonsense.
+    #[tokio::test]
+    async fn a_kind_with_no_adapter_is_refused_by_label() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        let mut declared_route = route_row("enricher");
+        declared_route.kind = "claude-code".to_owned();
+        let read = seeded(&db, vec!["lowering-program".to_string()], &declared_route).await;
+
+        let err = to_agent_route(&db, &read, &policy_root(), spawn_inputs())
+            .await
+            .expect_err("an unshipped kind must refuse");
+
+        match err {
+            RuntimeError::UnknownHarnessKind { agent_type, kind } => {
+                assert_eq!(agent_type, "enricher");
+                assert_eq!(kind, "claude-code");
+            }
+            other => panic!("expected UnknownHarnessKind, got {other:?}"),
+        }
+    }
+
+    /// GUARD: a row whose referent is absent from THIS database refuses by name. The foreign key
+    /// blocks such a row at `routes_set`, so it is built by hand here — the reachable shape is a
+    /// row read from one database and lowered against another.
+    #[tokio::test]
+    async fn a_row_whose_referent_is_absent_refuses_by_name() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+
+        let err = to_agent_route(&db, &route_row("enricher"), &policy_root(), spawn_inputs())
+            .await
+            .expect_err("an absent referent must refuse");
+
+        match err {
+            RuntimeError::UnknownProfile {
+                agent_type,
+                profile_name,
+            } => {
+                assert_eq!(agent_type, "enricher");
+                assert_eq!(profile_name, PROFILE);
+            }
+            other => panic!("expected UnknownProfile, got {other:?}"),
         }
     }
 }

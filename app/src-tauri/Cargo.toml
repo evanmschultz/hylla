@@ -65,6 +65,9 @@ camino = "1"
 hylla-fe-api = { path = "../../crates/hylla-fe-api" }
 hylla-model = { path = "../../crates/hylla-model" }
 hylla-settings = { path = "../../crates/hylla-settings" }
+# The DAG types + `validate()`: the declaration gate must run on THIS side of the
+# IPC boundary, so a malformed definition never reaches `workflow_defs`.
+hylla-workflow = { path = "../../crates/hylla-workflow" }
 hylla-storage = { path = "../../crates/hylla-storage" }
 hylla-storage-libsql = { path = "../../crates/hylla-storage-libsql" }
 hylla-search = { path = "../../crates/hylla-search" }

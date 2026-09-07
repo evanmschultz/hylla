@@ -18,6 +18,11 @@ hylla-storage = { path = "../hylla-storage" }
 hylla-storage-libsql = { path = "../hylla-storage-libsql", optional = true }
 # Devserver-only (D2): trust/settings HTTP shims for browser-context Playwright.
 hylla-settings = { path = "../hylla-settings", optional = true }
+# Devserver-only: the workflow declaration door. `settings.db` stores the DAG as
+# an opaque `Value`, so the validate + schema-version gates live in the typed
+# crate; the HTTP shim must reach them or the browser would accept a definition
+# the desktop refuses.
+hylla-workflow = { path = "../hylla-workflow", optional = true }
 hylla-ingest = { path = "../hylla-ingest" }
 hylla-search = { path = "../hylla-search" }
 hylla-enrich = { path = "../hylla-enrich" }
@@ -37,7 +42,7 @@ tracing = { workspace = true }
 [features]
 # Enables the axum `devserver` bin (binds a concrete `LibsqlStorage` core).
 # Kept off the default set so `cargo check -p hylla-fe-api` links no adapter.
-devserver = ["dep:hylla-storage-libsql", "dep:hylla-settings"]
+devserver = ["dep:hylla-storage-libsql", "dep:hylla-settings", "dep:hylla-workflow"]
 # Re-exports `hylla_ingest::testing` so a consumer's OWN test build can mint
 # an in-process embedding runtime without taking a private `hylla-ingest`
 # dependency. Consumers enable it as a DEV-dependency feature; a shipped
