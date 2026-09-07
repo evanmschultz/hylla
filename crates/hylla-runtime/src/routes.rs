@@ -10,7 +10,7 @@
 //! model, URL, timeout, or output mode is synthesized here; a shape Hylla cannot express is a
 //! typed [`RuntimeError`], never a default.
 
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 use hylla_harness::{
     AgentRoute, ApiConfig, AuthMode, ConfigSeed, ExtraSeedFile, HarnessKind, HarnessProfile,
@@ -216,6 +216,53 @@ pub async fn to_agent_route(
         credentials: spawn.credentials,
         extra_seed_files: spawn.extra_seed_files,
     })
+}
+
+/// Resolves EVERY persisted `agent_routes` row into the spawn table a workflow run keys by
+/// `agent_type` — the whole-table half of [`to_agent_route`], and the last structural step before a
+/// run is composed from real persisted declarations rather than hand-built values.
+///
+/// The read is LIMIT-LESS: `routes_list(None)` cursor-drains and its `Listing::truncated` is
+/// documented `false` for a fully drained read, so the table is the complete declaration and there
+/// is no cap to report (SPEC §1.1.22).
+///
+/// `inputs` supplies the per-SPAWN half for each key. It is caller-owned rather than sourced here
+/// for the reason `agent_routes` omits those six columns: `task_text`, identity, live tool schemas
+/// and credentials are not per-route state, and a value invented here would be exactly the
+/// compiled-in policy HYLLA.md §1 forbids. Extra keys in `inputs` naming no persisted route are
+/// IGNORED — the declaration on disk is what decides which routes exist.
+///
+/// **EVERY row is checked for its caller half BEFORE any route is lowered**, so a missing entry
+/// cannot yield a table holding some routes and a half-populated one for the rest. Refusal is the
+/// only alternative to synthesizing the absent half.
+///
+/// # Errors
+/// [`RuntimeError::MissingSpawnInputs`] naming the unsupplied key, [`RuntimeError::Settings`] from
+/// the table read, and whatever [`to_agent_route`] refuses for any single row.
+pub async fn resolve_route_table(
+    db: &SettingsDb,
+    policy_root: &Path,
+    inputs: &HashMap<String, SpawnInputs>,
+) -> Result<HashMap<String, AgentRoute>, RuntimeError> {
+    let rows = db.routes_list(None).await?.items;
+
+    let mut pending = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let spawn =
+            inputs
+                .get(&row.agent_type)
+                .ok_or_else(|| RuntimeError::MissingSpawnInputs {
+                    agent_type: row.agent_type.clone(),
+                })?;
+        pending.push((row, spawn.clone()));
+    }
+
+    let mut table = HashMap::with_capacity(pending.len());
+    for (row, spawn) in pending {
+        let route = to_agent_route(db, row, policy_root, spawn).await?;
+        table.insert(row.agent_type.clone(), route);
+    }
+    Ok(table)
 }
 
 /// Resolves the row's declared `kind` label to the adapter that drives it.
@@ -799,6 +846,117 @@ mod tests {
                 assert_eq!(profile_name, PROFILE);
             }
             other => panic!("expected UnknownProfile, got {other:?}"),
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // resolve_route_table — the whole persisted table → keyed spawn table
+    // -----------------------------------------------------------------------
+
+    /// A SECOND referent, whose `argv[0]` differs from the first, so a table that paired a key with
+    /// the wrong row's profile is visible rather than masked by both rows agreeing.
+    const SECOND_PROFILE: &str = "lowering-profile-second";
+
+    /// Persist TWO routes under DISTINCT profiles through the real write door. Mirrors [`seeded`]'s
+    /// posture — the lowering is always driven from what `routes_set` actually stored.
+    async fn seeded_pair(db: &hylla_settings::SettingsDb) {
+        db.harness_upsert(&profile_row(
+            PROFILE,
+            vec!["first-program".to_string(), "two words".to_string()],
+        ))
+        .await
+        .expect("persist the first referent");
+        db.harness_upsert(&profile_row(
+            SECOND_PROFILE,
+            vec!["second-program".to_string()],
+        ))
+        .await
+        .expect("persist the second referent");
+
+        db.routes_set(&route_row("enricher"))
+            .await
+            .expect("persist the first route");
+        let mut second = route_row("mapper");
+        second.profile_name = SECOND_PROFILE.to_owned();
+        db.routes_set(&second)
+            .await
+            .expect("persist the second route");
+    }
+
+    /// The caller half for one key, with the key woven into `agent_id` so a table that crossed a
+    /// row with another row's inputs fails HERE rather than at spawn.
+    fn inputs_for(agent_type: &str) -> SpawnInputs {
+        SpawnInputs {
+            agent_id: format!("agent-for-{agent_type}"),
+            ..spawn_inputs()
+        }
+    }
+
+    /// POSITIVE CONTROL: the whole persisted table resolves, keyed by `agent_type`, each entry
+    /// carrying the profile ITS OWN row references.
+    ///
+    /// Without this the refusal oracle below is satisfied by a stub returning `Err`
+    /// unconditionally. The two profiles carry different programs and the two callers different
+    /// ids, so a cross-paired table cannot pass.
+    #[tokio::test]
+    async fn resolve_route_table_returns_every_declared_route_keyed_by_agent_type() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        seeded_pair(&db).await;
+
+        let inputs = HashMap::from([
+            ("enricher".to_string(), inputs_for("enricher")),
+            ("mapper".to_string(), inputs_for("mapper")),
+        ]);
+
+        let table = resolve_route_table(&db, &policy_root(), &inputs)
+            .await
+            .expect("both declared routes resolve");
+
+        assert_eq!(table.len(), 2, "every persisted row must appear");
+
+        let enricher = table.get("enricher").expect("enricher route");
+        assert_eq!(enricher.profile.cmd, "first-program");
+        assert_eq!(enricher.profile.args, vec!["two words"]);
+        assert_eq!(enricher.agent_id, "agent-for-enricher");
+
+        let mapper = table.get("mapper").expect("mapper route");
+        assert_eq!(mapper.profile.cmd, "second-program");
+        assert!(mapper.profile.args.is_empty());
+        assert_eq!(mapper.agent_id, "agent-for-mapper");
+
+        // Row-derived values reached both entries, so the table is not half-lowered.
+        assert_eq!(enricher.kind, HarnessKind::Codex);
+        assert_eq!(mapper.model, route_row("mapper").model);
+    }
+
+    /// THE ORACLE: a persisted row the caller supplied no [`SpawnInputs`] for is a typed refusal
+    /// NAMING that key, never a route completed with synthesized prompt text or identity — the
+    /// six spawn-scoped fields have no per-route source, so inventing one is compiled-in policy.
+    ///
+    /// The refusal is total: nothing partially populated for `mapper` can be observed, because the
+    /// call has no success value to hand back at all.
+    #[tokio::test]
+    async fn resolve_route_table_refuses_a_row_with_no_spawn_inputs_naming_the_agent_type() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db = on_disk(&tmp).await;
+        seeded_pair(&db).await;
+
+        // Only ONE of the two persisted keys is supplied.
+        let inputs = HashMap::from([("enricher".to_string(), inputs_for("enricher"))]);
+
+        let err = resolve_route_table(&db, &policy_root(), &inputs)
+            .await
+            .expect_err("an unsupplied row must refuse");
+
+        let rendered = format!("{err}");
+        assert!(
+            rendered.contains("mapper"),
+            "refusal does not name the unsupplied key: {rendered}"
+        );
+        match err {
+            RuntimeError::MissingSpawnInputs { agent_type } => assert_eq!(agent_type, "mapper"),
+            other => panic!("expected MissingSpawnInputs, got {other:?}"),
         }
     }
 }

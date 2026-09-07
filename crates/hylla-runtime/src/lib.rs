@@ -303,6 +303,16 @@ pub enum RuntimeError {
         /// The `harness_profiles` key that resolved to nothing — a row key, not user content.
         profile_name: String,
     },
+    /// A persisted route has no caller-supplied [`crate::routes::SpawnInputs`]. The six spawn-scoped
+    /// fields are deliberately absent from the row, so a route resolved without them could only be
+    /// completed by synthesizing prompt text, identity and credentials — compiled-in policy §1
+    /// forbids, and a silently half-populated route would spawn an agent under a declaration nobody
+    /// wrote. Carries the route key, which is a row key and not caller content.
+    #[error("route {agent_type:?}: no spawn inputs supplied for the declared route")]
+    MissingSpawnInputs {
+        /// `agent_routes` primary key the caller supplied nothing for.
+        agent_type: String,
+    },
     /// Declared `argv` was empty — no program to exec, so no split can be produced.
     #[error("harness profile {name:?}: declared argv is empty")]
     EmptyArgv {
