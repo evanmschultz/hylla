@@ -1,0 +1,33 @@
+{
+  "id": "SB-A-plan-qa-proof",
+  "cascade": "36-2026-09-06-space-corpus-binding",
+  "parent": "SB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof on SB-A",
+  "objective": "Verify the space-root segment: six droplets. SB-A1 SpaceMeta carries optional artifact and branch with no migration; SB-A2 root resolves to a usable directory or a typed refusal; SB-A3 an unusable root is surfaced at the moment of use; SB-A4 restore honours the root so a reopened space opens its terminal there; SB-A5 THE JOIN - resolver plus branded scope, blocked_by SB-B1; SB-A6 switcher row plus branch declaration. VERIFY THE RESTORE ORACLE FIRST, because it is the one a predecessor cascade failed TWICE. Both prior instruments ran only where the Tauri runtime probe is FALSE, so the desktop host shape was never entered, and the persist path is UNGATED behind a LazyStore while the tauri arm is inert when the probe is false. SB-A4 must not repeat that: verify its harness genuinely enters the desktop shape, that it asserts the END property - a fresh load sees the persisted root - rather than an enumerated set of writes, and that it carries a POSITIVE CONTROL that must rehydrate so it cannot pass vacuously. The planner REFUTED the second-channel hazard for this subject, claiming fs_write_file exists only in modules/editor/lib/useDocument.ts, modules/ai/lib/native.ts and modules/theme/themeFiles.ts so spaces persists solely through one LazyStore - RE-DERIVE THAT, because the whole sufficiency of the harness rests on it. VERIFY THE BRAND CLAIM HONESTLY: SB-A5 claims UNCONSTRUCTIBLE WITHOUT AN EXPLICIT TYPE ASSERTION for the branded SpaceScope, having found a double assertion defeats it. Confirm the coverage limit is stated where a reader meets the claim, and that blank and whitespace branch and artifact really are caught at runtime since the empty string is a string. VERIFY THE THREE ABSENCES are three pairwise-distinct non-blank texts on SB-A6 and three variants in SB-A5, and that NONE is persisted - the planner argues settings.db already owns the trust fact so a copy would be the rival source of truth clause 4 forbids. VERIFY THE PLAYWRIGHT SERIALIZERS: SB-A6 blocked_by SB-A4 for one-agent-at-a-time on port 4952 and for shared tests/e2e/tauri-mock.ts. Confirm no two Playwright droplets can run concurrently and that any spec needing its own artifact POSTs a LITERAL id, PINS artifact_id and branch, and ingests smaller than the fixture. Verify SB-A3 asserts a VISIBLE error surface - the planner found components/ui/sonner.tsx carries NO role so a bare toast.error fails the section 9 selector, with alert.tsx:30 the only role=alert. Verify every droplet carries non-empty acceptance, paths, validation_plan, context_blocks with resolving anchor_state, measured sizing. Re-derive sizing independently; largest is claimed 12 prod LOC and 190 test LOC. Do NOT run the sizing write verb against a node you grade. Prefer UNCONSTRUCTIBLE, accept RANGES, reject ENUMERATES; every universal needs a STATED COVERAGE LIMIT and a FALSE limit is the same defect as none. Line numbers are hints to RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A written verdict naming each of the six droplets, each acceptance clause, and whether it is SUPPORTED or BLOCKING with byte-verified coordinates."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SB-A",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

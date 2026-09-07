@@ -1,0 +1,92 @@
+{
+  "id": "SB-A5",
+  "cascade": "36-2026-09-06-space-corpus-binding",
+  "parent": "SB-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a space root resolves to a binding, and a scope is unconstructible without a declared branch",
+  "objective": "THE JOIN. One new module, app/src/modules/spaces/lib/spaceBinding.ts, that (a) resolves a space root through SB-B1 hylla_trust_binding into a four-state TS union mirroring its wire contract, and (b) exposes the ONLY constructor of a corpus scope, which cannot be built without BOTH a bound artifact and a DECLARED branch. No UI, no call site: SB-A6 wires it. BRANCH PROVENANCE, DECIDED AND STATED: the developer DECLARES the branch on the space. Hylla never derives it, never defaults it, and never reads git HEAD for it - that is HYLLA.md first rule, enforce-the-declaration, applied verbatim, and it is why a wrong branch cannot be produced silently. Three structural layers hold it and none is a test: SB-B1 wire enum has NO branch slot so the lookup cannot supply one; SB-A1 setBinding takes artifactId and branch TOGETHER and non-optionally so there is no half-write a later default could complete; and SpaceScope here is BRANDED with a module-private unique symbol so no outside object literal - and therefore no literal spelling main - is assignable to it. RE-DERIVED: the four wire tag literals are unknown, denied, trusted_unbound and bound, fixed verbatim by SB-B1, whose bound carries root plus a non-empty artifact_id and whose trusted_unbound carries root only. THE THREE ABSENCES ARE NOT PERSISTED, DELIBERATELY: settings.db already owns the trust fact, and a persisted copy would be the rival source of truth SB-A clause 4 forbids - they are distinguishable in the LIVE result and nowhere else. NO RENAME, NO SECOND STORE, NO RUST.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SB-B1",
+    "SB-A1"
+  ],
+  "paths": [
+    "app/src/modules/spaces/lib/spaceBinding.ts",
+    "app/src/modules/spaces/lib/spaceBinding.test.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A SCOPE CANNOT BE BUILT WITHOUT A DECLARED BRANCH, AND THAT IS ENFORCED BY THE TYPE SYSTEM RATHER THAN BY A CHECK. SpaceScope carries a module-private unique-symbol brand, so its ONLY constructor is the exported spaceScope function, which returns a scope ONLY when the space carries BOTH a non-blank artifactId and a non-blank branch, and otherwise returns a typed refusal naming WHICH of the two is missing. A caller elsewhere in the app cannot write an object literal, cannot spread one, and cannot supply a default branch, because no such value is assignable to the branded type. OBSERVABLE: a compile-level negative - a fixture asserting that an object literal carrying artifactId and branch is NOT assignable to SpaceScope - plus runtime cases over the four space shapes (both present, artifact only, branch only, neither) taking their inputs from the SpaceMeta shape rather than from a chosen sample list. STATED COVERAGE LIMIT, and it is the real one: a TypeScript brand is defeated by a deliberate double assertion, as every TS brand is. This clause claims UNCONSTRUCTIBLE WITHOUT AN EXPLICIT TYPE ASSERTION, not unconstructible absolutely, and it does not reach JavaScript callers or a JSON value cast at a boundary.",
+    "GUARD, NEGATIVE ONLY: a blank branch or a blank artifact is not a scope. A branch that is the empty string or whitespace, and an artifactId that is, are each refused by spaceScope exactly as an absent field is, so a plausible-looking blank cannot be carried into a corpus query. This is the runtime half the brand cannot cover, because the empty string is a string.",
+    "THE FOUR RESOLVER ANSWERS ARE PAIRWISE DISTINGUISHABLE AT THE POINT THEY REACH THE SPACE LAYER, AND AN UNRECOGNISED TAG IS LOUD. resolveSpaceBinding maps the SB-B1 wire form onto a TS discriminated union whose switch ends in a never-typed arm, so ADDING A MEMBER TO THAT UNION FAILS TO TYPECHECK; a wire payload carrying a tag outside the four literals is a THROWN typed refusal, never a silent fallthrough to a default state. OBSERVABLE: the four wire shapes produce four pairwise-unequal results, an unrecognised tag raises, and the bound result carries the exact artifact id the mock returned - a stub answering one constant for every input FAILS. STATED COVERAGE LIMIT: the TS union is a HAND-WRITTEN MIRROR of the Rust wire enum. Exhaustiveness is compile-enforced over the TS side ONLY; a variant added in Rust does not break this typecheck, it lands in the throwing arm at runtime, which is loud but not compile-time. That seam is unlocked and this clause does not claim otherwise.",
+    "GUARD, NEGATIVE ONLY: no absence is persisted and no second store appears. The module writes nothing; the three absences unknown, denied and trusted_unbound exist only in the returned value and are never mapped onto a SpaceMeta field, because settings.db already owns the trust fact. FALSIFIABLE: a diff persisting a trust state, a status field, or any binding value other than a bound artifact plus a declared branch.",
+    "GUARD, NEGATIVE ONLY: no rename, no Rust, no branch inside the lookup. The diff renames no terax symbol, edits nothing under app/src-tauri or crates/, and adds no code path that supplies a branch from anywhere except the space field the developer declared."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/cascades/36-2026-09-06-space-corpus-binding/SB-B1.json",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "record",
+      "label": "the wire contract this module mirrors: four tag literals under the state key, bound carries root plus artifact_id, NO branch field anywhere"
+    },
+    {
+      "ref": "app/src-tauri/src/trust.rs",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "file",
+      "label": "where SB-B1 lands hylla_trust_binding beside the three existing trust commands - re-derive after SB-B1 builds"
+    },
+    {
+      "ref": "app/src/modules/spaces/lib/store.ts",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "file",
+      "label": "SpaceMeta at :5-14; SB-A1 adds the optional artifactId and branch this module reads - re-derive after SB-A1 builds"
+    },
+    {
+      "ref": "app/src/modules/spaces/lib/useSpaces.ts",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "file",
+      "label": "SB-A1 setBinding, which takes artifactId and branch together and non-optionally - the half-write this droplet relies on being impossible"
+    },
+    {
+      "ref": "app/src/modules/spaces/lib/spaceBinding.ts",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "file",
+      "label": "the new module"
+    },
+    {
+      "ref": "app/src/modules/editor/lib/useDocument.test.ts",
+      "anchor_state": "existing",
+      "importance": "medium",
+      "kind": "file",
+      "label": "precedent for vi.mock of the tauri core invoke in vitest"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 4,
+    "prod_loc": 72,
+    "test_loc": 130,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "pnpm exec vitest run src/modules/spaces/lib/spaceBinding.test.ts (run from app/). NARROWEST command covering this change: one new module and one new test file, no port, no database, no corpus, invoke mocked. Disjoint from SB-A1 (store.test.ts) and SB-A2 (spaceRoot.test.ts) and from every Playwright command in this cascade. The compile-level negative is carried by pnpm exec tsc --noEmit, which the same builder runs once - a type-level assertion that a literal is NOT assignable cannot be observed by a runtime test alone.",
+    "FALSIFIER 1, mutation in PRODUCTION code: in spaceBinding.ts make spaceScope fall back to the literal main when space.branch is absent. PREDICTED RED: the acceptance clause 1 runtime case for artifact-present-branch-absent, which asserts a typed refusal naming branch. REACHABLE BY THAT CLAUSE OWN INSTRUMENT because the case calls spaceScope directly on a SpaceMeta with no branch and reads the return; nothing in setup depends on that arm, so this is detection and not collateral.",
+    "FALSIFIER 2, mutation in PRODUCTION code: remove the unique-symbol brand from SpaceScope, leaving a plain structural pair. PREDICTED RED: the compile-level negative fixture, which then COMPILES and so fails its own not-assignable expectation under tsc. This is DIFFERENT from falsifier 1: the runtime refusal still works, so falsifier 1 assertions stay green and only the structural lock reds.",
+    "FALSIFIER 3, mutation in PRODUCTION code: replace the throwing unrecognised-tag arm with a fallthrough returning the unknown state. PREDICTED RED: the clause 3 case driving a payload whose tag is outside the four literals and expecting a raise. This attacks the loudness half, which falsifiers 1 and 2 leave green.",
+    "FALSIFIER 4, mutation in PRODUCTION code: make spaceScope accept a branch of the empty string. PREDICTED RED: the clause 2 blank-branch case. Distinct from falsifier 1, which attacks the ABSENT branch and leaves the blank-string arm untouched."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

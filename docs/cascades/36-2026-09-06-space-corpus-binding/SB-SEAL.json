@@ -11,7 +11,9 @@
   "risky": false,
   "blocked_by": [
     "SB-B-plan-qa-proof",
-    "SB-B-plan-qa-falsification"
+    "SB-B-plan-qa-falsification",
+    "SB-A-plan-qa-proof",
+    "SB-A-plan-qa-falsification"
   ],
   "paths": [],
   "crates": [],

@@ -11858,3 +11858,43 @@ exists to surface.
 *Falsifiable: a droplet minted to perform graph or GDD mutation from a Tauri surface; a record citing
 the absence of an FE-reachable working-band creator as a defect; a diff renaming a terax concept or
 adding a persisted store duplicating a fact `trusted_paths` or `SpaceMeta` already carries.*
+
+## DL-295 · THE KANBAN BOARD IS A TWO-WAY COMMUNICATION SURFACE TO RUNNING AGENTS, AND MCP MUST CARRY LONG-LIVED BIDIRECTIONAL CONNECTIONS — MVP-REQUIRED, DOGFOOD-DEFERRED (dev-ruled 2026-09-06)
+
+**THE RULING, given while scoping the first dogfood run so that scoping it OUT could not later be
+mistaken for scoping it AWAY.** Verbatim: *"things like the kanban board communicating to the orch and
+other agents directly is needed for mvp, not for initial dogfood. but we need that, so the mcp should
+be long open connections with two way communication to the agent, orch or otherwise, either way the
+harness… but that isn't necessary for dogfood. the hope is a lot of communication can happen in the
+kanban board."*
+
+**TWO SEPARABLE CLAIMS, AND THEY CARRY DIFFERENT WEIGHT — do not merge them.**
+**(1) SETTLED, and MVP-REQUIRED:** the kanban board communicates DIRECTLY with the orchestrator and
+with other agents, and **MCP must support long-lived connections with two-way communication to the
+harness** — orch or otherwise. **(2) ASPIRATIONAL, stated as a hope rather than a requirement:** that
+*a lot of* the communication ends up happening in the kanban board. Do not build clause 2 as though it
+were ratified, and do not let its softness weaken clause 1.
+
+**WHY THIS IS A DL AND NOT A BACKLOG LINE.** It is architecturally load-bearing and the current
+transport does not support it. Measured 2026-09-06 (`docs/evidence/INAPP_MCP_PATH.md`): the server is
+**stdio only** (`crates/hylla-mcp/src/lib.rs:757`), request/response, spawned per harness. A board that
+pushes to a RUNNING agent and receives from it is a different connection model, not a tool added to
+the existing one. Discovering that during MVP integration, rather than deciding it now, is how a
+transport rewrite lands on the critical path.
+
+**THE DEFERRAL IS EXPLICIT AND BOUNDED.** The first dogfood run needs NONE of this: DL-294's terminal
+model has the developer talking to a harness in an in-app terminal, and that harness speaks stdio MCP
+exactly as it does today. **Deferring this is correct sequencing, NOT a scope reduction**, and the
+developer's own framing — *"just make sure this extra stuff doesn't get forgotten when we go there"* —
+makes the record the point of the ruling. **A dogfood-era droplet that hardens the stdio one-shot
+assumption into a surface, a type or a contract is a DEFECT against this clause**, because it makes
+the MVP transport more expensive rather than merely later.
+
+**WHAT THIS DOES NOT SAY.** It does not rule on the transport (long-lived stdio, a socket, or another
+mechanism), on the wire protocol, or on whether the board pushes, the agent subscribes, or both. It
+does not repeal HYLLA.md §1's hardcodes-nothing rule: whatever ships is a user-editable declaration,
+not compiled-in comms policy. It does not make the kanban vertical part of the dogfood scope.
+
+*Falsifiable: an MVP plan omitting board-to-agent communication; a dogfood droplet that bakes
+one-shot request/response into a persisted contract or a public type; this clause being cited to pull
+kanban work into the dogfood scope.*

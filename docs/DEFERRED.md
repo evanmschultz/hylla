@@ -1170,3 +1170,30 @@ scope" means POSTPONED WITH AN OWNER OWED rather than dropped.
 **Falsifiable:** `hylla_workflow::shipped::install` or `WorkflowDefinition::persist` gaining a
 production caller without this row being closed; or a cascade claiming the definitions-directory
 path authority without reconciling against cascade 18's path union.
+
+## AF58 — the kanban board talks to running agents, and MCP is one-shot stdio
+
+**Owner: DL-295 (dev-ruled 2026-09-06). MVP-REQUIRED, DOGFOOD-DEFERRED — the ruling is the authority
+and this row exists only so the deferral is findable from the deferral index.**
+
+**What is owed:** the kanban board communicates DIRECTLY with the orchestrator and with other agents,
+which requires MCP to carry **long-lived connections with two-way communication to the harness**. The
+developer's hope — recorded as a hope, not a requirement — is that a large share of human-to-agent
+communication ends up happening in the board rather than in a terminal.
+
+**Why it is not merely a feature request:** the transport does not support it today. Measured
+2026-09-06 (`docs/evidence/INAPP_MCP_PATH.md`): the server is **stdio only**
+(`crates/hylla-mcp/src/lib.rs:757`), request/response, spawned per harness. Pushing to a RUNNING agent
+and receiving from it is a different connection model, not a tool added to the existing one.
+
+**Why deferred:** the first dogfood run needs none of it. Under DL-294 the developer drives a harness
+from an in-app terminal, and that harness speaks stdio MCP exactly as it does now. The deferral is
+sequencing, not a scope reduction.
+
+**The trap this row exists to prevent:** a dogfood-era droplet that hardens the one-shot
+request/response assumption into a persisted contract or a public type, making the MVP transport more
+expensive rather than merely later.
+
+**Falsifiable:** an MVP plan omitting board-to-agent communication; a dogfood droplet baking one-shot
+request/response into a persisted contract or a `pub` type; this row being cited to pull kanban work
+into the dogfood scope.

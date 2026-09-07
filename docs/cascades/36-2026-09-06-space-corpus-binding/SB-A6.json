@@ -1,0 +1,99 @@
+{
+  "id": "SB-A6",
+  "cascade": "36-2026-09-06-space-corpus-binding",
+  "parent": "SB-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the space switcher row resolves the binding and takes the declared branch",
+  "objective": "THE PRODUCT OUTCOME: a space with a root knows its artifact and branch, and the developer can see and declare it without leaving the switcher. RE-DERIVED AT BYTES THIS SESSION, and it CONFIRMS the map MINIMUM DELTA item 4 that my earlier caution left unverified: app/src/modules/spaces/SpaceSwitcher.tsx:336-337 declares SpaceRowProps with space: SpaceMeta, and SpaceRow at :364 destructures it, so the row already receives the WHOLE space including the SB-A1 artifactId and branch - no prop plumbing is needed. My earlier note that SpaceSwitcher contains ZERO references to root remains true and is not in tension: root is simply never read there today. The row already renders per-space controls and already hosts an inline editor, app/src/modules/spaces/components/InlineRename.tsx, driven by the editing prop and the onStartRename / onCommitRename / onCancelRename trio - REUSE THAT for the branch entry rather than inventing a second inline-edit primitive. THE DEVELOPER RULED THE SWITCHER STAYS IN THE HEADER: this adds a child to an existing row, never a rail entry, never a panel, never a route, never a store. Wire SB-A5: resolve the row root, render the four states distinguishably, and on a declared branch call SB-A1 setBinding with the artifact AND the branch together. An absence writes NOTHING.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SB-A5",
+    "SB-A4"
+  ],
+  "paths": [
+    "app/src/modules/spaces/SpaceSwitcher.tsx",
+    "app/tests/e2e/space-binding.spec.ts",
+    "app/tests/e2e/tauri-mock.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "DECLARING A BRANCH ON A SPACE WHOSE ROOT IS BOUND LANDS BOTH HALVES ON THE SPACE AND YIELDS A SCOPE. Against the running app at all three breakpoints 375x667, 768x1024 and 1280x800 with the backend the orchestrator supplies live: a space whose root resolves to the bound state shows the artifact id the lookup returned; the developer types a branch into the row inline editor and commits; the row then shows that artifact AND that branch, and the persisted space carries both. POSITIVE CONTROL ON THE ORACLE ITSELF: the asserted artifact id is the exact value the mocked lookup returned for THAT root and the asserted branch is the exact string typed, so a surface rendering one constant, or one echoing a default, FAILS rather than passes. ZERO console errors.",
+    "THE THREE ABSENCES ARE PAIRWISE DISTINGUISHABLE ON THE SURFACE AND NONE OF THEM WRITES ANYTHING. In the same spec, three further spaces whose roots resolve to unknown, denied and trusted_unbound each render a DIFFERENT visible text from one another and from the bound state; none of the four texts is an empty string; and after visiting all three the persisted spaces carry no artifactId and no branch. FALSIFIABLE: any two of the three rendering identical text, an absence rendering blank, or an absence persisting a field.",
+    "GUARD, NEGATIVE ONLY: no branch is ever offered, prefilled or committed that the developer did not type. The inline editor opens EMPTY rather than prefilled with a repository name, a git HEAD, or the literal main, and committing an empty or whitespace entry writes nothing and leaves the space unbound. FALSIFIABLE: a diff prefilling the branch field from any source, or one that writes a binding on an empty commit.",
+    "GUARD, NEGATIVE ONLY: the switcher stays in the header and nothing else moves. The diff adds no SidebarViewId variant, no rail button, no panel, no route and no store; renames no terax symbol; and does not replace InlineRename with a new inline-edit primitive. FALSIFIABLE: a diff touching app/src/modules/sidebar or adding a persisted store file."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src/modules/spaces/SpaceSwitcher.tsx",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "file",
+      "label": "SpaceRowProps space: SpaceMeta at :336-337 and SpaceRow at :364 - the whole space already reaches the row; re-derive"
+    },
+    {
+      "ref": "app/src/modules/spaces/components/InlineRename.tsx",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "file",
+      "label": "the existing inline editor to REUSE for branch entry, driven by the editing / onStartRename / onCommitRename / onCancelRename props"
+    },
+    {
+      "ref": "app/src/modules/spaces/lib/spaceBinding.ts",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "file",
+      "label": "SB-A5 resolver and the branded spaceScope constructor - must exist before this droplet starts"
+    },
+    {
+      "ref": "app/src/modules/spaces/lib/useSpaces.ts",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "file",
+      "label": "SB-A1 setBinding, artifactId and branch together and non-optional - the only write path this droplet uses"
+    },
+    {
+      "ref": "app/tests/e2e/tauri-mock.ts",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "file",
+      "label": "shared harness from SB-A3 and SB-A4; this droplet adds the hylla_trust_binding arm"
+    },
+    {
+      "ref": "docs/cascades/36-2026-09-06-space-corpus-binding/SB-B1.json",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "record",
+      "label": "the four wire tag literals the mock arm must emit verbatim"
+    },
+    {
+      "ref": "app/src/modules/sidebar/types.ts",
+      "anchor_state": "existing",
+      "importance": "medium",
+      "kind": "file",
+      "label": "SidebarViewId, two variants - the guard forbids adding a third here"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 64,
+    "test_loc": 185,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "pnpm exec playwright test tests/e2e/space-binding.spec.ts (run from app/). NARROWEST command covering this change: one spec file across the three configured projects mobile-375x667, tablet-768x1024, desktop-1280x800. SERIALIZER 1, NAMED: it binds the shared devserver on 127.0.0.1:4952 through the playwright.config webServer and only ONE Playwright agent may run at a time, so it may not be co-scheduled with SB-A3, SB-A4 or any Playwright agent from another cascade - hence blocked_by SB-A4, the last Playwright droplet in this segment. SERIALIZER 2, NAMED: it reuses app/tests/e2e/tauri-mock.ts, created by SB-A3 and extended by SB-A4, adding a hylla_trust_binding arm - the same shared test file. The spec provisions NO artifact and POSTs nothing to /ingest; it mocks the Tauri IPC including hylla_trust_binding and never reads the corpus, so the shared-mutable-corpus, artifact_id-pin and repeating-Date.now-version hazards do not apply.",
+    "FALSIFIER 1, mutation in PRODUCTION code: in SpaceSwitcher.tsx call SB-A1 setBinding with the resolved artifact and a hardcoded branch instead of the typed one. PREDICTED RED: the acceptance clause 1 assertion that the row shows the EXACT branch string typed. REACHABLE BY THAT CLAUSE OWN INSTRUMENT because the assertion compares against the literal the spec typed and the hardcoded value differs; the switcher still opens, the row still resolves and the commit still fires, so no precondition dies.",
+    "FALSIFIER 2, mutation in PRODUCTION code: render the same text for the denied and trusted_unbound states. PREDICTED RED: the clause 2 pairwise-distinct assertion over the three absence texts. DIFFERENT from falsifier 1, which leaves every absence text untouched and reds only the bound arm.",
+    "FALSIFIER 3, mutation in PRODUCTION code: prefill the inline branch editor with the literal main. PREDICTED RED: the clause 3 assertion that the editor opens empty. DIFFERENT again: falsifier 1 changes what is WRITTEN, this changes what is OFFERED, and a prefill would make falsifier 1 assertion pass by accident if the spec typed main - which is why the spec must type a branch that is NOT main.",
+    "FALSIFIER 4, mutation in PRODUCTION code: write the artifact alone when the branch entry is empty. PREDICTED RED: the clause 3 assertion that an empty commit leaves the space unbound, and the clause 2 assertion that absences persist nothing."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
