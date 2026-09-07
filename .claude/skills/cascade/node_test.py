@@ -2149,19 +2149,46 @@ R = [
               ("outcome", "--id", "PC-B1-build-qa-proof", "--verdict", "refuted",
                "--status", "failed", "--ts", "2026-08-30")],
          after=lambda d: node(d, "PC-B1-build-qa-proof-r2")["blocked_by"] == ["PC-B1"]),
-    # THE SUFFIX IS SCANNED, NEVER ASSUMED. A gap in the chain breaks the successor walk
-    # that decides which round a seal is still waiting on.
-    case("the round suffix increments past -r3 to -r4", "OK",
-         "rerun", "--id", "PC-plan-qa-falsification-r3",
-         pre=[mint_round(R2), mint_round("PC-plan-qa-falsification-r3"),
-              ("outcome", "--id", "PC-plan-qa-falsification-r3", "--verdict", "refuted",
+    # THE CAP IS MECHANICAL. Advisory lost: a quarter of the chains ran past two rounds and the
+    # longest reached twelve. POSITIVE CONTROL first — a bare refusal that blocked every rerun
+    # would satisfy the ceiling case below while wedging every cascade that legitimately needs
+    # its second round.
+    case("the SECOND round still mints — the cap refuses the third, not every rerun", "OK",
+         "rerun", "--id", "PC-plan-qa-falsification", pre=[REFUTE],
+         after=lambda d: (d / f"{R2}.json").exists()),
+    case("a THIRD round is REFUSED", "REFUSE",
+         "rerun", "--id", R2, unchanged=True,
+         pre=[mint_round(R2), ("outcome", "--id", R2, "--verdict", "refuted",
+                               "--status", "failed", "--ts", "2026-08-30")],
+         out_has="refusing to mint PC-plan-qa-falsification-r3"),
+    # A BARE REFUSAL REPRODUCES THE WEDGE SOMEWHERE NEW. The operator is stuck unless the
+    # message names what to do instead, so the DL-292 exit is part of the behaviour.
+    case("the cap refusal names the DL-292 audit-then-supersede exit", "REFUSE",
+         "rerun", "--id", R2,
+         pre=[mint_round(R2), ("outcome", "--id", R2, "--verdict", "refuted",
+                               "--status", "failed", "--ts", "2026-08-30")],
+         out_has="DL-292", out_lacks="Traceback"),
+    # THE CAP IS PLAN-QA's. DL-237 and DL-292 rule on plan rounds only, so a ceiling reaching
+    # build-QA extends a ruling to a phase it never covered. Without this case the narrowing is
+    # indistinguishable from its own absence and a re-widened predicate ships silently.
+    case("a BUILD-QA lens is NOT capped — its third round still mints", "OK",
+         "rerun", "--id", "PC-B1-build-qa-proof-r2",
+         pre=[("create", "--id", "PC-B1-build-qa-proof", "--cascade", "fx",
+               "--structural-type", "droplet", "--kind", "qa-proof", "--title", "t",
+               "--objective", "o", "--target-id", "PC-B1", "--qa-phase", "build"),
+              ("create", "--id", "PC-B1-build-qa-proof-r2", "--cascade", "fx",
+               "--structural-type", "droplet", "--kind", "qa-proof", "--title", "t",
+               "--objective", "o", "--target-id", "PC-B1", "--qa-phase", "build"),
+              ("outcome", "--id", "PC-B1-build-qa-proof-r2", "--verdict", "refuted",
                "--status", "failed", "--ts", "2026-08-30")],
-         after=lambda d: (d / "PC-plan-qa-falsification-r4.json").exists()),
-    # Naming a stale round still mints the NEXT unused one, so the chain stays contiguous.
-    case("naming an older round still mints max+1, never a duplicate", "OK",
-         "rerun", "--id", "PC-plan-qa-falsification",
-         pre=[mint_round(R2), mint_round("PC-plan-qa-falsification-r3"), REFUTE],
-         after=lambda d: (d / "PC-plan-qa-falsification-r4.json").exists()),
+         after=lambda d: (d / "PC-B1-build-qa-proof-r3.json").exists()),
+    # THE SUFFIX IS SCANNED, NEVER ASSUMED — and the cap is decided by the SCAN, not by the id
+    # the caller typed. Naming round 1 while -r2 is on disk still asks for a third round; a
+    # ceiling read off the named id would mint one here.
+    case("naming an OLDER round is still capped by the scanned max", "REFUSE",
+         "rerun", "--id", "PC-plan-qa-falsification", unchanged=True,
+         pre=[mint_round(R2), REFUTE],
+         out_has="-r3"),
     case("rerun of a node that is not failed is REFUSED", "REFUSE",
          "rerun", "--id", "PC-plan-qa-falsification",
          out_has="not 'failed'"),

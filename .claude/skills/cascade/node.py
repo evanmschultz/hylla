@@ -528,6 +528,14 @@ def cmd_unblock(a):
 ROUND = re.compile(r"-r(\d+)$")
 LENS_ID = re.compile(r"-qa-(proof|falsification)(?:-r\d+)?$")
 
+# The cap is MECHANICAL because advisory did not hold: a quarter of the chains ran past it and
+# the longest reached twelve. A third round is not more grading — it is the same lens re-reading
+# a contract that keeps failing, which is a defect in the docs, the checker or the brief rather
+# than in the plan under it. NO OVERRIDE FLAG EXISTS: the exit is a different verb (supersede or
+# re-cut), so a flag would only restore the advisory rule one keystroke away, and an override
+# recorded in the very node it mints is audited by whoever already chose to bypass it.
+MAX_ROUND = 2
+
 # The lens instructions half of a twin's graded contract. regen_twins.py IMPORTS these rather
 # than holding its own: two copies are two contracts, and a twin refreshed in bulk would grade
 # a different plan from one minted by `rerun` with nothing reporting the split. Importing a
@@ -626,7 +634,22 @@ def cmd_rerun(a):
     # The highest round WINS even when the caller names an older one: a gap in the chain
     # breaks the successor walk that decides which twin a seal is still waiting on.
     rounds = [int(m.group(1) or 1) for k in recs if (m := family.fullmatch(k))]
-    new_id = f"{base}-r{max(rounds) + 1}"
+    nxt = max(rounds) + 1
+    # Scanned, never taken from the named id: naming round 1 while -r2 is on disk still asks
+    # for a third round, and that spelling is how the cap was walked past by hand.
+    # PLAN-QA ONLY. DL-237 and DL-292 both rule on plan rounds, and a ceiling applied to a phase
+    # they never reached would be this writer legislating rather than enforcing — the precise
+    # drift those rulings exist to catch. Build-QA carries no ratified cap, which is a different
+    # and undecided thing, not a licence.
+    if old.get("qa_phase") == "plan" and nxt > MAX_ROUND:
+        die(f"refusing to mint {base}-r{nxt}: plan-QA is capped at {MAX_ROUND} rounds (DL-237) "
+            f"and round {max(rounds)} of {base} already exists. The cap FIRING is the finding "
+            f"(DL-292): a lens that refutes twice is reporting a SYSTEMIC defect, not a plan "
+            f"that needs a third reading. EXIT: audit the two refutations for the shared cause "
+            f"— misleading docs, a checker that accuses wrongly, or a brief that points the "
+            f"lens at the wrong contract — record that audit, then SUPERSEDE the target or "
+            f"RE-CUT it. There is no override flag; a third round is not the answer")
+    new_id = f"{base}-r{nxt}"
     if new_id in recs:
         die(f"{new_id} already exists — refusing to overwrite a round")
 
