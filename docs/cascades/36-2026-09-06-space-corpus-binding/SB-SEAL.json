@@ -9,7 +9,10 @@
   "objective": "THE SEAL. No builder dispatches anywhere in this cascade until both root lenses pass and the whole-tree sweep is clean. DL-212 sweep over EVERY record in this directory, not the segments a sweeper happens to open. THIS SEAL CARRIES A NON-EMPTY ACCEPTANCE BECAUSE ITS PREDECESSOR DID NOT - DC-SEAL in cascade 35 held an empty acceptance array while its own objective forbade exactly that, which is the defect it existed to catch appearing in the catcher.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "SB-B-plan-qa-proof",
+    "SB-B-plan-qa-falsification"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

@@ -1,0 +1,92 @@
+{
+  "id": "SB-A3",
+  "cascade": "36-2026-09-06-space-corpus-binding",
+  "parent": "SB-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "an unusable space root is surfaced at the moment of use, never guessed, never fatal",
+  "objective": "Wire SB-A2 resolver into the ONE product action that already reads space.root, and make its refusal VISIBLE. RE-DERIVED AT HEAD: app/src/app/App.tsx:967-975 handleNewTabInSpace reads the space root at :971 and passes it straight to newTabInSpace at :972 with no check; the sibling read at :940-943 is the post-delete fallback. useTabs.newTabInSpace (useTabs.ts:306-318) sets the tab title from basename(cwd) and the leaf cwd from cwd, so the chosen directory is DOM-observable without a live PTY. THE SURFACE TRAP, re-derived: app/src/components/ui/sonner.tsx sets NO role attribute, so a bare toast.error does NOT satisfy the HYLLA.md section 9 selector; app/src/components/ui/alert.tsx:30 is the only role equals alert in the app. The surface this droplet renders MUST itself match [role=alert] or [data-tone=error]. Behaviour: on refusal the tab STILL OPENS (never fatal) at the inherited fallback, and the developer is TOLD which path failed and why - that is what makes the substitution non-silent rather than a guess. NO RENAME, NO NEW STORE, NO NEW TAURI COMMAND.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SB-A2",
+    "SB-A1"
+  ],
+  "paths": [
+    "app/src/app/App.tsx",
+    "app/src/modules/spaces/index.ts",
+    "app/tests/e2e/space-root-surface.spec.ts",
+    "app/tests/e2e/tauri-mock.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "OPENING A TAB IN A SPACE WHOSE ROOT DOES NOT RESOLVE TO A DIRECTORY PRODUCES A VISIBLE ERROR SURFACE NAMING THAT PATH, AND THE APP STAYS USABLE. Against the running app at all three breakpoints 375x667, 768x1024 and 1280x800, with the backend the orchestrator supplies live: a space whose root the resolver refuses is opened from the space switcher row; an element matching [role=alert] or [data-tone=error] becomes visible and its text contains the refused path; a terminal tab is nevertheless created; the page reports ZERO console errors. Console output alone does NOT satisfy this clause - the DOM assertion is the oracle and the console count is a guard.",
+    "GUARD, NEGATIVE ONLY: a USABLE root produces no error surface and lands the tab at that root. In the same spec, a second space whose root the resolver accepts opens a tab whose observable cwd is that root, and the count of [role=alert] plus [data-tone=error] elements is zero. This is the POSITIVE CONTROL that stops the oracle passing vacuously on an app that renders an alert unconditionally or on one where the switcher never opened at all.",
+    "GUARD, NEGATIVE ONLY: the refusal is never fatal and never silent. No unhandled rejection, no thrown boot error, no path where the refused root is passed to a spawn anyway, and no path where the refusal is written only to the console. FALSIFIABLE: a diff that swallows the refusal in a catch with no surface, or one that aborts tab creation entirely.",
+    "GUARD, NEGATIVE ONLY: no rename, no second store, no new Rust command. The diff renames no terax symbol, adds no persisted field or store file, and edits nothing under app/src-tauri."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src/app/App.tsx",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "file",
+      "label": "handleNewTabInSpace at :967-975, root read at :971 - re-derive"
+    },
+    {
+      "ref": "app/src/modules/spaces/lib/spaceRoot.ts",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "file",
+      "label": "SB-A2 resolver, must exist before this droplet starts"
+    },
+    {
+      "ref": "app/src/components/ui/sonner.tsx",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "file",
+      "label": "no role attribute - a bare toast fails the section 9 selector"
+    },
+    {
+      "ref": "app/src/components/ui/alert.tsx",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "file",
+      "label": "role=alert at :30, the reusable surface"
+    },
+    {
+      "ref": "app/tests/e2e/smoke.spec.ts",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "file",
+      "label": "the working __TAURI_INTERNALS__ addInitScript mock incl. the plugin-store reply shapes - copy this shape into tauri-mock.ts"
+    },
+    {
+      "ref": "app/tests/e2e/tauri-mock.ts",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "file",
+      "label": "shared harness this droplet creates and SB-A4 extends"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 26,
+    "test_loc": 150,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "pnpm exec playwright test tests/e2e/space-root-surface.spec.ts (run from app/). NARROWEST command covering this change: one spec file, run across the three configured projects mobile-375x667, tablet-768x1024, desktop-1280x800. SERIALIZER, NAMED: this binds the shared devserver on 127.0.0.1:4952 through the playwright.config webServer and only one Playwright agent may run at a time, so it must not be co-scheduled with SB-A4 or with any Playwright agent from another cascade. The spec provisions NO artifact and POSTs nothing to /ingest - it mocks the Tauri IPC and never reads the corpus - so the shared-mutable-corpus and Date.now-version hazards do not apply here and no artifact_id pin is needed.",
+    "FALSIFIER 1, mutation in PRODUCTION code: in App.tsx handleNewTabInSpace, drop the resolver call and pass space.root straight through as HEAD does today. PREDICTED RED: the acceptance clause 1 assertion that an element matching [role=alert] or [data-tone=error] becomes visible. REACHABLE BY THAT CLAUSE OWN INSTRUMENT because the surface is rendered only by the refusal branch, and the setup - opening the switcher row - is unaffected, so the assertion runs and fails rather than dying at setup.",
+    "FALSIFIER 2, mutation in PRODUCTION code: render the refusal through a plain toast carrying neither role=alert nor data-tone=error, i.e. exactly the sonner default. PREDICTED RED: the same clause 1 locator, which is selector-specific. This falsifier is DIFFERENT from falsifier 1: the refusal branch still runs and the message still appears to a human, so it isolates the SELECTOR contract rather than the branch.",
+    "FALSIFIER 3, mutation in PRODUCTION code: make the resolver refusal abort tab creation instead of falling back. PREDICTED RED: the clause 1 assertion that a terminal tab is nevertheless created. This attacks the never-fatal half, which falsifiers 1 and 2 leave green."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

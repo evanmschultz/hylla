@@ -1,0 +1,90 @@
+{
+  "id": "SB-A4",
+  "cascade": "36-2026-09-06-space-corpus-binding",
+  "parent": "SB-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "restore honours the space root: a reopened space opens its terminal there",
+  "objective": "Make the space root reach the RESTORE path, which is the one place SB-A acceptance clause 1 scopes itself to. RE-DERIVED AT HEAD: app/src/modules/spaces/lib/useSpacesBoot.ts:99-103 pushes a fresh terminal for an active space that restored zero tabs, using freshTabCwd(env, restoredHome, launchCwd, home) from lib/activeSpace.ts:24-31; space.root appears NOWHERE in that function or in the boot path, so a reopened space lands on launchCwd or home rather than its own root. The minimal delta is at the CALL SITE in useSpacesBoot: prefer the active space root, resolved through the SB-A2 resolver, and fall back to freshTabCwd unchanged when it refuses. DO NOT change activeSpace.ts freshTabCwd - it has its own colocated test and the WSL null-fallback comment at :22-23 is load-bearing. DO NOT touch the serialized-tab restore at :81-86: a tab that DID serialize comes back at its own cwd, which is correct terax behaviour and changing it would discard where the developer left their tabs - a refusal of the light-touch instruction, not an improvement on it. DO NOT touch useWorkspaceCwd inheritedCwdForNewTab: inherit-from-active-tab is deliberate terax UX and SB-A clause 1 limits itself to the restore path. NO RENAME, NO NEW STORE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SB-A3"
+  ],
+  "paths": [
+    "app/src/modules/spaces/lib/useSpacesBoot.ts",
+    "app/tests/e2e/space-root-restore.spec.ts",
+    "app/tests/e2e/tauri-mock.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "AFTER A REOPEN, A SPACE WHOSE ROOT IS USABLE OPENS ITS TERMINAL AT THAT ROOT. The END property, asserted on a FRESH LOAD, never an enumeration of writes: with a durable store backing whose map lives in the Playwright process and therefore survives a document teardown, a space is seeded with the LITERAL id sb-a4-restore-space, a name, a root, and an EMPTY per-space tab state; the launch directory and home are mocked to a DIFFERENT path so root and fallback are distinguishable and the oracle cannot pass for the wrong reason; the page is loaded, then reloaded; after the reload the active space terminal observable working directory is the SPACE ROOT and is not the launch directory. Verified at all three breakpoints 375x667, 768x1024 and 1280x800 with the backend the orchestrator supplies live, with ZERO console errors.",
+    "POSITIVE CONTROL THAT MUST REHYDRATE, AND IT IS WHAT MAKES THE ORACLE NON-VACUOUS. After the same reload the seeded space NAME is visible in the header space switcher. That field already persists at HEAD, so it can only have come back through the Tauri store IPC - which means a run where the Tauri arm was never entered, or where the durable backing did not survive the teardown, FAILS HERE LOUDLY instead of passing the oracle for free. A prior cascade shipped two persistence instruments that both ran only where the Tauri runtime probe was false; this clause exists to make that failure mode red.",
+    "GUARD, NEGATIVE ONLY: a root the resolver refuses never becomes the tab cwd and never breaks boot. In the same spec a second seeded space whose root the mock refuses restores with its fresh tab at the unchanged freshTabCwd fallback, the app still renders its tabs, and no unhandled rejection is raised. FALSIFIABLE: a refused root appearing as the tab cwd, or a boot that throws and leaves the tab list empty.",
+    "GUARD, NEGATIVE ONLY: no rename, no second store, no widening beyond the restore path. The diff does not edit activeSpace.ts, useWorkspaceCwd.ts or the serialized-tab restore branch; renames no terax symbol; adds no persisted field or store file. STATED COVERAGE LIMIT for the whole droplet, and it is the true one: this instrument proves the FE persist-and-rehydrate contract across a REAL document teardown through the plugin-store IPC boundary. It does NOT exercise the Rust tauri-plugin-store disk write, does NOT exercise an OS process quit-and-relaunch, and does NOT cover tabs that DID serialize, which keep their own cwd by design. Re-derived and load-bearing for why a plugin-store double is SUFFICIENT here: the spaces module persists through the single LazyStore in lib/store.ts and nothing else - fs_write_file appears only in modules/editor/lib/useDocument.ts, modules/ai/lib/native.ts and modules/theme/themeFiles.ts, so the second-channel hazard carried from the predecessor cascade does not reach this subject."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src/modules/spaces/lib/useSpacesBoot.ts",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "file",
+      "label": "fresh-tab fallback at :99-103, loadAll at :55, authorize sweep at :105-107 - re-derive all"
+    },
+    {
+      "ref": "app/src/modules/spaces/lib/activeSpace.ts",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "file",
+      "label": "freshTabCwd at :24-31 - READ ONLY, do not edit, it has a colocated test"
+    },
+    {
+      "ref": "app/src/modules/spaces/lib/store.ts",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "file",
+      "label": "the ONE LazyStore, keys spaces / activeId / state:<id> at :21-27 - the seed shape the harness must write"
+    },
+    {
+      "ref": "app/tests/e2e/tauri-mock.ts",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "file",
+      "label": "created by SB-A3, extended here with the durable backing"
+    },
+    {
+      "ref": "app/tests/e2e/smoke.spec.ts",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "file",
+      "label": "plugin-store reply shapes: entries/keys/values are arrays, get is a [value, exists] tuple"
+    },
+    {
+      "ref": "app/src/modules/tabs/lib/useTabs.ts",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "file",
+      "label": "newTabInSpace at :306-318 sets title from basename(cwd) and the leaf cwd - the DOM-observable proxy for cwd with no live PTY"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 190,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "pnpm exec playwright test tests/e2e/space-root-restore.spec.ts (run from app/). NARROWEST command covering this change: one spec file across the three configured projects. SERIALIZER 1, NAMED: it binds the shared devserver on 127.0.0.1:4952 through the playwright.config webServer and only one Playwright agent may run at a time, so it may not be co-scheduled with SB-A3 or with any Playwright agent from another cascade - hence the blocked_by on SB-A3. SERIALIZER 2, NAMED: it EXTENDS app/tests/e2e/tauri-mock.ts, which SB-A3 creates, with the durable store backing. The spec provisions NO artifact and POSTs nothing to /ingest, so the shared-mutable-corpus and repeating-Date.now-version hazards do not apply and no artifact_id pin is needed.",
+    "FALSIFIER 1, mutation in PRODUCTION code: in useSpacesBoot.ts revert the fresh-tab cwd to freshTabCwd(env, restoredHome, launchCwd, home) exactly as HEAD writes it. PREDICTED RED: the acceptance clause 1 assertion that the post-reload terminal cwd is the space root, because the mocked launch directory is a DIFFERENT path and the assertion compares against the root. REACHABLE BY THAT CLAUSE OWN INSTRUMENT: the seeding, the reload and the control all still succeed, so the assertion runs and fails rather than dying at setup.",
+    "FALSIFIER 2, mutation in the TEST HARNESS, run once to prove the control can fire: make the durable backing return an empty map after the reload. PREDICTED RED: the acceptance clause 2 control assertion that the seeded space name is visible after reload. This proves the control is a live wire and not decoration, which is precisely the check the predecessor cascade lacked. It is DIFFERENT from falsifier 1: falsifier 1 leaves the control green and reds only the oracle.",
+    "FALSIFIER 3, mutation in PRODUCTION code: make the refused-root branch fall through to the refused path instead of freshTabCwd. PREDICTED RED: the clause 3 guard assertion that the refused space fresh tab sits at the fallback and not at the refused root."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

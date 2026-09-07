@@ -1,0 +1,33 @@
+{
+  "id": "SB-B-plan-qa-proof",
+  "cascade": "36-2026-09-06-space-corpus-binding",
+  "parent": "SB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof on SB-B",
+  "objective": "Verify the corpus-scope seam segment: three droplets, SB-B1 a Tauri hylla_trust_binding command, SB-B2 a devserver POST trust_binding route, SB-B3 an app config-file layer. VERIFY THE BRANCH DECISION FIRST, because it is the segment strongest claim and the most falsifiable: the planner ruled the binding stays BRANCH-FREE and the surface STATES it, and claims the forbidden default-substitution is UNCONSTRUCTIBLE because NO variant of the wire enum carries a branch field. UNCONSTRUCTIBLE is the most falsely-claimed tier in this repo - TRY TO CONSTRUCT the forbidden state before accepting it. Verify the claim that hylla-settings needs ZERO change because trust_binding already returns the full taxonomy of Trusted with bound_artifact, Denied, and Unknown - re-derive that enum at bytes and confirm the three absences of SB-B acceptance clause 2 are genuinely distinguishable by a caller, and that none renders as a plausible empty string a caller could use as a real scope. VERIFY THE SERIALIZER ARGUMENT AT THE MANIFESTS, not at the command strings: the planner claims SB-B2 is CONCURRENT with SB-B1 and SB-B3 because app/src-tauri takes hylla-fe-api as a plain path dep WITHOUT enabling the devserver feature, so it never compiles devserver.rs. That is a manifest claim - check both manifests yourself. A false concurrency here co-schedules a mutation with a build. Verify the four wire tag literals are fixed verbatim in both records so tag drift cannot silently diverge the two shims. Verify each droplet carries non-empty acceptance, paths, validation_plan, context_blocks with resolving anchor_state, and measured sizing. Re-derive sizing independently - the planner reports max 42 prod LOC and 3 symbols and therefore owes no reviewability argument, so an underestimate would ALSO excuse an argument that was owed. Do NOT run the sizing write verb against a node you grade. Apply the three tiers: prefer UNCONSTRUCTIBLE, accept RANGES, reject ENUMERATES, and require a STATED COVERAGE LIMIT on every universal where a FALSE limit is the same defect as none. Verify every falsifier names a mutation whose predicted RED is reachable by that clause OWN instrument. Line numbers are hints to RE-DERIVE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A written verdict naming each droplet, each acceptance clause, and whether it is SUPPORTED or BLOCKING with byte-verified coordinates."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SB-B",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

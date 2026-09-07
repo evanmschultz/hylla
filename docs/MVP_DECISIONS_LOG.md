@@ -11811,3 +11811,50 @@ shortfall is the one that reported it.
 *Falsifiable: a cascade paused or a round uncounted on the ground that only a same-family lens was
 available; a same-family falsification verdict that does not declare the missing cross-family lens in
 its first line; Sol capacity spent on a routine unit while a RISKY unit waits.*
+
+## DL-294 · HYLLA IS A TERMINAL — THE APP IS NOT A "COCKPIT", AND THE AGENT WORKS OVER MCP (dev-ruled 2026-09-06)
+
+**THE QUESTION.** Cascade 35 was cut on the premise that the developer would drive Hylla through
+Tauri GUI surfaces — ingest via product UI, graph, GDD edit, commit, all in the app — under the
+coinage *cockpit*. The developer stopped it on sight: *"Cockpit? What do you mean? Hylla is built on
+a terminal app. It is a terminal. The orch, which is just a cli harness, is run from the terminal
+inside of hylla. And the agent uses the mcp to do all the work. What is this 'cockpit' shot?"*
+
+**THE RULING: Hylla's shell is a TERMINAL EMULATOR (the terax fork), not an application chrome that
+happens to contain one.** The orchestrator is a CLI harness the developer launches in an in-app
+terminal. **The agent does the work over MCP.** The left panel is terminal instances; a user `cd`s
+into a directory. On what the app must therefore guarantee: *"we just need to make sure that the
+project or whatever it is called on the left panel of the app connects to a durable and existing dir
+on the system that the 'orch agent' is called from, and that it is connected to a terminal session."*
+
+**WHAT THIS SETTLES, AND IT INVERTS A STANDING FINDING.** "No FE-reachable path creates a GDD working
+band" was escalated as a blocking product gap. Under this ruling it is **correct behaviour by
+design**: GDD is MCP-only, the app links neither `hylla-mcp` nor `hylla-gdd`, and **the app needs no
+GDD surface at all**. An absent GUI mutation route is conformance, not a defect. Any record, clause
+or droplet premised on the app performing graph or GDD MUTATION is void and is re-cut rather than
+ported.
+
+**WHAT IT DOES NOT SAY.** It does not rule on what the app may DISPLAY. Killing *making* an edit from
+the app does not settle whether the app may SHOW a working band, and that remains open. It does not
+repeal the FE: the graph view, ingest launcher and trust popup are product surfaces on their own
+terms. It does not make the desktop app optional.
+
+**THE COMPANION INSTRUCTION, same session, governing HOW this is built:** *"I want to reuse as much
+as possible and refine as needed later, but only if needed. so lean on terax and subtly update or
+match our code as needed, but try doing as little as possible. light touch, reuse is what we want."*
+Renaming a terax concept, replacing a working terax structure, or minting a second store for a fact
+terax or `trusted_paths` already holds is a REFUSAL of this instruction, not an improvement on it.
+Specifically REFUTED and forbidden: merging terax's spawn-root registry into Hylla's `trusted_paths`
+— that registry REGISTERS rather than refuses and boot-authorizes the entire home directory, so the
+merge would silently widen the GDD trust gate.
+
+**WHY THIS IS RECORDED AS A RULING RATHER THAN A NOTE.** The root-cause audit that fired when cascade
+35 hit the two-round cap found this premise correction recorded in **no** governance file — an `rg`
+sweep over `MVP_DECISIONS_LOG.md`, `HANDOFF.md` and `HYLLA.md` returned two incidental hits and no
+statement of it (`docs/evidence/CASCADE_35_CAP_AUDIT.md`). A correction that lives only in a
+conversation is rediscovered by every later agent, which is precisely the failure DL-292's audit
+exists to surface.
+
+*Falsifiable: a droplet minted to perform graph or GDD mutation from a Tauri surface; a record citing
+the absence of an FE-reachable working-band creator as a defect; a diff renaming a terax concept or
+adding a persisted store duplicating a fact `trusted_paths` or `SpaceMeta` already carries.*

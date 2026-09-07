@@ -1,0 +1,77 @@
+{
+  "id": "SB-B3",
+  "cascade": "36-2026-09-06-space-corpus-binding",
+  "parent": "SB-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the desktop app honours an explicit config file the way the CLI does",
+  "objective": "Give app/src-tauri/src/hylla.rs an optional TOML layer sourced from a --hylla-config argv flag, so the app can be POINTED at one declaration instead of agreeing with the CLI only by both falling through to the same platform default. Re-derived at bytes this session: build_cascade in hylla.rs pushes WEIGHTS_DEFAULTS_TOML, then EMBED_BATCH_DEFAULTS_TOML, then Layer::from_env, and there is NO file layer anywhere in it; build_state_from already takes the Cascade INJECTED, which is the seam that makes this testable; init_state calls build_state_with(None) and lib.rs manages the result, so no lib.rs edit is needed. hylla-cli builds the same stack as defaults then optional Layer::from_file then Layer::from_env in crates/hylla-cli/src/cmd/common.rs build_cascade - mirror that precedence exactly. WHY ARGV RATHER THAN AN ENV VAR: the xtask env-guard bans std::env::var outside hylla-config and explicitly permits env::args, a HYLLA_ prefixed variable would also collide with Layer::from_env key mapping, and the devserver already scans argv this way for --db and --settings-db. Line numbers are hints to re-derive.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SB-B1"
+  ],
+  "paths": [
+    "app/src-tauri/src/hylla.rs"
+  ],
+  "crates": [
+    "app/src-tauri"
+  ],
+  "acceptance": [
+    "THE APP RESOLVES A DECLARATION FROM A FILE IT WAS POINTED AT, RATHER THAN THE PLATFORM DEFAULT. The hylla.rs cascade gains an optional TOML layer sourced from a --hylla-config argv flag, sitting ABOVE the two shipped defaults layers and BELOW Layer::from_env, mirroring the CLI precedence in crates/hylla-cli/src/cmd/common.rs. OBSERVABLE, ACCEPT VERSUS CONTROL, ONE RESOLVED VALUE: given a temp TOML declaring data_dir, resolve_data_dirs over the cascade built WITH that path returns the declared root, and over the cascade built with None returns a root that is NOT the declared one. The control half is what stops the accept half passing for the wrong reason. STATED COVERAGE LIMIT: covers the app honouring an EXPLICITLY POINTED file. It does NOT require the app and the CLI to agree when pointed at different files - divergence under an explicit mismatch is correct - and it adds NO config discovery: no home-directory walk, no project-file search, no well-known filename.",
+    "AN ARGV DECLARATION IS PARSED PURELY AND AN INCOMPLETE ONE FAILS LOUD. The flag scan lives in a pure function over an iterator of strings, so it is unit-testable without touching the real process argv; --hylla-config with NO following value is a typed error, and the flag being absent entirely is None. FALSIFIABLE: a missing value silently yielding None, or the tested function reading std::env::args inside itself rather than taking the iterator.",
+    "A POINTED-AT FILE THAT DOES NOT EXIST OR DOES NOT PARSE IS NEVER SILENTLY DROPPED. The typed error from Layer::from_file propagates out of the cascade builder instead of being swallowed into a cascade missing that layer. FALSIFIABLE: an .ok(), an unwrap_or_default, or an if-let-Ok that continues with the file layer absent. STATED COVERAGE LIMIT: the refusal travels to the EXISTING expect in init_state. This droplet adds no new refusal channel and does not change what the desktop presents to the user.",
+    "NO SECOND PATH AUTHORITY IS INTRODUCED. hylla.rs still computes no path of its own: resolve_data_dirs stays the only resolver and the new layer only feeds it. FALSIFIABLE: a diff joining or deriving a path inside hylla.rs, or reading data_dir out of the cascade directly rather than through resolve_data_dirs."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src-tauri/src/hylla.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "build_cascade with no file layer, build_state_from taking the cascade injected, init_state"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/common.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "the CLI build_cascade precedence to mirror: defaults then optional from_file then from_env"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "medium",
+      "label": "db_path_arg and settings_db_path_arg, the in-repo argv scan style and its loud missing-value error"
+    },
+    {
+      "ref": "xtask/src/env_guard.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "medium",
+      "label": "bans env::var outside hylla-config and explicitly permits env::args"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 36,
+    "test_loc": 65,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "NARROWEST COVERING COMMAND: env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml -E 'test(config_layer)'. Name every new test with the substring config_layer. RUN THE FILTER ONCE AND REPORT THE SELECTED COUNT: nextest filter syntax is literal, a mis-typed predicate selects ZERO silently, and a zero-selected count is a BLOCKED report, never a green.",
+    "BUILD-SURFACE HAZARD, MEASURED: app/src-tauri is EXCLUDED from the workspace, so cargo check --workspace --all-features is BLIND to every byte of this droplet. Also run env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets before reporting green.",
+    "SERIALIZER, NAMED: blocked_by SB-B1. Both droplets validate with cargo against app/src-tauri under the SHARED standing dir /private/tmp/hylla-gate-tauri, so their commands are NOT disjoint - concurrent cargo there blocks on .cargo-lock and one simply waits. SB-B1 additionally MUTATES app/src-tauri while this command BUILDS it. The file scopes do not overlap (trust.rs plus lib.rs versus hylla.rs), so the ordering is about the command and the crate, not about a shared file. SB-B2 is disjoint from both and runs concurrently.",
+    "FALSIFIER 1, for clause 1. MUTATION: delete the cascade.push of the Layer::from_file line, so the pointed-at path is still parsed and then unused. PREDICTED RED: the ACCEPT half of the accept-versus-control assertion - the resolved root falls back to the platform default and no longer equals the declared root. REACHABLE BY THAT CLAUSE OWN INSTRUMENT: the temp file still exists and parses and the argv scan still yields Some, so nothing upstream errors and the comparison actually runs.",
+    "FALSIFIER 2, for clause 2. MUTATION: change the missing-value arm of the pure argv scan from an Err to Ok(None). PREDICTED RED: the assertion that an iterator ending in --hylla-config with no successor is an Err. REACHABLE: the function is pure over a literal iterator, so that assertion is the first thing that observes the change. A DIFFERENT mutation from falsifier 1, redding a different clause instrument."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

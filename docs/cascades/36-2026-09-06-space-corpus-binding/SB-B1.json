@@ -1,0 +1,78 @@
+{
+  "id": "SB-B1",
+  "cascade": "36-2026-09-06-space-corpus-binding",
+  "parent": "SB-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Tauri hylla_trust_binding: path to artifact, with typed absences and no branch",
+  "objective": "Add ONE Tauri command beside the three trust commands already registered, projecting hylla_settings::SettingsDb::trust_binding onto a serde-tagged wire enum with four states. NOTHING in hylla-settings changes: trust_binding already returns Trusted{root, bound_artifact: Option}, Denied and Unknown, so the whole absence taxonomy is already computed and only needs a product surface. The wire enum carries NO branch field anywhere, which is how clause 3 of the parent becomes unconstructible rather than merely tested: the surface cannot emit a default branch because there is no slot for one. The caller supplies branch itself, and SB-A carries it on the space. Re-derived at bytes this session: app/src-tauri/src/trust.rs holds hylla_trust_check/set/list each as a thin command over a testable _impl taking &SettingsDb; app/src-tauri/src/lib.rs registers exactly those three in generate_handler!; crates/hylla-settings/src/trust.rs defines enum TrustBinding and pub async fn trust_binding. Line numbers are hints to re-derive.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SB-SEAL"
+  ],
+  "paths": [
+    "app/src-tauri/src/trust.rs",
+    "app/src-tauri/src/lib.rs"
+  ],
+  "crates": [
+    "app/src-tauri"
+  ],
+  "acceptance": [
+    "A CALLER HOLDING ONLY THE TAURI INVOKE SURFACE RESOLVES A PATH TO ITS BINDING. A new command hylla_trust_binding is registered in the generate_handler! list in app/src-tauri/src/lib.rs beside the three existing trust commands, and returns the projection of hylla_settings SettingsDb::trust_binding for the given path. OBSERVABLE: driving trust_binding_impl against a real in-memory SettingsDb returns the pinned artifact for a path UNDER a trusted root that trust_bind bound, not only for the root itself. STATED COVERAGE LIMIT: covers reachability from the invoke surface and the projection. It does NOT cover the deepest-ancestor, NFC or case-asymmetry resolution semantics, which stay owned by hylla-settings and are re-implemented nowhere in this droplet.",
+    "THE FOUR ANSWERS ARE PAIRWISE DISTINGUISHABLE AND NO ABSENCE IS AN EMPTY STRING. The wire form is a serde-tagged enum whose tag field is state and whose tags are EXACTLY the four literals unknown, denied, trusted_unbound, bound. trusted_unbound carries root only; bound carries root plus a non-empty artifact_id. An absence is a VARIANT, never a field holding the empty string or null that a caller could pass on as a real corpus scope. OBSERVABLE: all four states, produced from ONE real in-memory SettingsDb, serialize to four pairwise-unequal JSON values whose state tags are those four literals. POSITIVE CONTROL ON THE ORACLE ITSELF: the bound value must contain the exact artifact id the test pinned, so a stub answering one constant variant for every input FAILS rather than passes. STATED COVERAGE LIMIT: the mapping TOTALITY is compile-enforced by an exhaustive match over hylla_settings TrustBinding with NO wildcard arm, so a variant added there fails to compile rather than falling into a catch-all; this clause does not otherwise range over variants that do not exist yet.",
+    "NO BRANCH IS SUBSTITUTED, BECAUSE NO BRANCH CAN BE EXPRESSED. No variant of the wire enum carries a branch field, so the surface cannot emit a default, a guess or an empty branch, and the caller must supply the branch itself. OBSERVABLE: the serialized bound JSON contains no branch key at all. STATED COVERAGE LIMIT: this forbids the SURFACE from supplying a branch. It says nothing about what a caller does with the artifact id afterwards, and it does not make the trusted_paths row branch-aware - the row is keyed on artifact_id alone and this droplet does not change that.",
+    "THE PROJECTION ADDS NO SECOND STORE AND NO SECOND RESOLVER. The droplet writes nothing to settings.db, adds no column or migration, and calls exactly SettingsDb::trust_binding. FALSIFIABLE: a diff introducing a trust write, a new persisted field, or any re-implementation of ancestor matching inside app/src-tauri."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src-tauri/src/trust.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "the three sibling trust commands and the command-over-_impl pattern to mirror"
+    },
+    {
+      "ref": "app/src-tauri/src/lib.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "generate_handler! list holding trust::hylla_trust_check/set/list"
+    },
+    {
+      "ref": "crates/hylla-settings/src/trust.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "enum TrustBinding and SettingsDb::trust_binding, the source of the taxonomy"
+    },
+    {
+      "ref": "docs/cascades/36-2026-09-06-space-corpus-binding/SB-B.json",
+      "anchor_state": "existing",
+      "kind": "record",
+      "importance": "medium",
+      "label": "parent acceptance clauses 1 2 3"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 38,
+    "test_loc": 60,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "NARROWEST COVERING COMMAND: env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml -E 'test(trust_binding)'. Name every new test with the substring trust_binding. RUN THE FILTER ONCE AND REPORT THE SELECTED COUNT: nextest filter syntax is literal, a mis-typed predicate selects ZERO silently, and a zero-selected count is a BLOCKED report, never a green.",
+    "BUILD-SURFACE HAZARD, MEASURED: app/src-tauri is EXCLUDED from the workspace (root Cargo.toml members glob), so cargo check --workspace --all-features is BLIND to every byte of this droplet. Also run env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets before reporting green. This droplet adds NO SettingsError variant, so the hylla-fe-api devserver exhaustive-match hazard does not apply here.",
+    "CO-SCHEDULING: this droplet MUTATES app/src-tauri and validates against it under the standing dir /private/tmp/hylla-gate-tauri. SB-B3 mutates the same crate and uses the same dir, so SB-B3 carries blocked_by SB-B1 - that serializer is the shared app/src-tauri build, named. SB-B2 is CONCURRENT and safe: it mutates only crates/hylla-fe-api/src/bin/devserver.rs, which app/src-tauri never compiles because app/src-tauri/Cargo.toml takes hylla-fe-api as a plain path dep and does NOT enable its devserver feature, and SB-B2 uses the other standing dir /private/tmp/hylla-gate.",
+    "FALSIFIER 1, for clause 2. MUTATION: in trust_binding_impl, make the TrustBinding::Trusted arm with bound_artifact None return the SAME wire value as the Unknown arm. PREDICTED RED: the pairwise-distinctness assertion, which compares the four serialized values directly and would now find two equal. REACHABLE BY THAT CLAUSE OWN INSTRUMENT: the mutation changes only the returned value; the db opens, trust_set and trust_bind all still succeed, so no precondition dies and the assertion actually runs.",
+    "FALSIFIER 2, for clause 3. MUTATION: add a branch field to the bound variant, filled with the literal main. PREDICTED RED: the assertion that the serialized bound JSON contains no branch key. REACHABLE: setup is byte-identical and only the serialized shape changes, so the assertion runs and fails on the added key. This is a DIFFERENT mutation from falsifier 1 and reds a different clause instrument."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

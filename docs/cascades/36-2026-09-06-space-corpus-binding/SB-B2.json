@@ -1,0 +1,77 @@
+{
+  "id": "SB-B2",
+  "cascade": "36-2026-09-06-space-corpus-binding",
+  "parent": "SB-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "devserver POST /trust_binding: the browser-transport mirror of the same lookup",
+  "objective": "Add ONE axum route beside the three trust routes the devserver already serves, answering with the SAME four-state taxonomy SB-B1 emits from the Tauri command. WHY it is not optional duplication: app/src/lib/hylla/client.ts routes each FE method over BOTH transports, and Playwright drives the devserver, not the desktop shell - the existing trust.spec.ts and trust-gate.spec.ts reach the product only through this router. Without the route SB-A can build the FE half but can never prove it. Re-derived at bytes this session: crates/hylla-fe-api/src/bin/devserver.rs holds trust_check, trust_set and trust_list handlers plus their route lines, a reusable TrustCheckReq deserialize struct of exactly one path field, a SettingsHttpError type, and an AppState carrying settings plus a write_lock. The new route is READ-ONLY so it takes no write_lock. crates/hylla-fe-api/Cargo.toml gates the bin behind required-features devserver and makes hylla-settings an optional dep enabled by that feature. Line numbers are hints to re-derive.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SB-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "A CALLER HOLDING ONLY THE HTTP SURFACE RESOLVES A PATH TO ITS BINDING. A route POST /trust_binding is in the devserver route table beside /trust_check, /trust_set and /trust_list, reuses the existing one-field TrustCheckReq body shape, and answers with the projection of hylla_settings SettingsDb::trust_binding. OBSERVABLE: the handler, driven directly in the crate existing axum-handler test style against a real in-memory SettingsDb, returns the pinned artifact for a path UNDER a trusted root that trust_bind bound. STATED COVERAGE LIMIT: covers the route existing and answering. It does NOT cover the browser transport, CORS, or any FE client method - those belong to SB-A and to the Playwright tier.",
+    "THE FOUR ANSWERS ARE PAIRWISE DISTINGUISHABLE AND NO ABSENCE IS AN EMPTY STRING. The response is a serde-tagged enum whose tag field is state and whose tags are EXACTLY the four literals unknown, denied, trusted_unbound, bound - BYTE-IDENTICAL to the ones SB-B1 emits from the Tauri command, because one FE method is routed over both transports and a spelling divergence would make the desktop and browser answers un-unifiable. trusted_unbound carries root only; bound carries root plus a non-empty artifact_id; an absence is a VARIANT, never the empty string or null. OBSERVABLE: all four states, produced from ONE real in-memory SettingsDb, serialize to four pairwise-unequal JSON values carrying those four literals. POSITIVE CONTROL ON THE ORACLE ITSELF: the bound value must contain the exact artifact id the test pinned, so a stub answering one constant variant for every input FAILS rather than passes. STATED COVERAGE LIMIT: mapping TOTALITY is compile-enforced by an exhaustive match over hylla_settings TrustBinding with NO wildcard arm; this clause does not range over variants that do not exist yet, and it does not mechanically compare this file against SB-B1 - the shared spelling is held by the two records carrying the same four literals verbatim.",
+    "NO BRANCH IS SUBSTITUTED, BECAUSE NO BRANCH CAN BE EXPRESSED. No variant of the response carries a branch field, so the route cannot emit a default, a guess or an empty branch. OBSERVABLE: the serialized bound JSON contains no branch key at all. STATED COVERAGE LIMIT: this forbids the ROUTE from supplying a branch; it says nothing about what a caller does afterwards, and it does not make the trusted_paths row branch-aware.",
+    "THE ROUTE IS READ-ONLY AND ADDS NO SECOND STORE. It takes no settings.db write lock, performs no write, adds no column or migration, and calls exactly SettingsDb::trust_binding. FALSIFIABLE: a diff acquiring AppState write_lock on this path, performing any trust write, or re-implementing ancestor matching inside devserver.rs."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "trust_check/trust_set/trust_list handlers, TrustCheckReq, SettingsHttpError, the route table"
+    },
+    {
+      "ref": "crates/hylla-fe-api/Cargo.toml",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "devserver feature gate and the optional hylla-settings dep"
+    },
+    {
+      "ref": "crates/hylla-settings/src/trust.rs",
+      "anchor_state": "existing",
+      "kind": "file",
+      "importance": "high",
+      "label": "enum TrustBinding and SettingsDb::trust_binding, the source of the taxonomy"
+    },
+    {
+      "ref": "docs/cascades/36-2026-09-06-space-corpus-binding/SB-B1.json",
+      "anchor_state": "new",
+      "kind": "record",
+      "importance": "high",
+      "label": "sibling holding the byte-identical four tag literals this route must match"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 42,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "NARROWEST COVERING COMMAND: env CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features -E 'test(trust_binding)'. Name every new test with the substring trust_binding. RUN THE FILTER ONCE AND REPORT THE SELECTED COUNT: nextest filter syntax is literal, a mis-typed predicate selects ZERO silently, and a zero-selected count is a BLOCKED report, never a green.",
+    "--all-features IS MANDATORY AND ITS ABSENCE IS A MEASURED FALSE GREEN: crates/hylla-fe-api/Cargo.toml gates the devserver bin behind required-features devserver, so cargo nextest run -p hylla-fe-api without it compiles NEITHER the bin NOR its own tests and reports green over an unbuilt change. This droplet adds NO SettingsError variant, so the separate workspace-wide exhaustive-match hazard is not triggered here - state that explicitly rather than running the wider command.",
+    "CO-SCHEDULING: this droplet mutates ONLY crates/hylla-fe-api/src/bin/devserver.rs. app/src-tauri takes hylla-fe-api as a plain path dep and does NOT enable its devserver feature, so that file is never compiled by the app/src-tauri build; and this command uses /private/tmp/hylla-gate while SB-B1 and SB-B3 use /private/tmp/hylla-gate-tauri. The commands are therefore DISJOINT and this droplet runs CONCURRENTLY with both siblings. No blocked_by.",
+    "FALSIFIER 1, for clause 2. MUTATION: in the handler, make the TrustBinding::Trusted arm with bound_artifact None return the SAME response value as the Unknown arm. PREDICTED RED: the pairwise-distinctness assertion, which compares the four serialized values directly and would now find two equal. REACHABLE BY THAT CLAUSE OWN INSTRUMENT: only the returned value changes; the in-memory db opens and trust_set and trust_bind still succeed, so no precondition dies and the assertion runs.",
+    "FALSIFIER 2, for clause 3. MUTATION: add a branch field to the bound variant, filled with the literal main. PREDICTED RED: the assertion that the serialized bound JSON contains no branch key. REACHABLE: setup is byte-identical and only the serialized shape changes. A DIFFERENT mutation from falsifier 1, redding a different clause instrument."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

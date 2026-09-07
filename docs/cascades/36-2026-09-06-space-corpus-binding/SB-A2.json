@@ -1,0 +1,74 @@
+{
+  "id": "SB-A2",
+  "cascade": "36-2026-09-06-space-corpus-binding",
+  "parent": "SB-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "space root resolves to a usable directory or a typed refusal",
+  "objective": "One new pure-plus-thin-invoke module, app/src/modules/spaces/lib/spaceRoot.ts, that answers whether a space root is usable RIGHT NOW and, when it is not, WHY, as a typed value the caller branches on. No UI, no call site: SB-A3 wires it. Shipping the decision before its wiring keeps the wiring droplet to one oracle. RE-DERIVED AT HEAD, and this is the trap the map does not mention: app/src-tauri/src/modules/fs/file.rs:442 fs_stat tests symlink_metadata BEFORE meta.is_dir(), so StatKind::Symlink (file.rs:99-103, serde rename_all lowercase) is returned for ANY symlink INCLUDING a symlink to a directory. A naive kind equals dir test therefore REFUSES a perfectly good symlinked project root. Both fs_stat and fs_canonicalize are already registered Tauri commands and both already take the workspace argument (native.ts:157-161 wraps canonicalize); resolve the path FIRST, then stat the canonical path, so the symlink arm is not the discriminator. fs_stat returns Err on a missing path. NO new Rust: the commands exist and are sufficient. NO existence check exists anywhere in spaces/ today, re-verified.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SB-SEAL"
+  ],
+  "paths": [
+    "app/src/modules/spaces/lib/spaceRoot.ts",
+    "app/src/modules/spaces/lib/spaceRoot.test.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "THE CLASSIFIER DECIDES CORRECTLY OVER THE WHOLE DECLARED KIND SPACE, AND ITS EXHAUSTIVENESS IS COMPILE-ENFORCED. The decision function switches over the StatKind union and ends in a never-typed default arm, so ADDING A MEMBER TO THAT UNION FAILS TO TYPECHECK rather than falling through to a silent verdict. The unit table derives its cases FROM that union rather than listing chosen samples, and additionally covers the invoke-rejects arm. Required verdicts: a canonical directory is USABLE and yields the canonical path; a regular file is REFUSED as not-a-directory; a symlink surviving canonicalization is REFUSED rather than accepted; a rejected canonicalize or stat is REFUSED as missing. STATED COVERAGE LIMIT, and it is the real one: the TS union is a HAND-WRITTEN MIRROR of the Rust StatKind enum in app/src-tauri/src/modules/fs/file.rs. Exhaustiveness is enforced over the TS union ONLY. Adding a variant on the RUST side does NOT break this typecheck and would go uncovered - that seam is unlocked and this clause does not claim otherwise.",
+    "GUARD, NEGATIVE ONLY: refusal never masquerades as success. No refusal path returns a path string, an empty string, or a plausible fallback directory a caller could pass to a spawn; the usable and refused arms are distinguishable by the type system, not by inspecting a string. FALSIFIABLE: any return shape where a caller can read a path off a refusal without a discriminant check.",
+    "GUARD, NEGATIVE ONLY: no rename, no new store, no new Rust. The diff adds no Tauri command, edits nothing under app/src-tauri, renames no terax symbol, and persists nothing."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src-tauri/src/modules/fs/file.rs",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "file",
+      "label": "fs_stat at :442 and StatKind at :99-103 - the symlink-before-is_dir ordering is the trap; re-derive both"
+    },
+    {
+      "ref": "app/src/modules/ai/lib/native.ts",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "file",
+      "label": "canonicalize wrapper at :157-161 shows the invoke shape incl. the workspace arg"
+    },
+    {
+      "ref": "app/src/modules/spaces/lib/spaceRoot.ts",
+      "anchor_state": "new",
+      "importance": "critical",
+      "kind": "file",
+      "label": "the new module"
+    },
+    {
+      "ref": "app/src/modules/editor/lib/useDocument.test.ts",
+      "anchor_state": "existing",
+      "importance": "medium",
+      "kind": "file",
+      "label": "precedent for vi.mock of the tauri core invoke in vitest"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 48,
+    "test_loc": 95,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "pnpm exec vitest run src/modules/spaces/lib/spaceRoot.test.ts (run from app/). NARROWEST command for this change: one new file, no port, no database, no corpus. Disjoint from SB-A1, whose command names store.test.ts, and from every Playwright command in this segment.",
+    "FALSIFIER 1, mutation in PRODUCTION code: in spaceRoot.ts change the symlink arm to return USABLE. PREDICTED RED: the acceptance clause 1 case asserting a symlink surviving canonicalization is REFUSED. REACHABLE BY THAT CLAUSE OWN INSTRUMENT because the table drives the classifier with a symlink kind and reads its verdict directly; nothing in setup depends on that arm, so this is detection.",
+    "FALSIFIER 2, mutation in PRODUCTION code: delete the never-typed default arm and replace it with a permissive fallthrough returning USABLE. PREDICTED RED: the typecheck run by vitest through the vite transform plus pnpm check-types, and the table case for the invoke-rejects arm which then reports usable. This falsifier is DIFFERENT from falsifier 1: it attacks the EXHAUSTIVENESS property, which falsifier 1 leaves intact.",
+    "FALSIFIER 3, mutation in PRODUCTION code: make the refusal shape carry the raw input path in a field the caller can read without a discriminant. PREDICTED RED: the clause 2 guard assertion that no refusal exposes a path. REACHABLE because that assertion inspects the refusal value shape."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

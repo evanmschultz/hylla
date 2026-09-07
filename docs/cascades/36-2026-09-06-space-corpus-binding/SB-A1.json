@@ -1,0 +1,74 @@
+{
+  "id": "SB-A1",
+  "cascade": "36-2026-09-06-space-corpus-binding",
+  "parent": "SB-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "SpaceMeta carries an optional artifact and branch, no migration",
+  "objective": "Add two OPTIONAL fields to the existing SpaceMeta type in app/src/modules/spaces/lib/store.ts and one mutator to app/src/modules/spaces/lib/useSpaces.ts, mechanically identical to the existing setColor. RE-DERIVED AT HEAD: store.ts:5-14 declares SpaceMeta with id, name, root, env, optional color, createdAt, updatedAt; store.ts:41 loads with a bare cast, v as SpaceMeta[], with no schema validation and no version field, so an added optional field costs zero migration by construction. useSpaces.ts:86-92 is setColor, a five-line map plus set plus saveSpacesList. NO RENAME, NO NEW STORE: the binding hangs off the space row that already persists in terax-spaces.json, never a second file. THE MUTATOR HAS NO PRODUCTION CALLER INSIDE THIS SEGMENT and that is declared, not hidden: the reader is the path-to-artifact lookup owned by segment SB-B, which has no droplet ids yet, so the wiring belongs to a confluence the orchestrator mints once SB-B publishes. This droplet ships the persistence CONTRACT and its round trip, nothing more. Leave a dense TSDoc why-note on the new fields naming BOTH terax senses of workspace, WorkspaceEnv in modules/workspace/env.ts and WorkspaceRegistry in src-tauri/src/modules/workspace.rs, so a later reader does not reach for either; a note, never a rename.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SB-SEAL"
+  ],
+  "paths": [
+    "app/src/modules/spaces/lib/store.ts",
+    "app/src/modules/spaces/lib/useSpaces.ts",
+    "app/src/modules/spaces/lib/store.test.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A BINDING WRITTEN THROUGH THE MUTATOR SURVIVES A STORE ROUND TRIP, AND A LEGACY ROW YIELDS ABSENT RATHER THAN A USABLE-LOOKING DEFAULT. One oracle over both arms: given a spaces list containing (a) a row written by the new mutator with an artifact id and a branch and (b) a row shaped exactly as HEAD writes today with neither field, a save followed by a fresh loadAll returns the first row with both values byte-identical and the second row with both fields strictly undefined. Undefined is REQUIRED, not empty string and not any branch name: a later reader must be unable to mistake absence for a real scope. AN INERT CHANGE CANNOT SATISFY THIS, because arm (a) requires a writer that does not exist at HEAD.",
+    "GUARD, NEGATIVE ONLY: the loader still accepts unknown-shaped payloads. loadAll neither rejects, nor migrates, nor version-stamps a payload lacking the new fields, and no new store file, store key or persistence mechanism is introduced. FALSIFIABLE: a diff adding a version field, a schema validator that throws, a second LazyStore, or a write to any path other than the existing terax-spaces.json spaces key.",
+    "GUARD, NEGATIVE ONLY: no rename. No terax type, field, hook, store key or exported symbol is renamed by this diff. The cross-system name collision on the word workspace is recorded as a TSDoc note naming both WorkspaceEnv and WorkspaceRegistry and their two different meanings, and nothing is renamed to resolve it."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src/modules/spaces/lib/store.ts",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "file",
+      "label": "SpaceMeta at :5-14 and the unvalidated cast at :41 - re-derive both"
+    },
+    {
+      "ref": "app/src/modules/spaces/lib/useSpaces.ts",
+      "anchor_state": "existing",
+      "importance": "critical",
+      "kind": "file",
+      "label": "setColor at :86-92 is the shape to copy - re-derive"
+    },
+    {
+      "ref": "app/src/modules/spaces/lib/store.test.ts",
+      "anchor_state": "new",
+      "importance": "high",
+      "kind": "file",
+      "label": "new colocated vitest; vi.mock the plugin-store LazyStore, precedent in modules/editor/lib/useDocument.test.ts"
+    },
+    {
+      "ref": "docs/evidence/TERAX_SPACES_MAP.md",
+      "anchor_state": "existing",
+      "importance": "medium",
+      "kind": "doc",
+      "label": "single-lens map, every coordinate is a hint to re-derive"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 16,
+    "test_loc": 80,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "pnpm exec vitest run src/modules/spaces/lib/store.test.ts (run from app/). This is the NARROWEST command covering the change: it binds no port, opens no database, and touches no corpus, so it is disjoint from every Playwright droplet in this segment and from SB-A2 whose command names a different file.",
+    "FALSIFIER 1, mutation in PRODUCTION code: in useSpaces.ts make the new mutator write an empty string instead of the caller-supplied branch. PREDICTED RED: the acceptance clause 1 arm (a) assertion comparing the loaded branch to the written value. REACHABLE BY THAT CLAUSE OWN INSTRUMENT because the assertion reads the loaded row directly and the empty string is not the written value; setup is unaffected, so this is detection and not collateral.",
+    "FALSIFIER 2, mutation in PRODUCTION code: in store.ts give the new fields non-optional declarations with defaults applied in loadAll, e.g. coercing a missing branch to main. PREDICTED RED: the acceptance clause 1 arm (b) assertion that both fields are strictly undefined on the legacy row. REACHABLE because that assertion inspects the legacy row after a real load and main is not undefined. This falsifier is DIFFERENT from falsifier 1: it attacks the ABSENCE arm, which falsifier 1 leaves green."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
