@@ -13,8 +13,17 @@
     "DC-C9",
     "DC-C10"
   ],
-  "paths": [],
-  "crates": [],
+  "paths": [
+    "crates/hylla-config/src/audit_retention.rs",
+    "crates/hylla-config/src/lib.rs",
+    "crates/hylla-cli/src/cmd/serve.rs",
+    "crates/hylla-audit/src/model.rs"
+  ],
+  "crates": [
+    "hylla-config",
+    "hylla-cli",
+    "hylla-audit"
+  ],
   "acceptance": [
     "With a temp data root holding an audit.db that already carries one run older than the declared window and one run inside it, build_server returns and the old run is GONE from the file while the fresh run is still readable - ONE observable carrying its own control, so a gc that pruned nothing and a gc that pruned everything both go RED.",
     "The window comes from the declaration and not from code: the same fixture with an operator TOML declaring a LONGER window leaves BOTH runs present, and a declaration of forever leaves both present while still journalling a zero-count gc record. The environment variables that could supply the same key are asserted UNSET, failing loud naming the variable if set, so the file layer is the only layer that could have won.",
@@ -72,9 +81,10 @@
     "prod_files": 4
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-cli -E test(audit_retention) - the startup-prune oracle against a real on-disk audit.db through build_server.",
+    "cargo nextest run -p hylla-cli -E test(audit_retention) - the startup-prune oracle against a real on-disk audit.db through build_server. The -p hylla-cli closure builds every crate this segment mutates, so this droplet is serial against all of them and inherits the DC-C6 blocked_by DC-B7 edge because that closure also carries hylla-storage-libsql. RUN THE FILTER FIRST and report the selected count.",
     "cargo nextest run -p hylla-config -E test(audit_retention) - the resolver and its defaults body alone, a separate crate suite from the wiring half.",
     "cargo nextest run -p hylla-cli -E test(defaults_fold) - the DC-C6 inherited lock, run because this droplet changes the inventory that lock derives its population from.",
+    "PATHS ARE PROVISIONAL ON DC-C10. crates/hylla-audit/src/model.rs is listed because the compiled DEFAULT_RETENTION_DAYS its Default impl reads is what the declaration replaces, and crates/hylla-cli/src/cmd/serve.rs because that is the FORK-1 arm-A prune site. If DC-C10 rules the periodic-task arm instead, both this list and the first command change and DC-C10 acceptance clause 3 already requires the amendment BEFORE dispatch.",
     "FALSIFIER, RUN and observed RED: replace the resolved window with the Retention Default impl; the longer-window declaration case must go RED."
   ],
   "unknowns": [],

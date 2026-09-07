@@ -12,8 +12,15 @@
   "blocked_by": [
     "DC-C7"
   ],
-  "paths": [],
-  "crates": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs",
+    "crates/hylla-mcp/src/lib.rs",
+    "crates/hylla-cli/src/cmd/serve.rs"
+  ],
+  "crates": [
+    "hylla-mcp",
+    "hylla-cli"
+  ],
   "acceptance": [
     "THE ORACLE with its own control in one run, asserted INSIDE hylla-mcp and driven THROUGH run_ingest so it reaches the real production call site: a doc.pdfium_lib_path declared ONLY in an operator TOML handed to the server - naming a directory that holds no native library - makes the ingest path fail with the typed DocLoaderBind variant, while the SAME path with NO declared config path returns Ok(None). Asserted by matching the error VARIANT, never by substring-matching its rendering: the rendering belongs to pdfium-render and libloading and crates/hylla-doc/src/loader.rs:156 passes the LIBRARY path rather than the directory, so a text match would be a fake oracle. A threading that never reads the file fails the first half and a resolver that errors unconditionally fails the second, so neither an inert change nor a blanket failure passes. NO VENDORED PDFIUM IS NEEDED and no ignored tier is involved: bind_at at crates/hylla-doc/src/loader.rs:155 delegates to Pdfium bind_to_library, which FAILS on a directory holding no library, so the process-global OnceCell documented at crates/hylla-doc/src/loader.rs:141-148 is never set and this droplet does not consume the one bind its process is allowed.",
     "The winning layer is the FILE and not the environment: the assertion runs with the doc pdfium environment variable asserted UNSET, failing loud naming the variable if it is set rather than skipping, so the file layer is the only layer that could have supplied the path and the observable cannot be satisfied by the env layer the constructor already had.",
@@ -73,8 +80,8 @@
     "prod_files": 3
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-mcp -E test(doc_loader) - the resolver half against the real production path through run_ingest; its tests live in the existing cfg(test) module in crates/hylla-mcp/src/tools/ingest.rs.",
-    "cargo nextest run -p hylla-cli -E test(serve) - the build_server pass-through half; the same seam DC-C7 uses for the audit attach and the reason this droplet is ordered behind it, since both mutate crates/hylla-cli/src/cmd/serve.rs and crates/hylla-mcp/src/lib.rs.",
+    "cargo nextest run -p hylla-mcp -E test(doc_loader) - the resolver half against the real production path through run_ingest; its tests live in the existing cfg(test) module in crates/hylla-mcp/src/tools/ingest.rs. CROSS-SEGMENT COLLISION, NOW AN EDGE RATHER THAN A WATCH: DC-B1 declares crates/hylla-mcp/src/tools/ingest.rs in its own paths and mutates the same file, and crates/hylla-mcp/Cargo.toml:49 makes hylla-storage-libsql a dev-dependency of this very command, so it also builds what DC-B3 through DC-B7 mutate. Both are covered by the DC-C6 blocked_by DC-B7 edge this droplet inherits through the spine. RUN THE FILTER FIRST and report the selected count.",
+    "cargo nextest run -p hylla-cli -E test(serve) - the build_server pass-through half; the same seam DC-C7 uses and the reason this droplet is ordered behind it, since both mutate crates/hylla-cli/src/cmd/serve.rs and crates/hylla-mcp/src/lib.rs.",
     "cargo check --workspace --all-targets --all-features - a new pub builder method and a new pub accessor land on HyllaServer, which the devserver bin consumes, and that bin builds only under all-features.",
     "FALSIFIER ONE, RUN and observed RED: pass None at the resolve_doc_loader call site inside run_ingest; the hylla-mcp oracle must go RED returning Ok(None).",
     "FALSIFIER TWO, RUN and observed RED: drop the config-path argument from the builder call in build_server; the hylla-cli accessor assertion must go RED reporting None while the hylla-mcp oracle stays GREEN."

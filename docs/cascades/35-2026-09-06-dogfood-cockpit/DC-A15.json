@@ -5,22 +5,68 @@
   "structural_type": "droplet",
   "kind": "human-verify",
   "lens": null,
-  "title": "the real-embedding corpus leg, deferred with a named owner",
-  "objective": "THE M3 CORPUS LEG IS DROPPED FROM THE COCKPIT SEGMENT AND THIS NODE OWNS THE RESIDUAL. The DC-A planner escalated the drop rather than absorbing it, and the drop is ACCEPTED on its argument: the cockpit loop - open the app, ingest, see the graph, make a GDD edit, commit it through Hylla - renders and commits IDENTICALLY on the dim-8 fixture corpus, so a real-embedding corpus buys nothing for the loop this cascade exists to deliver. The two source droplets it would have carried are worse than merely unnecessary here: one is a developer-only hard blocker with both API keys unset, and the other is a sole-corpus-writer re-ingest that would hold the Playwright tier, which is a one-agent-at-a-time serializer. WHY THIS NODE EXISTS RATHER THAN A COMMENT: an unowned declared residual evaporates, and this cascade measured that failure twice in the work it was split from - a read-disclosure residual with no successor, and seventeen owed field edits that grew to twenty across one round with none struck. A residual with a node is a residual someone can find. WHAT IS ACTUALLY OWED, stated so it is not rediscovered from scratch: a models.embed_content declaration the developer supplies, since Hylla ships no default embedding route and per HYLLA.md's first rule none may be added; and then a dogfood corpus ingested through the real embedding path. STATED LIMIT OF THE ACCEPTANCE THIS GRANTS: it certifies that the cockpit LOOP is unaffected, not that dogfooding on the fixture corpus is equivalent to dogfooding on a real one. Vector search quality, concept mapping and the embeddings prefilter are NOT exercised by a dim-8 fixture, so any claim about them from this cascade's evidence is out of bounds. THIS NODE IS DEFERRED, NOT PENDING WORK: it blocks nothing here and must not be dispatched to a builder - it is the marker that says the leg was cut deliberately, by whom, and on what argument.",
+  "title": "the models.embed_content declaration the desktop ingest needs, and the deferred real-embedding corpus leg",
+  "objective": "TWO THINGS LIVE HERE AND BOTH ARE DISCHARGEABLE BY THE DEVELOPER. FIRST, THE THING GENUINELY OWED: a models.embed_content declaration. app/src-tauri/src/hylla.rs resolves that width OPTIONALLY at startup, logs an info line and CONTINUES when it is absent, and separately carries an unresolvable route with the typed error deferred to the ingest that needs it - so on a machine with no declaration the DESKTOP ingest refuses, and M2 is therefore proven only under Playwright against the embeddings fixture process that app/playwright.config.ts starts. No other node in this segment ingests from the desktop app. Hylla ships no default embedding route and HYLLA.md first rule forbids adding one, so no builder can close this and none may be dispatched to it; the developer supplies the declaration and the key env value, then observes one desktop ingest. SECOND, THE DECISION RECORD: the M3 corpus leg - the source RM-D7, RM-D8, RM-D16 re-ingest of the dogfood corpus under a real embedding declaration - is DROPPED from the cockpit segment and this node owns the residual. The drop is accepted on its own argument: the cockpit loop renders and commits identically on the dim-8 fixture corpus, and RM-D8 is a sole-corpus-writer re-ingest that would hold the whole Playwright tier, which is a one-agent-at-a-time serializer. WHY A NODE RATHER THAN A COMMENT: an unowned declared residual evaporates, and this cascade measured that failure twice in the work it was split from. THIS NODE PREVIOUSLY SHIPPED AS A NOTE - objective only, empty acceptance, paths, context_blocks, validation_plan, all-zero sizing - which is the exact shape the cascade was split to leave behind, and under require_children_complete it made DC-A uncompletable. It now carries a contract the developer can actually satisfy.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
-  "paths": [],
+  "blocked_by": [
+    "DC-A5",
+    "DC-A6"
+  ],
+  "paths": [
+    "app/src-tauri/src/hylla.rs"
+  ],
   "crates": [],
-  "acceptance": [],
-  "context_blocks": [],
+  "acceptance": [
+    "THE DECLARATION EXISTS AND THE DESKTOP HOST RESOLVES IT. The developer supplies a models.embed_content declaration - provider base url, model, dimension and key env var NAME - to the cascade the desktop app reads through hylla-config, and supplies that key value in the launching environment. Hylla chooses none of these and no compiled fallback may be added to make this pass. OBSERVABLE, recorded verbatim in this node from the app log: on launch NEITHER of the two failure lines app/src-tauri/src/hylla.rs emits appears - the info line naming no resolved models.embed_content model or dimension key, and the error line saying the declaration is present but its route did not resolve. Both lines are quoted in this node whether they appear or not, so a silent pass is distinguishable from a real one.",
+    "M2 IS OBSERVED ON THE DESKTOP HOST, and this is the carve-out no other node in the segment covers. With the declaration in place the developer ingests an actively-worked tree from the launcher in the RUNNING DESKTOP APP and the ingest COMPLETES rather than refusing, and the graph window then shows that artifact with a non-zero node count. Every other M2 proof in this segment - DC-A6 and the DC-A7 guard - runs under Playwright against the embeddings fixture process app/playwright.config.ts starts, and DC-A3 is M1 only, so the desktop ingest path is otherwise unproven. The observed artifact id, the node count and any error text are recorded verbatim here.",
+    "EMBEDDING ROWS ARE READ, NEVER INFERRED FROM A SUCCESS REPORT. The developer confirms the ingested artifact carries embeddings by a method that is NOT the external sqlite3 count star on node_embeddings, which DL-192 measured as analyze-state dependent and which is banned for this purpose - count of node_id, an enumeration, or a vector top_k with k strictly GREATER than the expected row count. The method used and the number seen are recorded here. A zero-eligible ingest legitimately yields zero rows, so the target tree chosen must contain eligible content and which tree it was is recorded too.",
+    "THE DEFERRAL IS RECORDED WITH ITS TRUE LIMIT. The M3 corpus leg stays DROPPED from this segment on its own argument - the cockpit loop renders and commits identically on the dim-8 fixture corpus, and the re-ingest is a sole-corpus-writer that would hold the whole Playwright tier. STATED COVERAGE LIMIT, and it is narrower than the earlier wording claimed: that argument certifies the LOOP only, and it does NOT reach the ingest STEP of the loop on a desktop host, which is why clauses 1 to 3 above exist. Vector search quality, concept mapping and the embeddings prefilter are NOT exercised by a dim-8 fixture and no claim about them may be drawn from this cascade evidence. Whether the M3 leg becomes its own segment is the orchestrator decision and is recorded in this node when taken."
+  ],
+  "context_blocks": [
+    {
+      "ref": "app/src-tauri/src/hylla.rs:275",
+      "anchor_state": "existing",
+      "anchor_text": "resolve_optional_embedding_dim",
+      "importance": "critical",
+      "kind": "code",
+      "label": "the desktop host resolves the embed width OPTIONALLY and continues when it is absent - the reason a desktop ingest refuses without a declaration"
+    },
+    {
+      "ref": "app/src-tauri/src/hylla.rs:323",
+      "anchor_state": "existing",
+      "anchor_text": "let api = match",
+      "importance": "critical",
+      "kind": "code",
+      "label": "an unresolvable route is CARRIED here rather than fatal - the typed error surfaces at the ingest that needs it"
+    },
+    {
+      "ref": "app/tests/e2e/README.md",
+      "anchor_state": "existing",
+      "importance": "high",
+      "kind": "doc",
+      "label": "the declaration recipe the devserver tier already uses and why startup REFUSES without models.embed_content - the shape the desktop declaration follows"
+    },
+    {
+      "ref": "docs/cascades/32-2026-09-06-remediation/RM-D.json",
+      "anchor_state": "existing",
+      "importance": "medium",
+      "kind": "doc",
+      "label": "the source segment whose RM-D7, RM-D8 and RM-D16 legs this node records as dropped"
+    }
+  ],
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,
     "test_loc": 0,
     "prod_files": 0
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "manual, DEVELOPER ONLY: add the models.embed_content declaration to the cascade the desktop app reads, export the declared key env var, launch the built desktop app, ingest an actively-worked tree from the launcher, open the graph window, then record in this node the two log lines, the artifact id, the node count, and the embedding-row method and number",
+    "HARD BLOCKER, and it is why this node is human-verify rather than build: no agent may supply the declaration or the key value. Hylla ships no default embedding route and HYLLA.md first rule forbids adding one, so a builder cannot make this node pass and MUST NOT be dispatched to it. This is a dischargeable contract, not a deadlock: the developer can satisfy every clause with the app and a declaration.",
+    "FALSIFIER, for the DEVELOPER to observe rather than a builder to run, and its RED is reachable by clause 2 own instrument: relaunch the app with the declaration REMOVED and attempt the SAME ingest of the SAME tree. The ingest must REFUSE with the typed cause, and the graph window must NOT gain that artifact. If it publishes a vector-less artifact instead, that is a defect against the EMBEDDINGS REQUIRED graph-validity invariant and a finding against this node, never a pass. The refusal text is recorded here.",
+    "SERIALIZER: building and launching the desktop app runs cargo and takes the shared package-cache lock, and the ingest writes the shared corpus, so this node runs when NO cargo agent and NO Playwright agent is active. It is manual, so that is a dispatch instruction rather than a blocked_by edge. It IS blocked_by DC-A5 and DC-A6, because a desktop ingest of an actively-worked tree is not meaningful until the launcher takes a caller-chosen artifact id, branch and version and a per-run dirty consent."
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,

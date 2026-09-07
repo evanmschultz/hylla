@@ -12,13 +12,21 @@
   "blocked_by": [
     "DC-C8"
   ],
-  "paths": [],
-  "crates": [],
+  "paths": [
+    "crates/hylla-config/src/pdf_gate.rs",
+    "crates/hylla-config/src/lib.rs",
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-config",
+    "hylla-mcp"
+  ],
   "acceptance": [
-    "THE ORACLE: resolve_pdf_gate_caps returns Ok against the cascade a production pdfium-binding site ACTUALLY builds. The RANGE comes from the resolver itself - it enumerates its own KEYS internally, re-derive crates/hylla-config/src/pdf_gate.rs near 113 to 118 - so a seventh cap added to KEYS turns this RED until PDF_GATE_DEFAULTS_TOML declares it too, with no test edit. The assertion names NO individual cap and does NOT call cascade.resolve key by key: hand-resolving the keys bypasses resolve_pdf_gate_caps and would leave the resolver under test unexercised. This clause is also what covers the residual DC-C6 declares, because it demands the keys from the CONSUMER side rather than from the inventory.",
+    "THE ORACLE: resolve_pdf_gate_caps returns Ok against the cascade a production pdfium-binding site ACTUALLY builds. The RANGE comes from the resolver itself - it enumerates its own KEYS internally, RE-DERIVED at crates/hylla-config/src/pdf_gate.rs:74 with resolve_cap at :91 and resolve_pdf_gate_caps at :111; the earlier citation of 113 to 118 was byte-false and is corrected here - so a seventh cap added to KEYS turns this RED until PDF_GATE_DEFAULTS_TOML declares it too, with no test edit. The assertion names NO individual cap and does NOT call cascade.resolve key by key: hand-resolving the keys bypasses resolve_pdf_gate_caps and would leave the resolver under test unexercised. This clause is also what covers the residual DC-C6 declares, because it demands the keys from the CONSUMER side rather than from the inventory.",
     "THE OTHER DIRECTION of that range, asserted once inside hylla-config where Layer entries are reachable: the key set PDF_GATE_DEFAULTS_TOML declares equals the KEYS array AS A SET. Without it a seventh default declared in the TOML and absent from KEYS is silently never resolved - a declared input nothing reads. KEYS becomes pub and is re-exported from crates/hylla-config/src/lib.rs beside PDF_GATE_DEFAULTS_TOML so the two ship as one published pair rather than a constant and a private list that can drift. Layer.entries is pub(crate) at crates/hylla-config/src/layers.rs:39, which is why this clause cannot live in hylla-cli or hylla-mcp - re-derive.",
-    "ASSERTED SEPARATELY FOR THE TWO PRODUCTION SITES, because they are two different constructors with two different failure modes: the hylla-cli shared cascade, which after DC-C6 obtains this layer by iterating SHIPPED_DEFAULTS, and crates/hylla-mcp/src/tools/ingest.rs resolve_doc_loader near 703, which passes a defaults STRING to Cascade::standard and today passes an empty one. A change that fixes one and forgets the other passes exactly one of these two assertions.",
+    "ASSERTED SEPARATELY FOR THE TWO PRODUCTION SITES, because they are two different constructors with two different failure modes: the hylla-cli shared cascade, which after DC-C6 obtains this layer by iterating SHIPPED_DEFAULTS, and crates/hylla-mcp/src/tools/ingest.rs resolve_doc_loader near 702, which passes a defaults STRING to Cascade::standard and today passes an empty one. A change that fixes one and forgets the other passes exactly one of these two assertions.",
     "An operator TOML declaring ONE doc.pdf_gate key wins over the folded defaults for that key with File provenance while the other five still resolve - the accept-versus-control that distinguishes a real cascade layer from a hardcoded struct. Asserted for BOTH sites with the doc.pdf_gate environment variables asserted UNSET and failing loud if set: DC-C8 is what makes the mcp half reachable at all, and satisfying this on the cli alone while the mcp path silently ignores the operator file is exactly what the round-2 refutation caught.",
+    "THE LOCKSTEP GUARD AT crates/hylla-config/src/pdf_gate.rs:152-167 SURVIVES BYTE-IDENTICAL - re-derive. It pins the six RESOLVED caps against literal numerals and is a different claim from either clause above; DC-C2 left it standing deliberately and this droplet widens the visibility of KEYS without touching it. Asserted so that a builder making KEYS pub does not fold the existing guard into the new set-equality test and quietly reduce two checks to one. STATED COVERAGE LIMIT: this is a survives-untouched assertion over ONE named test in a file already in paths and says nothing about any other test in the crate.",
     "FALSIFIER ONE, RUN and observed RED: remove PDF_GATE_DEFAULTS_TOML from SHIPPED_DEFAULTS. The cli half of clause 1 goes RED with MissingKey naming the first absent key. REACHABLE BY THAT CLAUSE OWN INSTRUMENT because the instrument calls resolve_pdf_gate_caps, which demands its KEYS from the resolver side and does not consult the inventory - the DC-C6 derived-population clause stays GREEN under this same mutation, which is precisely why this clause exists and why the two are not redundant.",
     "FALSIFIER TWO, RUN and observed RED and DISTINCT FROM ONE: leave the inventory fixed and revert the mcp Cascade::standard defaults argument to the empty string alone. The mcp assertion goes RED while the cli one stays GREEN, proving the two constructors are covered separately rather than one standing in for both."
   ],
@@ -28,7 +36,7 @@
       "anchor_state": "existing",
       "importance": "primary",
       "kind": "code",
-      "label": "PDF_GATE_DEFAULTS_TOML near 41, the config-side PdfGateCaps near 58 carrying a Resolved per field, resolve_cap near 91 and the KEYS list the resolver enumerates near 113 to 118 - re-derive all of them"
+      "label": "PDF_GATE_DEFAULTS_TOML at 41; the config-side PdfGateCaps at 58 carrying a Resolved per field; resolve_cap at 91; resolve_pdf_gate_caps at 111; the KEYS list the resolver enumerates at 74 - NOT 113 to 118 as the earlier record claimed; and the numeral-pinned lockstep guard at 152 to 167 that must survive byte-identical. Re-derive all of them"
     },
     {
       "ref": "crates/hylla-config/src/lib.rs",
@@ -42,7 +50,7 @@
       "anchor_state": "existing",
       "importance": "primary",
       "kind": "code",
-      "label": "resolve_doc_loader near 702 building Cascade::standard with an empty defaults string at 703 - the second constructor, unchanged by DC-C6 and needing its own push"
+      "label": "resolve_doc_loader near 702 building Cascade::standard with an empty defaults string at 703 - the second constructor unchanged by DC-C6 and needing its own push"
     },
     {
       "ref": "crates/hylla-config/src/layers.rs",
@@ -56,7 +64,7 @@
       "anchor_state": "existing",
       "importance": "supporting",
       "kind": "code",
-      "label": "build_cascade - after DC-C6 it iterates the inventory rather than pushing per constant, which is why this droplet adds no push here"
+      "label": "build_cascade - after DC-C6 it iterates the inventory rather than pushing per constant which is why this droplet adds no push here"
     }
   ],
   "sizing": {
@@ -66,11 +74,11 @@
     "prod_files": 3
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-cli -E test(pdf_gate) - the cli cascade half.",
-    "cargo nextest run -p hylla-mcp -E test(pdf_gate) - the mcp empty-defaults cascade half; a separate command because it is a separate constructor with a separate failure mode.",
-    "cargo nextest run -p hylla-config -E test(pdf_gate) - the publishing half; KEYS becoming pub plus its lib.rs re-export and its SHIPPED_DEFAULTS membership must not break the existing pdf_gate unit tests.",
+    "cargo nextest run -p hylla-cli -E test(pdf_gate) - the cli cascade half. RUN THE FILTER FIRST and report the selected count.",
+    "cargo nextest run -p hylla-mcp -E test(pdf_gate) - the mcp empty-defaults cascade half; a separate command because it is a separate constructor with a separate failure mode. RUN THE FILTER FIRST.",
+    "cargo nextest run -p hylla-config -E test(pdf_gate) - the publishing half; KEYS becoming pub plus its lib.rs re-export and its SHIPPED_DEFAULTS membership must not break the existing pdf_gate unit tests including the lockstep guard at crates/hylla-config/src/pdf_gate.rs:152-167.",
     "cargo nextest run -p hylla-cli -E test(defaults_fold) - the DC-C6 inherited lock, run because this droplet changes the inventory that lock derives its population from.",
-    "cargo check --workspace --all-targets --all-features - the visibility widening touches a re-export surface the devserver bin consumes and that bin builds only under all-features.",
+    "cargo check --workspace --all-targets --all-features - the visibility widening touches a re-export surface the devserver bin consumes and that bin builds only under all-features. NOTE THE CO-SCHEDULING CONSEQUENCE: this command and the two -p commands above build hylla-storage-libsql, which DC-B3 through DC-B7 mutate, so this droplet inherits the DC-C6 blocked_by DC-B7 edge and must not run beside any DC-B storage droplet.",
     "FALSIFIER ONE, RUN and observed RED: remove PDF_GATE_DEFAULTS_TOML from SHIPPED_DEFAULTS; the cli half of clause 1 must go RED with MissingKey.",
     "FALSIFIER TWO, RUN and observed RED: revert the mcp Cascade::standard defaults argument to the empty string; the mcp assertion must go RED while the cli one stays GREEN."
   ],

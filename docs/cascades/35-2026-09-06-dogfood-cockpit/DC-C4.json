@@ -6,21 +6,27 @@
   "kind": "build",
   "lens": null,
   "title": "pay the deletion debt onto the seeded rows before the losing constructor set is deleted",
-  "objective": "NEW DROPLET, minted to close round-3 BLOCKING-6, which asked what is currently RED only because of the thing being deleted and found the question unanswered. THE DEBT WAS MEASURED BY READING ALL TEN TESTS in crates/hylla-harness/src/defaults.rs at :209 :221 :230 :241 :263 :272 :277 :284 :294 :312 and hunting each for a successor with rg over crates and app. THREE ARE ALREADY COVERED and the round-3 lens missed all three: the AUTH CONTRADICTION GUARD at defaults.rs:241 has an exact successor, no_seeded_subscription_profile_passes_bare at crates/hylla-settings/src/harness.rs:1380, which already ranges over default_profiles; the secrets guard at defaults.rs:312 is covered by seed_defaults_pass_env_guard_and_still_write at crates/hylla-settings/src/harness.rs:1366 and by no_secret_value_field at crates/hylla-settings/src/harness.rs:1405; and defaults.rs:294 asserts a property of default_ingestion, which is never seeded anywhere and dies with its subject, so it is not debt. ONE IS COVERED BY A PREDECESSOR: defaults.rs:221, claude stream-json plus verbose, is DC-C3. ONE IS COVERED INCIDENTALLY AND THAT IS MADE EXPLICIT HERE: defaults.rs:209 all_defaults_pass_validate is reached because crates/hylla-runtime/src/routes.rs:96 calls profile.validate on the lowering path DC-C1 clause 1 already ranges over, so an empty argv or a zero timeout on a seeded row reddens DC-C1 - incidental cover is still cover, but it is unstated in DC-C1 and unstated cover is what BLOCKING-6 is about. FIVE HAVE NO SUCCESSOR ANYWHERE and this droplet is their new home: defaults.rs:230 codex --skip-git-repo-check, :263 claude carries no base_url per SPEC UB4, :272 claude is Subscription auth, :277 codex is Subscription with no base_url, :284 omp is ApiKey with a NAME-only env var. rg over crates/hylla-settings/src/harness.rs for verbose, stream-json and skip-git-repo-check returns ZERO, EXECUTED this session. This droplet also ADDS --skip-git-repo-check to the seeded codex argv, because the isolated RunDir is never a git repo and the seeded row does not carry it today - re-derive crates/hylla-settings/src/harness.rs:753. It runs BEFORE DC-C5 so the deletion never crosses a coverage gap.",
+  "objective": "NEW DROPLET, minted to close round-3 BLOCKING-6, which asked what is currently RED only because of the thing being deleted and found the question unanswered. THE DEBT WAS MEASURED BY READING ALL TEN TESTS in crates/hylla-harness/src/defaults.rs at :209 :221 :230 :241 :263 :272 :277 :284 :294 :312 and hunting each for a successor with rg over crates and app. ONE IS ALREADY COVERED: the AUTH CONTRADICTION GUARD at defaults.rs:241 has an exact successor, no_seeded_subscription_profile_passes_bare at crates/hylla-settings/src/harness.rs:1380, which already ranges over default_profiles. ONE NEEDS NO SUCCESSOR: defaults.rs:294 asserts a property of default_ingestion, which is never seeded anywhere and dies with its subject. ONE IS COVERED BY A PREDECESSOR: defaults.rs:221, claude stream-json plus verbose, is DC-C3. ONE IS COVERED INCIDENTALLY AND THAT IS MADE EXPLICIT HERE: defaults.rs:209 all_defaults_pass_validate is reached because crates/hylla-runtime/src/routes.rs:96 calls profile.validate on the lowering path DC-C1 clause 1 already ranges over, so a ZERO TIMEOUT or an ApiKey row with an empty key_env_var reddens DC-C1 through crates/hylla-harness/src/profile.rs:229-240; an EMPTY argv reddens it EARLIER, at crates/hylla-runtime/src/routes.rs:55-60 RuntimeError EmptyArgv rather than at validate, and the earlier wording here attributed that to validate and is CORRECTED rather than dropped. THE SECRETS GUARD WAS MISCLASSIFIED AS COVERED AND IS DEBT: defaults.rs:312 defaults_carry_no_secret_env_values SERIALIZES each default and asserts the rendered JSON carries no sk- literal, and NEITHER candidate successor asserts that. crates/hylla-settings/src/harness.rs:1366-1372 runs only reject_env_values over default_profiles and every seeded row is env BTreeMap new at :738 :754 :770, so it is near-vacuous on this property; crates/hylla-settings/src/harness.rs:1405 destructures the FIXTURE sample at :1419, never touches default_profiles, and its own rustdoc at :1400-1403 states that neither of its assertions says anything about what a column may CONTAIN. Re-derive all four. SIX HAVE NO SUCCESSOR AND THIS DROPLET IS THEIR HOME: defaults.rs:230 codex --skip-git-repo-check, :263 claude carries no base_url per SPEC UB4, :272 claude is Subscription auth, :277 codex is Subscription with no base_url, :284 omp is ApiKey with a NAME-only env var and an OpenRouter base_url at :290, and :312 the serialized-secret guard. rg -c over crates/hylla-settings/src/harness.rs for verbose, stream-json and skip-git-repo-check returns ZERO, EXECUTED. This droplet also ADDS --skip-git-repo-check to the seeded codex argv, because the isolated RunDir is never a git repo and the seeded row does not carry it today - re-derive crates/hylla-settings/src/harness.rs:753. It runs BEFORE DC-C5 so the deletion never crosses a coverage gap.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
     "DC-C3"
   ],
-  "paths": [],
-  "crates": [],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
   "acceptance": [
-    "THE RANGE, derived from the production seed list at run time with no allowlist: for EVERY row default_profiles returns, the declared auth mode determines the transport shape - a Subscription row carries api_key_env_var None AND api_base_url None, and an ApiKey row carries api_key_env_var Some and non-empty. A fourth seeded default gets this by construction with no test edit. This is what replaces defaults.rs 263 272 277 and 284 as a universal rather than as four per-row facts. STATED COVERAGE LIMIT: it constrains the SHAPE of the transport declaration and says nothing about WHICH vendor a base_url names, so it does not by itself carry SPEC UB4 - that is the guard below.",
+    "THE RANGE, derived from the production seed list at run time with no allowlist: for EVERY row default_profiles returns, the declared auth mode determines the transport shape - a Subscription row carries api_key_env_var None AND api_base_url None, and an ApiKey row carries api_key_env_var Some and non-empty AND api_base_url Some and non-empty. A fourth seeded default gets this by construction with no test edit. This replaces defaults.rs 263 272 277 and the SHAPE half of 284 as a universal rather than as four per-row facts, and the api_base_url half is new here because the earlier clause constrained only the key-env-var side and an ApiKey row with api_base_url None passed it - re-derive crates/hylla-harness/src/defaults.rs:290, which asserts the base_url EXISTS. STATED COVERAGE LIMIT: it constrains WHETHER a transport declaration is present and says nothing about WHICH vendor a base_url names, so it carries neither SPEC UB4 nor the OpenRouter identity :290 asserts - those are the guards below.",
     "ANTI-VACUITY CONTROL FOR THE CONDITIONAL GUARDS, asserted in the same run: at least one seeded row is Subscription and at least one is ApiKey. Without it, the range clause above and the existing crates/hylla-settings/src/harness.rs:1380 auth-contradiction guard both pass VACUOUSLY the moment a future edit makes every seeded row one mode, and 1380 is a dev-ruled guard whose whole value is that it fires. Re-derive that line.",
     "GUARD, HONESTLY LABELLED, NOT AN ORACLE: the seeded claude row declares Subscription auth and api_base_url None, per SPEC UB4 no claude with OpenRouter. STATED COVERAGE LIMIT: this is a per-harness policy fact about ONE named row and it ENUMERATES by nature - a fourth harness added tomorrow gets NO coverage from it, and no derivation from the production set can supply it, because which vendor a given harness may talk to is a declaration and not a computable property. It is here because deleting crates/hylla-harness/src/defaults.rs:263 otherwise leaves SPEC UB4 asserted nowhere in the tree.",
-    "GUARD, HONESTLY LABELLED, NOT AN ORACLE: the seeded codex row argv contains --skip-git-repo-check, and this droplet ADDS it - re-derive crates/hylla-settings/src/harness.rs:753, which today reads codex exec --json and omits it. STATED COVERAGE LIMIT: this is a per-harness spawn-shape flag that no output mode implies, so DC-C3 exhaustive OutputMode table cannot reach it and does not claim to; a fourth harness with its own non-repo flag gets NO coverage here. The reason it must exist at all is that the isolated RunDir is never a git repo, so codex refuses to run without it, and crates/hylla-harness/src/defaults.rs:230 is the only place in the tree that says so today.",
+    "GUARD, HONESTLY LABELLED, NOT AN ORACLE: the seeded codex row argv contains --skip-git-repo-check, and this droplet ADDS it - re-derive crates/hylla-settings/src/harness.rs:753, which today reads codex exec --json and omits it. STATED COVERAGE LIMIT: this is a per-harness spawn-shape flag that no output mode implies, so the DC-C3 exhaustive OutputMode table cannot reach it and does not claim to; a fourth harness with its own non-repo flag gets NO coverage here. The reason it must exist at all is that the isolated RunDir is never a git repo, so codex refuses to launch without it. crates/hylla-harness/src/defaults.rs:230 is the only ASSERTION of that in the tree today - the flag and its reason are ALSO documented as prose at crates/hylla-harness/src/adapters/codex.rs:5 and :57-62, re-derive, so the earlier only-place-in-the-tree wording was byte-false and is corrected here rather than dropped - and DC-C5 deletes that assertion with its file.",
+    "GUARD, HONESTLY LABELLED, NOT AN ORACLE, AND IT RANGES OVER THE PRODUCTION SEED LIST: serializing EVERY row default_profiles returns yields JSON carrying no sk- literal, the population taken from the production list at run time with no named subset. This PORTS crates/hylla-harness/src/defaults.rs:312, which the earlier record wrongly classified as already covered by crates/hylla-settings/src/harness.rs:1366 and :1405 - neither asserts it, and without this clause nothing in the tree asserts that a shipped seeded default carries no secret literal once DC-C5 lands. STATED COVERAGE LIMIT, and it is why this is a GUARD: sk- is ONE vendor key prefix. An Anthropic key, an OpenAI project key, a bearer token or a base64 blob is NOT caught, and no derivation from the production set can supply the set of key shapes. It can only say NO, and it says it about one spelling.",
     "FALSIFIER ONE, RUN and observed RED: change the seeded omp row api_auth_mode to Subscription while leaving its api_key_env_var Some. The RANGE clause goes RED naming omp. REACHABLE BY THAT CLAUSE OWN INSTRUMENT because the instrument iterates default_profiles and evaluates the implication per row, so the mutated row violates the Subscription arm directly and is reported by name; nothing in the setup depends on omp being ApiKey.",
-    "FALSIFIER TWO, RUN and observed RED and DISTINCT FROM ONE: remove --skip-git-repo-check from the seeded codex argv. The codex spawn-shape GUARD goes RED naming codex while the range clause and the anti-vacuity control both stay GREEN, proving the guard is a separate instrument rather than a restatement of the transport range."
+    "FALSIFIER TWO, RUN and observed RED and DISTINCT FROM ONE: remove --skip-git-repo-check from the seeded codex argv. The codex spawn-shape GUARD goes RED naming codex while the range clause and the anti-vacuity control both stay GREEN, proving the guard is a separate instrument rather than a restatement of the transport range.",
+    "FALSIFIER THREE, RUN and observed RED and DISTINCT FROM BOTH: set the seeded omp row api_key_env_var to the literal sk-live-deadbeef. The serialized-secret GUARD goes RED naming omp while the transport range stays GREEN, because the field is still Some and non-empty and api_base_url is untouched. REACHABLE BY THAT CLAUSE OWN INSTRUMENT because the instrument serializes each row from the production list and searches the rendered JSON, so the injected literal surfaces in exactly the row the clause names and in no other."
   ],
   "context_blocks": [
     {
@@ -28,28 +34,36 @@
       "anchor_state": "existing",
       "importance": "primary",
       "kind": "code",
-      "label": "the ten tests whose debt was measured, at 209 221 230 241 263 272 277 284 294 312 - the five with no successor are 230 263 272 277 284; DC-C5 deletes this file and must not run before this droplet lands"
+      "label": "the ten tests whose debt was measured at 209 221 230 241 263 272 277 284 294 312 - the SIX with no successor are 230 263 272 277 284 and 312; DC-C5 deletes this file and must not run before this droplet lands"
     },
     {
       "ref": "crates/hylla-settings/src/harness.rs",
       "anchor_state": "existing",
       "importance": "primary",
       "kind": "code",
-      "label": "default_profiles at 715 with the three rows at 735 751 767 and the codex argv at 753 that omits --skip-git-repo-check; the existing successors this droplet must not duplicate are at 1366 1380 and 1405 - re-derive every one"
+      "label": "default_profiles at 715 with the three rows at 735 751 767 and the codex argv at 753 that omits --skip-git-repo-check; the existing successor this droplet must not duplicate is at 1380 while 1366 and 1405 do NOT cover the serialized-secret property - re-derive every one"
     },
     {
       "ref": "crates/hylla-runtime/src/routes.rs",
       "anchor_state": "existing",
       "importance": "supporting",
       "kind": "code",
-      "label": "line 96 calls profile.validate on the lowering path, which is why defaults.rs:209 is covered incidentally by DC-C1 rather than needing a port here"
+      "label": "line 96 calls profile.validate on the lowering path which is why defaults.rs:209 is covered incidentally by DC-C1; RuntimeError EmptyArgv at 55 to 60 is where an empty argv actually reddens"
     },
     {
       "ref": "crates/hylla-harness/src/profile.rs",
       "anchor_state": "existing",
       "importance": "supporting",
       "kind": "code",
-      "label": "validate at 229 - what it actually checks is empty cmd, zero timeout, and ApiKey with an empty key_env_var; the transport range clause above is deliberately stronger than validate on the base_url half, which validate does not look at"
+      "label": "validate at 229 to 240 - it checks empty cmd and zero timeout and ApiKey with an empty key_env_var; the transport range clause above is deliberately stronger than validate on the base_url half which validate does not look at"
+    },
+    {
+      "ref": "crates/hylla-harness/src/adapters/codex.rs:1-62",
+      "anchor_state": "existing",
+      "anchor_text": "--skip-git-repo-check",
+      "importance": "supporting",
+      "kind": "code",
+      "label": "the module doc documenting the flag as PROSE at 5 and again at 57 to 62; DC-C5 corrects the 57 to 62 paragraph after this droplet moves the flag into the settings argv"
     }
   ],
   "sizing": {
@@ -59,9 +73,10 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-settings -E test(seeded_default) - the narrowest command covering this droplet; every assertion is a unit test over default_profiles in crates/hylla-settings/src/harness.rs and needs no other crate. The -p hylla-settings build closure is hylla-config alone, which no concurrent droplet in this segment mutates.",
+    "cargo nextest run -p hylla-settings -E test(seeded_default) - the narrowest command covering this droplet; every assertion is a unit test over default_profiles in crates/hylla-settings/src/harness.rs and needs no other crate. RE-DERIVED CLOSURE: -p hylla-settings builds hylla-config alone, per crates/hylla-settings/Cargo.toml:14. That closure still contains hylla-config, which DC-C2 DC-C6 DC-C9 DC-C11 and DC-C14 mutate, so this droplet is NOT concurrent with any of them and sits on the segment total order. RUN THE FILTER FIRST and report the selected count - an -E term that selects zero reads exactly like a pass.",
     "FALSIFIER ONE, RUN and observed RED: change the seeded omp row api_auth_mode to Subscription while leaving api_key_env_var Some; the range clause must go RED naming omp.",
-    "FALSIFIER TWO, RUN and observed RED: remove --skip-git-repo-check from the seeded codex argv; the codex spawn-shape guard must go RED naming codex while the range clause stays GREEN."
+    "FALSIFIER TWO, RUN and observed RED: remove --skip-git-repo-check from the seeded codex argv; the codex spawn-shape guard must go RED naming codex while the range clause stays GREEN.",
+    "FALSIFIER THREE, RUN and observed RED: set the seeded omp row api_key_env_var to the literal sk-live-deadbeef; the serialized-secret guard must go RED naming omp while the transport range stays GREEN."
   ],
   "unknowns": [],
   "seams": [],
@@ -69,5 +84,24 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-07T03:20:00Z",
+      "by": "planner-DC-C-repair",
+      "basis": "test_loc 95 to 110: the serialized-secret guard ported from crates/hylla-harness/src/defaults.rs:312 plus its distinct falsifier are new test code this record did not previously carry. Segment total test_loc moves 1325 to 1340.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 4,
+        "test_loc": 110,
+        "prod_files": 1
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 95,
+          "measured": 110
+        }
+      }
+    }
+  ]
 }

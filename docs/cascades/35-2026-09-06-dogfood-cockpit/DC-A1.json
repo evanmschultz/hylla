@@ -111,6 +111,40 @@
           "measured": 60
         }
       }
+    },
+    {
+      "ts": "2026-09-07T04:10:00Z",
+      "by": "fe-planner-repair",
+      "basis": "confirms the planners own re-derivation at 60 that the sizing field at 50 never received. The sizing field is NOT writable through node.py, so the field edit is OWED and is recorded in the DC-A comments; the DC-A roll-up uses 60.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 70,
+        "test_loc": 60,
+        "prod_files": 2
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 50,
+          "measured": 60
+        }
+      }
+    },
+    {
+      "ts": "2026-09-07T01:29:59Z",
+      "by": "orchestrator",
+      "basis": "planner re-derived during the round-1 repair and reported it as owed; orchestrator applying it",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 70,
+        "test_loc": 60,
+        "prod_files": 2
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 50,
+          "measured": 60
+        }
+      }
     }
   ]
 }

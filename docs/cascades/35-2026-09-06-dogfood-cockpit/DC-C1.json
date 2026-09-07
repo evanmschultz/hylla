@@ -10,10 +10,17 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "DC-SEAL"
+    "DC-SEAL",
+    "DC-B2"
   ],
-  "paths": [],
-  "crates": [],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-runtime/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-settings",
+    "hylla-runtime"
+  ],
   "acceptance": [
     "Seeding a real on-disk settings.db through seed_default_harness_profiles and reading every row back through harness_list with NO limit - harness_list takes an Option limit and passing Some would silently cap a fourth shipped default out of the range - then lowering each row with hylla_runtime routes to_harness_profile and handing each lowered tuple to the real adapter config-seed materialisation, produces Ok for EVERY row the listing returns, the assertion ranging over that list and never over a named subset. STATED COVERAGE LIMIT: the range is over rows the SEED writes, so a profile a user adds later is not covered by this clause and never was.",
     "A LISTED ROW THAT REACHES NO ADAPTER IS A FAILURE, NEVER A SKIP. There is no production mapping from a profile row to a HarnessKind - re-derive it: adapter_for at crates/hylla-harness/src/adapters/mod.rs:252 takes an already-known kind, and HarnessKind appears nowhere in crates/hylla-harness/src/profile.rs or crates/hylla-runtime/src/routes.rs - so the test must map the row NAME to a kind itself. That hand-written match ends in an arm that FAILS the assertion naming the row, so a fourth shipped default named outside the three kinds cannot ship unmaterialisable behind a green test. Without this the range clause above silently skips exactly the row it exists to catch.",
@@ -82,8 +89,8 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-runtime -E test(seeded_default) - the narrowest command covering this droplet; hylla-settings needs no separate run because the settings-side change has no observable outside the cross-crate lowering. The -p hylla-runtime build closure is hylla-workflow hylla-harness hylla-settings hylla-audit hylla-config, which contains no crate DC-C2 mutates, which is why those two are the segment only parallel pair.",
-    "FALSIFIER, RUN and observed RED before the droplet is called done: set mcp_seed back to None on the codex row alone in default_profiles. The ranging assertion must go RED naming codex and MissingMcpSeed."
+    "cargo nextest run -p hylla-runtime -E test(seeded_default) - the narrowest command covering this droplet; hylla-settings needs no separate run because the settings-side change has no observable outside the cross-crate lowering. RE-DERIVED CLOSURE, and it REFUTES the earlier warrant: -p hylla-runtime builds hylla-workflow hylla-harness hylla-settings hylla-audit hylla-config hylla-llm, per crates/hylla-runtime/Cargo.toml:18-29 and crates/hylla-harness/Cargo.toml:29-37. hylla-config is IN that closure and DC-C2 MUTATES crates/hylla-config/src/pdf_gate.rs, so the claim that DC-C1 and DC-C2 are the segment only parallel pair is WITHDRAWN and DC-C2 is blocked_by this droplet instead. RUN THE FILTER FIRST and report the selected count - an -E term that selects zero reads exactly like a pass.",
+    "FALSIFIER, RUN and observed RED before the droplet is called done: set mcp_seed back to None on the codex row alone in default_profiles - re-derive crates/hylla-settings/src/harness.rs:757. The ranging assertion must go RED naming codex and MissingMcpSeed while the claude and omp rows stay Ok."
   ],
   "unknowns": [],
   "seams": [],

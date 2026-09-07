@@ -10,14 +10,20 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "DC-SEAL"
+    "DC-C1"
   ],
-  "paths": [],
-  "crates": [],
+  "paths": [
+    "crates/hylla-doc/src/gate.rs",
+    "crates/hylla-config/src/pdf_gate.rs"
+  ],
+  "crates": [
+    "hylla-doc",
+    "hylla-config"
+  ],
   "acceptance": [
     "Converting a hylla-config PdfGateCaps whose six values are six DISTINCT sentinels produces a hylla-doc PdfGateCaps carrying those same six values in the same six fields - distinct sentinels because equal ones cannot catch a transposed pair, and all six asserted from ONE table so a seventh cap cannot be added uncovered. STATED COVERAGE LIMIT: the table ranges over the fields the conversion writes, so a seventh cap added to the config struct and NOT to the conversion is a compile error rather than a caught-by-this-clause defect, which is the stronger outcome and is why no clause enumerates the six names.",
-    "The shipped PDF_GATE_DEFAULTS_TOML, resolved and converted, equals the hylla-doc PdfGateCaps Default impl field for field - the prose lockstep obligation becomes a check that fails when either side moves alone. This is the clause that replaces the sentence in the hylla-config module doc, and that sentence is deleted in the same diff rather than left standing beside a check that now holds it.",
-    "A cap value exceeding usize MAX converts to a typed error NAMING the offending field, never a truncated or clamped cap; the conversion has no lossy arm at all - no as cast, no unwrap_or, no saturating conversion appears in the conversion body.",
+    "The shipped PDF_GATE_DEFAULTS_TOML, resolved and converted, equals the hylla-doc PdfGateCaps Default impl field for field - the prose lockstep obligation becomes a check that fails when either side moves alone. The sentence it replaces is at crates/hylla-config/src/pdf_gate.rs:38-40, reading that these numbers MUST stay in lockstep with hylla_doc gate MAX_ constants and that divergence is a QA finding - re-derive - and it is deleted in the same diff rather than left standing beside a check that now holds it. THE DELETION SET IS EXACTLY THAT SENTENCE AND NOTHING ELSE. The existing numeral-pinned guard at crates/hylla-config/src/pdf_gate.rs:152-167, which asserts the six RESOLVED caps against hardcoded literals, is a DIFFERENT claim - config side against a literal, not config side against hylla-doc - and it stays UNTOUCHED and passing. A repair that widened this droplet to delete it would widen a deletion nobody measured.",
+    "A cap value exceeding usize MAX converts to a typed error NAMING the offending field, never a truncated or clamped cap; the conversion has no lossy arm at all - no as cast, no unwrap_or, no saturating conversion appears in the conversion body. STATED COVERAGE LIMIT: the no-lossy-arm half is a SOURCE SCAN over the conversion body, so a lossy cast reached through a helper function or a macro evades it; the typed-error half is behavioural and does not.",
     "FALSIFIER, RUN and observed RED: swap max_object_count and max_pages in the conversion body. The distinct-sentinel table assertion goes RED naming both fields. REACHABLE BY THIS CLAUSE OWN INSTRUMENT because the sentinels are pairwise distinct by construction, so a transposition changes two observed values and the table reports both - with equal sentinels the same mutation would stay green, which is why the clause specifies distinctness."
   ],
   "context_blocks": [
@@ -57,7 +63,7 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-doc -E test(caps) - the narrowest command covering this droplet; the conversion and its lockstep both live in crates/hylla-doc/src/gate.rs unit tests. The -p hylla-doc build closure is hylla-model hylla-storage hylla-blob-fs hylla-config, which contains no crate DC-C1 mutates - hylla-config is BUILT by both lanes and MUTATED by neither - which is what makes this the segment only parallel pair.",
+    "cargo nextest run -p hylla-doc -E test(caps) - the narrowest command covering this droplet; the conversion and its lockstep both live in crates/hylla-doc/src/gate.rs unit tests. RE-DERIVED CLOSURE: -p hylla-doc builds hylla-model hylla-storage hylla-blob-fs hylla-config, per crates/hylla-doc/Cargo.toml:12-15. THIS DROPLET MUTATES hylla-config, which is in that closure and in the closure of every other -p command in this segment, so it is serial against all of them and is blocked_by DC-C1 - the earlier parallel-pair warrant here is WITHDRAWN as byte-false. RUN THE FILTER FIRST and report the selected count.",
     "FALSIFIER, RUN and observed RED: swap max_object_count and max_pages in the conversion body; the distinct-sentinel assertion must go RED naming both fields."
   ],
   "unknowns": [],
@@ -66,5 +72,24 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-07T03:10:00Z",
+      "by": "planner-DC-C-repair",
+      "basis": "prod_files corrected 1 to 2. The droplet edits crates/hylla-doc/src/gate.rs AND deletes the module-doc lockstep sentence in crates/hylla-config/src/pdf_gate.rs; both are production files. Segment total prod_files therefore moves 40 to 41. No other figure changes.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 35,
+        "test_loc": 75,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_files": {
+          "recorded": 1,
+          "measured": 2
+        }
+      }
+    }
+  ]
 }

@@ -13,8 +13,16 @@
     "DC-C11",
     "DC-C2"
   ],
-  "paths": [],
-  "crates": [],
+  "paths": [
+    "crates/hylla-doc/src/loader.rs",
+    "crates/hylla-cli/src/cmd/ingest.rs",
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-doc",
+    "hylla-cli",
+    "hylla-mcp"
+  ],
   "acceptance": [
     "THE DEFAULT INSTALL STILL WORKS, asserted for hylla-cli and hylla-mcp separately: with NO operator TOML and NO doc.pdf_gate environment variable, the loader each production resolver returns loads the clean PDF fixture successfully. This droplet touches both cascade-consuming resolvers, so without this clause it can silently undo the DC-C9 inventory membership and stay green while every install that never declared a cap dies ConfigError MissingKey at resolve_doc_loader.",
     "THE GATE ENFORCES THE DECLARATION, asserted as an accept-and-reject PAIR OF SEPARATE TESTS rather than one test building two loaders. Reject half: a PDF fixture that passes the shipped caps is REJECTED with the gate error naming the cap and the observed value when the loader is built from a cascade declaring a tighter doc.pdf_gate ceiling. Accept half: the SAME fixture under the shipped caps passes the gate, observed through screen_then_parse with a non-pdfium parse closure so it consumes no bind. THE SPLIT IS LOAD-BEARING AND NOT A STYLE CHOICE - crates/hylla-doc/src/loader.rs:141-148 documents that bind_at succeeds at most ONCE PER PROCESS, so a single test binding twice fails with PdfiumLibraryBindingsAlreadyInitialized instead of the gate error and would pass or die for the wrong reason. Neither always-reject nor always-accept survives the pair.",
@@ -74,8 +82,8 @@
     "prod_files": 3
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-doc -E test(caps) - the loader half. The ignored real-pdfium tier MUST be run explicitly and never reported as a skip: cargo nextest run -p hylla-doc --run-ignored ignored-only -E test(caps) with HYLLA_PDFIUM_LIB_DIR set. If the native pdfium library is unavailable on the machine, report BLOCKED rather than landing an oracle that only ever skips.",
-    "cargo nextest run -p hylla-cli -E test(doc_loader) - the cli resolver half.",
+    "cargo nextest run -p hylla-doc -E test(caps) - the loader half. The ignored real-pdfium tier MUST be run explicitly and never reported as a skip: cargo nextest run -p hylla-doc --run-ignored ignored-only -E test(caps) with HYLLA_PDFIUM_LIB_DIR set. If the native pdfium library is unavailable on the machine, report BLOCKED rather than landing an oracle that only ever skips. RUN THE FILTER FIRST and report the selected count for both invocations.",
+    "cargo nextest run -p hylla-cli -E test(doc_loader) - the cli resolver half. This command builds every crate this segment mutates plus hylla-storage-libsql, so this droplet is serial against the whole spine and inherits the DC-C6 blocked_by DC-B7 edge.",
     "cargo nextest run -p hylla-mcp -E test(doc_loader) - the mcp resolver half.",
     "FALSIFIER ONE, RUN and observed RED: revert the loader body to the compiled default caps; the tighter-ceiling reject test must go RED.",
     "FALSIFIER TWO, RUN and observed RED: remove the PDF gate defaults body from SHIPPED_DEFAULTS, then separately from the mcp defaults string, ONE SITE AT A TIME; the default-install clause must go RED for exactly that site."

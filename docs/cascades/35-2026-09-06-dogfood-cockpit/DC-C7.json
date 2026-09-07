@@ -12,8 +12,14 @@
   "blocked_by": [
     "DC-C6"
   ],
-  "paths": [],
-  "crates": [],
+  "paths": [
+    "crates/hylla-cli/src/cmd/serve.rs",
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-cli",
+    "hylla-mcp"
+  ],
   "acceptance": [
     "With HYLLA_DATA_DIR pointed at a fresh temp root, a run row is written directly into the file at DataDirs audit_db BEFORE build_server is called; the server build_server returns then answers a query for that exact run id through its own audit handle. ONE observable settles three things at once - the handle is attached, it is Ok rather than AuditNotConfigured, and it is bound to the config-resolved audit.db rather than some other file.",
     "The control, in the same run: a HyllaServer built WITHOUT the attach returns None from the new accessor, so the oracle is proven to fire and cannot pass on an inert change.",
@@ -64,7 +70,7 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-cli -E test(serve) - the narrowest command covering this droplet; build_server is the documented testable seam and crates/hylla-cli/src/cmd/serve.rs already carries a test module driving it. The -p hylla-cli closure builds every crate this segment mutates, so this droplet is serial against all of them and is blocked_by DC-C6.",
+    "cargo nextest run -p hylla-cli -E test(serve) - the narrowest command covering this droplet; build_server is the documented testable seam and crates/hylla-cli/src/cmd/serve.rs already carries a test module driving it. RE-DERIVED: the -p hylla-cli closure DOES build every crate this segment mutates, reaching hylla-harness transitively through crates/hylla-cli/Cargo.toml:37 and crates/hylla-runtime/Cargo.toml:20 - the mcp half of the withdrawn segment claim was the false one, not this half - so this droplet is serial against all of them and is blocked_by DC-C6. That closure also carries hylla-storage-libsql, which DC-B3 through DC-B7 mutate, so it inherits the DC-C6 blocked_by DC-B7 edge. RUN THE FILTER FIRST and report the selected count.",
     "FALSIFIER, RUN and observed RED: delete the with_audit call from build_server while leaving the AuditDb open call in place; the query-for-a-pre-inserted-run test must go RED, proving the oracle observes the ATTACH and not merely that a file was created."
   ],
   "unknowns": [],
