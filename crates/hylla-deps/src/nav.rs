@@ -71,6 +71,12 @@ pub struct DepGraphReport {
     /// with no disambiguating version in the lockfile) — REPORTED, never
     /// silently dropped, so a caller sees exactly how complete the graph is.
     pub edges_unresolved: u64,
+    /// Lock edges whose endpoints collapse to ONE `deps.Package` node — a
+    /// package depending on itself under different features or targets, which
+    /// the `(ecosystem, name, version)` key cannot distinguish. REPORTED, never
+    /// silently dropped; the raw declaration survives on the `build.Lockfile`
+    /// node.
+    pub edges_self_referential: u64,
 }
 
 /// The within-corpus dependency graph one lockfile encodes: `deps.Package.<Eco>`
@@ -99,6 +105,10 @@ pub struct DependencyGraph {
 /// edge whose child resolves to no locked package is counted in
 /// [`DepGraphReport::edges_unresolved`] and skipped — never a fabricated
 /// endpoint, so the materialized graph has no dangling `depends_on` target.
+/// An edge whose endpoints collapse to one node is likewise counted, in
+/// [`DepGraphReport::edges_self_referential`], and skipped: every returned
+/// [`Edge`] passes `Edge::validate`, so the caller's atomic `apply` cannot be
+/// refused by a producer artefact.
 pub fn build_dependency_graph(
     artifact: &ArtifactRef,
     version: Snapshot,
@@ -137,14 +147,25 @@ pub fn build_dependency_graph(
 
     let mut graph_edges = Vec::new();
     let mut unresolved = 0u64;
+    let mut self_referential = 0u64;
     for e in edges {
         let Some(child_version) = resolve_child_version(e, &versions_by_name) else {
             unresolved += 1;
             continue;
         };
+        let from = dep_package_id(artifact, ecosystem, &e.from_package, &e.from_version);
+        let to = dep_package_id(artifact, ecosystem, &e.to_package, &child_version);
+        // Feature/target variance is not representable at the
+        // `(ecosystem, name, version)` key, so a self dev-dependency collapses
+        // to a vacuous X-requires-X edge `Edge::validate` rejects and dependency
+        // tracing gains nothing from.
+        if from == to {
+            self_referential += 1;
+            continue;
+        }
         graph_edges.push(Edge {
-            from: dep_package_id(artifact, ecosystem, &e.from_package, &e.from_version),
-            to: dep_package_id(artifact, ecosystem, &e.to_package, &child_version),
+            from,
+            to,
             edge_family: EdgeFamily::DependsOn,
             relation_kind: Some(DEPENDS_ON_KIND.into()),
             scope: scope.clone(),
@@ -162,6 +183,7 @@ pub fn build_dependency_graph(
         packages_written: nodes.len() as u64,
         edges_written: graph_edges.len() as u64,
         edges_unresolved: unresolved,
+        edges_self_referential: self_referential,
     };
     DependencyGraph {
         nodes,
@@ -194,6 +216,8 @@ fn resolve_child_version(
 #[cfg(test)]
 mod tests {
     use pretty_assertions::assert_eq;
+
+    use hylla_model::Validate;
 
     use super::*;
     use crate::manifest::{CargoManifestParser, ManifestParser};
@@ -270,6 +294,64 @@ version = "1.0.0"
                 .iter()
                 .all(|e| e.relation_kind.as_deref() == Some("depends_on"))
         );
+    }
+
+    /// A workspace member's self dev-dependency — the real `hylla-ingest`
+    /// shape, version-less because Cargo.lock omits versions for path members.
+    const SELF_DEP_LOCK: &str = r#"
+[[package]]
+name = "hylla-ingest"
+version = "0.1.0"
+dependencies = [
+ "hylla-deps",
+ "hylla-ingest",
+]
+
+[[package]]
+name = "hylla-deps"
+version = "0.1.0"
+"#;
+
+    /// Positive control for [`self_referential_edge_is_skipped_and_counted`]:
+    /// the ordinary sibling edge in the SAME lockfile still materializes, so an
+    /// empty graph cannot satisfy the skip assertion.
+    #[test]
+    fn ordinary_edge_beside_a_self_dependency_still_materializes() {
+        let art = artifact();
+        let packages = CargoManifestParser.parse_lock(SELF_DEP_LOCK).unwrap();
+        let edges = CargoManifestParser.parse_lock_edges(SELF_DEP_LOCK).unwrap();
+        let graph = build_dependency_graph(&art, Snapshot::new(1), "cargo", &packages, &edges);
+        let from = dep_package_id(&art, "cargo", "hylla-ingest", "0.1.0");
+        let to = dep_package_id(&art, "cargo", "hylla-deps", "0.1.0");
+        assert!(
+            graph.edges.iter().any(|e| e.from == from && e.to == to),
+            "hylla-ingest -> hylla-deps must survive; edges={:?}",
+            graph
+                .edges
+                .iter()
+                .map(|e| (&e.from, &e.to))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn self_referential_edge_is_skipped_and_counted() {
+        let art = artifact();
+        let packages = CargoManifestParser.parse_lock(SELF_DEP_LOCK).unwrap();
+        let edges = CargoManifestParser.parse_lock_edges(SELF_DEP_LOCK).unwrap();
+        let graph = build_dependency_graph(&art, Snapshot::new(1), "cargo", &packages, &edges);
+        assert!(
+            graph.edges.iter().all(|e| e.from != e.to),
+            "no self-loop may reach a ChangeSet"
+        );
+        assert_eq!(
+            graph.report.edges_self_referential, 1,
+            "the dropped self edge is REPORTED"
+        );
+        for e in &graph.edges {
+            e.validate()
+                .expect("every produced edge passes Edge::validate");
+        }
     }
 
     #[test]

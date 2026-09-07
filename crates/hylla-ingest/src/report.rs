@@ -1680,6 +1680,7 @@ mod tests {
                     packages_written: 3,
                     edges_written: 2,
                     edges_unresolved: 1,
+                    edges_self_referential: 1,
                 },
             }],
             embedding: completed_embedding_report(),
