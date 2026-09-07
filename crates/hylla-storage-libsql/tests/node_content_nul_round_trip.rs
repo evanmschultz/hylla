@@ -3,16 +3,18 @@
 //! bytes whole, so a read that stops at the first NUL loses content silently
 //! and desynchronises the embedding CAS preflight from what was written.
 //!
-//! Both read paths are asserted against real on-disk libsql, and the NUL-free
-//! node is the positive control: without it a decoder that mangled ordinary
-//! text could satisfy the NUL clause alone.
+//! Every read path is asserted against real on-disk libsql, and each NUL case
+//! is paired with a NUL-free control: without it a decoder that mangled
+//! ordinary text could satisfy the NUL clause alone.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use hylla_model::{
-    ArtifactRef, ChangeSet, HashHex, Locator, Node, NodeCore, NodeIdBuilder, Scope, Snapshot,
-    SnapshotWindow,
+    ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus,
+    HashHex, Locator, Node, NodeCore, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
+use hylla_storage::traits::{CasExpectation, CasIntent, EnrichmentChildAnchor};
 use hylla_storage::{EmbeddingOutcome, EmbeddingWrite, VectorIndex};
 use hylla_storage_libsql::LibsqlStorage;
 
@@ -131,4 +133,147 @@ async fn node_content_survives_an_embedded_nul_on_both_read_paths() {
 async fn node_content_without_a_nul_round_trips_unchanged() {
     let content = "ordinary source text with no nul at all\n".repeat(8);
     assert_content_round_trips("without-nul.sqlite3", "without_nul", &content).await;
+}
+
+fn enrichment(summary: &str) -> Enrichment {
+    Enrichment {
+        algo_provenance: "hylla-enrich.summary@0.1.0".into(),
+        algo_version: "1".into(),
+        review_due: false,
+        last_reviewed_at: None,
+        review_pass: 1,
+        status: EnrichmentStatus::Enriched,
+        summary: summary.to_string(),
+    }
+}
+
+/// Drives a file node and the tier-2 node extracted from a span inside it
+/// through the apply-path reads: `apply_cas`'s CAS gate refingerprints BOTH
+/// rows' content, and its `EnrichmentSubmit` graft re-reads the target's
+/// content and WRITES IT BACK — so a short read there truncates the stored
+/// value permanently, not just the answer to one query.
+async fn assert_contained_pair_round_trips(
+    db_name: &str,
+    prefix: &str,
+    parent_content: &str,
+    child_content: &str,
+) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join(db_name);
+    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    storage
+        .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
+        .expect("configure dim");
+    storage.ensure_schema().await.expect("ensure_schema");
+
+    let a = ArtifactRef::new("github.com/hylla-io/nul-round-trip", "main").expect("artifact");
+    let scope = Scope::Artifact(a.clone());
+    let snapshot = Snapshot::committed(3).expect("committed snapshot").value();
+
+    let parent = node_with_content(&a, &format!("{prefix}_file"), parent_content, snapshot);
+    let child = node_with_content(&a, &format!("{prefix}_tier2"), child_content, snapshot);
+    let contains = Edge {
+        from: parent.core.id.clone(),
+        to: child.core.id.clone(),
+        edge_family: EdgeFamily::Contains,
+        relation_kind: None,
+        scope: scope.clone(),
+        algo_provenance: "hylla-ingest.structural@0.2.0".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(Snapshot::new(snapshot)),
+    };
+
+    storage
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: vec![parent.clone(), child.clone()],
+            edges: vec![contains],
+        })
+        .await
+        .expect("apply contained pair");
+
+    let mut children = BTreeMap::new();
+    children.insert(
+        child.core.id.clone(),
+        EnrichmentChildAnchor {
+            expected_version_start: child.version.version_start,
+            expected_content_hash: child.core.content_fingerprint(),
+            expected_prior_enrichment: None,
+        },
+    );
+    let expect = CasExpectation {
+        node_id: parent.core.id.clone(),
+        expected_version_start: parent.version.version_start,
+        intent: CasIntent::EnrichmentSubmit {
+            expected_content_fingerprint: parent.core.content_fingerprint(),
+            expected_prior_enrichment: None,
+            children,
+        },
+    };
+    let mut submitted = parent.clone();
+    submitted.enrichment = Some(enrichment("grounded in the tier-2 child"));
+
+    storage
+        .apply_cas(
+            ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![submitted],
+                edges: Vec::new(),
+            },
+            expect,
+        )
+        .await
+        .expect("the CAS gate must refingerprint the bytes that were written");
+
+    for (label, node, want) in [
+        ("file", &parent, parent_content),
+        ("tier2", &child, child_content),
+    ] {
+        let read = storage
+            .get_node(&scope, &node.core.id)
+            .await
+            .expect("get_node");
+        let got = read.core.content.as_deref().expect("read content");
+        assert_eq!(
+            got.len(),
+            want.len(),
+            "the {label} node's content was truncated across the CAS graft: read {} bytes of {}",
+            got.len(),
+            want.len()
+        );
+        assert_eq!(
+            got.as_bytes(),
+            want.as_bytes(),
+            "the {label} node must still hold the written bytes after the CAS graft"
+        );
+    }
+}
+
+/// The production shape: a file node whose source uses U+0000 as an in-band
+/// delimiter, plus the tier-2 node extracted from a span that carries it too.
+#[tokio::test]
+async fn a_contained_pair_carrying_nuls_survives_the_apply_path_reads() {
+    let parent = format!(
+        "export const suggestionKey = {}\u{0}{}",
+        "'prefix' ".repeat(24),
+        "body ".repeat(48)
+    );
+    let child = format!(
+        "const key = {}\u{0}{}",
+        "'k' ".repeat(16),
+        "tail ".repeat(32)
+    );
+    assert_contained_pair_round_trips("pair-with-nul.sqlite3", "pair_nul", &parent, &child).await;
+}
+
+/// POSITIVE CONTROL for the apply path: the same shapes without a NUL.
+#[tokio::test]
+async fn a_contained_pair_without_nuls_survives_the_apply_path_reads() {
+    let parent = "export const suggestionKey = 'plain'\n".repeat(12);
+    let child = "const key = 'plain'\n".repeat(12);
+    assert_contained_pair_round_trips("pair-plain.sqlite3", "pair_plain", &parent, &child).await;
 }

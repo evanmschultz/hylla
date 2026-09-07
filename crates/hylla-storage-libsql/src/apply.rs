@@ -2241,7 +2241,13 @@ async fn graft_open_carryforward(
         for node in nodes {
             let mut rows = tx
                 .query(
-                    "SELECT kind, name, locator_json, content, veracity, embedding_rejected
+                    // `content` casts to BLOB because this graft REWRITES what it
+                    // reads: a node's content may legally contain U+0000, where
+                    // the text path stops (`crate::text`), so a text read here
+                    // would truncate the stored value permanently.
+                    "SELECT kind, name, locator_json,
+                            CAST(content AS BLOB) AS content,
+                            veracity, embedding_rejected
                      FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                        AND version_end IS NULL",
@@ -2258,7 +2264,7 @@ async fn graft_open_carryforward(
                 .as_deref()
                 .map(serde_json::from_str::<Locator>)
                 .transpose()?;
-            node.core.content = row.get(3)?;
+            node.core.content = crate::text::blob_text(&row, 3, "content")?;
             // f64→f32 narrow, mirroring `row_to_node` hydration.
             node.core.veracity = row.get::<Option<f64>>(4)?.map(|v| v as f32);
             node.core.embedding_rejected = row.get::<i64>(5)? != 0;
@@ -2367,7 +2373,12 @@ async fn cas_gate(
         CasIntent::InitializeContent { expected } => {
             let mut rows = tx
                 .query(
-                    "SELECT version_start, version_end, content FROM nodes
+                    // `content` casts to BLOB so the blankness gate below sees the
+                    // whole stored value: content may legally begin with U+0000,
+                    // where the text path stops (`crate::text`), and a populated
+                    // row would then read blank and be healed over.
+                    "SELECT version_start, version_end, CAST(content AS BLOB) AS content
+                     FROM nodes
                      WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                      ORDER BY version_start",
                     (scope_kind, artifact_id, branch, expect.node_id.as_str()),
@@ -2386,7 +2397,7 @@ async fn cas_gate(
                                 .to_string(),
                         });
                     }
-                    open_row = Some((row.get(0)?, row.get(2)?));
+                    open_row = Some((row.get(0)?, crate::text::blob_text(&row, 2, "content")?));
                 }
             }
 
@@ -3106,7 +3117,12 @@ async fn open_cas_row(
 ) -> Result<OpenCasRow, LibsqlError> {
     let mut rows = tx
         .query(
-            "SELECT version_start, locator_json, kind, name, content, enrichment_json FROM nodes
+            // `content` casts to BLOB so every anchor derived from this row sees
+            // the bytes that were written: a node's content may legally contain
+            // U+0000, where the text path stops (`crate::text`).
+            "SELECT version_start, locator_json, kind, name,
+                    CAST(content AS BLOB) AS content, enrichment_json
+             FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL",
             (scope_kind, artifact_id, branch, node_id.as_str()),
@@ -3124,7 +3140,7 @@ async fn open_cas_row(
         locator_json: row.get(1)?,
         kind: row.get(2)?,
         name: row.get(3)?,
-        content: row.get(4)?,
+        content: crate::text::blob_text(&row, 4, "content")?,
         enrichment_json: row.get(5)?,
     };
 

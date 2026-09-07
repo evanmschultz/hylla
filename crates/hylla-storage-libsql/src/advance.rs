@@ -398,7 +398,11 @@ async fn validate_and_plan(
     // no `region_hash`, so its drift guard is `content_fingerprint` instead.
     let mut rows = tx
         .query(
-            "SELECT version_start, locator_json, enrichment_json, veracity, kind, name, content
+            // `content` casts to BLOB so the locator-less content-hash anchor
+            // below sees the bytes that were written: a node's content may
+            // legally contain U+0000, where the text path stops (`crate::text`).
+            "SELECT version_start, locator_json, enrichment_json, veracity, kind, name,
+                    CAST(content AS BLOB) AS content
              FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL",
@@ -415,7 +419,7 @@ async fn validate_and_plan(
     let carried_veracity: Option<f64> = row.get(3)?;
     let open_kind: String = row.get(4)?;
     let open_name: String = row.get(5)?;
-    let open_content: Option<String> = row.get(6)?;
+    let open_content: Option<String> = crate::text::blob_text(&row, 6, "content")?;
 
     // Exactly-one-open-row is the crate's identity invariant; a second open row
     // is corrupt lineage, surfaced loudly rather than advancing an arbitrary
