@@ -300,7 +300,7 @@ async fn build_cascade_with_settings(
 /// it is unit-testable without a live Tauri runtime. Path authority lives
 /// ENTIRELY in `hylla-config`: [`resolve_data_dirs`] maps the fed base (or,
 /// absent it — [`init_state`]'s `None` case — the platform default keyed on
-/// `hylla_config::HYLLA_APP_ID` == the `io.hylla.app` bundle identifier) to the
+/// `hylla_config::HYLLA_APP_ID`, never the Tauri bundle identifier) to the
 /// corpus `hylla.db` + `settings.db` under one root, appending a `-dev` leaf
 /// suffix in debug builds so repo-cloners never collide with an installed
 /// release. This shell NEVER computes paths itself.
@@ -424,9 +424,9 @@ async fn seed_and_capture_donor(
 /// `run()` setup, `.manage()`d alongside terax's own states.
 ///
 /// Feeds `None` (not a Tauri `app_data_dir`) because it is `.manage()`d without
-/// an `App` handle in scope; the platform default resolves to the SAME
-/// `io.hylla.app` root the bundle identifier derives, so it is byte-identical to
-/// a fed base for a real install.
+/// an `App` handle in scope; the platform default is keyed on
+/// `hylla_config::HYLLA_APP_ID`, never the Tauri bundle identifier, so the
+/// desktop lands on the one root every other host resolves.
 ///
 /// Panics if a real libsql-backed `FeApi` can't construct at startup: the shell
 /// has no meaningful degraded mode without its graph backend.
