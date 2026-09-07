@@ -1057,6 +1057,11 @@ def help_advertises_every_accepted_context_block_key() -> bool:
 REFUTE = ("outcome", "--id", "PC-plan-qa-falsification", "--verdict", "refuted (3 blocking)",
           "--status", "failed", "--ts", "2026-08-30")
 R2 = "PC-plan-qa-falsification-r2"
+# What the round-1 repair did to the plan. Distinct from BOTH the twin's own text and the
+# fixture default, so neither a copy forward nor the fixture's priming can satisfy the
+# regeneration case.
+REPAIRED_OBJ = "The plan as the round-1 repair left it, naming the droplet it minted: PC-B4."
+REPAIRED_ACC = "PC-B4 exists and the lens grades it."
 
 
 def mint_round(rid):
@@ -1693,7 +1698,11 @@ def _regen_binds(stmt, name: str) -> bool:
 
 
 def _regen_const(name: str, src: str = None) -> str:
-    """The producer's own literal, read out of its bytes.
+    """The producer's own literal, read out of its bytes — node.py, which OWNS the preamble.
+
+    Both emitters read it from there: `node.py rerun` mints a twin's brief and regen_twins.py
+    refreshes one, so a fixture reading the copy rather than the original would grade a
+    contract neither of them emits.
 
     A hand-copied prefix drifts from the emitter it imitates, and a fixture imitating a shape
     nothing emits grades nothing. A name bound TWICE drifts the same way and quietly — the
@@ -1703,11 +1712,11 @@ def _regen_const(name: str, src: str = None) -> str:
     constant is refused too: `literal_eval` on anything else either raises a bare ValueError
     or, worse, succeeds on a value the emitter computes differently.
     """
-    tree = ast.parse(REGEN.read_text() if src is None else src)
+    tree = ast.parse(NODE.read_text() if src is None else src)
     hits = [n for n in ast.walk(tree) if _regen_binds(n, name)]
     if len(hits) != 1:
         raise AssertionError(
-            f"regen_twins.py binds {name} {len(hits)} times; expected exactly 1")
+            f"node.py binds {name} {len(hits)} times; expected exactly 1")
     stmt = hits[0]
     plain = (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
              and isinstance(stmt.targets[0], ast.Name)
@@ -1716,7 +1725,7 @@ def _regen_const(name: str, src: str = None) -> str:
         # A withitem and a comprehension carry no lineno, and an AttributeError here would
         # replace the drift report with a suite crash.
         raise AssertionError(
-            f"regen_twins.py binds {name} by {type(stmt).__name__} at line "
+            f"node.py binds {name} by {type(stmt).__name__} at line "
             f"{getattr(stmt, 'lineno', '?')}; expected a plain single-name assignment of a "
             f"constant")
     return ast.literal_eval(stmt.value)
@@ -1956,7 +1965,7 @@ def regen_const_refuses_a_twice_bound_literal() -> bool:
     `Assign` reports one binding for `PROOF += x` and returns the pre-append literal.
     """
     label = "_regen_const reads a singly-bound literal and REFUSES a twice-bound one"
-    src = REGEN.read_text()
+    src = NODE.read_text()
     reads = _regen_const("PROOF", src)
     missed, why = [], ""
     for how, tail in REBINDINGS.items():
@@ -2006,7 +2015,7 @@ def regen_const_refuses_a_rebinding_below_the_top_level() -> bool:
     deliberately does not model.
     """
     label = "_regen_const REFUSES a rebinding nested below the top level, naming the count"
-    src = REGEN.read_text()
+    src = NODE.read_text()
     missed = []
     for how, tail in NESTED_REBINDINGS.items():
         try:
@@ -2085,12 +2094,39 @@ R = [
          out_has="REPOINTED PC-SEAL",
          after=lambda d: node(d, "PC-SEAL")["blocked_by"] == ["PC-plan-qa-proof", R2]
          and node(d, "PC-P0")["blocked_by"] == [R2]),
-    case("the replacement carries target, lens, kind, phase, parent and objective", "OK",
+    case("the replacement carries target, lens, kind, phase and parent", "OK",
          "rerun", "--id", "PC-plan-qa-falsification", pre=[REFUTE],
          after=lambda d: [node(d, R2)[k] for k in
-                          ("kind", "target_id", "qa_phase", "parent", "objective", "cascade")]
+                          ("kind", "target_id", "qa_phase", "parent", "cascade")]
          == [FIXTURE["PC-plan-qa-falsification"][k] for k in
-             ("kind", "target_id", "qa_phase", "parent", "objective", "cascade")]),
+             ("kind", "target_id", "qa_phase", "parent", "cascade")]),
+    # THE BRIEF IS THE INSTRUMENT, and the round-1 repair is what moved the plan out from under
+    # it. The target's contract is CHANGED between the refutation and the rerun, so a
+    # replacement that copies its predecessor forward carries neither new string and an
+    # implementation regenerating only one of the two fields fails on the other. Both new values
+    # differ from the fixture default as well, so the fixture's own priming cannot satisfy this.
+    case("the replacement's brief is REGENERATED from the target's CURRENT record", "OK",
+         "rerun", "--id", "PC-plan-qa-falsification",
+         pre=[REFUTE,
+              ("set", "--id", "PC", "--field", "objective", "--value", REPAIRED_OBJ),
+              ("replace", "--id", "PC", "--field", "acceptance", "--value", REPAIRED_ACC)],
+         after=lambda d: (node(d, R2)["acceptance"] == [REPAIRED_ACC]
+                          and node(d, R2)["objective"]
+                          == f"{_regen_const('FALS')} TARGET OBJECTIVE: {REPAIRED_OBJ}"
+                          # The superseded round keeps its own brief: the replacement is
+                          # derived, never a rewrite of the record that was refuted.
+                          and node(d, "PC-plan-qa-falsification")["acceptance"]
+                          == FIXTURE["PC-plan-qa-falsification"]["acceptance"])),
+    # A twin whose target is not in the directory cannot have a brief DERIVED, and carrying the
+    # superseded one forward is the defect this seam exists to close — so the refusal is the
+    # only remaining answer, and it writes nothing on its way out.
+    case("a rerun whose target is no record in the directory is REFUSED", "REFUSE",
+         "rerun", "--id", "PCX-plan-qa-proof", unchanged=True, out_has="is no record in",
+         pre=[("create", "--id", "PCX-plan-qa-proof", "--cascade", "fx", "--structural-type",
+               "droplet", "--kind", "qa-proof", "--title", "t", "--objective", "o",
+               "--target-id", "PC-GHOST", "--qa-phase", "plan"),
+              ("outcome", "--id", "PCX-plan-qa-proof", "--verdict", "refuted",
+               "--status", "failed", "--ts", "2026-08-30")]),
     case("the replacement starts pending with no outcome and no comments", "OK",
          "rerun", "--id", "PC-plan-qa-falsification", pre=[REFUTE],
          after=lambda d: (node(d, R2)["status"], node(d, R2)["outcome"],

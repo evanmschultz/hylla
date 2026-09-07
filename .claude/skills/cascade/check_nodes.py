@@ -1798,6 +1798,340 @@ def rule_owed_field_edits_are_drained(nid, n):
             f"will notice if it does not. Apply and strike the comment, or say why it is dropped")
 sweep(rule_owed_field_edits_are_drained)
 
+# A WITHDRAWAL THAT REACHED ONLY THE FIELD A LENS CITED. A repair's scope is the union of the
+# fields a lens NAMED, so a tier or design retracted in `acceptance` survives affirmatively in
+# `title`, `objective` and the context labels — the fields a builder reads FIRST. Measured across
+# two segments: three records, and the left-behind field DIFFERED each time, which is what rules
+# out "planners neglect prose" and identifies the selector as lens citation.
+#
+# THE NEEDLE IS THE WHOLE SHOUTED PHRASE, never a word of it. A retraction of "THE PERSISTED
+# ARTIFACT" is not a retraction of the word artifact, and a record that goes on resolving an
+# artifact LIVE is correct — binding one word would accuse it. Requiring an unbroken ALL-CAPS run
+# is what separates a deliberate tier token from incidental prose: this corpus shouts its design
+# claims and writes its nouns in lower case.
+_WITHDRAWN_CAPS = r"((?:[A-Z][A-Z0-9-]{2,} ){0,4}[A-Z][A-Z0-9-]{4,})"
+_WITHDRAWAL = re.compile(
+    rf"the earlier +{_WITHDRAWN_CAPS} +(?:claim|wording|guarantee|design|tier|limit) +is +WITHDRAWN"
+    rf"|{_WITHDRAWN_CAPS} +IS +(?:GONE|WITHDRAWN|DELETED)"
+    rf"|{_WITHDRAWN_CAPS} +is +NOT +a +compile-enforced")
+# A phrase whose every word is one of these retracts nothing nameable.
+_WITHDRAWN_STOP = {"THE", "THIS", "THAT", "CLAIM", "CLAUSE", "ROUND", "ABOVE", "BELOW",
+                   "DROPLET", "RECORD", "NODE", "PLAN", "SEGMENT", "CASCADE", "DESIGN",
+                   "WORDING", "GUARANTEE", "LIMIT", "TIER", "FIELD", "HALF", "WHOLE",
+                   "EARLIER", "FORMER", "PREVIOUS", "OLD", "ORIGINAL"}
+# What makes an occurrence a RE-ASSERTION rather than a restatement of the retraction itself.
+# BOTH DIRECTIONS. In `X IS WITHDRAWN` the cue FOLLOWS the phrase, so a lookbehind alone reads
+# the retraction as the assertion it exists to detect — measured, twice, on real records.
+_RETRACTS = re.compile(
+    r"\b(?:not|never|no|nor|withdrawn|gone|deleted|dropped|refuted|false|forbids?|forbidden"
+    r"|longer|without|instead|eliminates?|eliminated|removes?|removed|deletes?|kills?|closes?"
+    # The NOUN forms too: a record narrating its own retraction writes `FOURTH REFUTATION` as
+    # readily as `refuted`, and reading one and not the other is an accident of part of speech.
+    r"|replaced|superseded|refutation|removal|deletion|elimination|withdrawal)\b", re.I)
+_RETRACTS_BEFORE = re.compile(_RETRACTS.pattern + r"[^.;\n]{0,40}$", re.I)
+_RETRACTS_AFTER = re.compile(r"^[^.;\n]{0,60}?" + _RETRACTS.pattern, re.I)
+
+
+def _withdrawn_phrases(n) -> tuple:
+    """-> (phrases this record RETRACTS, the objective spans those retractions occupy).
+
+    The objective is BOTH a source and a target here, so the retraction sentence would
+    otherwise report itself: the negation cue sits AFTER the phrase in `X IS GONE`, where no
+    lookbehind can reach it. Excluding the matched span is exact and needs no cue at all.
+    """
+    out, spans = set(), []
+    obj = n.get("objective") or ""
+    for text in [obj] + [c for c in (n.get("acceptance") or []) if isinstance(c, str)]:
+        for m in _WITHDRAWAL.finditer(text):
+            # THE IDIOM IS NOT THE TOKEN. `THE EARLIER UNCONSTRUCTIBLE CLAIM` names the
+            # retraction; `UNCONSTRUCTIBLE` names the design it retracts, and only the second
+            # is a needle a surviving assertion can be searched for.
+            words = (m.group(1) or m.group(2) or m.group(3) or "").split()
+            while words and words[0] in _WITHDRAWN_STOP:
+                words.pop(0)
+            while words and words[-1] in _WITHDRAWN_STOP:
+                words.pop()
+            phrase = " ".join(words)
+            if not phrase:
+                continue
+            out.add(phrase)
+            if text is obj:
+                spans.append((m.start(), m.end()))
+    return out, spans
+
+
+def rule_withdrawal_is_not_half_applied(nid, n):
+    phrases, own = _withdrawn_phrases(n)
+    if not phrases:
+        return
+    fields = [("title", n.get("title") or ""), ("objective", n.get("objective") or "")]
+    fields += [("context_blocks[].label", cb.get("label") or "")
+               for cb in n.get("context_blocks") or []]
+    for phrase in sorted(phrases):
+        rx = re.compile(r"\b" + r"\s+".join(map(re.escape, phrase.split())) + r"\b", re.I)
+        for field, text in fields:
+            for m in rx.finditer(text):
+                # The retraction sentence restates its own token by construction; only a
+                # SURVIVING affirmative assertion is the defect.
+                if (_RETRACTS_BEFORE.search(text[max(0, m.start() - 60):m.start()])
+                        or _RETRACTS_AFTER.search(text[m.end():m.end() + 60])):
+                    continue
+                if field == "objective" and any(a <= m.start() < b for a, b in own):
+                    continue
+                problems.append(
+                    f"{nid}: acceptance/objective WITHDRAWS {phrase!r} while {field} still "
+                    f"asserts it affirmatively: {text[max(0, m.start() - 40):m.end() + 40]!r}. "
+                    f"A builder reads title and objective FIRST, so a half-applied withdrawal "
+                    f"dispatches the design the record retracted. Repair every field, not the "
+                    f"one a lens cited")
+                return
+sweep(rule_withdrawal_is_not_half_applied, sort=True)
+
+# A RECORD DIRECTING A BUILDER AT A SYMBOL ITS NAMED SIBLING WILL NOT SHIP. Measured: two records
+# instructed the builder to call `setBinding`, which appears NOWHERE in the sibling credited with
+# shipping it, and a third named a field that sibling's acceptance explicitly FORBIDS. The droplet
+# as written cannot build, and nothing else here can see it: every id resolves, the graph is
+# acyclic, and each record read alone is coherent.
+#
+# BOUND BY THE SENTENCE, and only where the sibling is NAMED. A symbol somewhere in a record is
+# not a claim about a sibling; `SB-A1 setBinding` is. That attribution is what makes this
+# mechanical rather than a judgement about what a droplet ought to ship.
+# EXPLICIT REFUSAL VERBS ONLY. A plain `not` reaches ordinary description — "it does not make the
+# trusted_paths row branch-aware" says what a shipped symbol does NOT do, which is the opposite of
+# declining to ship it, and reading that as a prohibition accuses a correct record.
+_FORBIDS = re.compile(
+    r"\b(?:forbids?|forbidden|refuses?|rejects?|declines?|adds? NO|ships? NO|introduces? NO"
+    r"|carries? NO|persists? NO|NO new)\b[^.;\n]{0,30}$", re.I)
+_RECORD_WORDS = KNOWN | {"prod_symbols", "prod_loc", "test_loc", "prod_files",
+                         "anchor_state", "anchor_text", "structural_type"}
+# How far past the sibling's name an attribution can reach. Wide enough for `SB-A1 adds the
+# optional artifactId`, narrow enough that the NEXT clause of the same sentence is out of range —
+# measured: at 60 a symbol the citing record ships itself, written one clause along from a
+# sibling's name, was credited to that sibling.
+_ATTRIBUTION_SPAN = 32
+
+
+def _sibling_ships(sib, sym) -> str | None:
+    """-> why <sib> does not ship <sym> | None when it does.
+
+    Reads every field a builder would build FROM. A symbol present only inside a forbidding
+    clause is worse than absent: the record it is cited from asserts the exact thing the
+    sibling's acceptance declares falsifiable.
+    """
+    hay = [sib.get("title") or "", sib.get("objective") or ""]
+    hay += [c for c in (sib.get("acceptance") or []) if isinstance(c, str)]
+    hay += [c for c in (sib.get("validation_plan") or []) if isinstance(c, str)]
+    hay += [p for p in (sib.get("paths") or []) if isinstance(p, str)]
+    hay += [cb.get("label") or "" for cb in sib.get("context_blocks") or []]
+    rx = re.compile(r"\b" + re.escape(sym) + r"\b")
+    hits = [(t, m) for t in hay for m in rx.finditer(t)]
+    if not hits:
+        return "does not ship it — the symbol appears NOWHERE in that record"
+    if all(_FORBIDS.search(t[max(0, m.start() - 40):m.start()]) for t, m in hits):
+        return "explicitly FORBIDS it — every mention in that record is a refusal"
+    return None
+
+
+def rule_no_symbol_a_named_sibling_refuses(nid, n):
+    if str(n.get("kind", "")).startswith("qa"):
+        return
+    fields = [("objective", n.get("objective") or "")]
+    fields += [("context_blocks[].label", cb.get("label") or "")
+               for cb in n.get("context_blocks") or []]
+    seen = set()
+    for field, text in fields:
+        for seg in _SENTENCE.split(text):
+            # The id boundary must exclude `-`, or `SB` matches inside every `SB-A1` and the
+            # cascade root is credited with every symbol any droplet names.
+            # BUILD DROPLETS ONLY. A segment or root record summarizes; a symbol absent from a
+            # SUMMARY is not a symbol nobody ships, and crediting one accuses every droplet whose
+            # sentence happens to name its own parent.
+            named = [(k, m.end()) for k in nodes
+                     if k != nid and nodes[k].get("kind") == "build"
+                     and nodes[k].get("structural_type") == "droplet"
+                     for m in [re.search(r"(?<![\w-])" + re.escape(k) + r"(?![\w-])", seg)] if m]
+            if not named:
+                continue
+            for m in _WORD.finditer(seg):
+                sym = m.group(1) if m.group(1) is not None else m.group(2)
+                # A SCHEMA FIELD IS NOT A PRODUCT SYMBOL. `PT-R10 blocked_by PT-T3` is ordering
+                # prose about the records themselves, and reading it as a build instruction
+                # accuses every record that writes its own edges out in words.
+                if sym in nodes or sym in _RECORD_WORDS or not _code_shaped(sym):
+                    continue
+                for sib_id, at in named:
+                    # ATTRIBUTION IS ADJACENCY. `SB-A1 setBinding` credits SB-A1 with that
+                    # symbol; a production name later in the same sentence does not. Without
+                    # this window every symbol in a sentence naming a sibling is read as a
+                    # claim about it, and the rule accuses the whole corpus.
+                    # A COMMA ENDS THE ATTRIBUTION. `SB-A2 resolver, and fall back to
+                    # freshTabCwd` names a symbol that already ships at HEAD, in the clause
+                    # AFTER the one crediting the sibling; without the cut it read as a claim
+                    # about SB-A2. `and` alone must NOT cut — `SB-A5 resolver and the branded
+                    # spaceScope constructor` is one attribution and is a true finding.
+                    stop = seg.find(",", at)
+                    edge = min(at + _ATTRIBUTION_SPAN, stop if stop != -1 else len(seg))
+                    if not at <= m.start() <= edge:
+                        continue
+                    if (sib_id, sym) in seen:
+                        continue
+                    why = _sibling_ships(nodes[sib_id], sym)
+                    if why is None:
+                        continue
+                    seen.add((sib_id, sym))
+                    problems.append(
+                        f"{nid}: {field} directs a builder at {sym!r} and credits {sib_id!r} "
+                        f"with it, but {sib_id} {why}. The droplet as written CANNOT BUILD: its "
+                        f"named write path is a symbol nothing in this cascade produces")
+sweep(rule_no_symbol_a_named_sibling_refuses, sort=True)
+
+# THE COLLISION CHECK MUST ASK WHO *EXECUTES* A FILE, NOT ONLY WHO WRITES IT — HYLLA.md §11 records
+# this verbatim as a known gotcha, and `rule_collect_file_owners` above is blind to it because the
+# colliding droplets write DIFFERENT files. `app/playwright.config.ts` boots its webServer with
+# `cargo run -p hylla-fe-api --features devserver --bin devserver` and sets no CARGO_TARGET_DIR, so
+# a Playwright lane SELF-BUILDS the whole path-dep closure and any concurrent cargo agent takes the
+# package-cache lock. The spec then TIMES OUT, presenting as a viewport-specific FE defect rather
+# than a scheduling one — a false red nobody attributes correctly.
+#
+# CARGO AGAINST CARGO IS DELIBERATELY NOT FLAGGED. CLAUDE.md rules the build lock only SLOWS
+# concurrent crates and is therefore NOT a reason to serialize, so flagging every concurrent cargo
+# pair would contradict the constitution AND red every Rust cascade at once. Playwright is the
+# arm that actually FAILS rather than waits: it holds one port, one corpus and a timeout.
+# AN INVOCATION, NEVER A MENTION. Every serializer note in this corpus writes the word
+# `Playwright`, so a bare-word match reads a droplet's own correct hazard note as a lane it runs
+# and pairs Rust droplets against each other. The command word is what schedules.
+_PLAYWRIGHT = re.compile(r"playwright test\b|pnpm (?:exec )?playwright|\btest:e2e\b", re.I)
+_CARGO = re.compile(r"\bcargo (?:nextest|test|check|build|run|clippy|xtask|fmt)\b")
+
+
+def _invokes(n):
+    plan = " ".join(str(c) for c in (n.get("validation_plan") or []))
+    return bool(_PLAYWRIGHT.search(plan)), bool(_CARGO.search(plan))
+
+
+_executors = {}
+
+
+def rule_collect_executors(nid, n):
+    if n.get("structural_type") != "droplet" or n.get("status") in ("complete", "failed"):
+        return
+    pw, cargo = _invokes(n)
+    if pw or cargo:
+        _executors[nid] = (pw, cargo)
+sweep(rule_collect_executors)
+# ONE ENTRY PER LANE, not one per pair. A Playwright droplet unordered against N cargo droplets
+# is ONE missing ordering decision, and emitting N lines for it buries every other verdict in the
+# run — measured on the real corpus, the per-pair shape produced 956 lines across 8 cascades and
+# 326 in one. Same reasoning, and the same explicit cap, as the unanchored-citation entry above.
+_COLLIDE_SHOWN = 6
+_collisions = {}
+for _a in sorted(_executors):
+    if not _executors[_a][0]:
+        continue
+    _after = downstream_of(_a)
+    _with = sorted(b for b in _executors
+                   if b != _a and b not in _after and _a not in downstream_of(b))
+    if _with:
+        _collisions[_a] = _with
+for _a, _with in sorted(_collisions.items()):
+    _rest = len(_with) - _COLLIDE_SHOWN
+    problems.append(
+        f"{_a}: a Playwright lane with NO blocker between it and {len(_with)} other executing "
+        f"droplet(s) — {_with[:_COLLIDE_SHOWN]}"
+        + (f" +{_rest} more" if _rest > 0 else "")
+        + f". playwright.config.ts starts its webServer with `cargo run` and pins no "
+          f"CARGO_TARGET_DIR, so a concurrent build takes the package-cache lock and a second "
+          f"lane takes the same port and corpus. The Playwright side does not WAIT, it TIMES "
+          f"OUT, and that reads as a product defect rather than a scheduling one. They write "
+          f"different files, so the file-overlap rule cannot see this. Order the lane")
+
+# A FILE AN ACCEPTANCE OR OBJECTIVE NAMES THAT NO DROPLET OWNS. The clause mandates behaviour in
+# bytes nobody is scoped to write, so the droplet either edits an undeclared file or the behaviour
+# ships with no production caller — and the file-overlap rule cannot see either, because a file in
+# no `paths` array is in no ownership map. Measured: `app/src/lib/hylla/client.ts` carried the
+# two-transport routing two clauses mandated, and appeared in ZERO paths arrays.
+#
+# BARE PATHS ONLY. `path:12` is an ANCHOR — evidence the record read — and demanding ownership of
+# every cited line would red every record that cites its own precedent. A path written without a
+# line number is a claim about a FILE, which is what an owner is needed for.
+_BARE_SRC = re.compile(
+    r"(?<![\w./-])((?:app|crates|xtask)/[A-Za-z0-9_./-]*\.(?:rs|ts|tsx|py|toml))(?![\w:])")
+_owned_paths = {p for n in nodes.values() for p in (n.get("paths") or [])
+                if isinstance(p, str)}
+
+
+def _anchored_files() -> set:
+    """-> every file this cascade READS: context_block refs, plus `path:line` citations.
+
+    AN ANCHOR IS THE READING RELATION, AND OWNERSHIP IS THE WRITING ONE. Precedent, evidence
+    and the file a droplet re-derives against are all cited by design and owned by nobody;
+    demanding an owner for each accuses every record that shows its work. What is left after
+    this exclusion is a file the cascade names, never anchors, and nobody is scoped to
+    write — which is the shape that ships a clause with no production caller.
+
+    This is an AGGREGATE pass belonging to no record, so no per-record guard covers it: a
+    non-string `objective` raises here and takes the whole run's verdict with it.
+    """
+    out = set()
+    for n in nodes.values():
+        for cb in n.get("context_blocks") or []:
+            ref = cb.get("ref")
+            if isinstance(ref, str) and ref.strip():
+                out.add(_cb_span(ref)[0])
+        texts = [c for c in (n.get("acceptance") or []) if isinstance(c, str)]
+        if isinstance(n.get("objective"), str):
+            texts.append(n["objective"])
+        for t in texts:
+            for m in PROSE_REF.finditer(t):
+                out.add(m.group(1))
+    return out
+
+
+_anchored = _anchored_files()
+
+
+def rule_named_file_has_an_owner(nid, n):
+    if n.get("kind") not in ("build", "plan") or n.get("status") in ("complete", "failed"):
+        return
+    texts = [("objective", n.get("objective") or "")]
+    texts += [("acceptance", c) for c in (n.get("acceptance") or []) if isinstance(c, str)]
+    for field, text in texts:
+        for path in sorted({m.group(1) for m in _BARE_SRC.finditer(text)}):
+            if path in _owned_paths or path in _anchored or not (REPO / path).is_file():
+                continue
+            problems.append(
+                f"{nid}: {field} names {path!r}, which appears in NO droplet's `paths` in this "
+                f"cascade — the behaviour it mandates lives in bytes nobody is scoped to write. "
+                f"The builder either edits an undeclared file or ships it with no caller. Give "
+                f"the file an owner, or declare it a residual with a named owner")
+sweep(rule_named_file_has_an_owner, sort=True)
+
+# THE CANONICAL `sizing` IS WHAT A BUILDER READS, AND A RE-DERIVATION APPENDS BESIDE IT RATHER
+# THAN INTO IT. The append is BY DESIGN — the disagreement is the drift signal — so a HISTORICAL
+# disagreement on a closed record is exactly what the field is for and is not flagged here. What
+# is flagged is a disagreement on a record that can still DISPATCH: there the stale canonical
+# number is about to be handed to a builder as the contract, while the measured one sits two
+# fields below it. `node.py sizing` is the writer that reconciles them.
+def rule_sizing_matches_its_latest_rederivation(nid, n):
+    if n.get("structural_type") != "droplet" or n.get("status") in ("complete", "failed"):
+        return
+    rows = [r for r in (n.get("sizing_rederived") or []) if isinstance(r, dict)]
+    sizing = n.get("sizing")
+    if not rows or not isinstance(sizing, dict):
+        return
+    derived = rows[-1].get("derived")
+    if not isinstance(derived, dict):
+        return
+    off = sorted(f"{k}: sizing {sizing.get(k)!r} vs re-derived {v!r}"
+                 for k, v in derived.items() if k in sizing and sizing[k] != v)
+    if off:
+        problems.append(
+            f"{nid}: canonical `sizing` disagrees with its LATEST sizing_rederived entry "
+            f"({'; '.join(off)}) on a record that can still dispatch. A builder reads `sizing`, "
+            f"so the stale number IS the contract it receives. Write the measured counts through "
+            f"`node.py sizing`; the historical entry stays as the drift record")
+sweep(rule_sizing_matches_its_latest_rederivation, sort=True)
+
 print(f"nodes={len(nodes)}  qa_nodes={len(qa)}  problems={len(problems)}  "
       f"advisories={len(advisories)}")
 for p in problems: print("  FAIL:", p)

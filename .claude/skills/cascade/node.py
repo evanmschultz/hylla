@@ -525,9 +525,49 @@ def cmd_unblock(a):
     save(f, n)
 
 
-QA_KINDS = {"qa-proof", "qa-falsification"}
 ROUND = re.compile(r"-r(\d+)$")
 LENS_ID = re.compile(r"-qa-(proof|falsification)(?:-r\d+)?$")
+
+# The lens instructions half of a twin's graded contract. regen_twins.py IMPORTS these rather
+# than holding its own: two copies are two contracts, and a twin refreshed in bulk would grade
+# a different plan from one minted by `rerun` with nothing reporting the split. Importing a
+# constant is not a write, so regen_twins.py still reaches the RECORD only through this
+# module's verbs.
+PROOF = ("Re-derive the target's claims against real bytes. Every cited path, symbol and line "
+         "must resolve; every acceptance clause must be traceable to something that actually "
+         "runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never "
+         "rg -r — the latter consumes the next token as a REPLACEMENT string and has produced "
+         "three false findings.")
+FALS = ("Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape "
+        "(declared-value readback, substring containment, or an expectation derived from the "
+        "value under test); a prescribed mutation that never reaches the assertion it grades; a "
+        "clause describing an outcome no test can observe; a fabricated path or symbol; "
+        "acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; "
+        "acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; "
+        "a crate whose acceptance names an unreachable surface. Re-derive the measured counts and "
+        "REPORT them, but never refute on a count alone.")
+LENS_PREAMBLE = {"qa-proof": PROOF, "qa-falsification": FALS}
+# DERIVED, never listed twice: a kind this writer accepts as a lens but cannot build a contract
+# for would mint a twin with no brief.
+QA_KINDS = set(LENS_PREAMBLE)
+
+
+def twin_contract(kind: str, target: dict) -> tuple:
+    """The objective and acceptance a QA twin of <kind> MUST carry for <target> AS IT STANDS.
+
+    A twin authored at mint time and never refreshed grades the plan as it was, not as it is:
+    everything a repair MINTED is invisible to the brief that exists to grade it. The target's
+    record is the single source, so a brief cannot disagree with the work it grades.
+    """
+    if kind not in LENS_PREAMBLE:
+        die(f"kind {kind!r} is not a QA lens {sorted(LENS_PREAMBLE)} — there is no contract "
+            f"to derive")
+    obj = target.get("objective")
+    if not obj:
+        die(f"target {target.get('id')!r} carries no objective — a lens's brief is derived "
+            f"from it, and a twin minted without one grades nothing")
+    acc = target.get("acceptance") or ["(target declared none - that is itself a finding)"]
+    return f"{LENS_PREAMBLE[kind]} TARGET OBJECTIVE: {obj}", list(acc)
 
 
 def _records(d: pathlib.Path) -> dict:
@@ -590,12 +630,22 @@ def cmd_rerun(a):
     if new_id in recs:
         die(f"{new_id} already exists — refusing to overwrite a round")
 
+    # THE BRIEF IS THE INSTRUMENT. Carrying the superseded round's objective and acceptance
+    # forward points round N+1 at the plan round N's repair already replaced, so the lens
+    # cannot see the droplets that repair minted and reports clean over them.
+    tgt = recs.get(old.get("target_id"), (None, None))[1]
+    if tgt is None:
+        die(f"{a.id} names target_id {old.get('target_id')!r}, which is no record in {d} — "
+            f"the replacement's brief is derived from the target, and one copied from a "
+            f"superseded round grades a plan that no longer exists")
+
     new = dict(old)
     new["id"] = new_id
     new["status"] = "pending"
     new["comments"] = []
     new["outcome"] = None
     new.pop("sizing_rederived", None)
+    new["objective"], new["acceptance"] = twin_contract(old.get("kind"), tgt)
     # A plan lens waits on nothing — its target is already on disk, and an edge back to it
     # makes the seal's own pair a 2-cycle. A build lens is the opposite: the edge to its
     # target is what stops the lens dispatching before the work exists.

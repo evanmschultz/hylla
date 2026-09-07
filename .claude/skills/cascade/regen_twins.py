@@ -20,30 +20,19 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 NODE = HERE / "node.py"
 
+# node.py OWNS the contract, because `node.py rerun` mints a twin and must derive the same one.
+# A copy here would let a bulk refresh and a rerun grade different plans with nothing reporting
+# the split. node.py builds its parser at import and parses argv only under __main__, so this
+# import runs no command; the RECORD is still written only through the subprocess below.
+sys.path.insert(0, str(HERE))
+from node import LENS_PREAMBLE as KINDS, twin_contract  # noqa: E402
+
 # A DEFAULT here is a bulk rewrite of a directory the caller never named, and the success line
 # cannot tell that run from the intended one. The only safe target is the stated one.
 if len(sys.argv) < 2:
     raise SystemExit("regen_twins.py: missing the cascade directory to regenerate\n"
                      "usage: python3 -B regen_twins.py <cascade-dir>")
 D = pathlib.Path(sys.argv[1])
-
-# Compared by SUFFIX below, so an edit to this body never reaches a twin already carrying the
-# old one: that twin still conforms, is skipped, and keeps the superseded text forever. Editing
-# it forks the corpus into two graded contracts with nothing reporting the split.
-PROOF = ("Re-derive the target's claims against real bytes. Every cited path, symbol and line "
-         "must resolve; every acceptance clause must be traceable to something that actually "
-         "runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never "
-         "rg -r — the latter consumes the next token as a REPLACEMENT string and has produced "
-         "three false findings.")
-FALS = ("Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape "
-        "(declared-value readback, substring containment, or an expectation derived from the "
-        "value under test); a prescribed mutation that never reaches the assertion it grades; a "
-        "clause describing an outcome no test can observe; a fabricated path or symbol; "
-        "acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; "
-        "acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; "
-        "a crate whose acceptance names an unreachable surface. Re-derive the measured counts and "
-        "REPORT them, but never refute on a count alone.")
-KINDS = {"qa-proof": PROOF, "qa-falsification": FALS}
 
 
 def write(nid: str, verb: str, *rest: str) -> None:
@@ -69,18 +58,16 @@ for nid, path in sorted(recs.items()):
     if not tgt_path:
         continue
     t = json.loads(tgt_path.read_text())
-    want_acc = t.get("acceptance") or ["(target declared none - that is itself a finding)"]
     # KIND, never lens: check_nodes.py validates kind against the id suffix and validates lens
     # against nothing, and a live proof twin may carry a null lens — keying on it hands a twin
-    # that never declared one the OTHER lens's instructions, silently.
-    if r["kind"] not in KINDS:
-        raise SystemExit(f"regen_twins.py: {nid} carries kind {r['kind']!r}; "
-                         f"a QA twin is one of {sorted(KINDS)}")
+    # that never declared one the OTHER lens's instructions, silently. twin_contract refuses a
+    # kind it holds no preamble for, so an unknown one stops the run rather than minting a
+    # brief-less twin.
+    want_obj, want_acc = twin_contract(r["kind"], t)
     base = KINDS[r["kind"]]
-    want_obj = f"{base} TARGET OBJECTIVE: {t['objective']}"
     # A null objective is a real record shape, and `.get(k, "")` returns the None it stored:
     # the endswith below would then die on an AttributeError naming neither the twin nor the
-    # field, and the acceptance read above already uses the or-idiom for the same reason.
+    # field. The TARGET's null is refused by twin_contract above, so `t["objective"]` is safe.
     obj = r.get("objective") or ""
     # Preamble drift is its own staleness: a twin carrying the wrong lens's instructions with
     # an acceptance that happens to match is skipped forever by an acceptance-only compare,

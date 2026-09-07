@@ -1579,6 +1579,137 @@ RESULTS = [
     case("[SE-B32] an unknown option is refused, never ignored", "RED",
          lambda _d: None, needle="unknown option '--anchor-al'",
          flags=("--anchor-al",)),
+
+    # --- R1: a withdrawal that reached only the field a lens cited ---
+    # The RED and its GREEN control differ in ONE field, the objective, so the verdict cannot be
+    # decided by the withdrawal's own presence.
+    case("[R1] acceptance withdraws a tier the objective still asserts", "RED",
+         lambda d: edit(d, "PC-B1.json", lambda n: (
+             n["acceptance"].append(
+                 "STATED LIMIT, and the earlier UNCONSTRUCTIBLE claim is WITHDRAWN: this is a "
+                 "run-time property, NOT a compile-enforced impossibility."),
+             n.__setitem__("objective",
+                           "The enum carries no branch slot, which is how the parent clause "
+                           "becomes unconstructible rather than merely tested."))),
+         needle="PC-B1: acceptance/objective WITHDRAWS 'UNCONSTRUCTIBLE' while objective still "
+                "asserts it affirmatively"),
+    case("[R1] the same withdrawal with no surviving assertion is GREEN", "GREEN",
+         lambda d: edit(d, "PC-B1.json", lambda n: (
+             n["acceptance"].append(
+                 "STATED LIMIT, and the earlier UNCONSTRUCTIBLE claim is WITHDRAWN: this is a "
+                 "run-time property, NOT a compile-enforced impossibility."),
+             n.__setitem__("objective",
+                           "The enum carries no branch slot, re-checked per emitted value."))),
+         absent="WITHDRAWS"),
+    # The retraction sentence names its own token by construction, and in `X IS GONE` the cue
+    # follows the phrase where no lookbehind reaches it. Reporting it would red every honest
+    # withdrawal ever written.
+    case("[R1] the withdrawal sentence in the objective does not report itself", "GREEN",
+         lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__(
+             "objective", "RE-CUT: THE PERSISTED ARTIFACT IS GONE, so the delta is a read.")),
+         absent="WITHDRAWS"),
+
+    # --- R2: a symbol the record's NAMED sibling will not ship ---
+    case("[R2] a record directs a builder at a symbol its named sibling never mentions", "RED",
+         lambda d: edit(d, "PC-B2.json", lambda n: n.__setitem__(
+             "objective", "On a declared branch call PC-B1 setBinding with both values.")),
+         needle="PC-B2: objective directs a builder at 'setBinding' and credits 'PC-B1' with "
+                "it, but PC-B1 does not ship it"),
+    case("[R2] the same sentence is GREEN once the sibling ships the symbol", "GREEN",
+         lambda d: (edit(d, "PC-B2.json", lambda n: n.__setitem__(
+             "objective", "On a declared branch call PC-B1 setBinding with both values.")),
+             edit(d, "PC-B1.json", lambda n: n["acceptance"].append(
+                 "setBinding writes the declared value and reloads it byte-identical."))),
+         absent="directs a builder at"),
+    # PRESENT ONLY AS A REFUSAL IS WORSE THAN ABSENT: the citing record asserts the exact thing
+    # the sibling's acceptance declares falsifiable.
+    case("[R2] a symbol every sibling mention REFUSES is reported as forbidden", "RED",
+         lambda d: (edit(d, "PC-B2.json", lambda n: n.__setitem__(
+             "objective", "PC-B1 artifactId is the field this droplet reads.")),
+             edit(d, "PC-B1.json", lambda n: n["acceptance"].append(
+                 "GUARD: the diff adds NO artifactId field, because settings.db owns it."))),
+         needle="credits 'PC-B1' with it, but PC-B1 explicitly FORBIDS it"),
+    # A COMMA ENDS THE ATTRIBUTION. The symbol after it belongs to the next clause; binding it
+    # accuses a sibling of failing to ship a name that already exists at HEAD.
+    case("[R2] a symbol past a comma is not attributed to the sibling before it", "GREEN",
+         lambda d: edit(d, "PC-B2.json", lambda n: n.__setitem__(
+             "objective", "Resolve through the PC-B1 resolver, and fall back to "
+                          "freshTabCwd unchanged when it refuses.")),
+         absent="directs a builder at"),
+
+    # --- R4: who EXECUTES, not who writes (HYLLA.md §11) ---
+    case("[R4] a Playwright lane and a cargo build with no blocker between them", "RED",
+         lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__(
+             "validation_plan", ["pnpm exec playwright test tests/e2e/fixture.spec.ts"])),
+         needle="PC-B1: a Playwright lane with NO blocker between it and 6 other executing "
+                "droplet(s)"),
+    # PC-P0 is a probe droplet carrying the same cargo plan and sits OUTSIDE the seal, so the
+    # ordering must reach it too — which is the rule's point: reachability binds, not kind.
+    case("[R4] the same pair ordered is GREEN", "GREEN",
+         lambda d: (edit(d, "PC-B1.json", lambda n: n.__setitem__(
+             "validation_plan", ["pnpm exec playwright test tests/e2e/fixture.spec.ts"])),
+             every_builder(lambda n: n.__setitem__(
+                 "blocked_by", ["PC-SEAL"] if n["id"] == "PC-B1" else ["PC-B1"]))(d),
+             edit(d, "PC-P0.json", lambda n: n.__setitem__("blocked_by", ["PC-B1"]))),
+         absent="RUN concurrently"),
+    # CARGO AGAINST CARGO IS NOT FLAGGED, by ruling: the build lock SLOWS and does not corrupt.
+    # The reference cascade is six concurrent cargo droplets and must stay GREEN.
+    case("[R4] six concurrent cargo droplets are not a collision", "GREEN",
+         lambda _d: None, absent="RUN concurrently"),
+    # A MENTION IS NOT AN INVOCATION. Every serializer note in this corpus writes the word, and
+    # reading one as a lane pairs Rust droplets against each other.
+    case("[R4] a droplet that only NAMES Playwright in a hazard note is not a lane", "GREEN",
+         lambda d: edit(d, "PC-B1.json", lambda n: n["validation_plan"].append(
+             "SERIALIZER, NAMED: it may not co-run with any Playwright agent.")),
+         absent="RUN concurrently"),
+
+    # --- R5: a file the cascade mandates and nobody owns ---
+    case("[R5] an acceptance clause names a file in no droplet's paths", "RED",
+         lambda d: edit(d, "PC-B1.json", lambda n: n["acceptance"].append(
+             "The two-transport routing in crates/hylla-model/src/lib.rs answers both legs.")),
+         needle="PC-B1: acceptance names 'crates/hylla-model/src/lib.rs', which appears in NO "
+                "droplet's `paths`"),
+    # OWNED BY A SIBLING, not by the citing record: ownership is a cascade property. PC-B2 holds
+    # it because PC-B1 carries build-QA twins, which inherit their target's scope and would
+    # collide on the file — a different rule, and not the one under test here.
+    case("[R5] the same clause is GREEN once a droplet owns the file", "GREEN",
+         lambda d: (edit(d, "PC-B1.json", lambda n: n["acceptance"].append(
+             "The two-transport routing in crates/hylla-model/src/lib.rs answers both legs.")),
+             edit(d, "PC-B2.json", lambda n: n["paths"].append(
+                 "crates/hylla-model/src/lib.rs"))),
+         absent="appears in NO droplet"),
+    # AN ANCHOR IS THE READING RELATION. Precedent and evidence are cited by design and owned by
+    # nobody; demanding an owner for each accuses every record that shows its work.
+    case("[R5] a file cited as anchored EVIDENCE is not an unowned target", "GREEN",
+         cited("PC-B1.json",
+               "Modelled on the precedent at crates/hylla-model/src/lib.rs:1, which ships.",
+               "crates/hylla-model/src/lib.rs"),
+         absent="appears in NO droplet"),
+
+    # --- R6: the canonical field is what a builder reads ---
+    case("[R6] sizing disagrees with its latest re-derivation on a dispatchable droplet", "RED",
+         lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__("sizing_rederived", [
+             {"ts": "2026-09-07", "by": "planner", "basis": "fixture",
+              "derived": {"prod_symbols": 4, "prod_loc": 48, "test_loc": 80,
+                          "prod_files": 1}}])),
+         needle="PC-B1: canonical `sizing` disagrees with its LATEST sizing_rederived entry"),
+    case("[R6] a re-derivation that AGREES is GREEN", "GREEN",
+         lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__("sizing_rederived", [
+             {"ts": "2026-09-07", "by": "planner", "basis": "fixture",
+              "derived": {"prod_symbols": 0, "prod_loc": 0, "test_loc": 0,
+                          "prod_files": 0}}])),
+         absent="canonical `sizing` disagrees"),
+    # THE APPEND IS BY DESIGN AND THE DISAGREEMENT IS THE DRIFT SIGNAL. On a closed record that
+    # history is exactly what the field is for; only a record that can still DISPATCH hands the
+    # stale canonical number to a builder as its contract.
+    case("[R6] the same disagreement on a complete droplet is the drift record, not a defect",
+         "GREEN",
+         lambda d: (build_twins("PC-B1", blocked=True)(d),
+                    edit(d, "PC-B1.json", lambda n: n.__setitem__("sizing_rederived", [
+                        {"ts": "2026-09-07", "by": "qa", "basis": "fixture",
+                         "derived": {"prod_symbols": 4, "prod_loc": 48, "test_loc": 80,
+                                     "prod_files": 1}}]))),
+         absent="canonical `sizing` disagrees"),
 ]
 
 print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")
