@@ -8,7 +8,7 @@
         "--config",
         "/Users/evanschultz/Developer/hylla/hylla/main/packaging/lagom/researcher.toml",
         "--",
-        "/Users/evanschultz/Developer/hylla/hylla/main/target/release/hylla",
+        "hylla",
         "--config",
         "/Users/evanschultz/Developer/hylla/hylla/main/.codex/hylla-researcher.toml",
         "serve"
