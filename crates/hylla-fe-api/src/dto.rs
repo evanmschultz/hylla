@@ -178,6 +178,19 @@ pub enum FeError {
     /// U7 stays a pure fake-async deletion.
     #[error("not found: {0}")]
     IngestRunNotFound(String),
+    /// A FE-supplied [`ArtifactRef`] field held only whitespace.
+    ///
+    /// `(artifact_id, branch)` IS the corpus key, so a blank field names a scope
+    /// no ingest can ever mint while still reading as a well-formed request.
+    /// [`ModelError`] admits it — `ArtifactRef::validate` guards emptiness and
+    /// control bytes, which are the states a WRITE path can produce — so this
+    /// boundary refuses more than the model does. `field` names the offender and
+    /// never the value, which is caller-controlled.
+    #[error("{field} must not be blank")]
+    BlankArtifactField {
+        /// Which of `artifact_id` / `branch` was blank.
+        field: &'static str,
+    },
 }
 
 /// One row of [`crate::api::FeApi::list_artifacts`]: an artifact's identity

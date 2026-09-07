@@ -118,7 +118,9 @@ impl IntoResponse for FeError {
             FeError::Storage(StorageError::ArtifactNotFound(_))
             | FeError::Storage(StorageError::NodeNotFound { .. })
             | FeError::IngestRunNotFound(_) => StatusCode::NOT_FOUND,
-            FeError::InvalidInput(_) => StatusCode::BAD_REQUEST,
+            FeError::InvalidInput(_) | FeError::BlankArtifactField { .. } => {
+                StatusCode::BAD_REQUEST
+            }
             // Missing declaration = CALLER omission; 500 would misreport a user
             // configuration error as a server fault.
             FeError::MissingEmbeddingDeclaration { .. }
@@ -139,6 +141,36 @@ impl IntoResponse for FeError {
             Json(serde_json::json!({ "error": self.to_string() })),
         )
             .into_response()
+    }
+}
+
+/// Refuses a FE-supplied [`ArtifactRef`] before it is used as a corpus scope.
+///
+/// FE input reaches this crate by DESERIALIZATION, and `ArtifactRef`'s fields
+/// are `pub` with a derived `Deserialize`, so `ArtifactRef::new`'s guard is
+/// never on the path. `(artifact_id, branch)` is the same-thing key: an
+/// unchecked one silently reads a scope the caller did not name. Blankness is
+/// refused on top of [`ArtifactRef::validate`] because a whitespace-only key is
+/// equally unmintable and equally well-formed on the wire.
+fn checked_artifact(artifact: &ArtifactRef) -> Result<(), FeError> {
+    artifact.validate()?;
+    for (field, value) in [
+        ("artifact_id", &artifact.artifact_id),
+        ("branch", &artifact.branch),
+    ] {
+        if value.trim().is_empty() {
+            return Err(FeError::BlankArtifactField { field });
+        }
+    }
+    Ok(())
+}
+
+/// [`checked_artifact`] over a whole [`Scope`]; `Corpus` carries no caller
+/// input to check.
+fn checked_scope(scope: &Scope) -> Result<(), FeError> {
+    match scope {
+        Scope::Artifact(artifact) => checked_artifact(artifact),
+        Scope::Corpus => Ok(()),
     }
 }
 
@@ -458,6 +490,7 @@ impl FeApi for LiveFeApi {
     }
 
     async fn graph_view(&self, q: GraphViewQuery) -> Result<GraphView, FeError> {
+        checked_scope(&q.scope)?;
         let mut node_stream = self.storage.nodes(NodeQuery {
             scope: Some(q.scope.clone()),
             ..Default::default()
@@ -548,6 +581,9 @@ impl FeApi for LiveFeApi {
         // one: decaying a fixed historical read from live HEAD would re-rank it
         // every time anyone ingests. Lower-bounded and unpinned reads have no
         // bound to decay from and resolve at HEAD, never a fabricated constant.
+        if let Some(scope) = &q.scope {
+            checked_scope(scope)?;
+        }
         let now = match q.snapshot {
             Some(
                 hylla_model::SnapshotPredicate::At(snap)
@@ -560,6 +596,7 @@ impl FeApi for LiveFeApi {
     }
 
     async fn node_detail(&self, scope: Scope, id: NodeId) -> Result<NodeDetail, FeError> {
+        checked_scope(&scope)?;
         let node = self.storage.get_node(&scope, &id).await?;
 
         let mut incoming = Vec::new();
@@ -596,11 +633,17 @@ impl FeApi for LiveFeApi {
         // retired HEAD/`None` aggregate — since a closed row's `version_end` is
         // never past `i64::MAX`. A per-artifact pinned dashboard is a separate
         // FE surface, not this whole-store one.
+        if let Some(scope) = &scope {
+            checked_scope(scope)?;
+        }
         let at = hylla_model::SnapshotPredicate::At(hylla_model::Snapshot::new(i64::MAX));
         Ok(hylla_search::analytics::graph_stats(self.storage.as_ref(), scope, at).await?)
     }
 
     async fn graph_head(&self, scope: Option<Scope>) -> Result<GraphHead, FeError> {
+        if let Some(scope) = &scope {
+            checked_scope(scope)?;
+        }
         Ok(self.storage.graph_head(scope).await?)
     }
 
@@ -627,6 +670,7 @@ impl FeApi for LiveFeApi {
         &self,
         artifact: ArtifactRef,
     ) -> Result<EnrichmentCoverage, FeError> {
+        checked_artifact(&artifact)?;
         let scope = Scope::Artifact(artifact);
         let mut node_stream = self.storage.nodes(NodeQuery {
             scope: Some(scope),
@@ -890,6 +934,145 @@ mod tests {
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/hylla-io/fe-api-fixture", "main").unwrap()
+    }
+
+    /// The construction route FE input actually takes: derived `Deserialize`
+    /// over `pub` fields, which never reaches `ArtifactRef::new`'s guard.
+    fn deserialized_ref(json: &str) -> ArtifactRef {
+        serde_json::from_str(json).expect("an invalid ref still parses")
+    }
+
+    /// Every `FeApi` READ path that accepts a caller-supplied scope, reduced to
+    /// its outcome. RANGES over the call sites: a guard wired on some of them is
+    /// not the invariant.
+    async fn read_path_outcomes(
+        api: &LiveFeApi,
+        artifact: &ArtifactRef,
+    ) -> Vec<(&'static str, Result<(), FeError>)> {
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(artifact).segment("probe").build();
+        vec![
+            (
+                "graph_view",
+                api.graph_view(GraphViewQuery {
+                    scope: scope.clone(),
+                    kinds: Vec::new(),
+                    include_concept_groups: false,
+                })
+                .await
+                .map(drop),
+            ),
+            (
+                "search",
+                api.search(SearchQuery {
+                    query: "probe".into(),
+                    scope: Some(scope.clone()),
+                    ..Default::default()
+                })
+                .await
+                .map(drop),
+            ),
+            (
+                "node_detail",
+                api.node_detail(scope.clone(), id).await.map(drop),
+            ),
+            (
+                "graph_stats",
+                api.graph_stats(Some(scope.clone())).await.map(drop),
+            ),
+            ("graph_head", api.graph_head(Some(scope)).await.map(drop)),
+            (
+                "enrichment_coverage",
+                api.enrichment_coverage(artifact.clone()).await.map(drop),
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn every_read_path_refuses_a_deserialized_empty_artifact_id() {
+        let api = LiveFeApi::new(store().await);
+        let bad = deserialized_ref(r#"{"artifact_id":"","branch":"main"}"#);
+        for (path, outcome) in read_path_outcomes(&api, &bad).await {
+            let err = outcome.expect_err(path);
+            assert!(
+                matches!(
+                    err,
+                    FeError::InvalidInput(hylla_model::ModelError::EmptyArtifactId)
+                ),
+                "{path} accepted an empty artifact_id: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn every_read_path_refuses_a_deserialized_empty_branch() {
+        let api = LiveFeApi::new(store().await);
+        let bad = deserialized_ref(r#"{"artifact_id":"github.com/me/foo","branch":""}"#);
+        for (path, outcome) in read_path_outcomes(&api, &bad).await {
+            let err = outcome.expect_err(path);
+            assert!(
+                matches!(
+                    err,
+                    FeError::InvalidInput(hylla_model::ModelError::EmptyBranch)
+                ),
+                "{path} accepted an empty branch: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn every_read_path_refuses_a_deserialized_blank_field_naming_it() {
+        let api = LiveFeApi::new(store().await);
+        for (json, field) in [
+            (r#"{"artifact_id":"   ","branch":"main"}"#, "artifact_id"),
+            (
+                "{\"artifact_id\":\"github.com/me/foo\",\"branch\":\"\\u00a0\"}",
+                "branch",
+            ),
+        ] {
+            let bad = deserialized_ref(json);
+            for (path, outcome) in read_path_outcomes(&api, &bad).await {
+                let err = outcome.expect_err(path);
+                match err {
+                    FeError::BlankArtifactField { field: named } => {
+                        assert_eq!(named, field, "{path} named the wrong field")
+                    }
+                    other => panic!("{path} accepted a blank {field}: {other}"),
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_scope_never_reaches_a_storage_drain() {
+        // The refusal is only worth anything if it lands BEFORE the scope is
+        // read; a spy over the real store is the only thing that can say so.
+        let spy = Arc::new(DrainSpy::new(store().await));
+        let api = LiveFeApi::new(spy.clone());
+        let bad = deserialized_ref(r#"{"artifact_id":"","branch":"main"}"#);
+        for (path, outcome) in read_path_outcomes(&api, &bad).await {
+            outcome.expect_err(path);
+        }
+        assert_eq!(spy.node_streams(), 0, "refused scope opened a node drain");
+        assert_eq!(spy.edge_streams(), 0, "refused scope opened an edge drain");
+    }
+
+    #[tokio::test]
+    async fn every_read_path_still_serves_a_valid_scope() {
+        // Positive control: a guard that refused everything would satisfy every
+        // assertion above.
+        let api = LiveFeApi::new(store().await);
+        for (path, outcome) in read_path_outcomes(&api, &artifact()).await {
+            if let Err(err) = outcome {
+                assert!(
+                    !matches!(
+                        err,
+                        FeError::InvalidInput(_) | FeError::BlankArtifactField { .. }
+                    ),
+                    "{path} refused a valid scope: {err}"
+                );
+            }
+        }
     }
 
     fn node(artifact: &ArtifactRef, segment: &str, kind: &str, name: &str) -> Node {
