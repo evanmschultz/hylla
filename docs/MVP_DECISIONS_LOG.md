@@ -11773,3 +11773,41 @@ an audit node targeting it. **Nothing here authorises a baseline file, a waiver 
 family; a node of any kind left `failed` with no sanctioned supersede path; any implementation of
 this ruling that adds `failed -> pending` to `LEGAL_NEXT`, or that introduces a baseline or waiver
 file.*
+
+## DL-293 · EVERY PLAN-QA ROUND COUNTS AGAINST THE CAP, INCLUDING SAME-FAMILY ONES — THE GAP IS DECLARED, NEVER PAUSED FOR (dev-ruled 2026-09-06)
+
+**THE QUESTION.** Measured across cascade 32: **all 14 graded falsification rounds ran Opus-vs-Opus**
+because Sol was usage-limited for the whole session, **zero of 16 RISKY droplets received a
+cross-family lens or an executed probe, and zero `validation_plan` commands were executed across all
+28 rounds** (`docs/evidence/CASCADE_32_CAP_AUDIT.md`). So both rounds DL-237 permits were spent on a
+lens family with a measured blind spot, and the cap then fired on a cascade that had never had an
+independent look. The fork: should the cap count ONLY rounds that obtained a genuine cross-family
+lens, so Sol exhaustion PAUSES a cascade rather than silently spending its budget?
+
+**THE RULING: every round counts. Sol exhaustion does NOT pause a cascade, and the gap is DECLARED in
+each verdict rather than blocking.**
+
+**WHY THIS IS RIGHT AND NOT MERELY CHEAPER.** The fallback lens is not worthless and the session
+measured it: same-family Opus rounds found real BLOCKING defects all night, **including three the
+orchestrator's own repairs had introduced**, and a round-2 Opus lens refuted a property its round-1
+same-family predecessor had returned SURVIVED on. A weaker lens is not a blind one. Pausing on Sol
+availability would have stopped every cascade in this repo for a full day to buy a review that the
+measured record shows was substantially delivered anyway.
+
+**WHAT THE RULING DOES NOT SAY.** It does not repeal DL-140. Sol remains the falsification owner and
+**cross-family independence remains the standard**, so a same-family round still declares — in its
+verdict's FIRST LINE — that the independent lens was not obtained. It does not make an Opus
+falsification round equivalent to a Sol one; it makes it COUNTABLE. And where Sol is available it is
+spent on RISKY units first, ahead of anything else in the queue.
+
+**THE HAZARD THIS ACCEPTS, STATED RATHER THAN HIDDEN.** A cascade can now exhaust both rounds without
+ever being looked at across families, reach the cap, and take a DL-237 exit on same-family evidence
+alone. That is a real cost and it is the cost the ruling chooses over an availability-dependent
+stall. **The mitigation is DL-292's root-cause audit**, which fires exactly when the cap does and
+whose subject is the SYSTEM rather than the plan — and which, on its first two runs, measured the
+lens-assignment gap itself as a ranked root cause. The instrument that would otherwise hide this
+shortfall is the one that reported it.
+
+*Falsifiable: a cascade paused or a round uncounted on the ground that only a same-family lens was
+available; a same-family falsification verdict that does not declare the missing cross-family lens in
+its first line; Sol capacity spent on a routine unit while a RISKY unit waits.*
