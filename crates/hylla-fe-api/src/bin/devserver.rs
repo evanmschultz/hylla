@@ -245,16 +245,93 @@ struct AppState {
     write_lock: Arc<Mutex<()>>,
 }
 
-/// Dev-only permissive CORS (ENV-1, DL-27). This bin exists solely so
-/// browser-context Playwright (`Origin: http://localhost:1420`) can hit the
-/// REAL backend without test-side header injection; `tower-http`'s cors layer
-/// is not a workspace dep, so the minimal preflight + header set is hand-rolled
-/// here. NOT a production posture — `*`-origin + all-methods is deliberately
-/// wide for LOCAL DEV ONLY; the shipped surface is the Tauri `invoke` shim,
-/// never this HTTP server. `OPTIONS` is short-circuited to `204` before routing
-/// (no per-route preflight handlers needed); every other response gets the
-/// same ACAO/methods/headers stamped on the way out.
-async fn dev_cors(req: Request, next: Next) -> Response {
+/// Loopback dev spellings allowed with NO declaration, so the Playwright tier
+/// (`baseURL` = the first) passes with zero operator action.
+const DEFAULT_ALLOWED_ORIGINS: [&str; 2] = ["http://localhost:1420", "http://127.0.0.1:1420"];
+
+/// The undeclared allowed set.
+fn default_allowed_origins() -> Vec<String> {
+    DEFAULT_ALLOWED_ORIGINS
+        .iter()
+        .map(|o| (*o).to_string())
+        .collect()
+}
+
+/// Reads repeatable `--allow-origin <origin>`, each ADDING to
+/// [`default_allowed_origins`] — a declaration widens, never replaces, so
+/// declaring one keeps the loopback tier working. Raw-arg scan like
+/// [`db_path_arg`] (no `clap` dep, and `std::env::var` is denied outside
+/// `hylla-config`). A flag with no value is a loud usage error.
+///
+/// Declared rather than compiled because `app/vite.config.ts` binds the dev
+/// server to `TAURI_DEV_HOST`: with that set the page origin is NEITHER loopback
+/// spelling, and a fixed set would refuse the whole app.
+fn allow_origin_args() -> Result<Vec<String>, BoxError> {
+    let mut allowed = default_allowed_origins();
+    let mut args = std::env::args();
+    while let Some(arg) = args.next() {
+        if arg == "--allow-origin" {
+            allowed.push(args.next().ok_or(
+                "--allow-origin requires an origin argument, e.g. --allow-origin http://10.0.0.2:1420",
+            )?);
+        }
+    }
+    Ok(allowed)
+}
+
+/// The whole CORS verdict: refuse iff the method is outside the safe list AND an
+/// `Origin` is PRESENT AND its value is not allowed.
+///
+/// TAKES NO PATH. A path-keyed rule leaves the POST-verb reads and every route
+/// added later ungated; ranging over the method covers them by construction.
+/// A safe LIST, not a deny list: an unlisted method (`any()` routes, extension
+/// verbs) is refused rather than waved through. A present value that cannot be
+/// read as a string is refused, never treated as absent — an
+/// undecomposable-means-allowed reading admits `Origin: null`, which is what a
+/// downgraded referrer policy sends.
+fn cors_refused(method: &Method, origin: Option<&HeaderValue>, allowed: &[String]) -> bool {
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return false;
+    }
+    match origin {
+        None => false,
+        Some(value) => match value.to_str() {
+            Ok(text) => !allowed.iter().any(|a| a == text),
+            Err(_) => true,
+        },
+    }
+}
+
+/// Refusal text naming the expected origins, so a moved page origin is
+/// self-diagnosing rather than an opaque 403.
+fn cors_refusal_body(allowed: &[String]) -> String {
+    format!(
+        "403 cors: a mutating request from this Origin is refused.\nallowed origins: {}\nadd one with --allow-origin <origin>\n",
+        allowed.join(", ")
+    )
+}
+
+/// Dev-only CORS. Reads stay WIDE — the ergonomic reason this bin exists — while
+/// a MUTATING method carrying a foreign `Origin` is refused 403 BEFORE the router
+/// runs, so no handler sees it. `127.0.0.1:4952` is reachable from any page open
+/// in the developer's own browser, and `/trust_set` on this router is the gate
+/// deciding what an editing agent may touch.
+///
+/// Server-side refusal rather than a header stamp: a `no-cors` simple POST with
+/// `content-type: text/plain` skips preflight entirely, so header policy alone
+/// stops nothing. `OPTIONS` still short-circuits to `204` before routing, and an
+/// allowed origin is echoed EXACTLY rather than `*` so a credentialed preflight
+/// stays valid.
+async fn dev_cors(State(allowed): State<Arc<Vec<String>>>, req: Request, next: Next) -> Response {
+    let origin = req.headers().get(header::ORIGIN).cloned();
+    if cors_refused(req.method(), origin.as_ref(), &allowed) {
+        return (StatusCode::FORBIDDEN, cors_refusal_body(&allowed)).into_response();
+    }
+    let echo = origin.filter(|v| {
+        v.to_str()
+            .is_ok_and(|text| allowed.iter().any(|a| a == text))
+    });
+
     let is_preflight = req.method() == Method::OPTIONS;
     let mut resp = if is_preflight {
         StatusCode::NO_CONTENT.into_response()
@@ -264,7 +341,7 @@ async fn dev_cors(req: Request, next: Next) -> Response {
     let h = resp.headers_mut();
     h.insert(
         header::ACCESS_CONTROL_ALLOW_ORIGIN,
-        HeaderValue::from_static("*"),
+        echo.unwrap_or(HeaderValue::from_static("*")),
     );
     h.insert(
         header::ACCESS_CONTROL_ALLOW_METHODS,
@@ -579,10 +656,14 @@ async fn main() -> Result<(), BoxError> {
         )
         .route("/routes", delete(routes_delete))
         .route("/workflow_events", get(workflow_events))
-        // Dev CORS wraps the whole router so an `OPTIONS` preflight on ANY path
-        // is answered before routing (`dev_cors`). Applied last = outermost.
-        .layer(axum::middleware::from_fn(dev_cors))
-        .with_state(state);
+        .with_state(state)
+        // TERMINAL call, and the state binding precedes it deliberately: a layer
+        // covers only what was registered before it, so anything chained after
+        // this line would escape the gate.
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::new(allow_origin_args()?),
+            dev_cors,
+        ));
 
     tracing::info!(%addr, "hylla-fe-api devserver listening");
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -2311,5 +2392,138 @@ mod tests {
             .expect("tail");
         let tail_ids: Vec<_> = tail.items.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(tail_ids, ["c"]);
+    }
+
+    /// The safe list is GET/HEAD/OPTIONS and nothing else. Proved with a method
+    /// OUTSIDE any plausible deny-list enumeration: a deny-list over
+    /// POST/PUT/PATCH/DELETE is indistinguishable from a safe-list under an
+    /// enumeration, and under it a route registered with `any()` escapes.
+    #[test]
+    fn cors_verdict_safe_list_is_exactly_get_head_options() {
+        let allowed = vec!["http://localhost:1420".to_string()];
+        let foreign = HeaderValue::from_static("http://evil.invalid");
+
+        for m in [Method::GET, Method::HEAD, Method::OPTIONS] {
+            assert!(
+                !cors_refused(&m, Some(&foreign), &allowed),
+                "{m} is a safe method and must stay wide"
+            );
+        }
+
+        let extension = Method::from_bytes(b"FROBNICATE").expect("valid HTTP token");
+        for m in [
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::TRACE,
+            extension,
+        ] {
+            assert!(
+                cors_refused(&m, Some(&foreign), &allowed),
+                "{m} is outside the safe list and must be refused"
+            );
+        }
+    }
+
+    /// An ABSENT Origin is non-browser tooling. Refusing it breaks every
+    /// `APIRequestContext` caller while stopping no page: a browser cannot omit
+    /// Origin on a cross-origin mutation.
+    #[test]
+    fn cors_verdict_never_refuses_an_absent_origin() {
+        let allowed = vec!["http://localhost:1420".to_string()];
+        for m in [Method::POST, Method::DELETE, Method::PUT] {
+            assert!(!cors_refused(&m, None, &allowed), "{m} without Origin");
+        }
+    }
+
+    /// A PRESENT value off the list is refused whether or not it decomposes.
+    /// `null` is what a downgraded referrer policy actually sends, so an
+    /// implementation treating an undecomposable value as absent-therefore-allowed
+    /// admits the realistic attack.
+    #[test]
+    fn cors_verdict_refuses_a_present_origin_that_does_not_decompose() {
+        let allowed = vec!["http://localhost:1420".to_string()];
+        assert!(cors_refused(
+            &Method::POST,
+            Some(&HeaderValue::from_static("null")),
+            &allowed
+        ));
+        let non_ascii = HeaderValue::from_bytes(b"\xff\xfe").expect("opaque header bytes");
+        assert!(cors_refused(&Method::POST, Some(&non_ascii), &allowed));
+    }
+
+    /// Undeclared, BOTH loopback dev spellings pass, so the Playwright tier needs
+    /// no operator action; a declaration ADDS to that set rather than replacing
+    /// it, because `TAURI_DEV_HOST` moves the page origin off loopback entirely.
+    #[test]
+    fn cors_default_allowlist_carries_both_loopback_spellings() {
+        let defaults = default_allowed_origins();
+        assert!(defaults.iter().any(|o| o == "http://localhost:1420"));
+        assert!(defaults.iter().any(|o| o == "http://127.0.0.1:1420"));
+
+        let declared = HeaderValue::from_static("http://192.168.1.5:1420");
+        assert!(cors_refused(&Method::POST, Some(&declared), &defaults));
+
+        let mut widened = defaults.clone();
+        widened.push("http://192.168.1.5:1420".to_string());
+        assert!(!cors_refused(&Method::POST, Some(&declared), &widened));
+    }
+
+    /// The refusal NAMES the expected origins: a developer whose page origin
+    /// moved reads the cause instead of an opaque 403.
+    #[test]
+    fn cors_refusal_body_names_every_expected_origin() {
+        let defaults = default_allowed_origins();
+        let body = cors_refusal_body(&defaults);
+        for origin in &defaults {
+            assert!(body.contains(origin), "refusal must name {origin}: {body}");
+        }
+    }
+
+    /// GUARD (may only say NO): the `dev_cors` layer must be the LAST method call
+    /// of the ONE router-construction statement, so nothing can be registered
+    /// after it whatever the registration is called — axum applies a layer only to
+    /// what exists when `layer` runs, and its registration entry points cannot be
+    /// enumerated closed.
+    ///
+    /// TEXT HEURISTIC over this file, not a property of the built router: blind to
+    /// a router assembled in another function, a layer applied through a variable,
+    /// or a needle composed at runtime. Scan stops at the test module, whose own
+    /// needles would otherwise match themselves.
+    #[test]
+    fn cors_layer_is_the_terminal_call_of_the_only_router_construction() {
+        let src = include_str!("devserver.rs");
+        let test_module = src
+            .find("#[cfg(test)]")
+            .expect("this file has a test module");
+        let prod = &src[..test_module];
+
+        assert_eq!(
+            prod.matches("Router::").count(),
+            1,
+            "exactly ONE router construction may exist in production bytes"
+        );
+
+        let start = prod.find("Router::").expect("router construction");
+        let stmt_end = start
+            + prod[start..]
+                .find(";\n")
+                .expect("router statement terminator");
+        let stmt = &prod[start..stmt_end];
+
+        let last_call = stmt
+            .rfind("\n        .")
+            .expect("router statement is a chain of method calls");
+        assert!(
+            stmt[last_call..].trim_start().starts_with(".layer("),
+            "the LAST call of the router statement must apply the layer, got: {}",
+            &stmt[last_call..]
+        );
+        assert!(
+            stmt[last_call..].contains("dev_cors"),
+            "the terminal layer must be dev_cors, got: {}",
+            &stmt[last_call..]
+        );
     }
 }

@@ -162,6 +162,7 @@ const LEDGER: Readonly<Record<string, Disposition>> = {
   "console-collectors.ts": "not-readiness",
   "console-errors.spec.ts": "not-readiness",
   "corpus-scope.ts": "not-readiness",
+  "cors.spec.ts": "not-readiness",
   "graph-canvas.spec.ts": "not-readiness",
   "graph-data.spec.ts": claimant(1),
   "graph-nav-breakpoints.spec.ts": "not-readiness",
