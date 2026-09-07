@@ -203,6 +203,45 @@ gix-commit-capability-check wf_84e072c8-f09).
 - **Rejected alternatives:** `tag = "v0.1.1"` (`5c7ac1a1`, 2026-07-29) — drags `lagom-core` forward through `merge.rs |619 ++`, `policy.rs |42 ++`, `rewrite.rs |295 ++`, including `fix(core): stop sealing rename against a synthesized base` and `fix(core): refuse tool-name variants instead of forwarding them`; merge/rename semantics change and need their own evaluation, not a drive-by bump · hand-rolling a kebab mirror of `Policy` in `hylla-harness` — duplicates lagom's disk format, which `toml_model.rs:8-10` documents as an OPEN question, and would drift silently · adding `rename_all` upstream to `lagom_core::Policy` — the separation is deliberate per that same comment.
 - **Re-evaluation trigger (event-based):** any `lagom-core` tag bump — BOTH pins move together, same tag, and the three-file round-trip is re-run. Also re-check crates.io if lagom is ever published, at which point the advisory queries stop being vacuous.
 
+## keyring — OS credential store for the desktop app, macOS + Windows only (verified 2026-09-07)
+
+- **Pin:** `keyring = { version = "3.6", default-features = false, features = ["apple-native"] }`
+  under `[target.'cfg(target_os = "macos")'.dependencies]` and the same with `["windows-native"]`
+  under the Windows target, `app/src-tauri/Cargo.toml:88-102`. Resolves to **3.6.3**
+  (`app/src-tauri/Cargo.lock:4381`, checksum `eebcc3aff044e5944a8fbaf69eb277d11986064cba30c468730e8b9909fb551c`).
+  Consumed by package `terax` only; it is NOT a workspace dependency (`rg keyring Cargo.lock` = zero).
+- **Registry (crates.io API 2026-09-07):** 3.6.3 published 2025-07-27, **not yanked**,
+  `MIT OR Apache-2.0`, MSRV 1.75, 15,832,211 downloads. §2's 72h floor is clear by over a year.
+- **Licence under DL-254 — no copyleft found, tree walk PARTIAL.** `keyring`, `keyring-core`,
+  `apple-native-keyring-store`, `windows-native-keyring-store`, `zbus-secret-service-keyring-store`,
+  `security-framework`, `secret-service`, `zeroize`, `byteorder`, `log`, `windows-sys` are each
+  `MIT OR Apache-2.0` (`zbus` is `MIT`, `byteorder` `Unlicense OR MIT`), verified individually
+  against the crates.io API. **The `zbus`, `secret-service` and `security-framework` subtrees were
+  NOT walked, and libdbus's licence was not checked** — libdbus is dual AFL/GPL upstream and would
+  matter only to the `sync-secret-service` arm, which this pin does not select. A `cargo deny` run
+  is still owed before this row may be called complete.
+- **Advisory status:** ZERO. OSV `crates.io/keyring@3.6.3` → `{}`, likewise `keyring-core@1.0.0`,
+  `secret-service@5.0.0`, `zbus@5.19.0`, `security-framework@3.7.0`. Positive controls on the same
+  endpoint in the same session: `time@0.1.45` → RUSTSEC-2020-0071 + GHSA-wcg3-cvx6-7396;
+  `atty@0.2.14` → RUSTSEC-2021-0145 + two more. The zeros are real, not a broken query.
+- **NO LINUX ARM, AND THAT IS DELIBERATE.** `app/src-tauri/src/modules/secrets.rs:1-12` records the
+  reason: the Linux backend is Secret Service over D-Bus, which silently fails without
+  gnome-keyring/kwallet, so Linux falls back to a mode-0600 JSON file in the app's local data dir.
+  **That file is plaintext, so it is not an acceptable home for a DL-164 secret VALUE.** Any Hylla
+  credential resolution built on this crate installs no store on Linux and stays env-only fail-loud.
+- **HARDCODES-NOTHING (§1):** satisfied at this pin. `keyring::Entry::new(service, account)` takes
+  both as caller strings and the crate compiles in neither. The service constant `terax-ai` is OURS
+  (`secrets.rs`), not the crate's.
+- **Rejected alternative — `keyring` 4.x.** 4.2.0 selects its backend by `cfg` inside a `LazyLock`
+  (`src/v1.rs:107-129`) with no declaration that can override it, which fails §1. Upstream's own
+  docs (`src/lib.rs:17-27`) direct applications wanting backend control to depend on `keyring-core`
+  plus explicit store crates instead. 4.x is also a restructure, not a bump: the v3 feature names
+  (`apple-native`, `windows-native`, `sync-secret-service`) do not exist in 4.x. **Note 4.1.3 is
+  YANKED** — an exact pin there would fail to resolve.
+- **Re-evaluation trigger (event-based):** any move off the 3.6 line — which means adopting
+  `keyring-core` plus declared stores rather than the facade — or any proposal to give Linux a
+  credential store.
+
 ## ⚠ LEDGER GAP — 16 direct dependencies are recorded NOWHERE in this file (audited 2026-08-09)
 
 **This section is an honest inventory of what is MISSING, not a verification record.** Every crate
