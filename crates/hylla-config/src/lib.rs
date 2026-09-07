@@ -34,7 +34,10 @@ pub mod weights;
 
 pub use batch_budget::{EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens};
 pub use cascade::Cascade;
-pub use data_dir::{DataDirs, HYLLA_APP_ID, PathProvenance, ResolvedPath, resolve_data_dirs};
+pub use data_dir::{
+    DataDirs, HYLLA_APP_ID, POLICY_ROOT_KEY, PathProvenance, ResolvedPath, resolve_data_dirs,
+    resolve_policy_root,
+};
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
 pub use ingest::{INGEST_DEFAULTS_TOML, resolve_file_root_kinds};
 pub use layered::resolve_layered;
@@ -132,6 +135,16 @@ pub enum ConfigError {
     /// fails loud instead of being used.
     #[error("config key `{key}` resolved to an empty/whitespace-only path (no silent default)")]
     EmptyPathValue { key: String },
+
+    /// The lagom policy-asset root was not declared in any layer. Policy
+    /// assets are user-supplied inputs, so there is nothing to default to:
+    /// a guessed location under the data root would silently seal agents
+    /// against assets the operator never named.
+    #[error(
+        "lagom policy root `{key}` was not declared in any layer; Hylla has no default \
+         policy-asset location (declare it, no silent default)"
+    )]
+    MissingPolicyRoot { key: String },
 
     /// A PDF-gate cap resolved to a non-positive integer. Caps are ALWAYS ON
     /// (SPEC §1.1.22 NO SILENT CAPS): there is no `0 = unlimited` semantics,

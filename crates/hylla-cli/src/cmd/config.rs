@@ -72,6 +72,7 @@ fn describe_provenance(p: &PathProvenance) -> String {
         PathProvenance::UnderRoot => "under data root".to_string(),
         PathProvenance::DbPathOverride(inner) => format!("storage.db_path override ({inner})"),
         PathProvenance::Memory => "in-memory sentinel".to_string(),
+        PathProvenance::PolicyRootKey(inner) => format!("lagom.policy_root key ({inner})"),
     }
 }
 
