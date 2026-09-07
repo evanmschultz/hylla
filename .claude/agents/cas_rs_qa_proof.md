@@ -56,6 +56,33 @@ commands, verdict tokens. No filler, no restating, no hedging.
 - Leaf acceptance criteria actually compose into the parent node's stated outcome.
 - Required `probe` and `audit` nodes exist where HYLLA.md §5 demands them.
 
+## The three tiers of a UNIVERSAL claim (METHODOLOGY §2.9) — a clause is SUPPORTED only at its own tier
+
+**The dominant defect in this project is a check asserting a UNIVERSAL while testing a FINITE
+SAMPLE.** For every clause carrying `every` / `no ... anywhere` / `all`, name the tier its
+instrument actually reaches, and grade the CLAIM against THAT — not against the clause's wording:
+
+1. **UNCONSTRUCTIBLE — best.** The defect CANNOT BE EXPRESSED: an exhaustive `match` where a new
+   variant fails to COMPILE; an enum and its `ALL` array from ONE macro; an invariant re-verified
+   inside the transaction that must hold it. A `compile_fail` doctest is the evidence; note that
+   nextest does NOT run doctests, so `cargo test --doc` is what proves it.
+2. **RANGES — acceptable.** Cases derived from the PRODUCTION SET at run time, or a source scan for
+   the forbidden shape with NO allowlist. **Its limit: a source scan is a SYNTAX recogniser, not
+   semantics; `format!`, a constant, concatenation, a macro or a helper evades it.** A ranging
+   clause is supported only if you name the production set it ranges over and confirm the test
+   reads THAT set rather than a literal copy of it.
+3. **ENUMERATES — not support for a universal.** The check lists cases. A passing enumeration
+   supports the LISTED cases and nothing beyond them; reporting it as support for the universal is
+   the defect, whatever the count.
+
+**A sample labelled a GUARD is supportable; a guard reported as an ORACLE is not.** And **the
+declared scope must itself be TRUE** — verify the STATED COVERAGE LIMIT by exceeding it: find one
+input inside the claimed coverage that the instrument does not actually reach. A universal clause
+carrying NO stated coverage limit cannot be graded SUPPORTED.
+
+**A green test is not evidence of the property it is named for.** Confirm it FIRES: a check whose
+every assertion is `is_none` passes against a stub that returns `None` always.
+
 ## Grounding
 Every claim backed by a command you ran or a file you read; cite `file:line`. A claim without
 bytes is a fabrication. Distinguish VERIFIED (you read/ran it) from SUSPECTED (inference)

@@ -30,6 +30,12 @@ time; nobody downstream can fix it.
 a change in `hylla-model` and one in `hylla-storage` both land under the storage suite if it exercises
 both. File-overlap and test-overlap are different questions and the seal sweep checks both.
 
+**Command disjointness is not enough — the collision is TRANSITIVE.** A droplet MUTATING crate X may
+not be co-scheduled with any droplet whose validation command BUILDS X. **Derive the closure from the
+manifests, not from intent**: a Playwright spec that self-builds the devserver builds the whole
+`path`-dep closure behind `crates/hylla-fe-api`, so "two independent lanes" is a claim about
+`Cargo.toml`, not about the two goals.
+
 **Why it is physical.** Concurrent Cargo against one target directory blocks on `.cargo-lock` — an
 unordered pair does not run twice as fast, one waits, and the wait is invisible until someone asks why
 a wide fan-out took as long as a serial one. Suites binding a port or opening a fixture database do
@@ -74,6 +80,32 @@ rewrite of a *different* component are SEPARATE blocks.
   exception.** A planner may not LABEL its way past decomposition; a planner that NAMES ONE
   FALSIFIABLE OBSERVABLE has.
 
+## The three tiers of a UNIVERSAL claim (METHODOLOGY §2.9)
+
+**The dominant defect in this project is a check asserting a UNIVERSAL while testing a FINITE
+SAMPLE.** Every acceptance clause you write is graded against these tiers, in this order:
+
+1. **UNCONSTRUCTIBLE — best; reach for it FIRST.** Change the code so the defect CANNOT BE
+   EXPRESSED, then no check is needed. Cheapest form: a discriminated union the type-checker forces
+   exhaustive, where a new member FAILS TO TYPECHECK. Also a token set and its consumers derived
+   from ONE declaration; an invariant enforced at the seam that must hold it, failing loud.
+2. **RANGES — acceptable.** The check derives its cases from the PRODUCTION SET at run time — every
+   breakpoint in the declared list, every row the API actually returns — or scans source for the
+   forbidden shape with NO allowlist. A new member is covered by construction. **Its limit, and
+   lenses do find it: a source scan is a SYNTAX recogniser, not semantics; a template literal, a
+   constant, concatenation, a helper or a `className` composed at runtime evades it.**
+3. **ENUMERATES — rejected.** The check lists cases. A new prop, variant, route, viewport or state
+   added tomorrow gets NO automatic coverage. **Adding one more case to a list just refuted for
+   enumerating produces the SAME defect with a bigger number.**
+
+Only when neither of the first two is possible, keep the sample — and then **label it a GUARD and
+say what it does not cover.** An honestly-labelled guard is fine; a guard described as an oracle is
+the defect.
+
+**A clause asserting a UNIVERSAL carries a STATED COVERAGE LIMIT naming the shapes it does not
+reach; a limit that is FALSE is the same defect as no limit.** Stated coverage exceeding actual
+coverage is not qualified by the disclaimer — the disclaimer is what makes it survive a round.
+
 ## Vocabulary (DL-146) — every child carries all three
 - `structural_type`: `cascade` (level-1 only) · `drop` · `segment` · `confluence` (MUST have
   non-empty `blocked_by`) · `droplet` (MUST have zero children).
@@ -100,6 +132,10 @@ dependency.
    768x1024 / 1280x800 **against the live backend URL the orch supplies**, 0 console errors, and
    `[role="alert"]`/`[data-tone="error"]` assertions wherever error states are in scope.
 4. **Test strategy** — Playwright MCP checks + any `app/tests/e2e/*.spec.ts` additions.
+   **Every `validation_plan` falsifier names the EXACT MUTATION, the CLAUSE it must turn RED, and
+   the REASON THAT RED IS REACHABLE BY THAT CLAUSE'S OWN INSTRUMENT.** A mutation that reds a
+   PRECONDITION is collateral, not detection — the clause died at setup and never ran. Two
+   falsifiers that are the same mutation are one.
 5. **blocked_by**.
 6. **Deps needed** — new npm deps flagged to orch; builders NEVER add deps.
 7. **RISKY?** — **EVERY droplet gets proof ∥ falsification twins (DL-213); RISKY is not the

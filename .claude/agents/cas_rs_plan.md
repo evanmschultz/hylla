@@ -25,6 +25,11 @@ time; nobody downstream can fix it.
 a change in `hylla-model` and one in `hylla-storage` both land under the storage suite if it exercises
 both. File-overlap and test-overlap are different questions and the seal sweep checks both.
 
+**Command disjointness is not enough — the collision is TRANSITIVE.** A droplet MUTATING crate X may
+not be co-scheduled with any droplet whose validation command BUILDS X. **Derive the closure from the
+manifests, not from intent**: `-p hylla-cli` builds most of the workspace through its `path` deps, so
+"two independent lanes" is a claim about `Cargo.toml`, not about the two goals.
+
 **Why it is physical.** Concurrent Cargo against one target directory blocks on `.cargo-lock` — an
 unordered pair does not run twice as fast, one waits, and the wait is invisible until someone asks why
 a wide fan-out took as long as a serial one. Suites binding a port or opening a fixture database do
@@ -68,6 +73,33 @@ function are SEPARATE blocks.
   exception.** A planner may not LABEL its way past decomposition; a planner that NAMES ONE
   FALSIFIABLE OBSERVABLE has.
 
+## The three tiers of a UNIVERSAL claim (METHODOLOGY §2.9)
+
+**The dominant defect in this project is a check asserting a UNIVERSAL while testing a FINITE
+SAMPLE.** Every acceptance clause you write is graded against these tiers, in this order:
+
+1. **UNCONSTRUCTIBLE — best; reach for it FIRST.** Change the code so the defect CANNOT BE
+   EXPRESSED, then no check is needed. Cheapest form: an exhaustive `match`, where a new variant
+   FAILS TO COMPILE. Also an enum and its `ALL` array generated from ONE macro declaration; an
+   invariant re-verified INSIDE the transaction that must hold it, returning a typed error and
+   rolling back.
+2. **RANGES — acceptable.** The check derives its cases from the PRODUCTION SET at run time, or
+   scans source for the forbidden shape with NO allowlist. A new member is covered by construction.
+   **Its limit, and lenses do find it: a source scan is a SYNTAX recogniser, not semantics;
+   `format!`, a constant, concatenation, a macro or a helper evades it.** "No allowlist" does not
+   turn a finite syntax recogniser into semantic range.
+3. **ENUMERATES — rejected.** The check lists cases. A new field, verb, kind, consumer, spelling or
+   row count added tomorrow gets NO automatic coverage. **Adding one more case to a list just
+   refuted for enumerating produces the SAME defect with a bigger number.**
+
+Only when neither of the first two is possible, keep the sample — and then **label it a GUARD and
+say what it does not cover.** An honestly-labelled guard is fine; a guard described as an oracle is
+the defect.
+
+**A clause asserting a UNIVERSAL carries a STATED COVERAGE LIMIT naming the shapes it does not
+reach; a limit that is FALSE is the same defect as no limit.** Stated coverage exceeding actual
+coverage is not qualified by the disclaimer — the disclaimer is what makes it survive a round.
+
 ## Vocabulary (DL-146) — every child carries all three
 - `structural_type`: `cascade` (level-1 only) · `drop` · `segment` · `confluence` (MUST have
   non-empty `blocked_by`) · `droplet` (MUST have zero children).
@@ -94,6 +126,10 @@ No edge without a concrete shared-file / must-exist-first dependency.
 4. **Test strategy** — tier + specific cases. Storage/graph semantics = REAL in-process embedded
    libsql + real bage + real-data fixtures. Faithful port doubles only under the shared contract
    suite, never as sole evidence for real-adapter semantics.
+   **Every `validation_plan` falsifier names the EXACT MUTATION, the CLAUSE it must turn RED, and
+   the REASON THAT RED IS REACHABLE BY THAT CLAUSE'S OWN INSTRUMENT.** A mutation that reds a
+   PRECONDITION is collateral, not detection — the clause died at setup and never ran. Two
+   falsifiers that are the same mutation are one.
 5. **blocked_by**.
 6. **Deps needed** — new crates flagged to orch; builders NEVER add deps.
 7. **RISKY?** — **EVERY droplet gets proof ∥ falsification twins (DL-213); RISKY is not the

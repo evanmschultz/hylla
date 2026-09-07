@@ -1,0 +1,33 @@
+{
+  "id": "RM-C17",
+  "cascade": "32-2026-09-06-remediation",
+  "parent": "RM-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a universal clause with no stated coverage limit is reported",
+  "objective": "THE DOC HALF LANDED AND NOTHING ENFORCES IT. docs/cascades/FORMAT.md and both planner personas now require that a clause asserting a UNIVERSAL carries a STATED COVERAGE LIMIT naming the shapes it does not reach, and that a limit which is FALSE is the same defect as no limit. No checker reads that rule, so it is a rule that exists without reaching the point of use - the exact disease this cascade exists to end, and the shape that let the prose-state lint ship unwired. THE FIX: check_nodes.py reports an ADVISORY when an acceptance clause asserts a universal and the clause array carries no coverage limit. ADVISORY, never FAIL - a blocking version reds the historical corpus with no path to green, which is the failure mode the developer already ruled against twice, and DL-292 forbids a baseline or waiver set to paper over it. WHY THIS EARNS ITS PLACE rather than being one more report: the measured warrant is that the ONE round-2 repair in this cascade that landed SUPPORTED was the one that stated its coverage limits, and the segment that DELETED its ranging clause was refuted for it - 26 findings trace to this single class, the largest in the audit. THE ORACLE MUST NOT BE A KEYWORD SCAN. Detecting the word every is a syntax recogniser, and a universal spelled without a quantifier - no X anywhere, a set-equality, an exhaustive match - is the case that matters. State the coverage limit of this check IN the check, or it becomes its own first counterexample.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "RM-C8"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -128,6 +128,13 @@ One JSON object per file. Unknown keys are a validation error, not a warning —
   tree is DANGLING and is a defect. The single-directory checker cannot tell the two apart and reports
   both, so a per-directory dead-edge count INFLATES by the number of cross-cascade edges. The tree-wide
   classifier is what distinguishes them. Nesting expresses containment, NEVER order.
+- **`acceptance`** — falsifiable clauses; a clause with no failing case is not acceptance.
+  **A clause asserting a UNIVERSAL carries a STATED COVERAGE LIMIT naming the shapes it does not
+  reach; a limit that is FALSE is the same defect as no limit.** The limit is what a lens grades
+  against, so an absent one leaves the clause ungradeable and a generous one survives a round
+  BECAUSE the disclaimer makes the claim look already-qualified. Prefer UNCONSTRUCTIBLE over
+  RANGING over ENUMERATING (`docs/CASCADE_METHODOLOGY.md` §2.9); a sample honestly labelled a GUARD
+  is legal, a sample described as an oracle is not.
 - **`context_blocks[].ref`** — `path:line` or `path:line-line`.
   **`anchor_state` is REQUIRED on every block: `"existing"` or `"new"`.** `"existing"` MUST resolve
   against real bytes; the checker enforces it. Never encode this in prose — the first planner under
@@ -260,6 +267,12 @@ and has grown well past it — file-overlap without a blocker, crate reachabilit
 `Cargo.toml`, split verdicts, unstarted blockers under a complete node, seal coverage, and prose
 `file:line` bounds are all hard FAILs and none is named above. Read the FAIL message; it names its
 own rule and cites the section it enforces.
+
+**`check_nodes.py` reads ONE DIRECTORY by construction** — its record intake is `d.glob("*.json")`
+over the cascade directory it is given, non-recursive, so the rest of `docs/cascades/` is invisible
+to it. **No acceptance clause may quantify over the whole tree through this instrument**: a clause
+reading "no node anywhere" or "every record under `docs/cascades/`" is satisfied by one directory
+and passes by sampling. A tree-wide property needs a tree-wide instrument, named explicitly.
 
 **ADVISORIES are reported and NEVER gate.** The checker prints `advisories=N` beside `problems=N`.
 They flag judgements a checker cannot decide — a `validation_plan` naming no falsifier, a

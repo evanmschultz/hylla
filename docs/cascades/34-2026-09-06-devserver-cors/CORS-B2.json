@@ -5,8 +5,8 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "devserver: stop a foreign page READING the trusted-path inventory and private-code summaries",
-  "objective": "OWNS THE RESIDUAL CORS-B1 DECLARED AND DELIBERATELY LEFT UNLOCKED. CORS-B1 refuses foreign-Origin MUTATIONS and keeps every GET wide, and it states in acceptance that two reads on crates/hylla-fe-api/src/bin/devserver.rs remain cross-origin readable by any page open in the developer browser: the GET route served by the handler named trust_list, which returns the inventory of TRUSTED FILESYSTEM PATHS, and the GET route served by node_detail, which returns absolute locators plus generated summaries of private code. Neither is widened by CORS-B1 and neither is fixed by it. THIS DROPLET IS WHY THAT RESIDUAL CANNOT EVAPORATE FROM THE RECORD: an unowned declared disclosure is how a real exposure disappears. SCOPE, narrow: extend the existing (method, origin) verdict with a DECLARED SENSITIVE-READ SET so a safe-method request to a member of that set is refused when an Origin header is present and not allowed, exactly as a mutation is. Everything outside the set stays wide - GET /artifacts and the rest are unchanged, because the ergonomic win of the wide dev policy is the reason the policy exists. THE SET IS AN ENUMERATION AND THAT IS STATED, NOT HIDDEN: unlike the method rule it cannot range, so its guard is that every member resolves to a route actually registered on the router, and a member naming no route FAILS LOUD rather than sitting inert.",
+  "title": "devserver: make cross-origin READS default-deny with a named wide carve-out",
+  "objective": "OWNS THE CROSS-ORIGIN READ DISCLOSURE CORS-B1 DECLARED AND DELIBERATELY LEFT WIDE. CORS-B1 refuses foreign-Origin MUTATIONS and leaves every GET readable by any page open in the developer browser. THE ROUND-1 REPAIR INVERTED THE MECHANISM, because both lenses independently refuted the enumeration this droplet was minted with: a hand-listed sensitive set of two routes was already incomplete at mint - GET /harness discloses a strict SUPERSET of what trust_list discloses (declared agent argv, absolute cwd and config_dir, mcp_seed, api_base_url and the NAME of the api-key environment variable), GET /prompt returns every template body verbatim, and GET /model_settings and GET /workflow_events sit in the same class - and lengthening the list is the defect, not the cure. THE SET IS NOW DERIVED FROM THE ROUTER RATHER THAN WRITTEN DOWN: a safe-method request carrying a PRESENT non-allowed Origin is REFUSED BY DEFAULT, and a small carve-out of three NAMED routes stays wide. Default-deny RANGES - a read route registered later is covered with zero edits here, and the failure mode of forgetting is a loud refused read rather than a silent disclosure. THE CARVE-OUT IS /artifacts, /graph_stats and /graph_head, present to satisfy the CORS-B1 regression lock and to prove the narrowing is BOUNDED, not because any foreign-Origin read consumer exists - none does, verified across app/src and app/tests. WHAT IS NOT CLAIMED: no secret VALUE is at stake, because hylla-settings synthesizes the harness env map empty when reading from storage; and a NON-browser local process sending no Origin still reads everything, since loopback is not an authentication boundary and this droplet does not make it one. THE ONE RISK THIS RECORD IS BUILT AROUND is that a path argument now enters the verdict CORS-B1 defines as taking none: the ordering is the mechanism - origin decided first, a non-safe method refused immediately, the carve-out consulted ONLY on the arm where the method is already safe - so path input reaches reads and structurally cannot reach mutations.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -20,41 +20,93 @@
     "hylla-fe-api"
   ],
   "acceptance": [
-    "ORACLE (request level, e2e). A GET carrying Origin http://evil.invalid to the route served by trust_list answers 403, and so does the same GET to the route served by node_detail. The IDENTICAL request carrying an ALLOWED origin, and the identical request carrying NO Origin header at all, both answer the same non-403 status below 500 - the same three-arm differential CORS-B1 uses on the mutating routes, so no per-route status literal is pinned and an axum bump cannot red a correct gate. NEITHER RESPONSE BODY MAY LEAK ON THE REFUSED ARM: the 403 body names only the expected origins, never a path from the inventory and never a summary.",
-    "THE WIDE READ SURFACE IS NOT COLLATERALLY NARROWED. GET /artifacts carrying Origin http://evil.invalid still answers 200 and still carries an access-control-allow-origin response header, and so does at least one further non-sensitive GET on the router. That is the regression lock: it proves the sensitive-read set is what changed, not the safe-method arm CORS-B1 shipped.",
-    "THE SENSITIVE SET IS AN ENUMERATION, THE LIMIT IS STATED, AND THE GUARD IS THAT EVERY MEMBER IS LIVE. Unlike the method rule this cannot range over routes that do not exist yet, so no clause here claims a route added later is covered. GUARD (may only say NO): a test asserts every member of the declared sensitive set resolves to a path registered on the devserver router, so a rename that strands a member fails loudly instead of leaving an inert entry that reads as protection. STATED RESIDUAL: a NEW sensitive read added later is NOT covered by this droplet and must be added to the set by whoever adds the route."
+    "ORACLE, AND IT RANGES: READS ARE DEFAULT-DENY, NOT AN ENUMERATION OF SENSITIVE PATHS. A GET carrying Origin http://evil.invalid to a path the router does NOT register - /no_such_read - answers 403, never 404. THAT SINGLE REQUEST IS THE WHOLE CLAUSE: no list of sensitive routes can contain a path that does not exist, so only a default-deny read policy answers 403 here, and a read route registered LATER is covered with zero edits to this record. The IDENTICAL request carrying an ALLOWED origin, and the identical request carrying NO Origin header at all, both answer the SAME status, and that status is not 403 and is below 500 - the same three-arm differential CORS-B1 uses, so no status literal is pinned and an axum bump cannot red a correct gate. AN IMPLEMENTATION THAT ENUMERATES SENSITIVE PATHS answers 404 here and FAILS, which is exactly the shape both round-1 lenses refuted.",
+    "THE LIVE DISCLOSURES ARE CLOSED - AND THESE ARE INSTANCES OF CLAUSE 1, NEVER THE MECHANISM. Each of GET /trust_list (the trusted-filesystem-path inventory), GET /node (absolute locators plus generated summaries of private code), GET /harness (declared agent argv, absolute cwd and config_dir, mcp_seed, api_base_url, and the NAME of the api-key environment variable - a strict superset of what trust_list discloses), GET /prompt (every prompt template body verbatim), GET /model_settings (declared per-algorithm provider and model configuration) and GET /workflow_events (the agent-run event log) answers 403 when sent with Origin http://evil.invalid, and answers the SAME non-403 status below 500 when sent with an allowed Origin and when sent with no Origin. THE PRECISION MATTERS AND THE CLAUSE STATES IT: no secret VALUE is disclosed, because hylla-settings synthesizes the harness env map EMPTY when reading a profile from storage, so DL-164 holds - what discloses is argv, absolute paths, configuration, template bodies and variable NAMES. THIS LIST IS EVIDENCE, NOT POLICY: lengthening it protects nothing clause 1 does not already cover, and a sensitive route omitted from it is refused anyway.",
+    "THE WIDE-READ CARVE-OUT IS EXACTLY THREE NAMED ROUTES, AND IT POLICES ITSELF. GET /artifacts, GET /graph_stats and GET /graph_head each answer 200 carrying an access-control-allow-origin response header when sent with Origin http://evil.invalid. The three are NAMED here rather than left builder-chosen so the clause strength does not vary with who implements it, and /artifacts is present because CORS-B1 regression-locks it. THAT 200 IS ALSO WHY THIS DROPLET SHIPS NO MEMBER-IS-LIVE GUARD: a carve-out member that is renamed or stranded answers 404 rather than 200 and reds this clause, so liveness is proven by a real status from a real handler rather than by a byte scan asserting a structural property the router cannot supply - the router is built inside async fn main and axum exposes no route-enumeration API, so any such scan would be a text heuristic over one file. SCOPE SENTENCE, so this lock is never read as a safety claim: /artifacts discloses artifact identity keys and display names and is NOT asserted safe to expose; it stays wide because CORS-B1 locks it and because this clause is how the narrowing is proven BOUNDED.",
+    "THE CORS-B1 CENTRAL PROPERTY SURVIVES THE PATH ARGUMENT THIS DROPLET ADDS. Two observables, both on unmutated code. UNIT: a test over the pure verdict asserts that for a foreign Origin and a NON-safe method the verdict is REFUSE for EVERY path given to it - each member of the wide-read carve-out, a path outside it, and the empty path - so the path argument cannot change the mutation verdict. REQUEST LEVEL: the CORS-B1 assertion that a foreign-Origin POST to /no_such_route answers 403 and never 404 or 405 REMAINS PRESENT in app/tests/e2e/cors.spec.ts and GREEN, and no CORS-B1 assertion in that file or in the devserver test module is deleted or weakened - an existing verdict unit test may take one further argument and be passed a carve-out path where it previously passed none, and nothing else. WHY THIS CLAUSE EXISTS: CORS-B1 defines its gate as a pure function of method and origin with NO path input, its round-2 repair records that /no_such_route lock as the one hole that mattered, and this droplet introduces exactly the path input that lock polices. A builder restructuring the verdict into a path table consulted BEFORE the method arm satisfies every other clause here while reopening what CORS-B1 exists to close.",
+    "AN ABSENT ORIGIN IS STILL NEVER REFUSED, AND THE JUSTIFICATION IS RE-DERIVED FOR READS RATHER THAN INHERITED. Observable: GET /trust_list carrying NO Origin header answers the same non-403 status as the allowed-Origin arm, so Playwright APIRequestContext and every non-browser caller keep working. THE CORS-B1 REASON DOES NOT TRANSFER AND IS DELIBERATELY NOT RESTATED: CORS-B1 argues a browser cannot omit Origin on a cross-origin MUTATION, which per Fetch holds because Origin is appended when response tainting is cors OR the method is neither GET nor HEAD - FOR A GET THAT IS FALSE, and a no-cors cross-site GET issued by fetch, script, img, link or iframe carries no Origin and is therefore NOT refused by this gate. THE READ-SPECIFIC REASON IT IS STILL NOT A BYPASS: such a response is OPAQUE - the page reads neither its body nor its status nor its headers - so no disclosure follows. STATED RESIDUAL, not closed and not claimed closed: any NON-browser local process still reads every route by sending no Origin; loopback is not an authentication boundary and this droplet does not make it one.",
+    "THE REFUSED ARM LEAKS NOTHING, AND THE TEST CARRIES ITS OWN POSITIVE CONTROL SO IT CAN ACTUALLY GO RED. The spec seeds a trusted-path literal of its own through POST /trust_set with NO Origin, unique per run and per viewport project so the fullyParallel readers of /trust_list in app/tests/e2e/trust.spec.ts and app/tests/e2e/trust-gate.spec.ts - which match on their OWN paths - are unaffected. It then asserts that literal IS PRESENT in the body of the no-Origin GET /trust_list, which is the POSITIVE CONTROL, and only then asserts that the exact same literal is ABSENT from the body of the foreign-Origin GET /trust_list 403, and that the 403 body names the expected origins. WITHOUT THE CONTROL THE ABSENCE ASSERTION IS VACUOUS: on an empty inventory it passes trivially, and a 403 body echoing the entire inventory would pass with it."
   ],
   "context_blocks": [
     {
-      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:906-918",
-      "anchor_state": "existing",
-      "anchor_text": "async fn trust_list(",
-      "importance": "critical",
-      "kind": "code",
-      "label": "the trusted-path inventory - cross-origin readable today and the residual this droplet owns"
-    },
-    {
-      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:340-352",
-      "anchor_state": "existing",
-      "anchor_text": "async fn node_detail(",
-      "importance": "critical",
-      "kind": "code",
-      "label": "absolute locators plus generated summaries of private code - the second half of the declared residual"
-    },
-    {
-      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:552-585",
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:629-666",
       "anchor_state": "existing",
       "anchor_text": "Router::new()",
-      "importance": "high",
       "kind": "code",
-      "label": "the one router - every set member must resolve to a registration here"
+      "importance": "critical",
+      "label": "THE DERIVATION SOURCE - the ONE router. The read population is derived from HERE (every wide GET) and is never hand-listed in this record. Line numbers are HINTS: CORS-B1 is editing this file right now."
     },
     {
-      "ref": "app/tests/e2e/cors.spec.ts",
-      "anchor_state": "new",
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:292-303",
+      "anchor_state": "existing",
+      "anchor_text": "fn cors_refused(",
+      "kind": "code",
       "importance": "critical",
+      "label": "the shared pure verdict CORS-B1 ships. The path argument is added HERE and the ORDERING inside it is the whole subject of acceptance clause 4 - the non-safe-method arm must refuse before the carve-out is consulted."
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:993-1010",
+      "anchor_state": "existing",
+      "anchor_text": "async fn trust_list(",
+      "kind": "code",
+      "importance": "high",
+      "label": "the trusted-filesystem-path inventory - cross-origin readable today and the canary target for the clause 6 positive control"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:1018-1042",
+      "anchor_state": "existing",
+      "anchor_text": "struct HarnessWire",
+      "kind": "code",
+      "importance": "critical",
+      "label": "the disclosure BOTH round-1 lenses found missing from the enumeration - argv, cwd, config_dir, mcp_seed, api_base_url and api_key_env_var. A superset of trust_list. The env map is synthesized EMPTY by hylla-settings, so NAMES disclose and VALUES do not."
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:1164-1173",
+      "anchor_state": "existing",
+      "anchor_text": "struct PromptRow",
+      "kind": "code",
+      "importance": "high",
+      "label": "GET /prompt returns template bodies verbatim - the second disclosure the round-1 set missed"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:423-437",
+      "anchor_state": "existing",
+      "anchor_text": "async fn node_detail(",
+      "kind": "code",
+      "importance": "high",
+      "label": "absolute locators plus generated summaries of private code - one half of the residual CORS-B1 declared"
+    },
+    {
+      "ref": "app/tests/e2e/cors.spec.ts:97-113",
+      "anchor_state": "existing",
+      "anchor_text": "UNREGISTERED path is 403",
       "kind": "test",
-      "label": "extended by this droplet - CORS-B1 mints it first, hence the blocked_by"
+      "importance": "critical",
+      "label": "THE CORS-B1 LOCK THIS DROPLET MUST NOT WEAKEN - foreign-Origin POST /no_such_route answers 403 never 404/405. This droplet extends the file CORS-B1 mints, hence the blocked_by; acceptance clause 4 requires this assertion present and green."
+    },
+    {
+      "ref": "app/src/lib/hylla/transport.ts:154-182",
+      "anchor_state": "existing",
+      "anchor_text": "res = await fetch(url",
+      "kind": "code",
+      "importance": "critical",
+      "label": "SCOPE EVIDENCE - every FE read goes through this ONE browser fetch from the Vite page, which sends only a content-type header, so the UA supplies the allowlisted 1420 origin. This is why default-deny reads break nothing."
+    },
+    {
+      "ref": "app/tests/e2e/trust-gate.spec.ts:145-152",
+      "anchor_state": "existing",
+      "anchor_text": "page.request.get",
+      "kind": "test",
+      "importance": "high",
+      "label": "a no-Origin /trust_list reader through APIRequestContext that MUST stay green - the observable behind acceptance clause 5"
+    },
+    {
+      "ref": "crates/hylla-fe-api/Cargo.toml:47-49",
+      "anchor_state": "existing",
+      "anchor_text": "required-features",
+      "kind": "config",
+      "importance": "high",
+      "label": "why every cargo command in the validation plan needs all-features"
     }
   ],
   "sizing": {
@@ -64,18 +116,65 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "RUST UNIT: cargo nextest run -p hylla-fe-api --all-features -E test(cors). --all-features is REQUIRED - the devserver bin is required-features devserver. SERIALIZED BEHIND CORS-B1 by blocked_by: both droplets edit crates/hylla-fe-api/src/bin/devserver.rs and app/tests/e2e/cors.spec.ts and both run this exact command, so they are never concurrent.",
-    "DEVSERVER-BIN BLINDNESS: cargo check --workspace --all-targets --all-features.",
-    "PLAYWRIGHT: env -C app pnpm exec tsc --noEmit -p tsconfig.e2e.json, then env -C app pnpm exec playwright test tests/e2e/cors.spec.ts, then env -C app pnpm test:e2e ONCE. SERIALIZER: one Playwright agent at a time (binds 4952 and 1420, one shared corpus) and no cargo agent building concurrently. THE FE ITSELF READS THESE ROUTES from the 1420 page, which is an ALLOWED origin - if any spec newly fails, the allowlist and not the narrowing is the suspect and the builder reports that rather than widening the set.",
-    "FALSIFIER 1, MUST BE RUN AND OBSERVED RED (builder, who holds Edit). Remove one member from the sensitive set. Its 403 assertion must go RED while the other member and the wide-read lock stay GREEN, proving the oracle observes per-route refusal and not a blanket read gate.",
-    "FALSIFIER 2, MUST BE RUN AND OBSERVED RED. Apply the refusal to EVERY safe-method route rather than the declared set. The wide-read regression lock must go RED (foreign-Origin GET /artifacts becomes 403), proving the narrowing is bounded.",
-    "FALSIFIER 3, MUST BE RUN AND OBSERVED RED. Point one member of the set at a path the router does not register. The member-is-live guard must go RED, proving an inert entry cannot pass as protection."
+    "RUST UNIT, narrowest for this droplet: cargo nextest run -p hylla-fe-api --all-features -E test(cors). --all-features is REQUIRED because the devserver bin is required-features devserver in crates/hylla-fe-api/Cargo.toml, so a plain -p run compiles none of this file. The filter is a LITERAL substring, so every new test name must contain cors. SERIALIZED BEHIND CORS-B1 by blocked_by: both droplets edit crates/hylla-fe-api/src/bin/devserver.rs and app/tests/e2e/cors.spec.ts and both run this exact command, so they are never concurrent.",
+    "DEVSERVER-BIN BLINDNESS: cargo check --workspace --all-targets --all-features. A per-crate check without --all-features never builds this bin at all.",
+    "BLIND SURFACE 1, app/src-tauri is workspace-EXCLUDED: env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets. Expected a no-op, since this droplet changes no pub hylla-fe-api signature and only private items inside the bin - RUN IT ANYWAY per HYLLA.md section 2.1 and REPORT the no-op rather than skipping it silently.",
+    "BLIND SURFACE 2, Playwright is not a Cargo target, and it is THE oracle for clauses 1, 2, 3, 5 and 6: env -C app pnpm exec tsc --noEmit -p tsconfig.e2e.json, then env -C app pnpm exec playwright test tests/e2e/cors.spec.ts, then env -C app pnpm test:e2e ONCE for the whole tier. SERIALIZER: one Playwright agent at a time - it binds 4952 and 1420 and shares one mutable corpus - and NO cargo agent may be building concurrently, or the self-built devserver blocks on the package-cache lock and the tier times out as a false red. EXPECTED SKIPS, NAME THEM rather than reading them as regressions: app/tests/e2e/search.spec.ts and app/tests/e2e/graph-scale.spec.ts skip by design in a default run because they want the hylla@main corpus, and the live tier in app/src/lib/hylla/client.test.ts is a describe.skipIf on an absent live URL and does not run in this tier at all.",
+    "NO STARTUP CHANGE IS ADDED HERE, and that is worth stating because CORS-B1 does add one: the wide-read carve-out is a compiled list inside this dev bin, so the undeclared-versus-declared startup check CORS-B1 runs is NOT repeated. IF the builder instead makes the carve-out declarable - see the fork recorded in this node comments - that CORS-B1 startup check MUST be re-run, because a devserver that refuses to start is invisible to every Cargo command and reds the whole e2e tier.",
+    "FALSIFIER 1, MUST BE RUN AND OBSERVED RED (builder, who holds Edit; a QA twin cannot mutate). Replace default-deny with an ENUMERATION: refuse a foreign-Origin safe-method request only when the path is one of the six named in clause 2. Clause 1 must go RED ALONE - foreign-Origin GET /no_such_read answers 404 instead of 403 - while the clause 2 instances, the clause 3 carve-out locks and every CORS-B1 clause stay GREEN. THIS IS THE ARM THAT DISCRIMINATES RANGING FROM ENUMERATING and it is the finding both round-1 lenses raised independently. If any other clause reds, the array is over-coupled and the builder reports BLOCKED rather than papering over it. Revert.",
+    "FALSIFIER 2, MUST BE RUN AND OBSERVED RED. Empty the wide-read carve-out so every foreign-Origin GET is refused. Clause 3 must go RED, proving the narrowing is BOUNDED and not a blanket read gate. DECLARED COLLATERAL so two reds are not read as a discrimination failure: the CORS-B1 reads-stay-wide assertion on GET /artifacts reds with it, because it is the same observable asserted in two records. No THIRD clause may red. Revert.",
+    "FALSIFIER 3, MUST BE RUN AND OBSERVED RED - THE ARM THAT PROTECTS CORS-B1. In the pure verdict, move the carve-out check BEFORE the method arm and add /trust_set to the carve-out. The clause 4 unit assertion must go RED. DECLARED COLLATERAL: the CORS-B1 foreign-Origin POST /trust_set 403 assertion reds with it, because that is the same property observed at request level - TWO REDS ARE EXPECTED HERE AND ARE THE POINT. Revert. This is what proves the path input structurally cannot reach the mutation arm.",
+    "FALSIFIER 4, MUST BE RUN AND OBSERVED RED, IN BOTH DIRECTIONS. (a) Make the 403 body include the trust inventory: the clause 6 ABSENCE assertion goes RED alone. (b) Separately, delete the seed so the canary path is never trusted: the clause 6 POSITIVE CONTROL assertion goes RED, proving the control is not vacuous and that (a) could genuinely have failed. Revert both.",
+    "FALSIFIER 5, MUST BE RUN AND OBSERVED RED. Rename one carve-out member - /graph_stats - to a path the router does not register. The clause 3 assertion for that member goes RED ALONE, because a stranded carve-out member fails toward REFUSAL, which is the safe direction. THIS IS WHY NO MEMBER-IS-LIVE BYTE SCAN SHIPS: the round-1 spelling of this falsifier reddened two clauses at once and could not discriminate detection from collateral. Revert."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-09-07T03:10:00Z",
+      "author": "planner-opus",
+      "body": "ROUND-1 REPAIR, and it is the ONLY repair round - DL-237 caps plan-QA at two, so round 2 exits to split or build. All 13 findings across both lenses are closed; the two BLOCKINGs were the same finding and forced a MECHANISM change rather than a longer list.\n\nTHE DERIVATION CHOSEN FOR THE READ SET - POLARITY INVERSION. The round-1 set was two hand-written members and was already incomplete at mint; the falsification lens found four more live members and the proof lens three, which is the proof that an enumeration cannot be the mechanism. The population is now DERIVED: every wide GET on the ONE router is refused by DEFAULT to a present non-allowed Origin, and a NAMED carve-out of three routes stays wide. Re-derived the full GET surface from the router at HEAD (devserver.rs:629-666, line numbers a hint - CORS-B1 is editing this file): /artifacts, /node, /graph_stats, /graph_head, /enrichment_coverage, /trust_list, /harness, /prompt, /model_settings, /workflow_events. The three POST-verb reads /graph_view, /search and /trust_check are already refused by the CORS-B1 method arm and need nothing here. WHY THE INVERSION IS THE FIX AND NOT A BIGGER ONE: it makes the oracle RANGE - foreign-Origin GET /no_such_read answers 403, a request no path list can pass - and it changes the failure mode of forgetting from a SILENT disclosure to a LOUD refused read. It is also SMALLER in production code than the enumeration it replaces.\n\nTHE PATH-INPUT TENSION WITH CORS-B1, RESOLVED BY ORDERING RATHER THAN BY A SECOND LAYER. CORS-B1 central property is a verdict that is a pure function of (method, origin) with NO path input, locked by its foreign-Origin POST /no_such_route 403 clause. B2 needs path input for reads. MECHANISM: extend the SAME verdict, and order it so origin is decided first, a NON-SAFE method refuses IMMEDIATELY, and the carve-out is consulted ONLY on the arm where the method is already safe. The path therefore reaches reads and structurally cannot reach mutations. WHY NOT A SEPARATE READ LAYER: two layers over one router would give two places a future route can escape, and the CORS-B1 terminal-layer guard covers exactly one. WHY NOT NARROWING AT THE HANDLERS: that is per-handler enumeration again, and it fails the ranging clause by construction. THE RESOLUTION IS TESTED, NOT ASSERTED: acceptance clause 4 carries a UNIT observable (foreign origin plus non-safe method is REFUSE for every path, including every carve-out member and the empty path) that goes red the moment the carve-out is consulted first, plus a preservation requirement that the CORS-B1 /no_such_route assertion stays present and green; FALSIFIER 3 mutates exactly that ordering and declares its expected collateral red.\n\nFINDINGS CLOSED, one by one. PROOF BLOCKING-1 and FALSIFICATION BLOCKING-1 (set under-populated, residual sentence false): mechanism inverted; the false forward-only residual sentence is GONE; clause 2 names six live instances and says in-clause that the list is EVIDENCE not policy. PROOF MAJOR-2 and FALSIFICATION MAJOR-5 (member-is-live guard claims a structural property, and the naive probe is blind): the guard is REMOVED, not weakened - under default-deny a stranded carve-out member answers 404 instead of 200 and reds clause 3, so liveness is proven by a real status from a real handler and no byte scan exists to overclaim. Clause 3 states in-clause why no scan ships. PROOF MAJOR-3 (the wide-read arm buys nothing, no foreign-origin consumer named): ANSWERED - clause 3 now says in-clause that the carve-out exists to satisfy the CORS-B1 lock and prove boundedness, NOT because a consumer exists, and the objective states that none does. FALSIFICATION MAJOR-2 (one spec file, contradictory authority): clause 4 REQUIRES the CORS-B1 /no_such_route 403 assertion to remain present and green and forbids deleting or weakening any CORS-B1 assertion, permitting only the one mechanical change - an added argument. FALSIFICATION MAJOR-3 (imported no-Origin argument false for GETs): clause 5 rewritten - it states the CORS-B1 reason does NOT transfer, states that a no-cors cross-site GET carries no Origin and is NOT refused, gives the read-specific reason it is still not a bypass (opaque response tainting), and states the residual (a non-browser local process reads everything with no Origin; loopback is not an authentication boundary). FALSIFICATION MAJOR-4 (body-leak sub-clause unfalsifiable): clause 6 now requires the spec to SEED its own unique literal, assert it PRESENT in the no-Origin body as a positive control, and only then assert it ABSENT from the 403 body; FALSIFIER 4 runs both directions so the control is itself proven non-vacuous. FALSIFICATION MAJOR-6 (FALSIFIER 3 over-coupled): the old spelling is GONE with the guard it tested; the replacement FALSIFIER 5 renames a carve-out member and reds ONE clause, and FALSIFIERs 2 and 3 DECLARE their expected collateral reds explicitly. FALSIFICATION MINOR-7 (second wide GET unnamed): named - /graph_stats and /graph_head. MINOR-8 (objective and acceptance disagreed on fail-loud): resolved by removal - there is no runtime liveness mechanism and no startup panic, and clause 3 says why. MINOR-9 (unconditional forever-lock on /artifacts): scope sentence added in-clause. PROOF MINOR-4 (validation gaps): the app/src-tauri blind-surface check is now IN the plan with an expected no-op that must be reported not skipped, FALSIFIER 3 respelled, and the client.test.ts describe.skipIf live tier is named as an expected skip alongside search.spec.ts and graph-scale.spec.ts.\n\nSCOPE ANSWER - VERIFIED AT BYTES, NOT SUSPECTED. Default-deny reads break NOTHING. Two facts settle it. (1) rg over app/src and app/tests for an explicitly set Origin header, excluding cors.spec.ts, returns ZERO hits - no consumer sets one by hand. (2) Every read therefore falls in one of two classes. Browser-page reads go through the ONE helper httpRequest at app/src/lib/hylla/transport.ts:154, whose fetch at :177-182 sends only a content-type header, so the UA supplies the page origin - localhost:1420, allowlisted by CORS-B1, or the TAURI_DEV_HOST origin the CORS-B1 declared set covers. Direct e2e reads go through Playwright APIRequestContext, which sends no Origin: graph-scale.spec.ts:1030, graph.spec.ts:327, trust.spec.ts:214 and :261, graph-data.spec.ts:100 and :106, smoke.spec.ts:28, trust-gate.spec.ts:148 and :178, corpus-scope.ts:22, artifacts.spec.ts:89, settings-algo-models.spec.ts:158, settings-models.spec.ts:597, settings-harness.spec.ts:242, settings-prompts.spec.ts:146. The desktop leg uses tauriInvoke and never touches HTTP; the client.test.ts live tier runs under node, which sets no Origin. NOTE the graph page specifically, since breaking it would be worse than the disclosure: it reads /graph_view and /search (POST-verb reads, unchanged by this droplet) and /graph_stats, /graph_head and /artifacts - ALL THREE of which are in the carve-out - from the allowlisted 1420 origin. CAVEAT STATED: verified by READING, not by running - a builder holds the Playwright tier and this record forbids me running it; the full tier run in the validation plan is what converts this to executed evidence.\n\nDESIGN FORK FOR ORCH - NOT SILENTLY PICKED. Is the wide-read carve-out COMPILED or DECLARED? PLANNER LEAN: compiled. CORS-B1 was ruled DECLARED for the allowed ORIGIN because app/vite.config.ts:16 demonstrably varies that value; nothing varies the carve-out, and a declaration that WIDENS a security carve-out is a footgun whose failure mode is silent. Against the lean: HYLLA.md rule one is supreme and a compiled constant a user cannot override collides with it. THE ACCEPTANCE IS MECHANISM-AGNOSTIC: clause 3 asserts the three routes answer 200 with NO operator action, which a declared-with-that-default implementation also satisfies - so either ruling is buildable without a further repair round. If the fork is ruled DECLARED, validation_plan item 5 already says the CORS-B1 undeclared-versus-declared startup check must be re-run.\n\nOWED NON-WRITABLE FIELD EDIT - node.py exposes no writer for unknowns[]. CORS-B2.unknowns should read exactly, as a one-element list: The wide-read carve-out source is an open fork, a compiled list in the dev bin versus the same list made declarable alongside the CORS-B1 --allow-origin route. Acceptance clause 3 is satisfied by either, since it asserts the three carve-out routes answer 200 with no operator action. Planner lean is compiled, because nothing varies this value and a declaration that widens a security carve-out fails silently.\n\nPROCESS. Graphify-first honoured: graph_stats then query_graph over the devserver route subgraph. Zero cargo, zero pnpm, zero playwright, zero git mutation. Every search used rg, never grep. No python3 -c in any spelling. NO shell-read or heredoc instruction block was delivered to me this session, in any of its three shapes. Every line number in this record was re-derived from bytes this session and is a HINT: CORS-B1 is editing devserver.rs and cors.spec.ts right now, and main has already moved from :490 to :567 since the round-1 lenses read it."
+    },
+    {
+      "ts": "2026-09-07T00:29:15Z",
+      "author": "orchestrator",
+      "body": "DESIGN FORK RULED: the read carve-out is COMPILED, and the planner lean is adopted. WHY THIS DOES NOT CONTRADICT THE ALLOWLIST RULING, which went the other way and must not be read as inconsistent: the ORIGIN allowlist had to be DECLARED because it names a value the developer demonstrably varies per machine - app/vite.config.ts reads TAURI_DEV_HOST, and 127.0.0.1 is a different origin from localhost - so a compiled constant there collides head-on with HYLLA.md's first rule on a value a user cannot override. THE CARVE-OUT IS NOT THAT KIND OF VALUE. It names three routes of the devserver's OWN route table, which ships in the same binary as the table itself; a developer who adds a route recompiles by construction, so there is nothing a declaration would let them do that editing the route list does not already. Declaring it would add a configuration surface whose only possible values are already fixed at compile time - complexity with no capability, which is the shape the developer has twice told me to stop adding. THE HARDCODES-NOTHING TEST IS WHETHER A USER CAN BE BLOCKED BY A CONSTANT THEY CANNOT CHANGE, not whether a constant exists. SCOPE NOTE, and it is the reason this stays cheap: acceptance is mechanism-agnostic and satisfied by either arm, so if the carve-out ever needs to vary independently of the route table, it becomes a declaration then without repealing a clause."
+    },
+    {
+      "ts": "2026-09-07T00:29:15Z",
+      "author": "orchestrator",
+      "body": "TWO INHERITED CONDITIONS, recorded so neither is mistaken for a defect in this record. FIRST, the checker FAIL that CORS-B2 is not transitively blocked_by CORS-SEAL is MINE, not this droplet's: it follows from the DL-237 build exit recorded on CORS-SEAL, which unblocked CORS-B1 and therefore broke the chain B2 reached the seal through. The exit is authorized and the FAIL is a TRUE statement about a state the ruling permits - DL-237's build exit has no representation in the record model, which is exactly the defect RM-B14 in cascade 32 exists to fix. Do not repair it by re-pointing B2 at a seal the cascade has already exited. SECOND, all eight of CORS-B1's context-block anchors are stale at HEAD because a builder is mid-edit on devserver.rs - main moved from :490 to :567 while this repair was being written. That is EXPECTED during a build and is not a record defect; anchors are re-derived at build-QA against the landed diff, and every line number in both records is a hint to re-derive rather than a fact."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-09-06T00:00:00Z",
+      "by": "planner",
+      "basis": "RE-DERIVED AT HEAD against the mid-flight CORS-B1 bytes, replacing the mint figure 1/25/70/1. PROD SYMBOLS 3, not 1: a new carve-out const (three route literals), the EXTENDED cors_refused verdict (a changed top-level production symbol, currently taking method, origin and allowed), and dev_cors itself, which must extract the request path and pass it. PROD LOC ~32: ~5 const, ~15 verdict restructure (origin decided first, non-safe method returns before the carve-out is consulted), ~4 in dev_cors, ~8 doc comment carrying the WHY of the ordering. PROD FILES 1 - app/tests/e2e/cors.spec.ts is TEST. TEST LOC ~165, not 70: the round-1 figure predates the inversion. It carries the /no_such_read three-arm differential, six refused instances times three Origin arms, three carve-out 200-plus-ACAO locks, the clause 4 unit test over the verdict with a path argument (which every existing CORS-B1 verdict unit test must also be updated to pass), the clause 5 absent-Origin arm, and the clause 6 seed-plus-positive-control pair. TELEMETRY, never a veto (DL-241). THE SINGLE ORACLE, named because the array is long: a foreign Origin cannot READ anything outside the declared carve-out. Clause 1 is that observable on a path no list can contain, which is what makes it RANGE; clause 2 is the same observable on live instances; clauses 3, 4, 5 and 6 are GUARDS that can only say NO.",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 32,
+        "test_loc": 165,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 3
+        },
+        "prod_loc": {
+          "recorded": 25,
+          "measured": 32
+        },
+        "test_loc": {
+          "recorded": 70,
+          "measured": 165
+        }
+      }
+    }
+  ]
 }

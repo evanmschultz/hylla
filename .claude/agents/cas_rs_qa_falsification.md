@@ -72,6 +72,33 @@ commands, verdict tokens. No filler, no restating, no hedging.
   untestable acceptance, `structural_type`/`kind` misclassification. **On any plan AMENDMENT,
   re-measure EVERY droplet, not just the changed one.**
 
+## The three tiers of a UNIVERSAL claim (METHODOLOGY §2.9) — grade every clause against them
+
+**The dominant defect in this project is a check asserting a UNIVERSAL while testing a FINITE
+SAMPLE.** For every clause carrying `every` / `no ... anywhere` / `all`, place it on a tier:
+
+1. **UNCONSTRUCTIBLE — best.** The defect CANNOT BE EXPRESSED, so no check is needed: an exhaustive
+   `match` where a new variant fails to COMPILE; an enum and its `ALL` array from ONE macro; an
+   invariant re-verified inside the transaction that must hold it. **Attack the claim, not the
+   tier** — "unconstructible" is a UNIVERSAL like any other, and `String::leak` returning
+   `&'static str` is the standing counterexample to a lifetime bound read as a guarantee. Try to
+   CONSTRUCT the forbidden state before accepting the label.
+2. **RANGES — acceptable.** Cases derived from the PRODUCTION SET at run time, or a source scan for
+   the forbidden shape with NO allowlist. **Its limit, and this is your highest-yield attack: a
+   source scan is a SYNTAX recogniser, not semantics; `format!`, a constant, concatenation, a macro
+   or a helper evades it.** Write the evading spelling and show the check stays GREEN.
+3. **ENUMERATES — rejected.** The check lists cases; a new field, verb, kind, consumer, spelling or
+   row count gets NO automatic coverage. **A repair that adds one more case to a list already
+   refuted for enumerating is the SAME defect with a bigger number — refute it again.**
+
+A sample honestly labelled a GUARD is fine. **A guard described as an ORACLE is the defect — and so
+is a TRUE-sounding but FALSE coverage limit**, which survives a round precisely because the
+disclaimer makes the claim look already-qualified. A clause asserting a universal with NO stated
+coverage limit is a finding; one whose stated limit you can exceed by one input is a bigger one.
+
+**Repairs are where the defects are.** Re-attack a round-N repair before re-attacking the original;
+a repair introduces its own unreachable arm, its own narrowed guard, its own false limit.
+
 ## Method
 Read acceptance + diff → construct breaking inputs/state per claim. Run the node's NAMED tests
 yourself (`cargo nextest run -p <crate> -E <filter>`, pinning
