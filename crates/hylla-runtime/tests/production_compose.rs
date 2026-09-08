@@ -1,13 +1,14 @@
 //! The PRODUCTION assembly entry point, driven end to end from persisted declarations.
 //!
-//! THE ORACLE IS THE DURABLE EVENT LOG, read back out of a REOPENED `settings.db`. A returned
-//! report is the entry point's own claim about itself; the rows are written only by the emitter a
-//! real engine step drives, so an entry point that assembles and reports success without running
-//! anything leaves the log empty and cannot pass here.
+//! THE ORACLE RESTS ON THE PROMOTED `audit.db` RUN, not on the event log alone. The emitter is
+//! handed to assembly, so every lifecycle row is within assembly's own reach and an oracle reading
+//! those rows would be trusting evidence the code under test produces. The promoted run is written
+//! inside the SPAWNER, downstream of a seeded RunDir, an authority mint, a real child process and
+//! a transcript hash — assembly delegates to that, it cannot impersonate it.
 //!
-//! A started row and a terminal row are NOT sufficient: a run over an empty graph mints both
-//! having executed nothing, which is the inert-wiring shape. So the oracle demands a STEP-LEVEL
-//! row naming the DECLARED agent at the definition's own node.
+//! The event log stays part of the evidence, layered: a started row, a terminal row, and a
+//! STEP-LEVEL row naming the DECLARED agent at the definition's own node — because a run over an
+//! empty graph mints a started and a terminal row having executed nothing.
 //!
 //! Every path is explicit and tempdir-rooted: nothing on this test's route may reach the operator's
 //! real settings, audit or run state.
@@ -47,6 +48,18 @@ const NODE_ID: &str = "solo";
 const ARTIFACT: &str = "github.com/hylla/production-compose";
 const BRANCH: &str = "main";
 const SNAPSHOT: i64 = 11;
+/// The caller-declared isolated agent identity, stamped onto the promoted audit run.
+const AGENT_ID: &str = "agent-production-compose";
+/// The route's declared model, stamped onto the promoted audit run.
+const MODEL: &str = "compose-model";
+/// The route's declared harness, lowered to this audit label by the spawner.
+const HARNESS: &str = "claude";
+
+/// The one `audit.db` under a test's tempdir. Named once so the run and the fresh reader cannot
+/// drift onto different files and read each other's silence as evidence.
+fn audit_path(base: &str) -> String {
+    format!("{base}/audit.db")
+}
 
 /// Repo root: the directory the persisted `base_policy_ref` is relative to. Resolved from the
 /// manifest because nextest gives a test no meaningful cwd.
@@ -107,9 +120,9 @@ fn declared_profile(base: &str) -> DeclaredProfile {
 fn declared_route() -> AgentRouteRow {
     AgentRouteRow {
         agent_type: AGENT_TYPE.to_string(),
-        kind: "claude".to_string(),
+        kind: HARNESS.to_string(),
         profile_name: PROFILE.to_string(),
-        model: "compose-model".to_string(),
+        model: MODEL.to_string(),
         base_policy_ref: "packaging/lagom/enrichment.toml".to_string(),
         upstream_command: "hylla".to_string(),
         upstream_args: vec!["serve".to_string()],
@@ -135,8 +148,11 @@ fn definition() -> WorkflowDefinition {
     }
 }
 
-/// `slot` scopes the run-tree and the step cache so two concurrent compositions over ONE database
-/// share exactly the thing under test — the emitter — and nothing else.
+/// WHAT TWO CONCURRENT COMPOSITIONS SHARE, stated exactly so a failure there is attributed to the
+/// right thing: the `settings` handle, the MUTATING `audit` handle, and the `emitter`. `slot` is
+/// what separates them — the run tree and the step cache, and nothing else. The emitter is the
+/// subject of the concurrency clause, but it is NOT the only shared mutable state, so a collision
+/// on the audit or settings side is a distinct fault rather than evidence about emitter ownership.
 fn composition(
     settings: SettingsDb,
     audit: AuditDb,
@@ -167,7 +183,7 @@ fn spawn_inputs() -> HashMap<String, SpawnInputs> {
         AGENT_TYPE.to_string(),
         SpawnInputs {
             task_text: "production compose".to_string(),
-            agent_id: "agent-production-compose".to_string(),
+            agent_id: AGENT_ID.to_string(),
             pin_tools: pin_tools(),
             bind_gdd_identity: false,
             credentials: SpawnCredentials::None,
@@ -190,7 +206,7 @@ async fn declared_databases(base: &str, settings_path: &str) -> (SettingsDb, Aud
         .routes_set(&declared_route())
         .await
         .expect("persist the declared route row");
-    let audit = AuditDb::open(format!("{base}/audit.db").as_str())
+    let audit = AuditDb::open(audit_path(base).as_str())
         .await
         .expect("open audit.db");
     (settings, audit)
@@ -251,6 +267,126 @@ fn assert_the_declared_agent_ran(rows: &[EventRow], run_id: &str) {
             .any(|row| row.name == "step_completed" && row.step_key.as_deref() == Some(NODE_ID)),
         "the declared agent's step never completed for {run_id}; log held {names:?}"
     );
+}
+
+/// The child audit id THIS run's step promoted, read off the run-scoped log.
+///
+/// The promoted `audit.db` row carries the DEFINITION id and the step key but NO workflow-run
+/// column, so a definition driven twice against one database yields two indistinguishable rows.
+/// This event is the only per-run pointer to the child, which is what makes a per-run assertion
+/// expressible at all.
+fn promoted_audit_run_id(rows: &[EventRow]) -> String {
+    let promoted: Vec<&EventRow> = rows
+        .iter()
+        .filter(|row| {
+            row.name == "agent_promoted_to_audit" && row.step_key.as_deref() == Some(NODE_ID)
+        })
+        .collect();
+    assert_eq!(
+        promoted.len(),
+        1,
+        "expected exactly one agent_promoted_to_audit row at {NODE_ID}; log held {:?}",
+        names(rows)
+    );
+    let audit_run_id = promoted[0]
+        .payload
+        .get("audit_run_id")
+        .and_then(|value| value.as_str())
+        .expect("the promotion row carries no audit_run_id")
+        .to_string();
+    assert!(
+        !audit_run_id.is_empty(),
+        "the promotion row carries an empty audit_run_id"
+    );
+    audit_run_id
+}
+
+/// THE PROMOTED AUDIT RUN FOR THE DECLARED AGENT — the evidence assembly cannot write.
+///
+/// Every row `assert_the_declared_agent_ran` reads comes out of the emitter the CALLER hands
+/// assembly, so assembly can mint all of them without delegating anything; they establish shape,
+/// never delegation. This record is written in the spawner's promote leg, after a seeded RunDir, an
+/// authority mint, a real child process and a transcript hash, so it exists only if the engine
+/// reached the spawner.
+///
+/// The pointer hop through the event log is emitter-written and forgeable in isolation; it buys a
+/// forger nothing, because the id it names still has to resolve to a real promoted run whose own
+/// step, agent kind, owning definition, identity, harness and model match the declaration.
+///
+/// Read through a FRESH handle: the handle assembly ran on cannot distinguish a durable row from a
+/// cached one.
+async fn assert_the_declared_agent_was_promoted(rows: &[EventRow], run_id: &str, base: &str) {
+    let audit_run_id = promoted_audit_run_id(rows);
+
+    let db = AuditDb::open(audit_path(base).as_str())
+        .await
+        .expect("reopen audit.db");
+    let meta = db
+        .run(&audit_run_id)
+        .await
+        .expect("read the promoted run")
+        .unwrap_or_else(|| {
+            panic!(
+                "no promoted audit run {audit_run_id} for {run_id}: the spawner was never reached"
+            )
+        });
+
+    assert_eq!(
+        meta.step_key.as_deref(),
+        Some(NODE_ID),
+        "the promoted run is not the definition's own node for {run_id}"
+    );
+    assert_eq!(
+        meta.run_kind, AGENT_TYPE,
+        "the promoted run is not the declared agent kind for {run_id}"
+    );
+    assert_eq!(
+        meta.workflow_id.as_deref(),
+        Some(WORKFLOW_ID),
+        "the promoted run is not owned by the admitted definition for {run_id}"
+    );
+    assert_eq!(
+        meta.agent_id, AGENT_ID,
+        "the promoted run carries an identity the caller never declared for {run_id}"
+    );
+    assert_eq!(
+        meta.harness, HARNESS,
+        "the promoted run names a harness the route never declared for {run_id}"
+    );
+    assert_eq!(
+        meta.model, MODEL,
+        "the promoted run names a model the route never declared for {run_id}"
+    );
+    assert_eq!(
+        meta.outcome, "ok",
+        "the declared agent did not reach a successful terminal disposition for {run_id}"
+    );
+    // Provenance of the promoted stream: a fixed-width xxHash64 the promote leg computes over the
+    // real transcript bytes.
+    assert_eq!(
+        meta.transcript_xxh64.len(),
+        16,
+        "the promoted run carries no transcript digest for {run_id}: {:?}",
+        meta.transcript_xxh64
+    );
+    assert!(
+        matches!(meta.ended_ms, Some(ended) if ended >= meta.started_ms),
+        "the promoted run never recorded a coherent end for {run_id}: {:?}..{:?}",
+        meta.started_ms,
+        meta.ended_ms
+    );
+
+    // NON-VACUITY on the audit read: an id nothing promoted must come back absent, so the lookup
+    // above cannot be satisfied by a reader that ignores its argument.
+    assert!(
+        db.run(&format!("{audit_run_id}-never-promoted"))
+            .await
+            .expect("read a run id that was never promoted")
+            .is_none(),
+        "the audit read returned a run for an id that never existed"
+    );
+
+    eprintln!("PROMOTED AUDIT RUN for {run_id} at {NODE_ID}: {audit_run_id}");
 }
 
 /// THE ORACLE. The production entry point drives a real engine run, evidenced by a run-started row,
@@ -330,6 +466,10 @@ async fn the_production_entry_point_leaves_a_started_and_a_terminal_row_in_the_d
     // cannot distinguish an executed workflow from an inert one; this can.
     assert_the_declared_agent_ran(&rows, RUN_ID);
 
+    // WORK WAS DELEGATED. Every row asserted so far is emitter-written and therefore within
+    // assembly's own reach; the promoted audit run is not.
+    assert_the_declared_agent_was_promoted(&rows, RUN_ID, &base).await;
+
     assert!(
         names.contains(&"workflow_completed".to_string()),
         "the run did not complete: {names:?} (report status {:?}, error {:?})",
@@ -359,7 +499,8 @@ async fn two_runs_over_one_database_complete_concurrently_and_each_leaves_its_ow
     let settings_path = format!("{base}/settings.db");
 
     let (settings, audit) = declared_databases(&base, &settings_path).await;
-    // THE shared emitter — the one thing the two runs hold in common besides the database.
+    // The emitter under test. Shared alongside the settings and audit handles — see `composition`
+    // for the full shared set and what `slot` actually separates.
     let emitter = Arc::new(EventEmitter::new(settings.clone(), 64));
 
     let mut admitted = Vec::new();
@@ -426,6 +567,8 @@ async fn two_runs_over_one_database_complete_concurrently_and_each_leaves_its_ow
 
     drop(emitter);
     drop(settings);
+    drop(audit);
+    let mut promoted_ids: Vec<String> = Vec::new();
     for run_id in [RUN_A, RUN_B] {
         let rows = durable_rows(&settings_path, run_id).await;
         let names = names(&rows);
@@ -443,8 +586,16 @@ async fn two_runs_over_one_database_complete_concurrently_and_each_leaves_its_ow
             "expected exactly one terminal row for {run_id}; log held {names:?}"
         );
         assert_the_declared_agent_ran(&rows, run_id);
+        assert_the_declared_agent_was_promoted(&rows, run_id, &base).await;
+        promoted_ids.push(promoted_audit_run_id(&rows));
         eprintln!("CONCURRENT COMPOSE durable log for {run_id}: {names:?}");
     }
+    // Each run promoted its OWN child: one shared audit database must not let two runs' evidence
+    // collapse onto a single record.
+    assert_ne!(
+        promoted_ids[0], promoted_ids[1],
+        "the two runs promoted the same audit run: {promoted_ids:?}"
+    );
 }
 
 /// A capability minted for one scope cannot be spent on another, so no proof exists to hand
