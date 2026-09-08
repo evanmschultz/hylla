@@ -136,7 +136,11 @@ async fn chat_analogy_judge_round_trips_against_real_ollama() {
     require_ollama_opt_in();
 
     let chat = OpenAiCompat::new("http://localhost:11434/v1", "qwen3:30b");
-    let judge = ChatAnalogyJudge::new(chat, "qwen3:30b");
+    // The SHIPPED body, supplied by the caller — this tier's value is that the
+    // body a production caller passes round-trips against a real provider.
+    let template = hylla_llm::prompts::lookup(hylla_llm::prompts::PromptKind::AnalogyJudge)
+        .expect("analogy-judge template registered");
+    let judge = ChatAnalogyJudge::new(chat, "qwen3:30b", template);
 
     let a = ConceptCard {
         slug: "binary-search",

@@ -471,10 +471,9 @@ pub struct LinkCorpusParams {
     /// The chat model id backing the judge — also the per-model threshold
     /// lookup key.
     pub judge_model: String,
-    // NOTE: no `judge_prompt_version` param — the analogy-judge prompt version
-    // is single-sourced from the prompt registry inside `ChatAnalogyJudge`
-    // (E1 F1); a caller knob here would silently diverge from the rendered
-    // template's actual version.
+    // NOTE: no `judge_prompt_version` param — the version travels WITH the
+    // template this tool hands the judge, so it cannot diverge from the body
+    // actually rendered (E1 F1).
     /// A [`hylla_config::ThresholdTable`] TOML fragment; must contain
     /// entries for both `embed_model` and `judge_model` (SPEC §1.1.25 — a
     /// missing entry is a loud error, never a fallback constant).
@@ -855,7 +854,13 @@ impl HyllaServer {
         // derive from that one entry.
         let embedder = OpenAiCompat::new(params.embed_base_url, guard_model);
         let chat = OpenAiCompat::new(params.judge_base_url, params.judge_model.clone());
-        let judge = hylla_concept::analogy::ChatAnalogyJudge::new(chat, params.judge_model);
+        // The body is resolved HERE, by the caller, not inside the judge: this
+        // is the seam a stored group-resolved template will land on (DL-297).
+        let judge_template =
+            hylla_llm::prompts::lookup(hylla_llm::prompts::PromptKind::AnalogyJudge)
+                .map_err(hylla_llm::LlmError::from)?;
+        let judge =
+            hylla_concept::analogy::ChatAnalogyJudge::new(chat, params.judge_model, judge_template);
         let thresholds = hylla_config::ThresholdTable::from_toml(&params.thresholds_toml)?;
 
         let outcome = hylla_concept::handlers::link_corpus(
