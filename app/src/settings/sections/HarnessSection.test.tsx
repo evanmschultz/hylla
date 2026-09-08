@@ -69,6 +69,26 @@ describe("validateHarnessDraft — MCP seed", () => {
     );
   });
 
+  it("refuses a seed that parses to JSON null", () => {
+    expect(validateHarnessDraft(otherwiseValid("null"))).toMatch(
+      /MCP seed is required/,
+    );
+  });
+
+  it("refuses a seed that parses to a bare scalar", () => {
+    for (const scalar of ["5", '"x"', "true"]) {
+      expect(validateHarnessDraft(otherwiseValid(scalar))).toMatch(
+        /MCP seed is required/,
+      );
+    }
+  });
+
+  it("refuses a seed that parses to an array — it cannot address a server", () => {
+    expect(validateHarnessDraft(otherwiseValid("[]"))).toMatch(
+      /MCP seed is required/,
+    );
+  });
+
   it("still refuses the earlier required fields before reaching the seed", () => {
     expect(validateHarnessDraft({ ...BLANK, mcp_seed: "{}" })).toBe(
       "Name is required.",

@@ -96,6 +96,18 @@ function parseMcpSeed(text: string): { value: unknown } | null {
 }
 
 /**
+ * A seed must be a JSON MAP. `null`, a scalar and an array all parse, and none
+ * can address an MCP server — so each is a SEEDLESS seed, refused with the
+ * missing-seed message rather than admitted as a supplied one.
+ */
+function isSeedObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+const SEED_REQUIRED =
+  "MCP seed is required — the JSON seeded into the run's MCP config.";
+
+/**
  * Pure fail-loud validator — returns the FIRST human-facing error, or `null` if
  * every required predicate holds. Mirrors the backend guards so an invalid form
  * is rejected before any request (acceptance-2), never round-tripped.
@@ -107,9 +119,10 @@ export function validateHarnessDraft(d: HarnessDraft): string | null {
   if (d.argv.some((a) => a.trim().length === 0))
     return "argv has a blank line — one argument per line, no empties.";
   if (!d.config_dir.trim()) return "Config dir is required.";
-  if (!d.mcp_seed.trim())
-    return "MCP seed is required — the JSON seeded into the run's MCP config.";
-  if (!parseMcpSeed(d.mcp_seed)) return "MCP seed must be valid JSON.";
+  if (!d.mcp_seed.trim()) return SEED_REQUIRED;
+  const seed = parseMcpSeed(d.mcp_seed);
+  if (!seed) return "MCP seed must be valid JSON.";
+  if (!isSeedObject(seed.value)) return SEED_REQUIRED;
   if (!Number.isFinite(d.timeout_ms) || d.timeout_ms <= 0)
     return "Timeout (ms) must be greater than 0.";
   if (d.api_auth_mode === "api_key" && !(d.api_key_env_var ?? "").trim())
