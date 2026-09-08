@@ -22,7 +22,7 @@ use std::sync::Arc;
 use serde_json::json;
 use time::OffsetDateTime;
 
-use hylla_audit::AuditDb;
+use hylla_audit::{AuditDb, RunMeta};
 use hylla_harness::{RunDir, SpawnCredentials, ToolDef};
 use hylla_runtime::admission::mint_and_record_root;
 use hylla_runtime::routes::SpawnInputs;
@@ -40,6 +40,8 @@ use hylla_workflow::{
 
 /// The declared agent kind: the route key AND the definition's node kind.
 const AGENT_TYPE: &str = "enrichment";
+/// A kind NO persisted route declares, so a definition naming it never reaches the spawner.
+const UNROUTABLE_AGENT_TYPE: &str = "not-a-declared-agent-kind";
 /// The persisted harness profile key.
 const PROFILE: &str = "production-compose";
 /// The workflow definition id — also the capability's granted ancestry element.
@@ -136,8 +138,10 @@ fn declared_route() -> AgentRouteRow {
     }
 }
 
-/// One agent node whose kind is the declared route key.
-fn definition() -> WorkflowDefinition {
+/// One agent node of `agent_type`. Parametrised because the routable and unroutable cases must
+/// differ in the node kind ALONE — every other declaration stays byte-identical, so a difference in
+/// outcome is attributable to routability and to nothing else.
+fn definition_for(agent_type: &str) -> WorkflowDefinition {
     WorkflowDefinition {
         id: WORKFLOW_ID.to_string(),
         name: "production compose".to_string(),
@@ -145,12 +149,17 @@ fn definition() -> WorkflowDefinition {
         graph: Graph {
             nodes: vec![Node::Agent {
                 id: NODE_ID.to_string(),
-                agent_type: AGENT_TYPE.to_string(),
+                agent_type: agent_type.to_string(),
                 inputs: Inputs::new(),
             }],
             edges: Vec::new(),
         },
     }
+}
+
+/// One agent node whose kind is the declared route key.
+fn definition() -> WorkflowDefinition {
+    definition_for(AGENT_TYPE)
 }
 
 /// WHAT TWO CONCURRENT COMPOSITIONS SHARE, stated exactly so a failure there is attributed to the
@@ -223,6 +232,26 @@ async fn declared_databases(base: &str, settings_path: &str) -> (SettingsDb, Aud
         .await
         .expect("open audit.db");
     (settings, audit)
+}
+
+/// Every promoted `audit.db` run the workflow OWNS, by name, through a FRESH handle.
+///
+/// The one read both the positive case and the unroutable negative control go through. A
+/// fabricated-id miss shows only that the READER honours its argument; asking the workflow what it
+/// owns is what can show the WRITER never ran.
+async fn promoted_runs_for_workflow(base: &str, workflow_id: &str) -> Vec<RunMeta> {
+    AuditDb::open(audit_path(base).as_str())
+        .await
+        .expect("reopen audit.db")
+        .runs_by_workflow(workflow_id, None)
+        .await
+        .expect("list the workflow's promoted runs")
+        .items
+}
+
+/// Run ids only — assertion context, never the subject.
+fn run_ids(runs: &[RunMeta]) -> Vec<String> {
+    runs.iter().map(|run| run.run_id.clone()).collect()
 }
 
 /// Wire names of the three terminal dispositions. A run that reached ANY of them ran; a run that
@@ -486,6 +515,17 @@ async fn the_production_entry_point_leaves_a_started_and_a_terminal_row_in_the_d
     // assembly's own reach; the promoted audit run is not.
     assert_the_declared_agent_was_promoted(&rows, RUN_ID, &base).await;
 
+    // THE PAIRED POSITIVE for `an_unroutable_agent_promotes_nothing_and_leaves_no_audit_run`. Same
+    // read, same workflow id, opposite expectation: without this, an empty result there is equally
+    // explained by a query that can never return anything.
+    let promoted = promoted_runs_for_workflow(&base, WORKFLOW_ID).await;
+    assert_eq!(
+        promoted.len(),
+        1,
+        "expected exactly one promoted audit run owned by {WORKFLOW_ID}; saw {:?}",
+        run_ids(&promoted)
+    );
+
     assert!(
         names.contains(&"workflow_completed".to_string()),
         "the run did not complete: {names:?} (report status {:?}, error {:?})",
@@ -610,6 +650,83 @@ async fn two_runs_over_one_database_complete_concurrently_and_each_leaves_its_ow
     assert_ne!(
         promoted_ids[0], promoted_ids[1],
         "the two runs promoted the same audit run: {promoted_ids:?}"
+    );
+}
+
+/// AN UNROUTABLE AGENT PROMOTES NOTHING — the discriminating negative control for the whole
+/// promoted-row oracle family.
+///
+/// Same entry point, same persisted declarations, one difference: the definition's only node names
+/// a kind no route declares, so the run never reaches the spawner and there is no promote leg to
+/// write with. The audit read is asserted FIRST because it is the strongest of the three: a routable
+/// kind here leaves a real row and that assertion is what disagrees.
+#[tokio::test]
+async fn an_unroutable_agent_promotes_nothing_and_leaves_no_audit_run() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
+    let settings_path = format!("{base}/settings.db");
+
+    let (settings, audit) = declared_databases(&base, &settings_path).await;
+    let emitter = Arc::new(EventEmitter::new(settings.clone(), 64));
+
+    let minted = mint_and_record_root(&audit, RUN_ID, WORKFLOW_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
+        .await
+        .expect("mint the root capability");
+    let admitted = admit_run(
+        &audit,
+        &minted.token,
+        definition_for(UNROUTABLE_AGENT_TYPE),
+        ARTIFACT,
+        BRANCH,
+        SNAPSHOT,
+    )
+    .await
+    .expect("admission binds a SCOPE and never inspects node kinds");
+
+    let report = run_admitted(
+        &admitted,
+        composition(
+            settings.clone(),
+            audit,
+            emitter.clone(),
+            &base,
+            "unroutable",
+            spawn_inputs(),
+        )
+        .await,
+        CancelToken::new(),
+    )
+    .await
+    .expect("assembly must not fail on infra");
+
+    drop(emitter);
+    drop(settings);
+
+    let promoted = promoted_runs_for_workflow(&base, WORKFLOW_ID).await;
+    assert!(
+        promoted.is_empty(),
+        "audit.db owns a run for a workflow whose only agent was never routed: {:?}",
+        run_ids(&promoted)
+    );
+
+    let rows = durable_rows(&settings_path, RUN_ID).await;
+    assert!(
+        rows.iter().all(|row| row.name != "agent_promoted_to_audit"),
+        "a run that never reached the spawner emitted a promotion: {:?}",
+        names(&rows)
+    );
+    assert_eq!(
+        report.status,
+        RunStatus::Failed,
+        "an unroutable agent must fail the run: {:?}",
+        report.error
+    );
+
+    eprintln!(
+        "UNROUTABLE COMPOSE for {RUN_ID}: status={:?} error={:?} promoted_runs=0 log={:?}",
+        report.status,
+        report.error,
+        names(&rows)
     );
 }
 
