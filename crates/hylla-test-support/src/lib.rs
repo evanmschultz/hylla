@@ -21,3 +21,67 @@ pub mod fixtures;
 
 pub use contract::storage_contract_suite;
 pub use fixtures::embed_content_declaration;
+
+/// Build `scripted_enrichment_agent` and return its path.
+///
+/// Cargo defines `CARGO_BIN_EXE_*` only for a package's OWN integration tests, and it does not
+/// build a dependency package's binaries at all — so a test in another crate has no way to reach
+/// this one's agent. Building it here is the only route.
+///
+/// The build is skipped only when the binary is strictly NEWER than its source, which is the same
+/// question cargo asks — but asked without taking cargo's package-cache lock, which concurrent
+/// lanes hold long enough to blow a test timeout. Serving a stale binary would make a mutation of
+/// the agent invisible to the test that exists to catch it, so the check is a freshness test and
+/// never a mere existence test. It is sound because the agent's only inputs are its own source and
+/// `serde_json`.
+///
+/// `reference_bin` is any `CARGO_BIN_EXE_*` path from the calling crate; the profile directory it
+/// sits in is where the agent must land so both binaries come from one build.
+///
+/// # Panics
+/// If cargo cannot be run, the build fails, or the reference path has no profile directory — every
+/// one of which would otherwise surface as a missing-program spawn error much later.
+#[must_use]
+pub fn build_scripted_enrichment_agent(reference_bin: &std::path::Path) -> std::path::PathBuf {
+    let profile_dir = reference_bin
+        .parent()
+        .unwrap_or_else(|| panic!("{reference_bin:?} has no profile directory"));
+    let target_dir = profile_dir
+        .parent()
+        .unwrap_or_else(|| panic!("{profile_dir:?} has no target directory"));
+
+    let agent = profile_dir.join("scripted_enrichment_agent");
+    let source = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/bin/scripted_enrichment_agent.rs"
+    ));
+    let modified = |path: &std::path::Path| path.metadata().and_then(|meta| meta.modified()).ok();
+    if let (Some(built), Some(edited)) = (modified(&agent), modified(source))
+        && built > edited
+    {
+        return agent;
+    }
+
+    let mut cargo = std::process::Command::new(env!("CARGO"));
+    cargo.args([
+        "build",
+        "--manifest-path",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"),
+        "--bin",
+        "scripted_enrichment_agent",
+        "--target-dir",
+    ]);
+    cargo.arg(target_dir);
+    if profile_dir.file_name().and_then(std::ffi::OsStr::to_str) == Some("release") {
+        cargo.arg("--release");
+    }
+    let status = cargo
+        .status()
+        .expect("run cargo build for scripted_enrichment_agent");
+    assert!(
+        status.success(),
+        "building scripted_enrichment_agent failed"
+    );
+
+    agent
+}
