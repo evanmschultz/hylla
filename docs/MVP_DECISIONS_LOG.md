@@ -12125,3 +12125,211 @@ embeds the raw concept summary with no shaping at all.
 *Falsifiable: a caller-supplied flag or fallback selecting the non-fenced path; a chat-destined prompt
 kind rendering through it; a chat path reaching `Template::render` instead of `checked_render` once
 this lands.*
+
+## DL-300 · `ChatModel` IS REMOVED, NOT DEPRECATED — Hylla is a HARNESS OF HARNESSES and every model call goes through one (dev-ruled 2026-09-08)
+
+**THE RULING, in the developer's own framing:** *"Hylla is a harness of harnesses to prevent having to
+build an insane amount of other shit. Everything is supposed to go through a harness."* `ChatModel`
+and its transport are to be **REMOVED ENTIRELY**. Deprecation was offered and REFUSED, with the
+reason stated: straight-HTTP is a possible POST-MVP direction, it would need a complete overhaul if
+ever taken, and leaving a deprecated path behind is kicking the problem down the road while the
+codebase carries two rival ways to reach a model.
+
+**WHAT THIS SUPERSEDES.** DL-193 ruled that summary and concept GENERATION runs as spawned harness
+agents and that `ChatModel` must not be the generation path. That wording invited a lawyer's reading —
+is a JUDGE VERDICT "generation"? — and the answer under this entry is that the question does not
+arise: the transport goes away, so no path can reach a model without a harness. **`ChatAnalogyJudge`
+is the live instance that prompted this**: its own docstring calls it *"a thin prompt-and-parse wrapper
+over any `ChatModel`"*, it formats a prompt, calls `generate`, and parses JSON back — a direct HTTP
+call with no agent, no RunDir, no lagom gate and NO AUDIT ROW. The defect is not that it generates
+prose; it is that it is INVISIBLE TO THE AUDIT LEDGER that HYLLA.md §5 makes ground truth for honesty
+checks.
+
+**THE EMBEDDER IS NOT IN SCOPE AND MUST NOT BE SWEPT UP.** Embeddings are declared HTTP by ruling
+(DL-161, EMBEDDINGS REQUIRED): a production corpus adapter MUST expose vector capability, the user
+declares provider, model and dimension, and that call is a vector request rather than an instruction
+an agent follows. Any removal work that breaks the embedder path has overreached. Where the two share
+transport code, the shared half stays.
+
+**SCOPE IS BEING MEASURED, NOT ASSUMED.** Two read-only audits were dispatched the same day: one on the
+`ChatModel` footprint and what breaks on deletion, one on the DECLARATION SURFACE — whether tools,
+allow/deny, personas and working directories are declared or compiled in, and whether a user can add a
+harness Hylla has never heard of purely by declaration. **The ruling is settled; the path is not, and
+the entry will not pretend otherwise.** The sharpest open question the audits must answer is whether
+the `AnalogyJudge` TRAIT survives when its only implementation goes, or whether the concept seam is
+re-cut around a harness-run judge.
+
+*Falsifiable: any production path reaching a chat model without a spawned harness agent after this
+lands; an audit ledger with no row for a model call Hylla made; a removal that breaks the declared
+embedder path.*
+
+## DL-301 · PROJECT TOMLs ARE GIT-TRACKED AND SHAREABLE, DBs LIVE PER PROJECT, AND A DATABASE IS A CACHE — not a source of truth (dev-ruled 2026-09-08)
+
+**THE GAP.** Settings live in `settings.db`, which is per-machine and unshareable. A team cannot put a
+project's declarations under version control, so two developers on one repository cannot be given
+identical behaviour by construction.
+
+**THE RULING — TWO FILES, SPLIT BY WHAT THE VALUE DESCRIBES.**
+`hylla.toml` is GIT-TRACKED and describes **the project**: its name, prompt-group declarations,
+workflow definitions, taxonomy overrides, the embeddings model and dimension, and lagom policies.
+Anyone who clones the repository gets the same behaviour.
+`hylla.local.toml` is GITIGNORED and describes **this machine**: where the user's harness binary lives,
+a `data_dir` override, personal model and reasoning-effort preferences.
+**Lagom takes the same split, for the same reason.**
+The test for which file a value belongs in is one question: **would a teammate want this value?** Yes
+means tracked; machine-specific means local. It is not a security split and must not be described as
+one — API key NAMES are shareable and belong in the tracked file, while key VALUES are refused at
+every write path and supplied from the environment at spawn time (DL-164).
+
+**THE LAYOUT.** One `settings.db` in the Hylla root for genuinely global state — appearance, harness
+profiles, key names, trusted paths. **Per-project state lives in `hylla/projects/{name}/`: the corpus
+database AND that project's `audit.db`.** Audit is PER PROJECT rather than global, ruled deliberately:
+a single ledger mixing every project makes *"what did this project's agents do"* a FILTER rather than
+a SCOPE, and the audit trail is the artifact you would hand to someone alongside a project.
+
+**THE CONSEQUENCE THAT MATTERS MOST, AND THE REASON THE SHARING PROBLEM LARGELY DISSOLVES: A DATABASE
+IS A CACHE DERIVED FROM DECLARATIONS PLUS SOURCE, NOT A SOURCE OF TRUTH.** If every declaration is in
+the tracked TOML, sharing a project is sharing the TOML and the repository — the teammate re-ingests
+and obtains the same graph. SQLite files do not merge and no amount of tooling will make them; a
+sync-the-database design would be fighting the format. The one thing that CANNOT be re-derived is
+accumulated activation and usage data, and that is genuinely personal, so not sharing it is correct
+rather than a limitation.
+
+**THIS ALSO BOUNDS THE MULTI-DATABASE IDENTITY QUESTION.** Users will want several databases — per
+project, per topic. Because a database is reproducible from its declarations, a node or edge id needs
+to be absolute only WITHIN a project, with the project name from the TOML supplying the outer scope.
+That is a far smaller change than making ids globally absolute, and it is the reason this entry
+records the layout before anyone re-cuts identity.
+
+*Falsifiable: a project declaration that cannot be expressed in the tracked TOML; a global audit
+ledger after this lands; a key VALUE stored in either file; a design that requires merging database
+files to share a project.*
+
+## DL-302 · A PROMPT-GROUP NAME REFUSES AN EMBEDDED NUL — a value round-trips, an identity key has a grammar (dev-ruled 2026-09-08)
+
+**THE CONTEXT.** The libsql driver hydrates TEXT through a C string, so everything from the first NUL
+onward is silently dropped on read. The ruling for VALUE columns is ACCEPT-AND-ROUND-TRIP: a value is
+user data and Hylla stores what was declared, byte for byte.
+
+**A NAME IS DIFFERENT AND THE DISTINCTION IS THE WHOLE ENTRY.** A prompt-group name — a `ProfileName`,
+`math-books` or `rust-project`, a user-named SET of templates and NOT a person or a username — is an
+IDENTITY KEY. Things are looked up by it and compared for equality by it. A name that silently
+truncates at a NUL lets two distinct groups collide, which is a correctness failure rather than a
+fidelity one.
+
+**THE RULING: `ProfileName::parse` REFUSES a name containing an embedded NUL, with its existing typed
+error.** The type already carries the property that makes this cheap and total: the field is private
+and `parse` is the only fallible constructor, so no surface can key on a raw `String` and no
+construction can bypass the new rule.
+
+**THIS DOES NOT DISTURB THE TWO UNICODE RULES THAT LIVE BESIDE IT AND MUST NOT BE MERGED (DL-14,
+DL-266):** trusted-path matching NFC-normalizes and case-folds the DENIED side, while a profile name
+compares EXACTLY after NFC and is never case-folded. This entry adds a refusal to the second and
+touches the first not at all.
+
+*Falsifiable: a `ProfileName` constructed containing a NUL after this lands; the refusal applied to a
+value column; either Unicode rule changed by the same edit.*
+
+## DL-303 · `failed` MEANS TWO CONSECUTIVE REFUTATIONS AND THEN A STOP — one refutation is a fix-and-re-run (dev-ruled 2026-09-08)
+
+**THE RULING, correcting orchestrator practice that had drifted.** A droplet is `failed` only when a
+QA lens has REFUTED IT TWICE IN A ROW. A SINGLE refutation is not a failure: the orchestrator
+investigates, the defect is fixed, and QA RE-RUNS ON THE SAME DROPLET.
+
+**`failed` DOES NOT MEAN THE WORK CANNOT BE ATTEMPTED AGAIN.** It means no further attempt may be made
+until the orchestrator has INVESTIGATED, and — unless the fix is obvious — has DISCUSSED IT WITH THE
+DEVELOPER so the two of them decide how it should be fixed before proceeding.
+
+**WHAT WENT WRONG, recorded because the correction is only useful with the failure attached.** On
+2026-09-08 the orchestrator marked seven nodes `failed` on a SINGLE refutation and minted a successor
+id for each without stopping: `DG-1`, `DG-1a` and `PG-B4b` each had exactly one cross-family
+refutation, and `PG-B5`, `PG-B5a`, `PG-B6` and `PG-H2` were BUILDER BLOCKEDs — not QA refutations at
+all. Each was investigated at bytes before a successor was cut, so no finding was lost, but both
+halves of this rule were skipped: the two-refutation bar and the stop-and-discuss gate.
+
+**THE COST IS NOT ONLY PROCEDURAL.** A retro the same day measured 78 of 140 records `pending` and
+8,828 lines of record JSON, and named record inflation the single largest process cost in the cascade.
+Minting a fresh droplet id per refutation is a direct contributor: it converts a repair into a new
+record with its own twins, objective and acceptance array.
+
+**A BUILDER `BLOCKED` IS NOT A QA REFUTATION AND MUST NOT BE RECORDED AS ONE.** It is a report that the
+droplet's CONTRACT cannot be satisfied as written — usually a planning defect — and it belongs to the
+investigate-and-re-cut path, not to the failure counter.
+
+*Falsifiable: a node marked `failed` on one refutation after this entry; a second attempt dispatched on
+a `failed` node without a recorded investigation; a builder BLOCKED recorded as a QA failure.*
+
+## DL-304 · THE HARNESS SURFACE BECOMES DECLARED — deny sets, cwd/config/seed, and `argv` placeholders stop being compiled in (dev-ruled 2026-09-08)
+
+**TWO READ-ONLY AUDITS, DISPATCHED THE SAME DAY AND CONVERGING INDEPENDENTLY, ESTABLISHED THE STATE.
+Their shared conclusion, in the second auditor's words: THE HARNESS IS NOT MISSING — IT IS BUILT AND
+UNPLUGGED.** `run_admitted` and `WorkflowAgentSpawner::new` have ZERO production callers; `hylla
+workflow run` states in its own docstring that it *"spawns nothing"*; `hylla-mcp` carries no harness or
+runtime dependency edge. Meanwhile `hylla_link_corpus` — a live registered MCP tool — opens its own
+HTTP client and POSTs to a completions endpoint. **The `ChatModel` violation of DL-300 exists BECAUSE
+no wired alternative exists for that tool to call**, which is why DL-300's removal and the dogfood
+chain share one keystone: wiring the spawn path into a shipped binary.
+
+**FOUR CONFORMANCE FAILURES WERE MEASURED. This entry rules on each.**
+
+**1. THE BUILTIN-TOOL DENYLIST IS COMPILED IN, AND THE CODE DOCUMENTS ITS OWN VIOLATION.** The claude
+adapter carries a five-entry constant whose comment reads *"The 10-field harness tuple carries NO
+opt-out field, so this deny set is unconditional (no per-profile relaxation surface exists)."* The omp
+adapter renders a fixed twelve-entry approval map; the codex adapter emits a literal never-approve,
+read-only policy. A user whose harness needs a shell CANNOT EXPRESS IT.
+**RULED: the deny set becomes a DECLARATION.** (a) An EMPTY deny set — a spawned agent with full shell
+access — is PERMITTED for MVP, because HARDCODES-NOTHING is the first rule and a compiled constant a
+user cannot override is a violation even when its value is the one we want. **The documentation MUST
+recommend against it, and the declaration MUST be recorded in the audit row so it is a visible choice
+rather than an accident.** Post-release experience decides whether that stays. (b) The DEFAULT ships as
+an editable definition under `packaging/`, alongside the lagom policies, so a team shares one deny
+policy the way it shares a lagom policy — git-tracked per DL-301, never a compiled constant. (c) The
+deny set is PER ROUTE, not per profile: a profile is *"my claude binary"* while a route is *"the
+enrichment agent"*, and an enrichment agent and a GDD editor want different tool surfaces on the same
+binary.
+
+**2. THREE DECLARED FIELDS ARE SILENTLY DISCARDED ON THE ONLY SPAWN PATH.** `cwd`, `config_dir` and
+`mcp_seed` are schema-validated, persisted, lowered, and then overwritten unconditionally one line
+before use, with no error and no report. **RULED: FIX — honour the declaration.** The auditor's
+judgement is adopted verbatim as the reason: *this violates ENFORCE-THE-DECLARATION more directly than
+a hardcoded constant does, because a hardcode at least never lied about accepting input.* A stored,
+FE-exposed, adapter-honoured field that is nulled at spawn trains users to distrust every declaration.
+**Two residuals this fix must not miss:** the overwrite also kills a documented `MissingMcpSeed`
+fail-loud that can therefore never fire, and the FE hardcodes a null seed — so every FE-created profile
+currently depends on a refusal being dead. Honouring `cwd` needs a containment check; the omp adapter
+already refuses a cwd escaping the run tree for a real reason (it auto-inherits config FROM its cwd),
+and claude and codex accept any path unchecked.
+
+**3. THE `argv` PLACEHOLDER MECHANISM DOES NOT EXIST.** The claim is that a user writes placeholders
+Hylla substitutes — run dir, settings path, MCP config. At bytes there is no substitution machinery at
+all; compiled per-kind adapters append hardcoded flags instead. **RULED: BUILD IT PROPERLY AND
+COMPLETELY**, not a partial pass. This is what makes a harness definition a definition rather than a
+label selecting compiled behaviour.
+
+**4. HARNESS STDOUT AND THE PARSER — RULED AS A DOCUMENTED GRADIENT, NOT A BLOCKER.** The audit trail
+is currently the harness's stdout, parsed per harness kind, hashed and promoted. A `Text` mode already
+exists that wraps arbitrary lines, **so an unknown harness WORKS TODAY with a weaker transcript.**
+RULED: the parser is NOT part of declaring a harness. The docs MUST tell users plainly that an unknown
+harness is not expected to work perfectly, and MUST state what is captured for audit. **ROADMAP, well
+after MVP:** expose the audit capture surface so a full plugin system lets a user add any harness by
+describing its stdout. Two things keep stdout partly load-bearing regardless: builtin tool calls never
+reach Hylla's MCP server, and HYLLA §5 requires proving no forbidden tool was even ATTEMPTED — so the
+planned server-boundary audit (NCA-2/3/4) reduces but does not eliminate the dependency.
+
+**WHAT ALREADY HOLDS AND MUST NOT BE BROKEN BY THIS WORK.** Tools and allow/deny via the lagom seal are
+genuinely declared AND enforced: a sealed-ceiling refusal rejects a base policy that would install an
+open sandbox, arguments are pinned so a bound agent cannot even FORM an out-of-scope call, and the mint
+is persisted, re-loaded from disk and verified rather than trusted in memory. `argv` losslessness and
+the DL-164 env-value refusal are solid. **That code currently protects nothing in production only
+because nothing reaches it.**
+
+**THE HARNESS-OF-HARNESSES CLAIM IS FALSE TODAY AND THIS ENTRY DOES NOT RESOLVE IT.** The route kind is
+a TEXT column that stores anything and a compiled match that refuses everything outside three names —
+*"the storage layer honours HARDCODES-NOTHING and the resolve layer repeals it."* Adding a fourth
+harness needs six compiled edits plus a run-tree shape compiled per known harness. **Whether an adapter
+itself becomes a declaration is DEFERRED and remains open**; it is the difference between the metaphor
+being true and being aspirational, and it is a larger change than anything ruled here.
+
+*Falsifiable: a deny set that cannot be declared per route after this lands; a declared cwd, config dir
+or seed discarded at spawn; an `argv` placeholder a user writes that is not substituted; documentation
+claiming an unknown harness works perfectly.*
