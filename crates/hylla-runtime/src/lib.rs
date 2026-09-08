@@ -245,6 +245,17 @@ pub mod run {
     /// audit row of its own. An oracle over a promoted row is therefore asserting something the
     /// code under test cannot write — a compile property, not an unasserted possibility.
     ///
+    /// TWO INSTRUMENTS, AND THE `compile_fail` LOCKS ARE THE NARROWER ONE: each is pinned to the
+    /// exact member spelling it writes out, so a member bearing an audit handle under any other
+    /// name leaves both green. What ranges over spellings is
+    /// `tests/drive_leg_audit_route.rs`, which derives the declared members of this type and of
+    /// [`WorkflowAgentSpawner`] at run time and reddens when any externally reachable one YIELDS an
+    /// [`AuditDb`] — whatever it is called, field or method, `pub` or trait-provided. A
+    /// `Wrapper<AuditDb>` names the token and IS caught. Its limits, being a syntax recogniser: an
+    /// OPAQUE named wrapper or alias it does not follow, a `Deref`/`AsRef` impl, a macro-generated
+    /// member, and a route through a third crate — each an exclusion only where the local declared
+    /// text does not itself name the token.
+    ///
     /// Nameable from outside, so the two `compile_fail` locks below cannot pass merely because a
     /// path is wrong:
     ///
