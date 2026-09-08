@@ -116,3 +116,4 @@ app/.playwright-mcp/
 # means any suite run deletes a tracked file.
 docs/cascades/*_fixture
 docs/cascades/outward_symlink_fixture
+docs/cascades/
