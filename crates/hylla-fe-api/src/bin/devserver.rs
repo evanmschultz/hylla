@@ -1652,6 +1652,9 @@ impl AgentRouteWire {
             upstream_args: self.upstream_args,
             upstream_env_names: self.upstream_env_names,
             updated_at: donor.updated_at,
+            // The wire carries no deny-set field yet, so there is nothing to
+            // declare here and ABSENT is the only honest value.
+            deny_set_ref: None,
         }
     }
 }
@@ -1910,6 +1913,7 @@ mod tests {
             upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
             upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
             updated_at: stamp,
+            deny_set_ref: None,
         };
         db.routes_set(&route("claude")).await.expect("route");
 
@@ -1993,6 +1997,7 @@ mod tests {
             upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
             upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
             updated_at: donor.updated_at,
+            deny_set_ref: None,
         })
         .await
         .expect("route");
@@ -2091,6 +2096,7 @@ mod tests {
             upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned(), placeholder.to_owned()],
             updated_at: donor.updated_at,
+            deny_set_ref: None,
         };
 
         let err = db.routes_set(&route).await.expect_err("must refuse");

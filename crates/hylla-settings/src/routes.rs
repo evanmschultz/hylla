@@ -19,7 +19,7 @@ use crate::{SettingsDb, SettingsError, retry::execute_with_lock_retry, util, uti
 
 /// One declared route, keyed by [`AgentRouteRow::agent_type`].
 ///
-/// EXACTLY the nine persisted columns. A field of `hylla_harness::AgentRoute`
+/// EXACTLY the ten persisted columns. A field of `hylla_harness::AgentRoute`
 /// absent here is absent because it is not per-route state — adding a column to
 /// hold one would mint the compiled-in policy HYLLA.md §1 forbids, or a second
 /// source of truth for something `harness_profiles` or the sealed policy
@@ -58,6 +58,21 @@ pub struct AgentRouteRow {
     pub upstream_env_names: Vec<String>,
     /// Last-write time (UTC), set by the repo on every write.
     pub updated_at: OffsetDateTime,
+    /// Reference to the builtin-tool deny-set asset, on the
+    /// [`AgentRouteRow::base_policy_ref`] argument: a name, never the deny list
+    /// itself, which would be free to diverge from the file a spawn reads.
+    ///
+    /// `Option` is LOAD-BEARING, not ergonomics. `None` is ABSENCE — no
+    /// declaration, which the resolve layer owes a fail-loud refusal — while
+    /// `Some("")` is a route DECLARING the empty-named asset. Collapsing the two
+    /// would make a miss indistinguishable from a deliberate choice and hand
+    /// back a tool policy nobody declared.
+    ///
+    /// Stored AS DECLARED and never content-screened: an asset path has no other
+    /// home, so a screen here would discard a working declaration on a guess —
+    /// the [`AgentRouteRow::upstream_args`] side of the boundary, not the
+    /// [`AgentRouteRow::upstream_env_names`] side.
+    pub deny_set_ref: Option<String>,
 }
 
 impl SettingsDb {
@@ -86,6 +101,11 @@ impl SettingsDb {
             Value::Text(args_json),
             Value::Text(env_names_json),
             Value::Text(now),
+            // NULL, never "": the column is how ABSENCE stays expressible.
+            match &route.deny_set_ref {
+                Some(declared) => Value::Text(declared.clone()),
+                None => Value::Null,
+            },
         ];
 
         execute_with_lock_retry(
@@ -219,25 +239,27 @@ fn reject_non_name_env_names(names: &[String]) -> Result<(), SettingsError> {
 /// declaration-site label cannot drift from the column they describe.
 const ENV_NAMES_COLUMN: &str = "upstream_env_names";
 
-/// The `SELECT` column list — 9 names, positions `0..=8`, EXACTLY the order
+/// The `SELECT` column list — 10 names, positions `0..=9`, EXACTLY the order
 /// [`row_to_route`] indexes. Index contract: a name moved/added/removed here
 /// silently misassigns every later field, so `route_columns_index_contract`
 /// locks the order against a real row's `column_name`.
 const ROUTE_COLUMNS: &str = "agent_type, kind, profile_name, model, base_policy_ref, \
-     upstream_command, upstream_args, upstream_env_names, updated_at";
+     upstream_command, upstream_args, upstream_env_names, updated_at, deny_set_ref";
 
 /// One atomic statement, so the lock retry replays it whole without partial work.
 const ROUTE_UPSERT_SQL: &str = "INSERT INTO agent_routes (
         agent_type, kind, profile_name, model, base_policy_ref,
-        upstream_command, upstream_args, upstream_env_names, updated_at
-     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        upstream_command, upstream_args, upstream_env_names, updated_at,
+        deny_set_ref
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
      ON CONFLICT(agent_type) DO UPDATE SET
         kind = excluded.kind, profile_name = excluded.profile_name,
         model = excluded.model, base_policy_ref = excluded.base_policy_ref,
         upstream_command = excluded.upstream_command,
         upstream_args = excluded.upstream_args,
         upstream_env_names = excluded.upstream_env_names,
-        updated_at = excluded.updated_at";
+        updated_at = excluded.updated_at,
+        deny_set_ref = excluded.deny_set_ref";
 
 /// Reconstructs an [`AgentRouteRow`] from a [`ROUTE_COLUMNS`]-shaped row.
 fn row_to_route(row: &Row) -> Result<AgentRouteRow, SettingsError> {
@@ -250,8 +272,11 @@ fn row_to_route(row: &Row) -> Result<AgentRouteRow, SettingsError> {
     let upstream_args: String = row.get(6)?;
     let upstream_env_names: String = row.get(7)?;
     let updated_at: String = row.get(8)?;
+    // NULL stays None: a coalesce here would report a declaration nobody made.
+    let deny_set_ref: Option<String> = row.get(9)?;
 
     Ok(AgentRouteRow {
+        deny_set_ref,
         upstream_args: decode_string_array(&upstream_args, "upstream_args", &agent_type)?,
         upstream_env_names: decode_string_array(
             &upstream_env_names,
@@ -347,6 +372,7 @@ mod tests {
             // `EnvVarName::parse` refuses; no real credential appears here.
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
             updated_at: OffsetDateTime::UNIX_EPOCH,
+            deny_set_ref: Some("packaging/lagom/deny/researcher.toml".to_owned()),
         }
     }
 
@@ -373,7 +399,86 @@ mod tests {
         assert_eq!(read.upstream_command, declared.upstream_command);
         assert_eq!(read.upstream_args, declared.upstream_args);
         assert_eq!(read.upstream_env_names, declared.upstream_env_names);
+        assert_eq!(read.deny_set_ref, declared.deny_set_ref);
         assert!(read.updated_at > declared.updated_at, "repo must stamp now");
+    }
+
+    /// THE ORACLE. A DECLARED deny-set reference survives the round trip, and an
+    /// UNDECLARED one stays distinguishable from a route declaring the
+    /// EMPTY-NAMED asset: DL-304(a) makes an empty deny set a visible user
+    /// choice, so a miss that read back as `Some("")` would be a tool policy
+    /// nobody declared and the resolve layer could never refuse it.
+    ///
+    /// COVERAGE LIMIT: persistence round-trip fidelity only. It says nothing
+    /// about whether any spawn path honours the reference.
+    #[tokio::test]
+    async fn deny_set_reference_round_trips_and_absent_stays_distinct_from_empty() {
+        let db = open_seeded().await;
+        let read = async |key: &str| {
+            db.routes_get(key)
+                .await
+                .expect("get")
+                .expect("route present")
+                .deny_set_ref
+        };
+
+        let mut declared = sample("enricher");
+        declared.deny_set_ref = Some("packaging/lagom/deny/enricher.toml".to_owned());
+        db.routes_set(&declared).await.expect("declared");
+
+        let mut absent = sample("auditor");
+        absent.deny_set_ref = None;
+        db.routes_set(&absent).await.expect("absent");
+
+        let mut empty = sample("judge");
+        empty.deny_set_ref = Some(String::new());
+        db.routes_set(&empty).await.expect("empty");
+
+        assert_eq!(
+            read("enricher").await.as_deref(),
+            Some("packaging/lagom/deny/enricher.toml"),
+            "a declared reference must survive verbatim"
+        );
+        let read_absent = read("auditor").await;
+        let read_empty = read("judge").await;
+        assert_eq!(read_absent, None, "an undeclared reference reads ABSENT");
+        assert_eq!(
+            read_empty.as_deref(),
+            Some(""),
+            "the empty-named asset is a DECLARED choice, not a miss"
+        );
+        assert_ne!(
+            read_absent, read_empty,
+            "ABSENT and EMPTY must stay distinguishable at the type"
+        );
+    }
+
+    /// GUARD. The reference is stored AS DECLARED — a path separator, an
+    /// interior space and a DECOMPOSED non-ASCII character all survive
+    /// byte-identical, so an NFC pass or any other normalization would show
+    /// here. This column sits on the `upstream_args` side of the screening
+    /// boundary, never the env-NAME side.
+    #[tokio::test]
+    async fn deny_set_reference_is_never_normalized() {
+        let db = open_seeded().await;
+        // u + COMBINING DIAERESIS: NFC would fuse it to a single scalar.
+        let declared = "packaging/lagom/deny sets/u\u{308}nicode ref.toml";
+        let mut route = sample("enricher");
+        route.deny_set_ref = Some(declared.to_owned());
+        db.routes_set(&route).await.expect("set");
+
+        let read = db
+            .routes_get("enricher")
+            .await
+            .expect("get")
+            .expect("route present")
+            .deny_set_ref
+            .expect("declared");
+        assert_eq!(
+            read.as_bytes(),
+            declared.as_bytes(),
+            "the declared reference was rewritten: {read:?}"
+        );
     }
 
     /// A route naming a `harness_profiles` row that does not exist is refused,
@@ -458,6 +563,7 @@ mod tests {
             "upstream_args",
             "upstream_env_names",
             "updated_at",
+            "deny_set_ref",
         ]
         .into_iter()
         .enumerate()

@@ -769,6 +769,9 @@ fn from_wire_route(wire: AgentRouteWire, donor: &HarnessProfile) -> AgentRouteRo
         upstream_args: wire.upstream_args,
         upstream_env_names: wire.upstream_env_names,
         updated_at: donor.updated_at,
+        // The wire carries no deny-set field yet, so there is nothing to declare
+        // here and ABSENT is the only honest value.
+        deny_set_ref: None,
     }
 }
 

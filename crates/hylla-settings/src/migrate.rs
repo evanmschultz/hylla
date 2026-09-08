@@ -2914,6 +2914,7 @@ mod tests {
             // Synthetic NAMES; no column on this table can hold a value.
             upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
             updated_at: time::OffsetDateTime::UNIX_EPOCH,
+            deny_set_ref: None,
         };
         db.routes_set(&declared).await.expect("write route");
         drop(db);

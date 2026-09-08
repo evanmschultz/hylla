@@ -132,6 +132,7 @@ fn declared_route() -> AgentRouteRow {
         upstream_args: vec!["serve".to_string()],
         upstream_env_names: Vec::new(),
         updated_at: OffsetDateTime::UNIX_EPOCH,
+        deny_set_ref: None,
     }
 }
 

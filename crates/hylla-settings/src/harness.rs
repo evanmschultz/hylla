@@ -962,6 +962,7 @@ mod tests {
             upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
             upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
             updated_at: OffsetDateTime::UNIX_EPOCH,
+            deny_set_ref: None,
         };
         db.routes_set(&route("enricher", "claude"))
             .await

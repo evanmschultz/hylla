@@ -608,6 +608,7 @@ mod tests {
             upstream_args: vec!["serve".to_owned(), "two words".to_owned()],
             upstream_env_names: vec![ENV_NAME.to_owned()],
             updated_at: OffsetDateTime::UNIX_EPOCH,
+            deny_set_ref: None,
         }
     }
 
