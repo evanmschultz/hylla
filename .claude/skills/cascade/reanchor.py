@@ -2,56 +2,115 @@
 """Re-derive a record's context_block line numbers from their own anchor_text.
 
 Every landed droplet shifts the lines its siblings cite, so `check_nodes.py` reports drifted
-anchors constantly and the orchestrator's only repair is to retype the whole block list through
-`node.py anchor`, which rewrites it wholesale. Retyping nineteen blocks to fix two numbers is
-where transcription errors enter, and a dropped label is invisible afterwards.
+anchors constantly and the manual repair is to retype the whole block list — which is where
+transcription errors enter and a dropped label becomes invisible.
 
-The anchor_text is the durable half of the citation and the line is the perishable half, so the
-text is what relocates the line. Nothing else about a block is touched.
+The anchor_text is the durable half of a citation and the line is the perishable half, so the
+text relocates the line. Nothing else about a block is touched.
 
-REPORT-ONLY BY DEFAULT. --write goes through `node.py anchor`, never by writing the record here:
-that writer owns the field set, the backtick guard and the transition table, and reaching around
-it to fix a record destroys the property that makes the rule worth having.
+TWO THINGS THIS GOT WRONG ONCE, BOTH LOAD-BEARING, BOTH NOW GUARDED BY THE SELF-TEST BELOW.
+`node.py anchor` upserts BY REF, so it cannot express a MOVE: changing a ref adds a block at the
+new line and leaves the stale one behind, and the record then asserts two states for one symbol.
+The whole-list verb `replace --field context_blocks` is the only one that can move a citation.
+And node.py's spec parser treats a comma-fragment carrying no `=` as a CONTINUATION of the
+previous value, so prose commas round-trip untouched — stripping them corrupted anchor_text into
+a string that no longer matched the bytes it cited.
+
+REPORT-ONLY BY DEFAULT, because a wrong relocation is silent afterwards.
 """
 
 import argparse
 import json
 import pathlib
+import re
 import subprocess
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 NODE = HERE / "node.py"
-
-# Order matters only for readability of the emitted spec; node.py parses by key.
 SPEC_KEYS = ("ref", "anchor_state", "anchor_text", "importance", "kind", "label")
 
 
-def locate(repo: pathlib.Path, path: str, needle: str):
-    """Every 1-indexed line whose text contains `needle`.
+def die(msg: str):
+    raise SystemExit(f"REFUSED: {msg}")
 
-    ALL of them, never just the first: a needle matching many lines cannot be relocated
-    unambiguously, and silently taking the first would move a citation to a line nobody chose.
-    """
+
+def lines_of(repo: pathlib.Path, path: str):
     f = repo / path
     if not f.exists():
         return None
     try:
-        lines = f.read_text(errors="replace").splitlines()
+        return f.read_text(errors="replace").splitlines()
     except OSError:
         return None
-    return [i for i, ln in enumerate(lines, 1) if needle in ln]
+
+
+def repair_text(text: str, lines) -> str:
+    """Restore a value mangled by an earlier comma-stripping write.
+
+    Only when the comma-restored form MATCHES the file. A text that matches nothing is left
+    exactly as it is: that is genuine drift for a human to judge, and guessing at it would
+    manufacture a citation nobody wrote.
+    """
+    if any(text in ln for ln in lines):
+        return text
+    probe = re.sub(r" {2,}", ", ", text)
+    return probe if any(probe in ln for ln in lines) else text
+
+
+def key(b: dict) -> str:
+    """Identity of a citation across a move: its TEXT and LABEL, never its line.
+
+    Keying on ref would treat a moved block and its stale twin as different citations, which is
+    exactly how the duplicates got there. Commas and runs of spaces are folded so a mangled copy
+    collides with its own original instead of surviving beside it.
+    """
+    raw = f"{b.get('anchor_text') or ''}|{b.get('label') or ''}|{(b.get('ref') or '').split(':')[0]}"
+    return re.sub(r"[,\s]+", " ", raw).strip().lower()
+
+
+def parse_back(spec_str: str) -> dict:
+    """node.py's own spec grammar, mirrored so a write can be checked before it happens.
+
+    Kept deliberately identical to `_parse_blocks`: partition on the FIRST `=` only, and treat a
+    comma-fragment carrying no `=` as a continuation. A second, looser reading here would pass a
+    spec that node.py then stores differently.
+    """
+    block, last = {}, None
+    for part in spec_str.split(","):
+        if "=" not in part:
+            if last is None:
+                return {}
+            block[last] += "," + part
+            continue
+        k, _, v = part.partition("=")
+        last = k.strip()
+        block[last] = v.strip()
+    return {k: v.strip() for k, v in block.items()}
 
 
 def spec(block: dict) -> str:
+    """Render a block, and REFUSE any that would not survive its own parser.
+
+    A pattern guess about which characters are dangerous was wrong in both directions once: it
+    rejected `==` inside a value, which round-trips fine because the parser partitions on the
+    FIRST `=`, and it silently stripped commas, which also round-trip fine. Round-tripping the
+    rendered string is the only check that cannot be wrong about the grammar.
+    """
     parts = []
     for k in SPEC_KEYS:
         v = block.get(k)
         if v in (None, ""):
             continue
-        # A comma inside a value would split the spec into a key node.py cannot parse.
-        parts.append(f"{k}={str(v).replace(',', ' ')}")
-    return ",".join(parts)
+        parts.append(f"{k}={v}")
+    out = ",".join(parts)
+    got = parse_back(out)
+    want = {k: str(block[k]).strip() for k in SPEC_KEYS if block.get(k) not in (None, "")}
+    if got != want:
+        differing = [k for k in want if got.get(k) != want[k]]
+        die(f"block {block.get('ref')!r} does not survive the spec grammar; "
+            f"fields {differing} would be stored differently. Repair it by hand.")
+    return out
 
 
 def main():
@@ -60,67 +119,77 @@ def main():
     ap.add_argument("--id", required=True)
     ap.add_argument("--repo", default=".", help="worktree root the refs are relative to")
     ap.add_argument("--write", action="store_true",
-                    help="apply through node.py anchor. Omit and nothing is written, which is "
-                         "the safe default because a wrong relocation is silent afterwards.")
+                    help="apply through node.py replace --field context_blocks")
     a = ap.parse_args()
 
     d = pathlib.Path(a.dir)
     p = d / f"{a.id}.json"
     if not p.exists():
-        raise SystemExit(f"REFUSED: no node {a.id!r} in {d}")
+        die(f"no node {a.id!r} in {d}")
     rec = json.loads(p.read_text())
     blocks = rec.get("context_blocks") or []
     if not blocks:
-        raise SystemExit(f"REFUSED: {a.id} carries no context_blocks — nothing to re-derive")
+        die(f"{a.id} carries no context_blocks — nothing to re-derive")
 
     repo = pathlib.Path(a.repo).resolve()
-    moved = ambiguous = missing = fine = pathless = 0
+    out, seen = [], {}
+    moved = fixed = deduped = ambiguous = unresolved = fine = 0
+
     for b in blocks:
+        b = dict(b)
         ref, text = b.get("ref") or "", b.get("anchor_text")
         path, _, lineno = ref.partition(":")
-        if not text:
-            # No durable half, so nothing can relocate it. Reported, never guessed at.
-            pathless += 1
-            print(f"  NO ANCHOR_TEXT, left as-is: {ref}")
+        lines = lines_of(repo, path)
+
+        if text and lines:
+            repaired = repair_text(text, lines)
+            if repaired != text:
+                fixed += 1
+                print(f"  TEXT REPAIRED {path}: {text!r} -> {repaired!r}")
+                b["anchor_text"] = text = repaired
+
+        k = key(b)
+        if k in seen:
+            deduped += 1
+            print(f"  DUPLICATE dropped: {ref}  (same citation as {seen[k]})")
             continue
-        if not lineno:
+        seen[k] = ref
+
+        if not (text and lineno and lines):
             fine += 1
+            out.append(b)
             continue
-        hits = locate(repo, path, text)
-        if hits is None:
-            missing += 1
-            print(f"  FILE GONE: {path} — the citation cannot be re-derived, decide it by hand")
-            continue
+
+        hits = [i for i, ln in enumerate(lines, 1) if text in ln]
         if not hits:
-            missing += 1
-            print(f"  TEXT GONE from {path}: {text!r} — the anchor no longer describes anything")
-            continue
-        if len(hits) > 1 and int(lineno) not in hits:
-            # Ambiguous AND currently wrong: any choice here is a guess with a number on it.
+            unresolved += 1
+            print(f"  UNRESOLVED {path}: {text!r} matches nothing — genuine drift, decide by hand")
+        elif len(hits) > 1 and int(lineno) not in hits:
             ambiguous += 1
-            print(f"  AMBIGUOUS {path}: {text!r} matches lines {hits} — decide by hand")
-            continue
-        want = int(lineno) if int(lineno) in hits else hits[0]
-        if want != int(lineno):
+            print(f"  AMBIGUOUS {path}: {text!r} matches {hits} — decide by hand")
+        elif int(lineno) not in hits:
             moved += 1
-            print(f"  {path}:{lineno} -> :{want}   ({text!r})")
-            b["ref"] = f"{path}:{want}"
+            print(f"  {path}:{lineno} -> :{hits[0]}   ({text!r})")
+            b["ref"] = f"{path}:{hits[0]}"
         else:
             fine += 1
+        out.append(b)
 
-    print(f"\n{a.id}: {moved} moved, {fine} already correct, {ambiguous} ambiguous, "
-          f"{missing} unresolvable, {pathless} without anchor_text")
-    if not moved:
+    print(f"\n{a.id}: {moved} moved, {fixed} text-repaired, {deduped} duplicates dropped, "
+          f"{fine} already correct, {ambiguous} ambiguous, {unresolved} unresolved")
+    if not (moved or fixed or deduped):
         return 0
     if not a.write:
-        print("REPORT ONLY — re-run with --write to apply through node.py anchor")
+        print("REPORT ONLY — re-run with --write")
         return 0
 
     args = []
-    for b in blocks:
-        args += ["--context-block", spec(b)]
-    r = subprocess.run([sys.executable, "-B", str(NODE), "anchor", str(d), "--id", a.id, *args],
-                       capture_output=True, text=True)
+    for b in out:
+        args += ["--value", spec(b)]
+    r = subprocess.run(
+        [sys.executable, "-B", str(NODE), "replace", str(d), "--id", a.id,
+         "--field", "context_blocks", *args],
+        capture_output=True, text=True)
     print((r.stdout + r.stderr).strip())
     return r.returncode
 
