@@ -478,9 +478,12 @@ and why startup REFUSES without `models.embed_content`. Hylla ships no default e
 rule), so the devserver cannot start undeclared and no compiled fallback may be added to make it.
 
 **⚠ HOSTED CI IS STRICTLY WEAKER THAN THIS GATE, SO A GREEN CI CONFIRMS ONLY PART OF IT.** Re-derived
-from `.github/workflows/ci.yml`: root CI runs **four jobs — `lint`, `test`, `frontend-static`,
-`cascade-records`**. `cascade-records` runs `check_nodes.py` and is report-only on record CONTENT;
-it fails only when the record directory is empty or the checker itself went silent.
+from `.github/workflows/ci.yml`: root CI runs **THREE jobs — `lint`, `test`, `frontend-static`**.
+The former `cascade-records` tier is GONE: `docs/cascades/` is no longer version controlled, so a
+checkout has zero record directories and the job failed on its own zero-directories guard — a tier
+that could only prove nothing. Record checking runs LOCALLY, where the records live, via
+`check_nodes.py` and the commit-time hook. That tooling is TEMPORARY BY INTENT and goes away when
+Hylla's own workflows and kanban carry the work; do not reinstate a CI tier for it.
 `lint` + `test` are the six Rust commands: `xtask env-guard`, `xtask test-doubles-guard`, `cargo fmt --all -- --check`, `cargo
 clippy --all-targets --all-features --workspace -D warnings`, `cargo nextest run --no-run`, and
 `cargo nextest run --no-fail-fast`. `frontend-static` adds `tsc --noEmit -p tsconfig.e2e.json` and
