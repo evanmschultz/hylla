@@ -611,6 +611,47 @@ mod tests {
         }
     }
 
+    /// COMPLETENESS: the walk visited every declaration the region holds. BOTH
+    /// counts are computed HERE from the parameter, so neither exists as a
+    /// literal at any call site — a call-site count replaced by the value that
+    /// is correct for production today is indistinguishable from the derivation
+    /// and rots the moment a declaration is added. A synthetic region of KNOWN
+    /// size is what makes the derivedness observable.
+    ///
+    /// A TRIPWIRE against a future edit that stops the walk early, never a floor:
+    /// a floor below the population is a sample wearing a universal's clothes.
+    fn assert_walk_is_complete(code: &str) {
+        let (inspected, _) = scan_signatures(code);
+        let declared = code.matches("fn ").count();
+        assert_eq!(
+            inspected, declared,
+            "signature scan inspected {inspected} of the {declared} `fn` declarations the region holds — it stopped early"
+        );
+    }
+
+    #[test]
+    fn both_counts_follow_the_input_never_a_constant() {
+        // TWO regions of DIFFERENT known size, so no single constant can satisfy
+        // both — including the one that is correct for the production region
+        // today, which is what a real future edit would introduce.
+        let three =
+            "fn a() {}\nfn b(kind: PromptKind) {}\nfn c<F: Fn(&str) -> String>(render: F) {}";
+        assert_eq!(
+            scan_signatures(three),
+            (3, None),
+            "the inspected count does not follow the input"
+        );
+        assert_walk_is_complete(three);
+
+        let one = "fn only(kind: PromptKind) {}";
+        assert_eq!(
+            scan_signatures(one),
+            (1, None),
+            "the inspected count does not follow the input"
+        );
+        assert_walk_is_complete(one);
+    }
+
     /// The signature walk, factored out so a synthetic signature can drive the
     /// SAME recogniser the file guard drives: the escape shapes it must reject
     /// cannot be added to production, and a second copy would drift from this
@@ -635,9 +676,23 @@ mod tests {
             // real parameter list — and the counts stay EQUAL under that
             // escape, so completeness cannot see it. The parameter list is the
             // first `(` at angle-depth zero.
-            let name_end = rest
+            // The name must be REACHED before it can be scanned past, and two
+            // things sit between the token and it: the token match consumes one
+            // space only, so further whitespace is still ahead; and a raw
+            // identifier opens with a `#`, which is neither alphanumeric nor
+            // underscore. A scan starting at the cursor and stopping at the
+            // first non-word character lands INSIDE the name in both cases, and
+            // the bound's own `(` is then read as the parameter list.
+            let name_from = rest.len() - rest.trim_start().len();
+            let ident_from = name_from
+                + if rest[name_from..].starts_with("r#") {
+                    2
+                } else {
+                    0
+                };
+            let name_end = rest[ident_from..]
                 .find(|c: char| !c.is_alphanumeric() && c != '_')
-                .unwrap_or(rest.len());
+                .map_or(rest.len(), |offset| ident_from + offset);
             let after_name =
                 name_end + rest[name_end..].len() - rest[name_end..].trim_start().len();
             let params_from = if rest[after_name..].starts_with('<') {
@@ -748,6 +803,38 @@ mod tests {
             scan_signatures(nested).1.map(|(word, _)| word),
             Some("profile")
         );
+
+        // A RAW IDENTIFIER: the `#` is neither alphanumeric nor underscore, so
+        // a name scan that stops at the first such character never leaves the
+        // name and the bound's `(` becomes the parameter list.
+        let raw = "fn r#type<F: Fn(&str) -> String>(topic: &str) { }";
+        assert_eq!(
+            scan_signatures(raw),
+            (1, Some(("topic", "topic: &str".to_string()))),
+            "a raw identifier hid a forbidden parameter behind its bound"
+        );
+
+        // EXTRA WHITESPACE after the token: the match consumes one space, so a
+        // scan starting at the cursor stops at offset zero and never advances
+        // onto the name at all.
+        let spaced = "fn  f<F: Fn(&str) -> String>(profile: &str) { }";
+        assert_eq!(
+            scan_signatures(spaced),
+            (1, Some(("profile", "profile: &str".to_string()))),
+            "extra whitespace after the token hid a forbidden parameter behind its bound"
+        );
+
+        // DISCRIMINATION for both: the same two spellings without a forbidden
+        // word must PASS, so reaching the name cannot be faked by rejecting
+        // every raw identifier or every doubled space.
+        assert_eq!(
+            scan_signatures("fn r#type<F: Fn(&str) -> String>(render: F) { }"),
+            (1, None)
+        );
+        assert_eq!(
+            scan_signatures("fn  f<F: Fn(&str) -> String>(render: F) { }"),
+            (1, None)
+        );
     }
 
     #[test]
@@ -758,13 +845,26 @@ mod tests {
         // SCOPE: it reads the PRODUCTION half of THIS FILE's own bytes and says
         // nothing about a parameter added elsewhere.
         //
-        // SHAPE: it recognises `fn NAME<BOUND>(PARAMS)` as source TEXT, skipping
-        // a parenthesised bound to reach PARAMS. Spellings it does NOT read: a
-        // signature produced by macro expansion, since only the invocation is in
-        // these bytes; and any forbidden axis reached indirectly — through a
-        // type alias, or as a field of a parameter's struct — because the check
-        // is over parameter TEXT, never types. A `fn ` inside a string literal
-        // or block comment IS scanned, which can only add a rejection.
+        // SHAPE, stated as what the recogniser ACTUALLY READS: source TEXT, on
+        // the literal token `fn ` — the two characters and ONE space. From the
+        // token it skips whitespace, allows an `r#` prefix, takes the name up to
+        // the first character that is neither alphanumeric nor underscore, skips
+        // a balanced `<..>` treating `->` as closing nothing, and reads the
+        // first balanced `(..)` after that as PARAMS. The word check is a
+        // lowercased substring search over that PARAMS text.
+        //
+        // NAMED RESIDUALS, each still evading it: a signature produced by MACRO
+        // EXPANSION, since only the invocation is in these bytes; a forbidden
+        // axis reached INDIRECTLY — through a type alias, or as a field of a
+        // parameter's struct — because the check is over parameter text, never
+        // types; a BLOCK COMMENT between the token and the name, whose own text
+        // is taken as the name so a following parenthesised bound is again read
+        // as the parameter list; and `fn` separated from its name by anything
+        // that is not a space, such as a TAB or a newline, which is not the
+        // token at all and is therefore neither declared nor inspected — the two
+        // counts agree on its absence rather than drifting. A `fn ` inside a
+        // string literal or block comment IS scanned, which can only add a
+        // rejection.
         let src = include_str!("mod.rs");
         let prod = src
             .split_once("#[cfg(test)]")
@@ -778,23 +878,13 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
 
-        // COMPLETENESS IS DERIVED FROM THE REGION, never a literal floor: a
-        // floor below the population is a sample wearing a universal's clothes.
-        // The equality is structural over the file as it stands — it is a
-        // TRIPWIRE against a future edit that stops the walk early, not a check
-        // that can drift on today's bytes, and it grows with the file.
-        let declared = code.matches("fn ").count();
-
-        let (inspected, forbidden) = scan_signatures(&code);
+        let (_, forbidden) = scan_signatures(&code);
         if let Some((word, params)) = &forbidden {
             panic!(
                 "a production signature here takes a {word:?} parameter ({params}) — topic is not a registry dimension"
             );
         }
-        assert_eq!(
-            inspected, declared,
-            "signature scan inspected {inspected} of the {declared} `fn` declarations the production region holds — it stopped early"
-        );
+        assert_walk_is_complete(&code);
 
         // POSITIVE CONTROL on the rejection: production carries none of these
         // words, so a set quietly narrowed would still report green. The list is
