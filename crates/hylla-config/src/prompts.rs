@@ -2,9 +2,9 @@
 //!
 //! Prompt coverage is measured over USER-DECLARED semantic kinds, so the map
 //! from a raw ingest kind onto a semantic kind is a DECLARATION an operator
-//! edits, never a compiled fold. A raw kind no layer declares FAILS LOUD naming
-//! that kind: passing it through would serve some other type's prompt while
-//! reading as success.
+//! edits, never a compiled fold. A raw kind no layer declares, and whose
+//! namespace declares no fallback, FAILS LOUD naming that kind: passing it
+//! through would serve some other type's prompt while reading as success.
 //!
 //! Key resolution only. WHERE a template BODY comes from is a separate axis;
 //! nothing here resolves a body.
@@ -39,6 +39,22 @@ use crate::provenance::Resolved;
 /// The required entries carry the EXPECTED registry key rather than leaving a
 /// consumer to derive one. A gate that authors its own pair-to-key table can
 /// only prove a pair resolves to SOME registered key, never to the RIGHT one.
+///
+/// One entry per namespace may spell its raw kind `<namespace>.*`, declaring a
+/// FALLBACK the reader consults only after the exact lookup misses. The `code.*`
+/// universe is the outline node-kind set of every grammar the parser ships,
+/// selected there by a predicate this crate cannot see, so it is OPEN and no
+/// enumeration can be total; a per-grammar kind list would also be the
+/// per-language duplication the enrichment eligibility policy already rejects.
+/// Totality is therefore a property of the fallback ARM, not of the list above
+/// it. A namespace declaring NO fallback keeps the loud refusal: `doc.*` and
+/// `book.*` are minted by our own builders and are closed sets, so an unexpected
+/// kind there is a defect to surface rather than a kind to absorb.
+///
+/// The fallback requires NO template. That is a real limit and not an oversight:
+/// the declaration becomes total while prompt coverage for the fallback semantic
+/// does not, so a kind reaching it has a declared home and still no registered
+/// body.
 pub const PROMPT_TAXONOMY_DEFAULTS_TOML: &str = r#"
 [prompts]
 node_types = [
@@ -54,6 +70,7 @@ node_types = [
   { raw = "code.ConfigBlock", semantic = "config_block", required = [{ action = "summarize", key = "code.config_block" }] },
   { raw = "code.Package", semantic = "package", required = [{ action = "summarize", key = "code.package" }] },
   { raw = "code.Project", semantic = "project", required = [{ action = "summarize", key = "code.project" }] },
+  { raw = "code.*", semantic = "code_block", required = [] },
   { raw = "doc.File", semantic = "paper", required = [{ action = "summarize", key = "paper.paper" }] },
   { raw = "doc.Chunk", semantic = "paper_chunk", required = [{ action = "summarize", key = "paper.chunk" }] },
   { raw = "doc.Section", semantic = "paper_section", required = [{ action = "summarize", key = "paper.section" }] },
@@ -69,6 +86,18 @@ node_types = [
 
 /// Dotted cascade key for the taxonomy declaration.
 const NODE_TYPES_KEY: &str = "prompts.node_types";
+
+/// Raw-kind suffix reserving an entry as its namespace's fallback. No grammar
+/// spells a node kind this way, so the reservation cannot collide with a real
+/// kind an operator might want to declare exactly.
+const NAMESPACE_FALLBACK_SUFFIX: &str = "*";
+
+/// The fallback key for `raw`, or `None` when `raw` carries no namespace at all
+/// — a bare kind belongs to no declared namespace and so reaches no fallback.
+fn namespace_fallback_key(raw: &str) -> Option<String> {
+    let (namespace, _) = raw.split_once('.')?;
+    Some(format!("{namespace}.{NAMESPACE_FALLBACK_SUFFIX}"))
+}
 
 /// One declared semantic node type plus the templates it requires.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,28 +216,53 @@ fn builtin_node_types() -> Result<BTreeMap<String, NodeType>, ConfigError> {
 /// `settings` is the settings-layer map passed as a VALUE — this crate reads
 /// env and config files, never settings.db.
 ///
+/// EXACT before FALLBACK, across all three layers: the namespace fallback is
+/// consulted only once no layer names `raw` itself. Consulting it first would
+/// leave every exact entry dead while every lookup still reported success.
+///
 /// # Errors
 ///
-/// [`ConfigError::MissingKey`] naming the raw kind when NO layer declares it.
-/// Passing an undeclared kind through would serve another type's template while
-/// reading as success, which is exactly the fold this declaration supersedes.
-/// Declaration-level failures propagate from [`resolve_declared_node_types`].
+/// [`ConfigError::MissingKey`] naming the raw kind when no layer declares it and
+/// its namespace declares no fallback. Passing an undeclared kind through would
+/// serve another type's template while reading as success, which is exactly the
+/// fold this declaration supersedes. Declaration-level failures propagate from
+/// [`resolve_declared_node_types`].
 pub fn resolve_node_type(
     raw: &str,
     cascade: &Cascade,
     settings: &BTreeMap<String, NodeType>,
 ) -> Result<Resolved<NodeType>, ConfigError> {
     let declared = resolve_declared_node_types(cascade)?;
-    let declaration = declared.value.get(raw).map(|node_type| Resolved {
-        value: node_type.clone(),
-        provenance: declared.provenance.clone(),
-    });
-    resolve_layered(
-        &format!("{NODE_TYPES_KEY}.{raw}"),
-        builtin_node_types()?.remove(raw),
-        declaration,
-        settings.get(raw).cloned(),
-    )
+    let builtin = builtin_node_types()?;
+
+    let mut keys = vec![raw.to_owned()];
+    if let Some(fallback) = namespace_fallback_key(raw) {
+        if fallback != raw {
+            keys.push(fallback);
+        }
+    }
+
+    for key in &keys {
+        let declaration = declared.value.get(key).map(|node_type| Resolved {
+            value: node_type.clone(),
+            provenance: declared.provenance.clone(),
+        });
+        let builtin_value = builtin.get(key).cloned();
+        let stored = settings.get(key).cloned();
+        if declaration.is_none() && builtin_value.is_none() && stored.is_none() {
+            continue;
+        }
+        return resolve_layered(
+            &format!("{NODE_TYPES_KEY}.{key}"),
+            builtin_value,
+            declaration,
+            stored,
+        );
+    }
+
+    // Names the RAW kind, never the fallback key it reached for: the caller
+    // holds the former and would have to guess the latter.
+    Err(ConfigError::MissingKey(format!("{NODE_TYPES_KEY}.{raw}")))
 }
 
 #[cfg(test)]
@@ -292,14 +346,22 @@ mod tests {
     /// STATED LIMIT: this sees the DECLARATION only. It cannot tell whether a
     /// declared key names a body anything registers — that comparison needs a
     /// crate able to see both sides.
+    ///
+    /// A namespace-fallback entry is EXCLUDED, not overlooked: it deliberately
+    /// requires no template, so a kind reaching it has a declared semantic and
+    /// no registered body. Prompt coverage for that semantic is a separate axis
+    /// and is NOT claimed here.
     #[test]
-    fn prompts_taxonomy_every_shipped_entry_resolves_and_names_a_required_key() {
+    fn prompts_taxonomy_every_shipped_exact_entry_resolves_and_names_a_required_key() {
         let cascade = defaults_cascade();
         let declared = resolve_declared_node_types(&cascade)
             .expect("the shipped declaration parses")
             .value;
 
-        for raw in declared.keys() {
+        for raw in declared
+            .keys()
+            .filter(|raw| !raw.ends_with(NAMESPACE_FALLBACK_SUFFIX))
+        {
             let got = resolve_node_type(raw, &cascade, &BTreeMap::new())
                 .unwrap_or_else(|err| panic!("declared {raw} does not resolve: {err:?}"));
 
@@ -313,6 +375,94 @@ mod tests {
                     .iter()
                     .any(|required| !required.key.is_empty()),
                 "{raw} carries no required entry with a non-empty key"
+            );
+        }
+    }
+
+    /// The code namespace's fallback key, spelled from the production constant
+    /// rather than re-typed, so renaming the reservation cannot leave a test
+    /// asserting the old spelling.
+    fn code_fallback_raw() -> String {
+        format!("code.{NAMESPACE_FALLBACK_SUFFIX}")
+    }
+
+    /// RANGES STRUCTURALLY, which is the whole point: every subject is BUILT
+    /// HERE and no grammar emits it, so nothing is sampled from a list that a
+    /// future grammar could outgrow. Resolving a DECLARED kind would prove only
+    /// that the declaration covers itself.
+    #[test]
+    fn prompts_taxonomy_any_constructed_code_suffix_resolves_through_the_namespace_fallback() {
+        let cascade = defaults_cascade();
+        let declared = resolve_declared_node_types(&cascade)
+            .expect("the shipped declaration parses")
+            .value;
+        // Read, never asserted here: the observable is RESOLUTION SUCCEEDING for
+        // a kind nothing declares, so no setup step may fail ahead of it.
+        let fallback = declared.get(&code_fallback_raw()).cloned();
+
+        // Every declared suffix run together: derived from the declaration at
+        // run time, and grows with it, so it can never coincide with an entry.
+        let concatenated: String = declared
+            .keys()
+            .filter_map(|raw| raw.split_once('.'))
+            .map(|(_, suffix)| suffix)
+            .collect();
+
+        for suffix in [
+            // No word a grammar builds a node-kind spelling out of, so the
+            // parser's private outline predicate cannot select it.
+            "zqv_wxyz".to_owned(),
+            // Built by concatenation at run time rather than written whole.
+            format!("{}{}", "Frobnicate", "Widget"),
+            concatenated,
+        ] {
+            let raw = format!("code.{suffix}");
+            assert!(
+                !declared.contains_key(&raw),
+                "{raw} is a declared entry, so it cannot exercise the fallback"
+            );
+
+            let got = resolve_node_type(&raw, &cascade, &BTreeMap::new())
+                .unwrap_or_else(|err| panic!("{raw} reached no declaration route: {err:?}"));
+
+            if let Some(fallback) = &fallback {
+                assert_eq!(
+                    &got.value, fallback,
+                    "{raw} did not resolve through the namespace fallback"
+                );
+            }
+        }
+    }
+
+    /// The mutation a totality check CANNOT see: a fallback consulted first
+    /// leaves every exact entry dead while every lookup still succeeds. The
+    /// population is read off the public reader at run time, never listed.
+    #[test]
+    fn prompts_taxonomy_exact_entries_still_win_over_the_namespace_fallback() {
+        let cascade = defaults_cascade();
+        let builtin = builtin_node_types().expect("the shipped declaration parses");
+        let fallback_raw = code_fallback_raw();
+        // Read, never required: the ranging assertion below is the oracle and
+        // stands whether or not a fallback is declared, so deleting the fallback
+        // cannot masquerade as this clause failing.
+        let fallback = builtin.get(&fallback_raw).cloned();
+
+        for (raw, want) in builtin.iter().filter(|(raw, _)| *raw != &fallback_raw) {
+            // Positive control on the oracle itself: an exact entry sharing the
+            // fallback's semantic could not distinguish the two arms.
+            if let Some(fallback) = &fallback {
+                assert_ne!(
+                    want.semantic, fallback.semantic,
+                    "{raw} shares the fallback's semantic, so this assertion cannot discriminate"
+                );
+            }
+
+            let got = resolve_node_type(raw, &cascade, &BTreeMap::new())
+                .unwrap_or_else(|err| panic!("declared {raw} does not resolve: {err:?}"));
+
+            assert_eq!(
+                &got.value, want,
+                "{raw} resolved to something other than its own declared entry"
             );
         }
     }
@@ -425,6 +575,29 @@ mod tests {
         assert_override_of_one_kind_isolates_every_other("book.Chapter");
     }
 
+    /// Layering exercised over the ADDED population: redeclaring the fallback
+    /// leaves every exact entry on its own layer, and the stored fallback is
+    /// what an undeclared kind then reaches — so the fallback is a layered key
+    /// like any other rather than a special case outside the cascade.
+    #[test]
+    fn prompts_taxonomy_settings_override_of_the_namespace_fallback_isolates_every_other_kind() {
+        let fallback_raw = code_fallback_raw();
+        assert_override_of_one_kind_isolates_every_other(&fallback_raw);
+
+        let cascade = defaults_cascade();
+        let stored = node_type("stored-fallback", "summarize", "code.function");
+        let settings = BTreeMap::from([(fallback_raw.clone(), stored.clone())]);
+
+        let got = resolve_node_type("code.zqv_wxyz", &cascade, &settings)
+            .expect("an undeclared kind reaches the fallback");
+
+        assert_eq!(got.value, stored);
+        assert_eq!(
+            got.provenance,
+            Provenance::Settings(format!("{NODE_TYPES_KEY}.{fallback_raw}"))
+        );
+    }
+
     /// Cross-declaration guard: a raw kind THIS CRATE's ingest declaration names
     /// as a file root must resolve on the prompt path, or two shipped
     /// declarations disagree and a corpus rooted on a kind we ourselves declare
@@ -460,23 +633,42 @@ mod tests {
         );
     }
 
+    /// The refusal the fallback must NOT soften. Both subjects are undeclared:
+    /// one sits outside every declared namespace, the other inside a namespace
+    /// that declares exact entries but NO fallback. A fallback applying to any
+    /// raw kind rather than only within a declared namespace would answer both.
     #[test]
-    fn prompts_taxonomy_kind_in_no_layer_fails_loud_naming_that_raw_kind() {
+    fn prompts_taxonomy_kind_with_no_declared_namespace_fallback_fails_loud_naming_it() {
         let (_dir, _path, cascade) = file_cascade(OTHER_KIND_ONLY);
+        let builtin = builtin_node_types().expect("the shipped declaration parses");
 
-        let err = resolve_node_type("code.Widget", &cascade, &BTreeMap::new())
-            .expect_err("an undeclared raw kind is never passed through");
+        for raw in ["widget.Thing", "doc.Widget"] {
+            // Namespace split done HERE rather than through the production
+            // helper: a precondition that calls the code under test fires ahead
+            // of the refusal assertion and reports setup instead of detection.
+            let (namespace, _) = raw
+                .split_once('.')
+                .expect("both subjects carry a namespace");
+            assert!(
+                !builtin.contains_key(&format!("{namespace}.{NAMESPACE_FALLBACK_SUFFIX}"))
+                    && !builtin.contains_key(raw),
+                "{raw} is declared somewhere, so refusing it proves nothing"
+            );
 
-        match &err {
-            ConfigError::MissingKey(key) => {
-                assert_eq!(key, "prompts.node_types.code.Widget");
+            let err = resolve_node_type(raw, &cascade, &BTreeMap::new())
+                .expect_err("an undeclared raw kind is never passed through");
+
+            match &err {
+                ConfigError::MissingKey(key) => {
+                    assert_eq!(key, &format!("{NODE_TYPES_KEY}.{raw}"));
+                }
+                other => panic!("expected MissingKey for {raw}, got {other:?}"),
             }
-            other => panic!("expected MissingKey, got {other:?}"),
+            assert!(
+                err.to_string().contains(raw),
+                "the rendered error must name the raw kind: {err}"
+            );
         }
-        assert!(
-            err.to_string().contains("code.Widget"),
-            "the rendered error must name the raw kind: {err}"
-        );
     }
 
     #[test]
