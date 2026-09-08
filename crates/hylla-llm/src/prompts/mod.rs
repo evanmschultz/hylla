@@ -611,41 +611,70 @@ mod tests {
         }
     }
 
-    #[test]
-    fn guard_no_production_signature_here_takes_a_topic_parameter() {
-        // GUARD. STATED COVERAGE LIMIT: it scans the PRODUCTION half of THIS
-        // FILE's own bytes and says nothing about a parameter added elsewhere.
-        let src = include_str!("mod.rs");
-        let prod = src
-            .split_once("#[cfg(test)]")
-            .expect("this file declares a test module")
-            .0;
-        // Comment lines go first: the rule must be able to NAME the words it
-        // forbids, in prose, without tripping over itself.
-        let code: String = prod
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("//"))
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        // COMPLETENESS IS DERIVED FROM THE REGION, never a literal floor: a
-        // floor below the population is a sample wearing a universal's clothes.
-        // This is the count the walk must match, and it grows with the file.
-        let declared = code.matches("fn ").count();
-
+    /// The signature walk, factored out so a synthetic signature can drive the
+    /// SAME recogniser the file guard drives: the escape shapes it must reject
+    /// cannot be added to production, and a second copy would drift from this
+    /// one. Returns the number of `fn ` tokens inspected and the first
+    /// forbidden parameter found, so the caller owns both assertions.
+    ///
+    /// PANICS rather than returning on a signature it cannot parse: a quiet
+    /// stop is indistinguishable from a completed walk at the caller's count.
+    fn scan_signatures(code: &str) -> (usize, Option<(&'static str, String)>) {
         let mut inspected = 0usize;
-        let mut rest = code.as_str();
+        let mut forbidden: Option<(&'static str, String)> = None;
+        let mut rest = code;
         while let Some(at) = rest.find("fn ") {
             rest = &rest[at + "fn ".len()..];
             // `rest` is always a suffix of `code`, so this locates the token
             // just consumed — the position the failure paths below must name.
             let byte = code.len() - rest.len();
             let line = code[..byte].lines().count();
-            let Some(open) = rest.find('(') else {
+
+            // A PARENTHESISED GENERIC BOUND owns the first `(` after the token,
+            // so a scan that takes it balances on the BOUND and never reads the
+            // real parameter list — and the counts stay EQUAL under that
+            // escape, so completeness cannot see it. The parameter list is the
+            // first `(` at angle-depth zero.
+            let name_end = rest
+                .find(|c: char| !c.is_alphanumeric() && c != '_')
+                .unwrap_or(rest.len());
+            let after_name =
+                name_end + rest[name_end..].len() - rest[name_end..].trim_start().len();
+            let params_from = if rest[after_name..].starts_with('<') {
+                let mut depth = 0usize;
+                let mut prev = '\0';
+                let mut end = None;
+                for (offset, ch) in rest[after_name..].char_indices() {
+                    match ch {
+                        '<' => depth += 1,
+                        // `->` inside a bound closes nothing.
+                        '>' if prev != '-' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = Some(after_name + offset);
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    prev = ch;
+                }
+                let Some(end) = end else {
+                    panic!(
+                        "signature scan found no balanced `>` for the generic bound at region line {line} (byte {byte}) — stopping here would be indistinguishable from a completed walk"
+                    )
+                };
+                end
+            } else {
+                after_name
+            };
+
+            let Some(open) = rest[params_from..].find('(') else {
                 panic!(
                     "signature scan hit a `fn` token with no parameter list at region line {line} (byte {byte}) — stopping here would be indistinguishable from a completed walk"
                 )
             };
+            let open = params_from + open;
             let mut depth = 0usize;
             let mut close = None;
             for (offset, ch) in rest[open..].char_indices() {
@@ -668,14 +697,99 @@ mod tests {
             };
             let params = &rest[open + 1..close];
             inspected += 1;
-            if let Some(word) = forbidden_word_in(params) {
-                panic!(
-                    "a production signature here takes a {word:?} parameter ({params}) — topic is not a registry dimension"
-                );
+            if forbidden.is_none() {
+                if let Some(word) = forbidden_word_in(params) {
+                    forbidden = Some((word, params.to_string()));
+                }
             }
             // Resume just past this `fn` token rather than past its parameter
             // list, so the walk visits every `fn ` the region holds one for one
             // and the two counts cannot drift for any reason but an early stop.
+        }
+        (inspected, forbidden)
+    }
+
+    #[test]
+    fn a_parenthesised_generic_bound_cannot_hide_a_forbidden_parameter() {
+        // The escape: the first `(` after the token belongs to the BOUND, so a
+        // scan that takes it reads `&str` as the parameter list, finds no
+        // forbidden word, and counts the signature as inspected. `Fn(` is
+        // capital-F with no space, so it is neither a walk stop nor a member of
+        // the declared population — inspected and declared stay EQUAL and the
+        // completeness tripwire is blind to it. Hence its own observable.
+        let escape = "pub fn lookup<F: Fn(&str) -> String>(kind: PromptKind, topic: &str) -> Result<Template, PromptError> { }";
+        let (inspected, forbidden) = scan_signatures(escape);
+        assert_eq!(
+            inspected,
+            escape.matches("fn ").count(),
+            "the bound-skipping walk must still visit each `fn ` token once"
+        );
+        assert_eq!(
+            forbidden.as_ref().map(|(word, _)| *word),
+            Some("topic"),
+            "a parenthesised generic bound hid a forbidden parameter from the scan"
+        );
+        assert!(
+            forbidden
+                .as_ref()
+                .is_some_and(|(_, params)| params.contains("kind: PromptKind")),
+            "the scan read the BOUND rather than the parameter list: {forbidden:?}"
+        );
+
+        // DISCRIMINATION: the same shape without a forbidden word must PASS, so
+        // clause 1 cannot be satisfied by a scan that rejects every bound.
+        let benign =
+            "pub fn lookup<F: Fn(&str) -> String>(kind: PromptKind, render: F) -> Template { }";
+        assert_eq!(scan_signatures(benign), (1, None));
+
+        // A nested bound whose own `->` and `>>` must not close the angle span.
+        let nested = "fn f<F: Fn() -> Box<dyn Fn(&str) -> String>>(profile: &str) { }";
+        assert_eq!(
+            scan_signatures(nested).1.map(|(word, _)| word),
+            Some("profile")
+        );
+    }
+
+    #[test]
+    fn guard_no_production_signature_here_takes_a_topic_parameter() {
+        // GUARD, tier-2 SYNTAX RECOGNISER (CASCADE_METHODOLOGY 2.9). TWO STATED
+        // LIMITS, both real; neither is designed away.
+        //
+        // SCOPE: it reads the PRODUCTION half of THIS FILE's own bytes and says
+        // nothing about a parameter added elsewhere.
+        //
+        // SHAPE: it recognises `fn NAME<BOUND>(PARAMS)` as source TEXT, skipping
+        // a parenthesised bound to reach PARAMS. Spellings it does NOT read: a
+        // signature produced by macro expansion, since only the invocation is in
+        // these bytes; and any forbidden axis reached indirectly — through a
+        // type alias, or as a field of a parameter's struct — because the check
+        // is over parameter TEXT, never types. A `fn ` inside a string literal
+        // or block comment IS scanned, which can only add a rejection.
+        let src = include_str!("mod.rs");
+        let prod = src
+            .split_once("#[cfg(test)]")
+            .expect("this file declares a test module")
+            .0;
+        // Comment lines go first: the rule must be able to NAME the words it
+        // forbids, in prose, without tripping over itself.
+        let code: String = prod
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        // COMPLETENESS IS DERIVED FROM THE REGION, never a literal floor: a
+        // floor below the population is a sample wearing a universal's clothes.
+        // The equality is structural over the file as it stands — it is a
+        // TRIPWIRE against a future edit that stops the walk early, not a check
+        // that can drift on today's bytes, and it grows with the file.
+        let declared = code.matches("fn ").count();
+
+        let (inspected, forbidden) = scan_signatures(&code);
+        if let Some((word, params)) = &forbidden {
+            panic!(
+                "a production signature here takes a {word:?} parameter ({params}) — topic is not a registry dimension"
+            );
         }
         assert_eq!(
             inspected, declared,
