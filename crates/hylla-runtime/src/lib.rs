@@ -208,16 +208,27 @@ pub mod run {
         /// bound different resources; folding them into one constant would compile in a coupling
         /// the user never declared.
         pub spawn_concurrency: usize,
-        /// Buffered events a lagging subscriber may fall behind by before it is told it lagged.
-        pub event_capacity: usize,
+        /// THE emitter for `settings`. Its lifetime is the DATABASE's, not this run's, so the
+        /// caller that opened the database owns it and multiplexes every run through it.
+        ///
+        /// Assembly cannot mint one: an [`EventEmitter`] namespaces its ids by generator alone —
+        /// milliseconds plus a per-generator counter, carrying no run or emitter identity — so two
+        /// emitters over one database whose first emits share a millisecond both mint counter zero
+        /// and collide on the log's primary key. Concurrent runs against one database are the
+        /// normal working state, which makes that collision reachable rather than narrow. The
+        /// emitter's own docs state the rule: never one-emitter-per-run on a shared database.
+        ///
+        /// Shared as an [`Arc`] because the engine keeps it for the run's whole duration while the
+        /// caller keeps it for the database's.
+        pub emitter: Arc<EventEmitter>,
         /// Replay seed pinning every conditional predicate's deterministic clock/rng.
         pub hook_seed: u64,
         /// Backoff for a failing spawn.
         pub retry: RetryPolicy,
     }
 
-    /// THE ASSEMBLY SITE: resolve the declared route table, build the spawner, the emitter and the
-    /// engine, and drive the admitted run to a terminal disposition.
+    /// THE ASSEMBLY SITE: resolve the declared route table, build the spawner and the engine over
+    /// the caller's emitter, and drive the admitted run to a terminal disposition.
     ///
     /// This is the production caller the engine has never had. Composition is wiring ONLY — the
     /// run's shape is entirely the user's definition, and every bound above is declared.
@@ -250,14 +261,10 @@ pub mod run {
             composition.audit,
             composition.run_root,
         );
-        let emitter = Arc::new(EventEmitter::new(
-            composition.settings,
-            composition.event_capacity,
-        ));
         let engine = Engine::new(
             spawner,
             StepCache::new(composition.step_cache_root),
-            emitter,
+            composition.emitter,
             composition.step_concurrency,
             composition.retry,
         );
