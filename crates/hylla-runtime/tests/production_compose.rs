@@ -3,8 +3,10 @@
 //! THE ORACLE RESTS ON THE PROMOTED `audit.db` RUN, not on the event log alone. The emitter is
 //! handed to assembly, so every lifecycle row is within assembly's own reach and an oracle reading
 //! those rows would be trusting evidence the code under test produces. The promoted run is written
-//! inside the SPAWNER, downstream of a seeded RunDir, an authority mint, a real child process and
-//! a transcript hash — assembly delegates to that, it cannot impersonate it.
+//! inside the SPAWNER, and the drive leg is handed no audit handle to write one with:
+//! `RunComposition` carries no audit field, `run_admitted` takes no `AuditDb`, and the spawner
+//! keeps its own handle private. The residual is that this crate still depends on `hylla-audit`
+//! for admission, so code inside it can open a database of its own.
 //!
 //! The event log stays part of the evidence, layered: a started row, a terminal row, and a
 //! STEP-LEVEL row naming the DECLARED agent at the definition's own node — because a run over an
@@ -24,7 +26,9 @@ use hylla_audit::AuditDb;
 use hylla_harness::{RunDir, SpawnCredentials, ToolDef};
 use hylla_runtime::admission::mint_and_record_root;
 use hylla_runtime::routes::SpawnInputs;
-use hylla_runtime::run::{RunComposition, admit_run, run_admitted};
+use hylla_runtime::run::{
+    RunComposition, SpawnerComposition, admit_run, resolve_spawner, run_admitted,
+};
 use hylla_settings::{
     AgentRouteRow, ApiAuthMode, EventRow, HarnessProfile as DeclaredProfile,
     OutputMode as DeclaredOutputMode, SettingsDb,
@@ -153,7 +157,10 @@ fn definition() -> WorkflowDefinition {
 /// what separates them — the run tree and the step cache, and nothing else. The emitter is the
 /// subject of the concurrency clause, but it is NOT the only shared mutable state, so a collision
 /// on the audit or settings side is a distinct fault rather than evidence about emitter ownership.
-fn composition(
+///
+/// The audit handle reaches the spawner and stops there: the value handed to `run_admitted` has no
+/// route back to it.
+async fn composition(
     settings: SettingsDb,
     audit: AuditDb,
     emitter: Arc<EventEmitter>,
@@ -161,15 +168,20 @@ fn composition(
     slot: &str,
     inputs: HashMap<String, SpawnInputs>,
 ) -> RunComposition {
-    RunComposition {
+    let spawner = resolve_spawner(SpawnerComposition {
         settings,
         audit,
         policy_root: policy_root(),
         run_root: format!("{base}/runs-{slot}"),
-        step_cache_root: PathBuf::from(format!("{base}/cache-{slot}")),
         spawn_inputs: inputs,
-        step_concurrency: 1,
         spawn_concurrency: 1,
+    })
+    .await
+    .expect("the persisted routes resolve");
+    RunComposition {
+        spawner,
+        step_cache_root: PathBuf::from(format!("{base}/cache-{slot}")),
+        step_concurrency: 1,
         emitter,
         hook_seed: 0,
         retry: RetryPolicy::none(),
@@ -301,13 +313,15 @@ fn promoted_audit_run_id(rows: &[EventRow]) -> String {
     audit_run_id
 }
 
-/// THE PROMOTED AUDIT RUN FOR THE DECLARED AGENT — the evidence assembly cannot write.
+/// THE PROMOTED AUDIT RUN FOR THE DECLARED AGENT — evidence the drive leg holds no capability to
+/// write.
 ///
 /// Every row `assert_the_declared_agent_ran` reads comes out of the emitter the CALLER hands
 /// assembly, so assembly can mint all of them without delegating anything; they establish shape,
-/// never delegation. This record is written in the spawner's promote leg, after a seeded RunDir, an
-/// authority mint, a real child process and a transcript hash, so it exists only if the engine
-/// reached the spawner.
+/// never delegation. This record is written in the spawner's promote leg, and `run_admitted`
+/// receives no `AuditDb` and no field bearing one — the write is a compile error there rather than
+/// an unasserted possibility. Residual: `hylla-runtime` keeps its `hylla-audit` edge for admission,
+/// so `AuditDb::open` stays callable from inside the crate.
 ///
 /// The pointer hop through the event log is emitter-written and forgeable in isolation; it buys a
 /// forger nothing, because the id it names still has to resolve to a real promoted run whose own
@@ -424,7 +438,8 @@ async fn the_production_entry_point_leaves_a_started_and_a_terminal_row_in_the_d
             &base,
             "solo",
             spawn_inputs(),
-        ),
+        )
+        .await,
         CancelToken::new(),
     )
     .await
@@ -523,31 +538,30 @@ async fn two_runs_over_one_database_complete_concurrently_and_each_leaves_its_ow
         );
     }
 
+    // Resolved before the join so the two runs overlap on the DRIVE leg, which is the subject,
+    // rather than on route resolution.
+    let composition_a = composition(
+        settings.clone(),
+        audit.clone(),
+        emitter.clone(),
+        &base,
+        "a",
+        spawn_inputs(),
+    )
+    .await;
+    let composition_b = composition(
+        settings.clone(),
+        audit.clone(),
+        emitter.clone(),
+        &base,
+        "b",
+        spawn_inputs(),
+    )
+    .await;
+
     let (report_a, report_b) = tokio::join!(
-        run_admitted(
-            &admitted[0],
-            composition(
-                settings.clone(),
-                audit.clone(),
-                emitter.clone(),
-                &base,
-                "a",
-                spawn_inputs(),
-            ),
-            CancelToken::new(),
-        ),
-        run_admitted(
-            &admitted[1],
-            composition(
-                settings.clone(),
-                audit.clone(),
-                emitter.clone(),
-                &base,
-                "b",
-                spawn_inputs(),
-            ),
-            CancelToken::new(),
-        ),
+        run_admitted(&admitted[0], composition_a, CancelToken::new()),
+        run_admitted(&admitted[1], composition_b, CancelToken::new()),
     );
 
     let report_a = report_a.expect("run A must not fail on infra");

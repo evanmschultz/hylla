@@ -180,13 +180,16 @@ pub mod run {
         Ok(AdmittedRun { definition, record })
     }
 
-    /// Everything assembly needs that is not the admission itself — every field a caller-resolved
-    /// DECLARATION, never a value this crate picks.
+    /// Everything the SPAWNER needs — every field a caller-resolved DECLARATION, never a value
+    /// this crate picks.
     ///
-    /// Taken as one struct so the entry point's signature stays readable as the four seams meet;
-    /// the alternative is an eleven-argument call whose positional mistakes type-check.
-    pub struct RunComposition {
-        /// Open `settings.db` — the route declarations, and the durable event log.
+    /// THE AUDIT WRITE CAPABILITY ENTERS THE RUN LEG HERE AND NOWHERE ELSE. [`resolve_spawner`]
+    /// consumes this and yields a [`WorkflowAgentSpawner`], whose own `audit` field is private with
+    /// no accessor — so the handle is reachable by the promote leg that must write and by nothing
+    /// downstream. A forgery placed here returns a spawner, not a run report, which is why the
+    /// capability legitimately lives at this end of the split.
+    pub struct SpawnerComposition {
+        /// Open `settings.db` — the route declarations.
         pub settings: SettingsDb,
         /// Open `audit.db` — the spawner promotes each finished agent transcript into it.
         pub audit: AuditDb,
@@ -195,19 +198,84 @@ pub mod run {
         pub policy_root: PathBuf,
         /// Run-tree base every isolated agent RunDir is minted under.
         pub run_root: String,
-        /// Step-result cache root. Distinct from `run_root`: cache survives a run, a RunDir does
-        /// not.
-        pub step_cache_root: PathBuf,
         /// Per-`agent_type` spawn-scoped half of each route (prompt text, identity, live tool
         /// schemas, credentials). Absent for a persisted route = a typed refusal, never a synthesized
         /// spawn.
         pub spawn_inputs: HashMap<String, SpawnInputs>,
+        /// Concurrent harness SPAWNS. Declared separately from [`RunComposition::step_concurrency`]
+        /// because the two bound different resources; folding them into one constant would compile
+        /// in a coupling the user never declared.
+        pub spawn_concurrency: usize,
+    }
+
+    /// Resolve the declared route table against `settings.db` and build the spawner over it.
+    ///
+    /// Separate from [`run_admitted`] so the audit handle stops at the spawner: route resolution
+    /// is what this crate exists to do, so it stays in-crate rather than being exported to the
+    /// caller, but the handle it needs never travels on to the leg that produces a [`RunReport`].
+    ///
+    /// # Errors
+    /// [`RuntimeError::Settings`] and the route-resolution refusals from [`resolve_route_table`] —
+    /// an unknown kind, an absent referent, a route with no spawn inputs.
+    pub async fn resolve_spawner(
+        composition: SpawnerComposition,
+    ) -> Result<WorkflowAgentSpawner, RuntimeError> {
+        let routes = resolve_route_table(
+            &composition.settings,
+            &composition.policy_root,
+            &composition.spawn_inputs,
+        )
+        .await?;
+        Ok(WorkflowAgentSpawner::new(
+            routes,
+            SpawnEngine::new(composition.spawn_concurrency),
+            composition.audit,
+            composition.run_root,
+        ))
+    }
+
+    /// Everything the ENGINE needs that is not the admission itself — every field a caller-resolved
+    /// DECLARATION, never a value this crate picks.
+    ///
+    /// Taken as one struct so the entry point's signature stays readable as the seams meet; the
+    /// alternative is a seven-argument call whose positional mistakes type-check.
+    ///
+    /// NO ROUTE TO AN [`AuditDb`]. The audit handle is confined to [`SpawnerComposition`] and to
+    /// the private field [`WorkflowAgentSpawner`] keeps it in, so the drive leg cannot promote an
+    /// audit row of its own. An oracle over a promoted row is therefore asserting something the
+    /// code under test cannot write — a compile property, not an unasserted possibility.
+    ///
+    /// Nameable from outside, so the two `compile_fail` locks below cannot pass merely because a
+    /// path is wrong:
+    ///
+    /// ```
+    /// fn nameable(_: &hylla_runtime::run::RunComposition, _: &hylla_audit::AuditDb) {}
+    /// ```
+    ///
+    /// No field on the composition:
+    ///
+    /// ```compile_fail
+    /// fn reach(composition: hylla_runtime::run::RunComposition) -> hylla_audit::AuditDb {
+    ///     composition.audit
+    /// }
+    /// ```
+    ///
+    /// No accessor through the spawner it holds:
+    ///
+    /// ```compile_fail
+    /// fn reach(composition: hylla_runtime::run::RunComposition) -> hylla_audit::AuditDb {
+    ///     composition.spawner.audit
+    /// }
+    /// ```
+    pub struct RunComposition {
+        /// The resolved spawner, built by [`resolve_spawner`]. Carries the audit handle privately;
+        /// exposes only `new` and `recover`.
+        pub spawner: WorkflowAgentSpawner,
+        /// Step-result cache root. Distinct from [`SpawnerComposition::run_root`]: cache survives a
+        /// run, a RunDir does not.
+        pub step_cache_root: PathBuf,
         /// Concurrent STEPS the engine schedules.
         pub step_concurrency: usize,
-        /// Concurrent harness SPAWNS. Declared separately from `step_concurrency` because the two
-        /// bound different resources; folding them into one constant would compile in a coupling
-        /// the user never declared.
-        pub spawn_concurrency: usize,
         /// THE emitter for `settings`. Its lifetime is the DATABASE's, not this run's, so the
         /// caller that opened the database owns it and multiplexes every run through it.
         ///
@@ -227,8 +295,8 @@ pub mod run {
         pub retry: RetryPolicy,
     }
 
-    /// THE ASSEMBLY SITE: resolve the declared route table, build the spawner and the engine over
-    /// the caller's emitter, and drive the admitted run to a terminal disposition.
+    /// THE ASSEMBLY SITE: build the engine over the resolved spawner and the caller's emitter, and
+    /// drive the admitted run to a terminal disposition.
     ///
     /// This is the production caller the engine has never had. Composition is wiring ONLY — the
     /// run's shape is entirely the user's definition, and every bound above is declared.
@@ -237,32 +305,22 @@ pub mod run {
     /// a run cannot execute at a scope its capability was not minted for. `hook_seed` is the one
     /// spec field admission has nothing to say about.
     ///
+    /// Takes no [`AuditDb`]: see [`RunComposition`] for why the drive leg is handed no route to
+    /// one.
+    ///
     /// A returned [`RunReport`] carries a run DISPOSITION; an infrastructure fault is an `Err`.
     /// The durable evidence a run happened is the settings event log the emitter writes, not this
     /// return value.
     ///
     /// # Errors
-    /// [`RuntimeError::Settings`] and the route-resolution refusals from
-    /// [`resolve_route_table`]; [`RuntimeError::Engine`] when the run cannot be driven at all.
+    /// [`RuntimeError::Engine`] when the run cannot be driven at all.
     pub async fn run_admitted(
         admitted: &AdmittedRun,
         composition: RunComposition,
         cancel: CancelToken,
     ) -> Result<RunReport, RuntimeError> {
-        let routes = resolve_route_table(
-            &composition.settings,
-            &composition.policy_root,
-            &composition.spawn_inputs,
-        )
-        .await?;
-        let spawner = WorkflowAgentSpawner::new(
-            routes,
-            SpawnEngine::new(composition.spawn_concurrency),
-            composition.audit,
-            composition.run_root,
-        );
         let engine = Engine::new(
-            spawner,
+            composition.spawner,
             StepCache::new(composition.step_cache_root),
             composition.emitter,
             composition.step_concurrency,
