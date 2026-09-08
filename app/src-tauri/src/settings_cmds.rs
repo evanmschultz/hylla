@@ -93,6 +93,10 @@ pub struct HarnessProfileWire {
 /// One prompt-template row on the wire; `updated_at` = Unix seconds.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PromptTemplateWire {
+    /// User-named group half of the `(prompt_group, node_type, action)` key.
+    /// Carried so the FE can tell two groups' bodies apart; without it the axis
+    /// is invisible to the desktop surface.
+    pub prompt_group: String,
     /// Node type half of the `(node_type, action)` key.
     pub node_type: String,
     /// Action half of the `(node_type, action)` key.
@@ -191,6 +195,7 @@ fn from_wire_profile(
 /// Projects a stored [`hylla_settings::PromptTemplate`] to its wire form.
 fn to_wire_prompt(p: hylla_settings::PromptTemplate) -> PromptTemplateWire {
     PromptTemplateWire {
+        prompt_group: p.prompt_group.as_str().to_owned(),
         node_type: p.node_type,
         action: p.action,
         template: p.template,
@@ -265,96 +270,128 @@ pub async fn hylla_harness_delete(
 
 // --- prompt -----------------------------------------------------------------
 
-/// Off-Tauri core of [`hylla_prompt_list`]: every template, fully drained.
-async fn prompt_list_impl(settings: &SettingsDb) -> Result<Vec<PromptTemplateWire>, String> {
+/// Wire group → the key a single-row repo call uses.
+///
+/// Absent = the reserved default, which is what "the caller named no group"
+/// means. A PRESENT but unusable name is a loud error: coercing it to the
+/// default would silently serve another group's bodies, which the registry
+/// exists to prevent.
+fn wire_group(raw: Option<&str>) -> Result<hylla_settings::ProfileName, String> {
+    match raw {
+        Some(s) => hylla_settings::ProfileName::parse(s).map_err(|e| e.to_string()),
+        None => Ok(hylla_settings::DEFAULT_PROFILE.clone()),
+    }
+}
+
+/// Off-Tauri core of [`hylla_prompt_list`]: one group's templates, or — with
+/// `group = None` — every group. Fully drained, so there is no cap to report.
+async fn prompt_list_impl(
+    settings: &SettingsDb,
+    group: Option<&hylla_settings::ProfileName>,
+) -> Result<Vec<PromptTemplateWire>, String> {
     let listing = settings
-        .prompt_list(None)
+        .prompt_list(group, None)
         .await
         .map_err(|e| e.to_string())?;
     Ok(listing.items.into_iter().map(to_wire_prompt).collect())
 }
 
-/// Lists every prompt template ordered by `(node_type, action)` (fully drained)
-/// for the FE's prompt registry screen.
+/// Lists prompt templates ordered by `(prompt_group, node_type, action)` (fully
+/// drained) for the FE's prompt registry screen. An omitted `prompt_group`
+/// spans EVERY group, which is what enumerating the whole registry needs.
 #[tauri::command]
 pub async fn hylla_prompt_list(
     state: State<'_, HyllaState>,
+    prompt_group: Option<String>,
 ) -> Result<Vec<PromptTemplateWire>, String> {
-    prompt_list_impl(state.settings()).await
+    let group = match prompt_group.as_deref() {
+        Some(s) => Some(hylla_settings::ProfileName::parse(s).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    prompt_list_impl(state.settings(), group.as_ref()).await
 }
 
 /// Off-Tauri core of [`hylla_prompt_upsert`].
 async fn prompt_upsert_impl(
     settings: &SettingsDb,
+    group: &hylla_settings::ProfileName,
     node_type: &str,
     action: &str,
     template: &str,
 ) -> Result<(), String> {
     settings
-        .prompt_upsert(node_type, action, template)
+        .prompt_upsert(group, node_type, action, template)
         .await
         .map_err(|e| e.to_string())
 }
 
-/// Upserts the template for `(node_type, action)` (per type × action — NO
-/// generic fallback exists on read).
+/// Upserts the template for `(prompt_group, node_type, action)` — NO generic
+/// fallback exists on read, and no group borrows another group's body.
 #[tauri::command]
 pub async fn hylla_prompt_upsert(
     state: State<'_, HyllaState>,
+    prompt_group: Option<String>,
     node_type: String,
     action: String,
     template: String,
 ) -> Result<(), String> {
-    prompt_upsert_impl(state.settings(), &node_type, &action, &template).await
+    let group = wire_group(prompt_group.as_deref())?;
+    prompt_upsert_impl(state.settings(), &group, &node_type, &action, &template).await
 }
 
-/// Off-Tauri core of [`hylla_prompt_get`]: a `(node_type, action)` miss is the
-/// crate's typed fail-loud `PromptNotFound`, surfaced verbatim — NEVER a
-/// silently-substituted default template (HYLLA.md §1).
+/// Off-Tauri core of [`hylla_prompt_get`]: a key miss is the crate's typed
+/// fail-loud `PromptNotFound`, surfaced verbatim — NEVER a silently-substituted
+/// default template (HYLLA.md §1).
 async fn prompt_get_impl(
     settings: &SettingsDb,
+    group: &hylla_settings::ProfileName,
     node_type: &str,
     action: &str,
 ) -> Result<PromptTemplateWire, String> {
     let template = settings
-        .prompt_get(node_type, action)
+        .prompt_get(group, node_type, action)
         .await
         .map_err(|e| e.to_string())?;
     Ok(to_wire_prompt(template))
 }
 
-/// Fetches the template for `(node_type, action)`. A miss is a typed IPC error
-/// (fail-loud, exact key in the message) — there is NO generic fallback.
+/// Fetches the template for `(prompt_group, node_type, action)`. A miss is a
+/// typed IPC error (fail-loud, exact key in the message) — no generic fallback.
 #[tauri::command]
 pub async fn hylla_prompt_get(
     state: State<'_, HyllaState>,
+    prompt_group: Option<String>,
     node_type: String,
     action: String,
 ) -> Result<PromptTemplateWire, String> {
-    prompt_get_impl(state.settings(), &node_type, &action).await
+    let group = wire_group(prompt_group.as_deref())?;
+    prompt_get_impl(state.settings(), &group, &node_type, &action).await
 }
 
 /// Off-Tauri core of [`hylla_prompt_delete`]; `true` iff a row was removed.
 async fn prompt_delete_impl(
     settings: &SettingsDb,
+    group: &hylla_settings::ProfileName,
     node_type: &str,
     action: &str,
 ) -> Result<bool, String> {
     settings
-        .prompt_delete(node_type, action)
+        .prompt_delete(group, node_type, action)
         .await
         .map_err(|e| e.to_string())
 }
 
-/// Deletes the template for `(node_type, action)`; returns `true` if one was
-/// removed, `false` if it was already absent.
+/// Deletes the template for `(prompt_group, node_type, action)`; returns `true`
+/// if one was removed. Scoped to the group, so it cannot reach a sibling's body.
 #[tauri::command]
 pub async fn hylla_prompt_delete(
     state: State<'_, HyllaState>,
+    prompt_group: Option<String>,
     node_type: String,
     action: String,
 ) -> Result<bool, String> {
-    prompt_delete_impl(state.settings(), &node_type, &action).await
+    let group = wire_group(prompt_group.as_deref())?;
+    prompt_delete_impl(state.settings(), &group, &node_type, &action).await
 }
 
 // --- workflow events --------------------------------------------------------
@@ -999,21 +1036,25 @@ mod tests {
     #[tokio::test]
     async fn prompt_crud_roundtrip_and_miss_fails_loud() {
         let db = db().await;
-        prompt_upsert_impl(&db, "function", "summarize", "T1")
+        let default = wire_group(None).expect("reserved default");
+        let math = wire_group(Some("math-books")).expect("user group");
+
+        prompt_upsert_impl(&db, &default, "function", "summarize", "T1")
             .await
             .expect("upsert");
-        let got = prompt_get_impl(&db, "function", "summarize")
+        let got = prompt_get_impl(&db, &default, "function", "summarize")
             .await
             .expect("get");
         assert_eq!(got.template, "T1");
+        assert_eq!(got.prompt_group, default.as_str());
         assert!(got.updated_at > 0);
 
         // Overwrite same key.
-        prompt_upsert_impl(&db, "function", "summarize", "T2")
+        prompt_upsert_impl(&db, &default, "function", "summarize", "T2")
             .await
             .expect("overwrite");
         assert_eq!(
-            prompt_get_impl(&db, "function", "summarize")
+            prompt_get_impl(&db, &default, "function", "summarize")
                 .await
                 .expect("get")
                 .template,
@@ -1021,7 +1062,7 @@ mod tests {
         );
 
         // A DIFFERENT action is a miss → typed fail-loud error, no fallback.
-        let err = prompt_get_impl(&db, "function", "translate")
+        let err = prompt_get_impl(&db, &default, "function", "translate")
             .await
             .expect_err("miss must error");
         assert!(
@@ -1029,13 +1070,40 @@ mod tests {
             "error names the missing key: {err}"
         );
 
-        assert_eq!(prompt_list_impl(&db).await.expect("list").len(), 1);
-        assert!(prompt_delete_impl(&db, "function", "summarize")
+        // The group is a REAL axis on this surface: same (node_type, action) in
+        // a second group is a second row, projected with its own group, and a
+        // scoped list/delete never reaches across.
+        prompt_upsert_impl(&db, &math, "function", "summarize", "M1")
             .await
-            .expect("delete"));
-        assert!(prompt_list_impl(&db).await.expect("list").is_empty());
+            .expect("user-group upsert");
+        assert_eq!(
+            prompt_get_impl(&db, &math, "function", "summarize")
+                .await
+                .expect("get")
+                .prompt_group,
+            math.as_str()
+        );
+        assert_eq!(
+            prompt_list_impl(&db, Some(&math)).await.expect("list").len(),
+            1,
+            "a scoped list sees only its own group"
+        );
+        assert_eq!(prompt_list_impl(&db, None).await.expect("list").len(), 2);
         assert!(
-            !prompt_delete_impl(&db, "function", "summarize")
+            prompt_delete_impl(&db, &math, "function", "summarize")
+                .await
+                .expect("scoped delete")
+        );
+
+        assert_eq!(prompt_list_impl(&db, None).await.expect("list").len(), 1);
+        assert!(
+            prompt_delete_impl(&db, &default, "function", "summarize")
+                .await
+                .expect("delete")
+        );
+        assert!(prompt_list_impl(&db, None).await.expect("list").is_empty());
+        assert!(
+            !prompt_delete_impl(&db, &default, "function", "summarize")
                 .await
                 .expect("re-delete"),
             "deleting an absent template reports false"

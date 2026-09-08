@@ -1,7 +1,9 @@
 //! `settings.db` — Hylla's second database (distinct from the corpus
-//! `hylla.db`): user settings, harness profiles, per node-TYPE × ACTION prompt
-//! templates, and workflow-definition envelopes (INV-204's declared harness
-//! tuple, INV-101's no-generic-fallback template registry).
+//! `hylla.db`): user settings, harness profiles, per GROUP × node-TYPE × ACTION
+//! prompt templates, and workflow-definition envelopes (INV-204's declared
+//! harness tuple, INV-101's no-generic-fallback template registry). The prompt
+//! GROUP is the user-named, unbounded axis of DL-297: `math`, `ts project`,
+//! however many they want, keyed on [`ProfileName`].
 //!
 //! Deliberately a *direct* [`libsql`] client, NOT the corpus `Storage` trait:
 //! settings.db is single-implementation, has no versioned-graph / time-travel
@@ -153,7 +155,7 @@ mod tests {
 
         let v = pragma_user_version(&db).await;
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(v, 12);
+        assert_eq!(v, 13);
 
         for table in [
             "settings",

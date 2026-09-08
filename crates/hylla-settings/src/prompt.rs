@@ -1,20 +1,30 @@
-//! The `prompt_templates` repo: per node-TYPE × ACTION templates.
+//! The `prompt_templates` repo: per GROUP × node-TYPE × ACTION templates.
 //!
 //! HARD invariant (HYLLA.md §1, INV-101): there is NO generic fallback
-//! template. A `(node_type, action)` miss is [`SettingsError::PromptNotFound`]
-//! — never a silently-substituted default — so a misconfigured enrichment
-//! action fails loudly instead of running the wrong prompt.
+//! template. A `(prompt_group, node_type, action)` miss is
+//! [`SettingsError::PromptNotFound`] — never a silently-substituted default —
+//! so a misconfigured enrichment action fails loudly instead of running the
+//! wrong prompt. The group does NOT fall back to
+//! [`crate::DEFAULT_PROFILE`] either: a group that silently borrowed another
+//! group's body would make the user's declared specialisation invisible.
+//!
+//! Every entry point keys on [`ProfileName`] rather than a raw string, so one
+//! user-visible group name is one stored key whichever surface minted it
+//! (DL-297 obligation 2).
 
 use libsql::{Row, Value};
 use time::OffsetDateTime;
 
-use crate::retry::execute_with_lock_retry;
-use crate::util::{self, Listing};
-use crate::{SettingsDb, SettingsError};
+use crate::retry::{execute_with_lock_retry, query_cursor_with_lock_retry};
+use crate::util::{self, Listing, PREALLOC_CAP};
+use crate::{ProfileName, SettingsDb, SettingsError};
 
-/// One `prompt_templates` row, keyed by the `(node_type, action)` pair.
+/// One `prompt_templates` row, keyed by the
+/// `(prompt_group, node_type, action)` triple.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PromptTemplate {
+    /// User-named group half of the composite PK (DL-253/DL-297).
+    pub prompt_group: ProfileName,
     /// Node type half of the composite PK.
     pub node_type: String,
     /// Action half of the composite PK.
@@ -26,13 +36,18 @@ pub struct PromptTemplate {
 }
 
 impl SettingsDb {
-    /// Upserts the template for `(node_type, action)`, stamping
+    /// Upserts the template for `(group, node_type, action)`, stamping
     /// `updated_at = now()`.
+    ///
+    /// The conflict target is the FULL key: narrowing it to
+    /// `(node_type, action)` would need a matching uniqueness constraint, which
+    /// is exactly the constraint the group axis forbids.
     ///
     /// # Errors
     /// Timestamp formatting or driver failures.
     pub async fn prompt_upsert(
         &self,
+        group: &ProfileName,
         node_type: &str,
         action: &str,
         template: &str,
@@ -41,6 +56,7 @@ impl SettingsDb {
         // Bound once and cloned per attempt: the retry re-executes the same
         // statement, so the values must outlive a single call.
         let params = vec![
+            Value::Text(group.as_str().to_string()),
             Value::Text(node_type.to_string()),
             Value::Text(action.to_string()),
             Value::Text(template.to_string()),
@@ -49,9 +65,10 @@ impl SettingsDb {
         execute_with_lock_retry(
             || {
                 self.conn().execute(
-                    "INSERT INTO prompt_templates (node_type, action, template, updated_at)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(node_type, action) DO UPDATE SET
+                    "INSERT INTO prompt_templates
+                     (prompt_group, node_type, action, template, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(prompt_group, node_type, action) DO UPDATE SET
                     template = excluded.template, updated_at = excluded.updated_at",
                     params.clone(),
                 )
@@ -62,24 +79,27 @@ impl SettingsDb {
         Ok(())
     }
 
-    /// Fetches the template for `(node_type, action)`. A miss is the typed,
-    /// fail-loud [`SettingsError::PromptNotFound`] — NO generic fallback is
-    /// ever returned.
+    /// Fetches the template for `(group, node_type, action)`. A miss is the
+    /// typed, fail-loud [`SettingsError::PromptNotFound`] — NO generic fallback
+    /// and NO fallback to another group is ever returned.
     ///
     /// # Errors
     /// [`SettingsError::PromptNotFound`] on miss; reconstruction/driver errors
     /// otherwise.
     pub async fn prompt_get(
         &self,
+        group: &ProfileName,
         node_type: &str,
         action: &str,
     ) -> Result<PromptTemplate, SettingsError> {
         let mut rows = self
             .conn()
             .query(
-                "SELECT node_type, action, template, updated_at FROM prompt_templates
-                 WHERE node_type = ?1 AND action = ?2",
+                "SELECT prompt_group, node_type, action, template, updated_at
+                 FROM prompt_templates
+                 WHERE prompt_group = ?1 AND node_type = ?2 AND action = ?3",
                 [
+                    Value::Text(group.as_str().to_string()),
                     Value::Text(node_type.to_string()),
                     Value::Text(action.to_string()),
                 ],
@@ -94,23 +114,27 @@ impl SettingsDb {
         }
     }
 
-    /// Deletes a template; returns `true` if a row was removed.
+    /// Deletes one group's template; returns `true` if a row was removed.
+    /// Scoped to `group`, so a delete can never reach a sibling group's body.
     ///
     /// # Errors
     /// Driver failures.
     pub async fn prompt_delete(
         &self,
+        group: &ProfileName,
         node_type: &str,
         action: &str,
     ) -> Result<bool, SettingsError> {
         let params = vec![
+            Value::Text(group.as_str().to_string()),
             Value::Text(node_type.to_string()),
             Value::Text(action.to_string()),
         ];
         let affected = execute_with_lock_retry(
             || {
                 self.conn().execute(
-                    "DELETE FROM prompt_templates WHERE node_type = ?1 AND action = ?2",
+                    "DELETE FROM prompt_templates
+                     WHERE prompt_group = ?1 AND node_type = ?2 AND action = ?3",
                     params.clone(),
                 )
             },
@@ -120,34 +144,104 @@ impl SettingsDb {
         Ok(affected > 0)
     }
 
-    /// Lists templates ordered by `(node_type, action)` (drain /
+    /// Lists templates ordered by `(prompt_group, node_type, action)`, scoped to
+    /// ONE group or — with `group = None` — spanning every group, which is what
+    /// an editing surface enumerating the whole registry needs (drain /
     /// reported-truncation per SPEC §1.1.22).
     ///
+    /// The group is a BOUND param, which rules out the shared `list_drained`
+    /// helper (it reserves `?1` for its own limit probe), so the drain and the
+    /// `limit + 1` truncation probe are inlined on
+    /// [`crate::SettingsDb::events_after`]'s precedent — same executor, same
+    /// prealloc clamp, same no-silent-cap semantics.
+    ///
     /// # Errors
-    /// Reconstruction or driver failures.
+    /// [`SettingsError::LockRetryExhausted`] when contention outlasts the
+    /// budget, reconstruction, or driver failures.
     pub async fn prompt_list(
         &self,
+        group: Option<&ProfileName>,
         limit: Option<usize>,
     ) -> Result<Listing<PromptTemplate>, SettingsError> {
-        util::list_drained(
-            self.conn(),
-            "SELECT node_type, action, template, updated_at FROM prompt_templates \
-             ORDER BY node_type, action",
-            limit,
-            row_to_prompt,
-        )
-        .await
+        let mut sql = String::from(
+            "SELECT prompt_group, node_type, action, template, updated_at FROM prompt_templates",
+        );
+        let mut params: Vec<Value> = Vec::new();
+        if let Some(g) = group {
+            params.push(Value::Text(g.as_str().to_string()));
+            sql.push_str(" WHERE prompt_group = ?1");
+        }
+        sql.push_str(" ORDER BY prompt_group, node_type, action");
+        match limit {
+            // Explicit limit: one extra row purely as a truncation probe.
+            Some(n) => {
+                let probe = n.saturating_add(1);
+                params.push(Value::Integer(probe as i64));
+                sql.push_str(&format!(" LIMIT ?{}", params.len()));
+                // Cloned per attempt: the executor re-issues the same statement.
+                let (mut rows, first) = query_cursor_with_lock_retry(
+                    || self.conn().query(&sql, params.clone()),
+                    |_| std::future::ready(()),
+                )
+                .await?;
+                // Clamp the PREALLOCATION hint only (never the LIMIT): an
+                // unvalidated `usize::MAX` from a transport would otherwise
+                // request a `usize::MAX`-elem allocation and ABORT the process.
+                let mut items = Vec::with_capacity(n.min(PREALLOC_CAP));
+                let mut count = 0usize;
+                let mut next = first;
+                while let Some(row) = next {
+                    count += 1;
+                    if count <= n {
+                        items.push(row_to_prompt(&row)?);
+                    }
+                    next = rows.next().await?;
+                }
+                Ok(Listing {
+                    items,
+                    truncated: count > n,
+                })
+            }
+            // No limit: drain the whole cursor; truncation is impossible.
+            None => {
+                let (mut rows, first) = query_cursor_with_lock_retry(
+                    || self.conn().query(&sql, params.clone()),
+                    |_| std::future::ready(()),
+                )
+                .await?;
+                let mut items = Vec::new();
+                let mut next = first;
+                while let Some(row) = next {
+                    items.push(row_to_prompt(&row)?);
+                    next = rows.next().await?;
+                }
+                Ok(Listing {
+                    items,
+                    truncated: false,
+                })
+            }
+        }
     }
 }
 
-/// Reconstructs a [`PromptTemplate`] from a `(node_type, action, template,
-/// updated_at)` row.
+/// Reconstructs a [`PromptTemplate`] from a `(prompt_group, node_type, action,
+/// template, updated_at)` row.
+///
+/// The stored group is re-parsed rather than wrapped: every write normalizes
+/// through [`ProfileName::parse`], so a value that fails here was inserted
+/// around the repo and is a corrupt row, not a new spelling to accept silently.
 fn row_to_prompt(row: &Row) -> Result<PromptTemplate, SettingsError> {
-    let node_type: String = row.get(0)?;
-    let action: String = row.get(1)?;
-    let template: String = row.get(2)?;
-    let updated_at: String = row.get(3)?;
+    let prompt_group: String = row.get(0)?;
+    let node_type: String = row.get(1)?;
+    let action: String = row.get(2)?;
+    let template: String = row.get(3)?;
+    let updated_at: String = row.get(4)?;
     Ok(PromptTemplate {
+        prompt_group: ProfileName::parse(&prompt_group).map_err(|_| {
+            SettingsError::CorruptRow(format!(
+                "prompt_templates row for ({node_type}, {action}) has an unusable prompt_group"
+            ))
+        })?,
         node_type,
         action,
         template,
@@ -158,22 +252,128 @@ fn row_to_prompt(row: &Row) -> Result<PromptTemplate, SettingsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DEFAULT_PROFILE;
+
+    /// A user-declared group, distinct from the reserved default.
+    fn math() -> ProfileName {
+        ProfileName::parse("math-books").expect("valid group")
+    }
 
     #[tokio::test]
     async fn upsert_get_roundtrip_and_overwrite() {
         let db = SettingsDb::open_in_memory().await.expect("open");
-        db.prompt_upsert("function", "summarize", "T1")
+        db.prompt_upsert(&DEFAULT_PROFILE, "function", "summarize", "T1")
             .await
             .expect("upsert");
-        let got = db.prompt_get("function", "summarize").await.expect("get");
+        let got = db
+            .prompt_get(&DEFAULT_PROFILE, "function", "summarize")
+            .await
+            .expect("get");
         assert_eq!(got.template, "T1");
+        assert_eq!(got.prompt_group, *DEFAULT_PROFILE);
 
-        db.prompt_upsert("function", "summarize", "T2")
+        db.prompt_upsert(&DEFAULT_PROFILE, "function", "summarize", "T2")
             .await
             .expect("overwrite");
-        let got2 = db.prompt_get("function", "summarize").await.expect("get");
+        let got2 = db
+            .prompt_get(&DEFAULT_PROFILE, "function", "summarize")
+            .await
+            .expect("get");
         assert_eq!(got2.template, "T2");
-        assert_eq!(db.prompt_list(None).await.expect("list").items.len(), 1);
+        assert_eq!(
+            db.prompt_list(None, None).await.expect("list").items.len(),
+            1
+        );
+    }
+
+    /// THE AXIS. Two rows differing ONLY in `prompt_group` both persist and are
+    /// both readable — the property `UNIQUE(node_type, action)` would destroy,
+    /// and the reason the upsert's conflict target must name the full key.
+    /// An overwrite in one group leaves the other untouched.
+    #[tokio::test]
+    async fn same_node_type_and_action_persist_once_per_group() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.prompt_upsert(&DEFAULT_PROFILE, "code.fn", "summarize", "generic body")
+            .await
+            .expect("default group");
+        db.prompt_upsert(&math(), "code.fn", "summarize", "math body")
+            .await
+            .expect("user group");
+
+        assert_eq!(
+            db.prompt_get(&DEFAULT_PROFILE, "code.fn", "summarize")
+                .await
+                .expect("get default")
+                .template,
+            "generic body"
+        );
+        assert_eq!(
+            db.prompt_get(&math(), "code.fn", "summarize")
+                .await
+                .expect("get math")
+                .template,
+            "math body"
+        );
+        assert_eq!(
+            db.prompt_list(None, None).await.expect("list").items.len(),
+            2,
+            "both groups' rows must survive"
+        );
+
+        db.prompt_upsert(&math(), "code.fn", "summarize", "math body v2")
+            .await
+            .expect("overwrite math only");
+        assert_eq!(
+            db.prompt_get(&DEFAULT_PROFILE, "code.fn", "summarize")
+                .await
+                .expect("get default")
+                .template,
+            "generic body",
+            "an upsert in one group must not reach a sibling group"
+        );
+    }
+
+    /// A group miss is the same fail-loud `PromptNotFound` as a node-type miss:
+    /// an undeclared group NEVER borrows the default group's body.
+    #[tokio::test]
+    async fn an_unknown_group_does_not_fall_back_to_default() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.prompt_upsert(&DEFAULT_PROFILE, "code.fn", "summarize", "generic body")
+            .await
+            .expect("upsert");
+        let err = db
+            .prompt_get(&math(), "code.fn", "summarize")
+            .await
+            .expect_err("unknown group must not resolve");
+        assert!(matches!(err, SettingsError::PromptNotFound { .. }));
+    }
+
+    /// The list scopes to one group, and a delete cannot reach across groups.
+    #[tokio::test]
+    async fn list_and_delete_are_group_scoped() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.prompt_upsert(&DEFAULT_PROFILE, "code.fn", "summarize", "A")
+            .await
+            .expect("u1");
+        db.prompt_upsert(&math(), "code.fn", "summarize", "B")
+            .await
+            .expect("u2");
+
+        let scoped = db.prompt_list(Some(&math()), None).await.expect("list");
+        assert_eq!(scoped.items.len(), 1);
+        assert_eq!(scoped.items[0].prompt_group, math());
+
+        assert!(
+            db.prompt_delete(&math(), "code.fn", "summarize")
+                .await
+                .expect("delete")
+        );
+        assert!(
+            db.prompt_get(&DEFAULT_PROFILE, "code.fn", "summarize")
+                .await
+                .is_ok(),
+            "deleting one group's row must not remove another's"
+        );
     }
 
     /// Acceptance (c): a miss is a typed `PromptNotFound` with the exact key —
@@ -182,11 +382,11 @@ mod tests {
     async fn miss_is_typed_not_found_no_fallback() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         // A different action for the same node_type does NOT satisfy the lookup.
-        db.prompt_upsert("function", "summarize", "T")
+        db.prompt_upsert(&DEFAULT_PROFILE, "function", "summarize", "T")
             .await
             .expect("upsert");
         let err = db
-            .prompt_get("function", "translate")
+            .prompt_get(&DEFAULT_PROFILE, "function", "translate")
             .await
             .expect_err("miss must error");
         assert!(matches!(
@@ -199,27 +399,27 @@ mod tests {
     #[tokio::test]
     async fn distinct_actions_are_separate_rows() {
         let db = SettingsDb::open_in_memory().await.expect("open");
-        db.prompt_upsert("paper", "summarize", "S")
+        db.prompt_upsert(&DEFAULT_PROFILE, "paper", "summarize", "S")
             .await
             .expect("u1");
-        db.prompt_upsert("paper", "critique", "C")
+        db.prompt_upsert(&DEFAULT_PROFILE, "paper", "critique", "C")
             .await
             .expect("u2");
         assert_eq!(
-            db.prompt_get("paper", "summarize")
+            db.prompt_get(&DEFAULT_PROFILE, "paper", "summarize")
                 .await
                 .expect("g")
                 .template,
             "S"
         );
         assert_eq!(
-            db.prompt_get("paper", "critique")
+            db.prompt_get(&DEFAULT_PROFILE, "paper", "critique")
                 .await
                 .expect("g")
                 .template,
             "C"
         );
-        let list = db.prompt_list(Some(1)).await.expect("list");
+        let list = db.prompt_list(None, Some(1)).await.expect("list");
         assert_eq!(list.items.len(), 1);
         assert!(list.truncated);
     }

@@ -40,8 +40,9 @@ use hylla_ingest::ContentRuntimeError;
 use hylla_model::{ArtifactRef, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{
-    AgentRouteRow, ApiAuthMode, EventRow, HarnessProfile, OutputMode, SettingsDb, SettingsError,
-    TrustDecision, TrustKind, model_setting_key, strip_model_setting_prefix,
+    AgentRouteRow, ApiAuthMode, DEFAULT_PROFILE, EventRow, HarnessProfile, OutputMode, ProfileName,
+    SettingsDb, SettingsError, TrustDecision, TrustKind, model_setting_key,
+    strip_model_setting_prefix,
 };
 use hylla_storage::{GraphHead, Storage};
 use hylla_storage_libsql::LibsqlStorage;
@@ -1168,21 +1169,50 @@ async fn routes_delete(
 /// One `GET /prompt` row; `updated_at` = Unix seconds.
 #[derive(Serialize)]
 struct PromptRow {
+    prompt_group: String,
     node_type: String,
     action: String,
     template: String,
     updated_at: i64,
 }
 
-/// `GET /prompt`: all templates, fully drained.
+/// Wire group → the key a single-row repo call uses.
+///
+/// Absent = [`DEFAULT_PROFILE`], which is what "the caller named no group"
+/// means, exactly as an absent temporal pin means HEAD. A PRESENT but unusable
+/// name is a loud 400: coercing it to the default would silently serve another
+/// group's bodies, which the registry exists to prevent.
+fn wire_group(raw: Option<&str>) -> Result<ProfileName, SettingsHttpError> {
+    match raw {
+        Some(s) => ProfileName::parse(s).map_err(|e| SettingsHttpError::Bad(e.to_string())),
+        None => Ok(DEFAULT_PROFILE.clone()),
+    }
+}
+
+/// `?prompt_group=` for `GET /prompt`.
+#[derive(Deserialize)]
+struct PromptListParams {
+    #[serde(default)]
+    prompt_group: Option<String>,
+}
+
+/// `GET /prompt[?prompt_group=]`: templates in ONE group, or — with no
+/// `prompt_group` — every group, which is what an editor enumerating the whole
+/// registry needs. Fully drained, so there is no cap to report.
 async fn prompt_list(
     State(state): State<AppState>,
+    Query(q): Query<PromptListParams>,
 ) -> Result<Json<Vec<PromptRow>>, SettingsHttpError> {
-    let listing = state.settings.prompt_list(None).await?;
+    let group = match q.prompt_group.as_deref() {
+        Some(s) => Some(ProfileName::parse(s).map_err(|e| SettingsHttpError::Bad(e.to_string()))?),
+        None => None,
+    };
+    let listing = state.settings.prompt_list(group.as_ref(), None).await?;
     let rows = listing
         .items
         .into_iter()
         .map(|p| PromptRow {
+            prompt_group: p.prompt_group.as_str().to_owned(),
             node_type: p.node_type,
             action: p.action,
             template: p.template,
@@ -1192,52 +1222,61 @@ async fn prompt_list(
     Ok(Json(rows))
 }
 
-/// `{ "node_type", "action", "template" }` for `POST /prompt`.
+/// `{ "prompt_group"?, "node_type", "action", "template" }` for `POST /prompt`.
 #[derive(Deserialize)]
 struct PromptUpsertReq {
+    #[serde(default)]
+    prompt_group: Option<String>,
     node_type: String,
     action: String,
     template: String,
 }
 
-/// `POST /prompt`: upserts a `(node_type, action)` template.
+/// `POST /prompt`: upserts a `(prompt_group, node_type, action)` template.
 async fn prompt_upsert(
     State(state): State<AppState>,
     WireJson(req): WireJson<PromptUpsertReq>,
 ) -> Result<StatusCode, SettingsHttpError> {
+    let group = wire_group(req.prompt_group.as_deref())?;
     // ENV-2: serialize settings.db writers.
     let _write = state.write_lock.lock().await;
     state
         .settings
-        .prompt_upsert(&req.node_type, &req.action, &req.template)
+        .prompt_upsert(&group, &req.node_type, &req.action, &req.template)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `?node_type=&action=` for `DELETE /prompt`.
+/// `?prompt_group=&node_type=&action=` for `DELETE /prompt`.
 #[derive(Deserialize)]
 struct PromptKeyParam {
+    #[serde(default)]
+    prompt_group: Option<String>,
     node_type: String,
     action: String,
 }
 
-/// `DELETE /prompt?node_type=&action=`: 204 if removed, 404 if absent.
+/// `DELETE /prompt?[prompt_group=&]node_type=&action=`: 204 if removed, 404 if
+/// absent. Scoped to the group, so a delete can never reach a sibling's body.
 async fn prompt_delete(
     State(state): State<AppState>,
     Query(q): Query<PromptKeyParam>,
 ) -> Result<StatusCode, SettingsHttpError> {
+    let group = wire_group(q.prompt_group.as_deref())?;
     // ENV-2: serialize settings.db writers.
     let _write = state.write_lock.lock().await;
     if state
         .settings
-        .prompt_delete(&q.node_type, &q.action)
+        .prompt_delete(&group, &q.node_type, &q.action)
         .await?
     {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(SettingsHttpError::NotFound(format!(
-            "no prompt template for node_type={:?} action={:?}",
-            q.node_type, q.action
+            "no prompt template for prompt_group={:?} node_type={:?} action={:?}",
+            group.as_str(),
+            q.node_type,
+            q.action
         )))
     }
 }

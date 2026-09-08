@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! TWELVE versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! THIRTEEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -18,7 +18,9 @@
 //! truncating checkpoint so freed pages cannot retain secret VALUES, v11
 //! rebuilds `harness_profiles` as `name` PK + ONE `argv` array, collapsing
 //! `prefix|cmd|headless_cmd|args`, v12 `agent_routes`, the user-declared
-//! agent-type route surface). Each future change appends a `DDL_V{n}`
+//! agent-type route surface, v13 rebuilds `prompt_templates` onto the
+//! user-named PROMPT GROUP axis, widening its PK to
+//! `(prompt_group, node_type, action)`). Each future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
 //! later reshapes are new steps, never edits to an old block.
@@ -32,7 +34,7 @@ use serde_json::Value as JsonValue;
 use crate::{SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -410,6 +412,95 @@ CREATE TABLE IF NOT EXISTS agent_routes (
     updated_at         TEXT NOT NULL
 );
 "#;
+
+/// The v13 DDL: the REBUILT `prompt_templates` under its staging name, keyed on
+/// `(prompt_group, node_type, action)` (DL-297 obligation 2 — a prompt group is
+/// a user-named, unbounded set, so the same `(node_type, action)` must be
+/// declarable once per group).
+///
+/// SQLite cannot widen a PK in place, hence the rebuild. NO `UNIQUE(node_type,
+/// action)` and no SQL `DEFAULT` on `prompt_group`: the first would refute the
+/// axis by making two groups' rows collide, the second would assign surviving
+/// rows to a group name nobody declared, out of a literal restated here rather
+/// than the one [`crate::DEFAULT_PROFILE`] spells. The carried group is BOUND
+/// per copy by [`regroup_prompt_templates`] for exactly that reason.
+///
+/// `DROP TABLE IF EXISTS` first, on the v11 argument: the staging name is only
+/// reachable while the ORIGINAL is intact, so residue there is garbage, never
+/// data. FROZEN once shipped.
+const DDL_V13: &str = r#"
+DROP TABLE IF EXISTS prompt_templates_v13;
+
+CREATE TABLE prompt_templates_v13 (
+    prompt_group TEXT NOT NULL,
+    node_type    TEXT NOT NULL,
+    action       TEXT NOT NULL,
+    template     TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,
+    PRIMARY KEY (prompt_group, node_type, action)
+);
+"#;
+
+/// The v13 copy: every surviving row onto the reserved default group, whose
+/// spelling is BOUND as `?1` from [`crate::DEFAULT_PROFILE`].
+const V13_CARRY_SQL: &str = "INSERT INTO prompt_templates_v13 \
+     (prompt_group, node_type, action, template, updated_at) \
+     SELECT ?1, node_type, action, template, updated_at FROM prompt_templates";
+
+/// True iff `table` exists, via `sqlite_master`. Backs the SURVIVOR probe of the
+/// v13 rebuild, which cannot use [`column_exists`] on the vanished source.
+async fn table_exists(tx: &Transaction, table: &str) -> Result<bool, SettingsError> {
+    let mut rows = tx
+        .query(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [Value::Text(table.to_string())],
+        )
+        .await?;
+    let present = rows.next().await?.is_some();
+    drop(rows); // Undrained cursor => `database is locked` on the next DDL.
+    Ok(present)
+}
+
+/// Rebuilds `prompt_templates` onto the `(prompt_group, node_type, action)` key,
+/// carrying every surviving row onto [`crate::DEFAULT_PROFILE`].
+///
+/// THE GROUP IS BOUND, NEVER SPELLED: a literal in [`DDL_V13`] or an SQL
+/// `DEFAULT` would be a second spelling of the reserved name, free to drift from
+/// the one `ProfileName::parse` normalizes, and would silently file the user's
+/// existing templates under a group they never declared.
+///
+/// THREE ENTRY STATES, all reachable, none a failure:
+/// 1. source present — copy, drop, rename;
+/// 2. source absent, staging present — a replay between the drop and the rename
+///    (the v11 lesson: probe the SURVIVOR, since an absent source alone would
+///    read as "already done" and lose the table forever);
+/// 3. NEITHER present — a db that reached this step without the table at all,
+///    which fixtures building only `settings` really do produce. Nothing to
+///    carry either way, so the step MATERIALIZES the staging table and resumes.
+///    Hard-failing here would refuse a file with no data to lose.
+///
+/// Takes the STEP's transaction: a nested `BEGIN` is a driver error, and the
+/// rename must commit with the version stamp. Busy posture matches v11 — a
+/// schema rebuild fails loud and the operator quiesces.
+///
+/// # Errors
+/// Driver failures, including BUSY.
+async fn regroup_prompt_templates(tx: &Transaction) -> Result<(), SettingsError> {
+    if table_exists(tx, "prompt_templates").await? {
+        tx.execute_batch(DDL_V13).await?;
+        tx.execute(
+            V13_CARRY_SQL,
+            [Value::Text(crate::DEFAULT_PROFILE.as_str().to_string())],
+        )
+        .await?;
+        tx.execute_batch("DROP TABLE prompt_templates").await?;
+    } else if !table_exists(tx, "prompt_templates_v13").await? {
+        tx.execute_batch(DDL_V13).await?;
+    }
+    tx.execute_batch("ALTER TABLE prompt_templates_v13 RENAME TO prompt_templates")
+        .await?;
+    Ok(())
+}
 
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
@@ -940,7 +1031,12 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(DDL_V12).await?;
         }
-        // Unreachable while SCHEMA_VERSION == 12: every gap has a step above.
+        12 => {
+            // NOT a `column_exists` guard — like v11 this is a multi-statement
+            // rebuild, so the probe must be the SURVIVOR.
+            regroup_prompt_templates(tx).await?;
+        }
+        // Unreachable while SCHEMA_VERSION == 13: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
@@ -2856,6 +2952,420 @@ mod tests {
     /// nothing. The failure is the SECOND statement of the batch: the version
     /// write has already been issued when it fires, which is the only way to
     /// observe that the stamp rolls back WITH its step rather than ahead of it.
+    /// Advances a real v11 FILE to a real v12 file through the PRODUCTION step,
+    /// so the v13 rebuild runs against the bytes a shipped v12 install holds.
+    async fn advance_to_v12(conn: &Connection) {
+        let tx = begin_migration_tx(conn).await.expect("step transaction");
+        apply_step(&tx, 11).await.expect("v12 step");
+        tx.execute_batch(&stamp_sql(12)).await.expect("stamp 12");
+        tx.commit().await.expect("commit v12");
+    }
+
+    /// `(node_type, action, updated_at)` for every row [`v12_file_conn`] seeds.
+    /// MULTI-ROW with a DISTINCT timestamp each: a carry that keeps only the
+    /// first row, or that re-stamps `updated_at` to now, cannot survive the
+    /// byte-for-byte comparison. Row 0 is `("code.fn", "summarize")`, the pair
+    /// every caller asserting on its own `body` reads back.
+    const V12_SEED: [(&str, &str, &str); 3] = [
+        ("code.fn", "summarize", "2020-01-01T00:00:00Z"),
+        ("code.mod", "summarize", "2021-06-15T12:30:00Z"),
+        ("doc.section", "enrich", "2022-11-30T23:59:59Z"),
+    ];
+
+    /// The body seeded for `V12_SEED[i]`; row 0 carries the caller's own.
+    fn v12_seed_body(i: usize, body: &str) -> String {
+        if i == 0 {
+            body.to_owned()
+        } else {
+            format!("{body} :: seeded row {i}")
+        }
+    }
+
+    /// A REAL file at the PRE-CHANGE version 12, carrying the [`V12_SEED`]
+    /// legacy `prompt_templates` rows seeded through the FROZEN v1 shape.
+    async fn v12_file_conn(dir: &tempfile::TempDir, body: &str) -> Connection {
+        let conn = v10_file_conn(dir).await;
+        seed_v10_profile(&conn, "claude", "claude", "claude", r#"["-p"]"#).await;
+        for (i, (node_type, action, updated_at)) in V12_SEED.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO prompt_templates (node_type, action, template, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                [
+                    Value::Text((*node_type).to_string()),
+                    Value::Text((*action).to_string()),
+                    Value::Text(v12_seed_body(i, body)),
+                    Value::Text((*updated_at).to_string()),
+                ],
+            )
+            .await
+            .expect("seed template");
+        }
+        advance_to_v11(&conn).await;
+        advance_to_v12(&conn).await;
+        assert_eq!(user_version(&conn).await.expect("uv"), 12, "fixture is v12");
+        conn
+    }
+
+    /// `(name, pk_ordinal)` for every column of `table`, in `table_info` order.
+    /// `pk` is 0 for a non-key column and 1-based within the primary key.
+    async fn table_key_ordinals(conn: &Connection, table: &str) -> Vec<(String, i64)> {
+        let mut rows = conn
+            .query(&format!("PRAGMA table_info({table})"), ())
+            .await
+            .expect("table_info");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("next") {
+            out.push((
+                row.get::<String>(1).expect("name"),
+                row.get::<i64>(5).expect("pk"),
+            ));
+        }
+        out
+    }
+
+    /// The column tuple of every UNIQUE index on `table` (a PK-backing index
+    /// included), read from `PRAGMA index_list` / `index_info`.
+    async fn unique_index_columns(conn: &Connection, table: &str) -> Vec<Vec<String>> {
+        let mut rows = conn
+            .query(&format!("PRAGMA index_list({table})"), ())
+            .await
+            .expect("index_list");
+        let mut names = Vec::new();
+        while let Some(row) = rows.next().await.expect("next") {
+            // index_list columns: (seq, name, unique, origin, partial).
+            if row.get::<i64>(2).expect("unique") == 1 {
+                names.push(row.get::<String>(1).expect("index name"));
+            }
+        }
+        let mut out = Vec::new();
+        for index in names {
+            let mut cols = rows_of_index(conn, &index).await;
+            cols.shrink_to_fit();
+            out.push(cols);
+        }
+        out
+    }
+
+    /// The column names of one index, in key order.
+    async fn rows_of_index(conn: &Connection, index: &str) -> Vec<String> {
+        let mut rows = conn
+            .query(&format!("PRAGMA index_info({index})"), ())
+            .await
+            .expect("index_info");
+        let mut cols = Vec::new();
+        while let Some(row) = rows.next().await.expect("next") {
+            cols.push(row.get::<String>(2).expect("column name"));
+        }
+        cols
+    }
+
+    /// One `(group, template)` pair by the FULL key, or `None`.
+    async fn read_grouped_template(
+        conn: &Connection,
+        group: &str,
+        node_type: &str,
+        action: &str,
+    ) -> Option<String> {
+        let mut rows = conn
+            .query(
+                "SELECT template FROM prompt_templates \
+                 WHERE prompt_group = ?1 AND node_type = ?2 AND action = ?3",
+                [
+                    Value::Text(group.to_string()),
+                    Value::Text(node_type.to_string()),
+                    Value::Text(action.to_string()),
+                ],
+            )
+            .await
+            .expect("query grouped template");
+        rows.next()
+            .await
+            .expect("next")
+            .map(|r| r.get::<String>(0).expect("template"))
+    }
+
+    /// Every `prompt_templates` row as RAW column TEXT, in key order. Raw
+    /// rather than through [`crate::SettingsDb::prompt_list`] because the typed
+    /// reader parses `updated_at` into a datetime, and a byte-for-byte carry
+    /// claim is about the stored bytes.
+    async fn raw_prompt_rows(conn: &Connection) -> Vec<(String, String, String, String, String)> {
+        let mut rows = conn
+            .query(
+                "SELECT prompt_group, node_type, action, template, updated_at \
+                 FROM prompt_templates ORDER BY prompt_group, node_type, action",
+                (),
+            )
+            .await
+            .expect("raw prompt rows");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("next") {
+            out.push((
+                row.get::<String>(0).expect("prompt_group"),
+                row.get::<String>(1).expect("node_type"),
+                row.get::<String>(2).expect("action"),
+                row.get::<String>(3).expect("template"),
+                row.get::<String>(4).expect("updated_at"),
+            ));
+        }
+        out
+    }
+
+    /// THE ORACLE for the carry. A v12 file's `prompt_templates` rows survive
+    /// the v13 rebuild BYTE FOR BYTE, filed under the group
+    /// [`crate::DEFAULT_PROFILE`] spells — read back at that exact key, so a
+    /// copy writing any other group name (or none) fails here.
+    #[tokio::test]
+    async fn v12_prompt_rows_carry_onto_the_default_group_byte_for_byte() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let body = "⟪HYLLA_DATA⟫ pre-existing body";
+        let conn = v12_file_conn(&dir, body).await;
+        drop(conn);
+
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("migrate 12 -> 13");
+        assert_eq!(
+            user_version(db.conn()).await.expect("uv"),
+            SCHEMA_VERSION,
+            "the step must complete, not stall"
+        );
+
+        assert_eq!(
+            read_grouped_template(
+                db.conn(),
+                crate::DEFAULT_PROFILE.as_str(),
+                "code.fn",
+                "summarize"
+            )
+            .await
+            .as_deref(),
+            Some(body),
+            "the surviving row must be readable at the DEFAULT_PROFILE group, body unchanged"
+        );
+
+        // EVERY seeded row, as stored bytes. A carry restricted to the first
+        // row, one that drops a row, one that writes a stray row, and one that
+        // re-stamps `updated_at` each fail here; a single-row fixture reading
+        // the template alone caught none of them.
+        let expected: Vec<(String, String, String, String, String)> = V12_SEED
+            .iter()
+            .enumerate()
+            .map(|(i, (node_type, action, updated_at))| {
+                (
+                    crate::DEFAULT_PROFILE.as_str().to_owned(),
+                    (*node_type).to_owned(),
+                    (*action).to_owned(),
+                    v12_seed_body(i, body),
+                    (*updated_at).to_owned(),
+                )
+            })
+            .collect();
+        let mut expected_sorted = expected;
+        expected_sorted.sort();
+        assert_eq!(
+            raw_prompt_rows(db.conn()).await,
+            expected_sorted,
+            "every seeded row must survive byte for byte — body AND updated_at — \
+             on the DEFAULT_PROFILE group, with nothing added or lost"
+        );
+
+        let all = db.prompt_list(None, None).await.expect("list");
+        assert_eq!(all.items.len(), V12_SEED.len());
+    }
+
+    /// THE ORACLE for the key. Read from the LIVE MIGRATED CONNECTION via
+    /// PRAGMA — never from the DDL string, which a rebuild could diverge from —
+    /// the primary key is `(prompt_group, node_type, action)` in that order, and
+    /// NO unique index spans `(node_type, action)`. The behavioural half is the
+    /// point of the axis: two rows differing only in group both persist.
+    #[tokio::test]
+    async fn v13_key_is_the_group_triple_and_no_narrow_unique_survives() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = v12_file_conn(&dir, "body").await;
+        migrate(&conn).await.expect("migrate 12 -> 13");
+
+        let ordinals = table_key_ordinals(&conn, "prompt_templates").await;
+        assert_eq!(
+            ordinals,
+            vec![
+                ("prompt_group".to_owned(), 1),
+                ("node_type".to_owned(), 2),
+                ("action".to_owned(), 3),
+                ("template".to_owned(), 0),
+                ("updated_at".to_owned(), 0),
+            ],
+            "the live table's PK must be the full triple, in key order"
+        );
+
+        for cols in unique_index_columns(&conn, "prompt_templates").await {
+            assert_ne!(
+                cols,
+                vec!["node_type".to_owned(), "action".to_owned()],
+                "a UNIQUE(node_type, action) would collapse two groups into one row"
+            );
+        }
+
+        conn.execute(
+            "INSERT INTO prompt_templates (prompt_group, node_type, action, template, updated_at)
+             VALUES ('math-books', 'code.fn', 'summarize', 'math body', '2020-01-01T00:00:00Z')",
+            (),
+        )
+        .await
+        .expect("a second group's row must be insertable");
+        assert_eq!(
+            read_grouped_template(
+                &conn,
+                crate::DEFAULT_PROFILE.as_str(),
+                "code.fn",
+                "summarize"
+            )
+            .await
+            .as_deref(),
+            Some("body")
+        );
+        assert_eq!(
+            read_grouped_template(&conn, "math-books", "code.fn", "summarize")
+                .await
+                .as_deref(),
+            Some("math body")
+        );
+    }
+
+    /// THE ORACLE for the absence of an SQL default. Every production write
+    /// BINDS `prompt_group`, so a `DEFAULT` added to the DDL would be invisible
+    /// to every other assertion here while silently reinstating the compiled
+    /// default group DL-253 forbids. A raw insert that OMITS the column is the
+    /// only shape that can see it, and it must be REFUSED.
+    #[tokio::test]
+    async fn a_raw_insert_omitting_the_group_column_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = v12_file_conn(&dir, "body").await;
+        migrate(&conn).await.expect("migrate 12 -> 13");
+
+        let err = conn
+            .execute(
+                "INSERT INTO prompt_templates (node_type, action, template, updated_at)
+                 VALUES ('code.fn', 'ungrouped', 'body', '2020-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect_err(
+                "an omitted prompt_group must fail — a DEFAULT here is the silent \
+                 default-group behaviour DL-297 obligation 2 rules out",
+            );
+        assert!(
+            err.to_string().contains("prompt_group"),
+            "the refusal must name the column, got: {err}"
+        );
+
+        // CONTROL: the same insert WITH the group bound succeeds, so the
+        // refusal above is the missing column and not a broken table.
+        conn.execute(
+            "INSERT INTO prompt_templates (prompt_group, node_type, action, template, updated_at)
+             VALUES (?1, 'code.fn', 'ungrouped', 'body', '2020-01-01T00:00:00Z')",
+            [Value::Text(crate::DEFAULT_PROFILE.as_str().to_string())],
+        )
+        .await
+        .expect("the same row WITH a bound group must insert");
+    }
+
+    /// A file that reaches this step with NO `prompt_templates` at all — a real
+    /// shape, since fixtures may build only `settings` — materializes the table
+    /// and resumes. Hard-failing would refuse a db with nothing to lose.
+    #[tokio::test]
+    async fn v12_file_without_the_source_table_materializes_and_resumes() {
+        let db = Builder::new_local(":memory:").build().await.expect("build");
+        let conn = db.connect().expect("connect");
+        conn.execute_batch(
+            "CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, \
+             value TEXT NOT NULL CHECK (json_valid(value)), updated_at TEXT NOT NULL); \
+             PRAGMA user_version = 12",
+        )
+        .await
+        .expect("settings-only fixture");
+
+        migrate(&conn)
+            .await
+            .expect("an absent source table is nothing to carry, not a failure");
+
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
+        assert!(table_present(&conn, "prompt_templates").await);
+        assert!(!table_present(&conn, "prompt_templates_v13").await);
+        assert_eq!(
+            table_key_ordinals(&conn, "prompt_templates").await[0],
+            ("prompt_group".to_owned(), 1)
+        );
+    }
+
+    /// A crash between the DROP and the RENAME leaves only the staging table;
+    /// the replay must RESUME the rename, never read the absent source as
+    /// "already done" and lose the table forever (the v11 lesson).
+    #[tokio::test]
+    async fn v13_crash_between_drop_and_rename_recovers_the_table_on_replay() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = v12_file_conn(&dir, "carried body").await;
+
+        conn.execute_batch(DDL_V13).await.expect("stage");
+        conn.execute(
+            "INSERT INTO prompt_templates_v13 \
+             (prompt_group, node_type, action, template, updated_at) \
+             SELECT ?1, node_type, action, template, updated_at FROM prompt_templates",
+            [Value::Text(crate::DEFAULT_PROFILE.as_str().to_string())],
+        )
+        .await
+        .expect("carry");
+        conn.execute_batch("DROP TABLE prompt_templates")
+            .await
+            .expect("crash point");
+        assert!(!table_present(&conn, "prompt_templates").await);
+
+        migrate(&conn).await.expect("replay must recover, not skip");
+
+        assert!(
+            table_present(&conn, "prompt_templates").await,
+            "prompt_templates PERMANENTLY LOST"
+        );
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
+        assert_eq!(
+            read_grouped_template(
+                &conn,
+                crate::DEFAULT_PROFILE.as_str(),
+                "code.fn",
+                "summarize"
+            )
+            .await
+            .as_deref(),
+            Some("carried body")
+        );
+    }
+
+    /// A second full `migrate` over an already-current file is a clean no-op —
+    /// no re-rebuild, no duplicated row, no staging residue.
+    #[tokio::test]
+    async fn v13_migration_is_idempotent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = v12_file_conn(&dir, "carried body").await;
+
+        migrate(&conn).await.expect("first migrate");
+        migrate(&conn).await.expect("second migrate is a no-op");
+
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
+        assert!(!table_present(&conn, "prompt_templates_v13").await);
+        assert_eq!(
+            read_grouped_template(
+                &conn,
+                crate::DEFAULT_PROFILE.as_str(),
+                "code.fn",
+                "summarize"
+            )
+            .await
+            .as_deref(),
+            Some("carried body")
+        );
+    }
+
     fn poisoned_stamp(version: i64) -> String {
         format!(
             "PRAGMA user_version = {version};\n\

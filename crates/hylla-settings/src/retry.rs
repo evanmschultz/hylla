@@ -453,10 +453,17 @@ mod tests {
                 Box::pin(async move { db.setting_delete("k").await.map(|_| ()) })
             }),
             ("prompt_upsert", |db| {
-                Box::pin(async move { db.prompt_upsert("fn", "summarize", "body").await })
+                Box::pin(async move {
+                    db.prompt_upsert(&crate::DEFAULT_PROFILE, "fn", "summarize", "body")
+                        .await
+                })
             }),
             ("prompt_delete", |db| {
-                Box::pin(async move { db.prompt_delete("fn", "summarize").await.map(|_| ()) })
+                Box::pin(async move {
+                    db.prompt_delete(&crate::DEFAULT_PROFILE, "fn", "summarize")
+                        .await
+                        .map(|_| ())
+                })
             }),
             ("workflow_upsert", |db| {
                 Box::pin(async move { db.workflow_upsert("w", "W", 1, &json!({})).await })
