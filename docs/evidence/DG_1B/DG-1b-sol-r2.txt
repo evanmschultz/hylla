@@ -1,0 +1,7 @@
+VERDICT: REFUTED
+
+I’ll verify the exact digest boundary, test each existing regression guard with a narrowly scoped mutation, and restore each line immediately after its run. I’ll also snapshot repository state so concurrent changes aren’t mistaken for mine.
+---
+The key weakness is now concrete: the spawner hashes the exact bytes from `SeededRunDir::transcript()` after `engine.run` returns, but `AuditDb::promote` accepts caller-authored `RunMeta` and permits zero tool calls. So the same digest row can be fabricated from known bytes without launching a child. I’m mapping each guard to the smallest production mutation next.
+---
+The empty-definition mutation produced exactly the inert shape the guard targets—`["run_started", "workflow_completed"]`—and both production-compose tests failed on zero matching spawn rows. That line is restored byte-for-byte. Unrelated untracked files appeared under `docs/` during the run; I will not touch them.
