@@ -372,6 +372,31 @@ const V: &str = "v0.1.0";
 /// [`PromptKind::all`]; the match is exhaustive so a newly-added variant fails to
 /// compile until it is registered here — the registry can never silently omit a
 /// type.
+///
+/// ARITY LOCK. The shipped-defaults key is ONE [`PromptKind`] — node type
+/// crossed with action — so there is no second argument a topic, profile or
+/// subject domain could arrive through. Topic is the USER's axis and lives in
+/// groups in settings.db, never in a compiled default (DL-297 obligation 1).
+/// Widening this key is then a COMPILE ERROR rather than an accident:
+///
+/// ```compile_fail
+/// use hylla_llm::prompts::{PromptKind, lookup};
+/// let _ = lookup(PromptKind::EmbedInput, Some("mathematics"));
+/// ```
+///
+/// STATED LIMIT: this pins the ARITY, not the dimensionality of the key type. A
+/// topic-NAMED variant added inside an existing dimension still compiles; the
+/// marker guard in this module's tests is the only thing that looks at that, and
+/// it is a guard, not a proof.
+///
+/// Positive control on the lock above — the ONE-argument call must compile, so
+/// the `compile_fail` block cannot be passing for an unrelated reason (a wrong
+/// path, a private item):
+///
+/// ```
+/// use hylla_llm::prompts::{PromptKind, lookup};
+/// assert!(lookup(PromptKind::EmbedInput).is_ok());
+/// ```
 pub fn lookup(kind: PromptKind) -> Result<Template, PromptError> {
     let body: &'static str = match kind {
         // ── code: per block kind ────────────────────────────────────────────
@@ -496,6 +521,178 @@ mod tests {
                 (level, body)
             })
             .collect()
+    }
+
+    /// Subject-domain names a compiled default must never carry. A DENYLIST, so
+    /// substring matching is the conservative direction — it catches
+    /// inflections. Tokens are long enough that an ordinary English word cannot
+    /// contain one by accident.
+    const SUBJECT_DOMAIN_MARKERS: [&str; 18] = [
+        "chemistry",
+        "chemical",
+        "biology",
+        "biological",
+        "physics",
+        "mathematic",
+        "medicine",
+        "medical",
+        "legal",
+        "jurisprudence",
+        "finance",
+        "financial",
+        "astronomy",
+        "geology",
+        "linguistic",
+        "economic",
+        "psycholog",
+        "theolog",
+    ];
+
+    /// Parameter words a production signature in this file must never take. A
+    /// DENYLIST, so substring matching is the conservative direction — it
+    /// catches inflections such as `subject_domain`.
+    const FORBIDDEN_PARAM_WORDS: [&str; 4] = ["topic", "profile", "domain", "subject"];
+
+    /// The rejection itself, named so a positive control can fire it. Folding it
+    /// into the walk would leave the word set exercised only by signatures that
+    /// happen to carry a word, and production carries none.
+    fn forbidden_word_in(params: &str) -> Option<&'static str> {
+        let lowered = params.to_ascii_lowercase();
+        FORBIDDEN_PARAM_WORDS
+            .into_iter()
+            .find(|word| lowered.contains(*word))
+    }
+
+    /// The INSTRUCTION region of a body — everything from the clause marker on,
+    /// which is exactly the span that reaches a model. Excludes the
+    /// editor-facing WHY, so a marker found here is one a model would read.
+    fn task_region(body: &'static str) -> &'static str {
+        body.split_once(CLAUSE_MARKER)
+            .unwrap_or_else(|| panic!("shipped body carries no clause marker"))
+            .1
+    }
+
+    #[test]
+    fn guard_no_shipped_body_names_a_subject_domain() {
+        // GUARD, labelled one: it can only ever say NO. DL-297 obligation 1 —
+        // shipped defaults are GENERIC; topic is the USER's axis, expressed
+        // through groups in settings.db, never compiled in here.
+        //
+        // Its population is DERIVED from PromptKind::all(), never a list of
+        // bodies, so a kind added by a later droplet is scanned by construction
+        // with no edit to this test.
+        //
+        // STATED BLIND SPOT: it sees a NAMED domain only. A body reading
+        // "summarize this reaction, state reagents, conditions and products"
+        // describes chemistry without naming it and passes here. That residual
+        // is ACCEPTED and recorded, not hidden.
+        let scanned: Vec<(PromptKind, &'static str)> = PromptKind::all()
+            .map(|kind| {
+                let body = lookup(kind)
+                    .unwrap_or_else(|e| panic!("{kind:?} must be registered: {e}"))
+                    .body;
+                (kind, task_region(body))
+            })
+            .collect();
+        assert_eq!(
+            scanned.len(),
+            PromptKind::all().count(),
+            "guard population is not the whole enumeration — it was narrowed off PromptKind::all"
+        );
+        assert_eq!(scanned.len(), REGISTERED, "registry cardinality pin");
+        for (kind, region) in &scanned {
+            let lowered = region.to_ascii_lowercase();
+            for marker in SUBJECT_DOMAIN_MARKERS {
+                assert!(
+                    !lowered.contains(marker),
+                    "shipped default {kind:?} names subject domain {marker:?} — a compiled default is generic"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn guard_no_production_signature_here_takes_a_topic_parameter() {
+        // GUARD. STATED COVERAGE LIMIT: it scans the PRODUCTION half of THIS
+        // FILE's own bytes and says nothing about a parameter added elsewhere.
+        let src = include_str!("mod.rs");
+        let prod = src
+            .split_once("#[cfg(test)]")
+            .expect("this file declares a test module")
+            .0;
+        // Comment lines go first: the rule must be able to NAME the words it
+        // forbids, in prose, without tripping over itself.
+        let code: String = prod
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        // COMPLETENESS IS DERIVED FROM THE REGION, never a literal floor: a
+        // floor below the population is a sample wearing a universal's clothes.
+        // This is the count the walk must match, and it grows with the file.
+        let declared = code.matches("fn ").count();
+
+        let mut inspected = 0usize;
+        let mut rest = code.as_str();
+        while let Some(at) = rest.find("fn ") {
+            rest = &rest[at + "fn ".len()..];
+            // `rest` is always a suffix of `code`, so this locates the token
+            // just consumed — the position the failure paths below must name.
+            let byte = code.len() - rest.len();
+            let line = code[..byte].lines().count();
+            let Some(open) = rest.find('(') else {
+                panic!(
+                    "signature scan hit a `fn` token with no parameter list at region line {line} (byte {byte}) — stopping here would be indistinguishable from a completed walk"
+                )
+            };
+            let mut depth = 0usize;
+            let mut close = None;
+            for (offset, ch) in rest[open..].char_indices() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = Some(open + offset);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let Some(close) = close else {
+                panic!(
+                    "signature scan found no balanced `)` for the `fn` at region line {line} (byte {byte}) — stopping here would be indistinguishable from a completed walk"
+                )
+            };
+            let params = &rest[open + 1..close];
+            inspected += 1;
+            if let Some(word) = forbidden_word_in(params) {
+                panic!(
+                    "a production signature here takes a {word:?} parameter ({params}) — topic is not a registry dimension"
+                );
+            }
+            // Resume just past this `fn` token rather than past its parameter
+            // list, so the walk visits every `fn ` the region holds one for one
+            // and the two counts cannot drift for any reason but an early stop.
+        }
+        assert_eq!(
+            inspected, declared,
+            "signature scan inspected {inspected} of the {declared} `fn` declarations the production region holds — it stopped early"
+        );
+
+        // POSITIVE CONTROL on the rejection: production carries none of these
+        // words, so a set quietly narrowed would still report green. The list is
+        // repeated on purpose — it is the CONTRACT, and pinning it against
+        // FORBIDDEN_PARAM_WORDS is what makes a narrowing visible.
+        for word in ["topic", "profile", "domain", "subject"] {
+            assert_eq!(
+                forbidden_word_in(&format!("kind: PromptKind, {word}: &str")),
+                Some(word),
+                "the forbidden set no longer rejects {word:?} — the guard was narrowed"
+            );
+        }
     }
 
     #[test]
