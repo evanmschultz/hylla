@@ -838,6 +838,39 @@ mod tests {
     }
 
     #[test]
+    fn the_stated_residuals_are_the_recogniser_s_real_behaviour() {
+        // The limits comment below is a CLAIM about these bytes, and a limit
+        // that overstates stops the search for the defect it names. This pins
+        // the claim to the code so the two cannot diverge silently. It does not
+        // WANT these holes: closing one turns this red, which is the signal to
+        // rewrite the comment rather than leave it lying.
+        //
+        // A BLOCK COMMENT between the token and the name — the bound is not
+        // recognised as a bound, so its own `(` is read as PARAMS and the real
+        // forbidden parameter is never seen.
+        assert_eq!(
+            scan_signatures("fn /*x*/ f<F: Fn(&str) -> String>(topic: &str) { }"),
+            (1, None),
+            "the block-comment residual is closed — the stated limit now overstates the hole"
+        );
+        assert_eq!(
+            scan_signatures("fn /*x*/ f<F: Fn(&topic) -> String>(kind: K) { }"),
+            (1, Some(("topic", "&topic".to_string()))),
+            "PARAMS is no longer the bound's parenthesis — the stated mechanism is wrong"
+        );
+
+        // A NON-SPACE separator is not the token `fn `, so it is neither
+        // declared nor inspected and the two counts agree on its absence.
+        let tabbed = "fn\tf<F: Fn(&str) -> String>(topic: &str) { }";
+        assert_eq!(
+            scan_signatures(tabbed),
+            (0, None),
+            "a tab-separated `fn` is now a token — the stated limit is wrong"
+        );
+        assert_eq!(tabbed.matches("fn ").count(), 0, "counts must agree on it");
+    }
+
+    #[test]
     fn guard_no_production_signature_here_takes_a_topic_parameter() {
         // GUARD, tier-2 SYNTAX RECOGNISER (CASCADE_METHODOLOGY 2.9). TWO STATED
         // LIMITS, both real; neither is designed away.
@@ -853,18 +886,27 @@ mod tests {
         // first balanced `(..)` after that as PARAMS. The word check is a
         // lowercased substring search over that PARAMS text.
         //
-        // NAMED RESIDUALS, each still evading it: a signature produced by MACRO
-        // EXPANSION, since only the invocation is in these bytes; a forbidden
-        // axis reached INDIRECTLY — through a type alias, or as a field of a
-        // parameter's struct — because the check is over parameter text, never
-        // types; a BLOCK COMMENT between the token and the name, whose own text
-        // is taken as the name so a following parenthesised bound is again read
-        // as the parameter list; and `fn` separated from its name by anything
-        // that is not a space, such as a TAB or a newline, which is not the
-        // token at all and is therefore neither declared nor inspected — the two
-        // counts agree on its absence rather than drifting. A `fn ` inside a
+        // NAMED RESIDUALS, each still evading it, and PERMANENT by ruling: this
+        // is a SUPPLEMENTARY tier-2 recogniser over source text sitting on top
+        // of the arity lock, and a text recogniser always has holes — the lock
+        // is what makes widening the registry key a compile error. Closing
+        // these one spelling at a time is enumeration wearing another hat, so
+        // they are STATED, not designed away.
+        //
+        // A signature produced by MACRO EXPANSION, since only the invocation is
+        // in these bytes. A forbidden axis reached INDIRECTLY — through a type
+        // alias, or as a field of a parameter's struct — because the check is
+        // over parameter text, never types. A BLOCK COMMENT anywhere between
+        // the token and the parameter list: the name scan stops at its opening
+        // `/`, so the `<` test sees that slash rather than a bound, the bound is
+        // never skipped, and the bound's OWN `(` is read as PARAMS — the tail
+        // behind that spelling, nested comments and a comment between the name
+        // and its bound, is open-ended. And `fn` separated from its name by
+        // anything that is not a space, such as a TAB or a newline, which is not
+        // the token at all and is therefore neither declared nor inspected — the
+        // two counts agree on its absence rather than drifting. A `fn ` inside a
         // string literal or block comment IS scanned, which can only add a
-        // rejection.
+        // rejection or a loud parse stop.
         let src = include_str!("mod.rs");
         let prod = src
             .split_once("#[cfg(test)]")
