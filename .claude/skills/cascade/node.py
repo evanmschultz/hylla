@@ -378,6 +378,19 @@ def cmd_replace(a):
     save(f, n)
 
 
+def _repo_root(p: pathlib.Path):
+    """The worktree containing `p`, or None.
+
+    Walks to a `.git` entry rather than assuming a fixed depth from this file: the skill is run
+    from the worktree root and from sibling lanes, and a hardcoded parent count silently accepts
+    a path in the wrong tree.
+    """
+    for d in [p, *p.parents]:
+        if (d / ".git").exists():
+            return d
+    return None
+
+
 def prose(inline, path, what):
     """Prose that reached us intact, or a hard failure saying which.
 
@@ -391,7 +404,17 @@ def prose(inline, path, what):
     if (inline is None) == (path is None):
         die(f"give exactly one of --{what} or --{what}-file")
     if path is not None:
-        return pathlib.Path(path).read_text(encoding="utf-8").rstrip("\n")
+        p = pathlib.Path(path).resolve()
+        # The body is EVIDENCE, so its source must survive the session that wrote it. A
+        # scratchpad path is session-local and gone by the next one, which leaves the record
+        # holding a ruling whose working copy no reader can ever find. `docs/evidence/` is
+        # version controlled; the temp dir is not, and the difference is only visible later.
+        root = _repo_root(p)
+        if root is None or "/tmp/" in p.as_posix():
+            die(f"--{what}-file reads {p}, outside the repository. A body is evidence and "
+                f"belongs somewhere durable — write it under docs/evidence/ and pass that "
+                f"path, so the record and its source stay together.")
+        return p.read_text(encoding="utf-8").rstrip("\n")
     if BACKTICK_RUN.search(inline):
         die(f"--{what} contains a backtick pair; a shell may already have "
             f"eaten its contents. Use --{what}-file, which cannot be "
