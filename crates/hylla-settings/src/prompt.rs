@@ -108,6 +108,7 @@ impl SettingsDb {
         match rows.next().await? {
             Some(row) => row_to_prompt(&row),
             None => Err(SettingsError::PromptNotFound {
+                prompt_group: group.clone(),
                 node_type: node_type.to_string(),
                 action: action.to_string(),
             }),
@@ -376,8 +377,8 @@ mod tests {
         );
     }
 
-    /// Acceptance (c): a miss is a typed `PromptNotFound` with the exact key —
-    /// no fallback template is possible.
+    /// A miss is a typed `PromptNotFound` with the exact key — no fallback
+    /// template is possible.
     #[tokio::test]
     async fn miss_is_typed_not_found_no_fallback() {
         let db = SettingsDb::open_in_memory().await.expect("open");
@@ -391,9 +392,50 @@ mod tests {
             .expect_err("miss must error");
         assert!(matches!(
             err,
-            SettingsError::PromptNotFound { node_type, action }
-                if node_type == "function" && action == "translate"
+            SettingsError::PromptNotFound {
+                prompt_group,
+                node_type,
+                action,
+            } if prompt_group == *DEFAULT_PROFILE
+                && node_type == "function"
+                && action == "translate"
         ));
+    }
+
+    /// The refusal names the group THE LOOKUP USED, not a fixed spelling. Two
+    /// groups miss the same `(node_type, action)`, so a hardcoded group in the
+    /// error can satisfy at most one of them.
+    #[tokio::test]
+    async fn not_found_names_the_group_the_lookup_used() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+
+        let default_miss = db
+            .prompt_get(&DEFAULT_PROFILE, "code.fn", "summarize")
+            .await
+            .expect_err("empty registry misses");
+        let math_miss = db
+            .prompt_get(&math(), "code.fn", "summarize")
+            .await
+            .expect_err("empty registry misses");
+
+        let group_of = |e: &SettingsError| match e {
+            SettingsError::PromptNotFound { prompt_group, .. } => prompt_group.clone(),
+            other => panic!("expected PromptNotFound, got {other:?}"),
+        };
+        assert_eq!(group_of(&default_miss), *DEFAULT_PROFILE);
+        assert_eq!(group_of(&math_miss), math());
+        assert_ne!(group_of(&default_miss), group_of(&math_miss));
+
+        // The rendered message carries it too, so a human-facing surface cannot
+        // report the wrong registry.
+        assert!(
+            math_miss.to_string().contains("math-books"),
+            "message must name the group: {math_miss}"
+        );
+        assert!(
+            !default_miss.to_string().contains("math-books"),
+            "a miss in one group must not name another: {default_miss}"
+        );
     }
 
     #[tokio::test]

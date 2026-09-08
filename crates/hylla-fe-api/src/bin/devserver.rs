@@ -1772,6 +1772,7 @@ mod tests {
         );
         assert_eq!(
             status(SettingsHttpError::Settings(SettingsError::PromptNotFound {
+                prompt_group: DEFAULT_PROFILE.clone(),
                 node_type: "n".into(),
                 action: "a".into(),
             })),

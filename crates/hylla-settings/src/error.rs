@@ -10,15 +10,25 @@ use thiserror::Error;
 /// Everything a `settings.db` repo call can fail with.
 #[derive(Debug, Error)]
 pub enum SettingsError {
-    /// `prompt_get(node_type, action)` found no row. There is deliberately NO
-    /// generic fallback template (HYLLA.md §1: "missing type = fail-loud"), so
-    /// a miss is a hard, typed error carrying the exact lookup key — never a
-    /// silently-substituted default the caller could mistake for a real hit.
-    #[error("no prompt template registered for node_type={node_type:?} action={action:?}")]
+    /// `prompt_get(group, node_type, action)` found no row. There is
+    /// deliberately NO generic fallback template (HYLLA.md §1: "missing type =
+    /// fail-loud"), so a miss is a hard, typed error carrying the exact lookup
+    /// key — never a silently-substituted default the caller could mistake for
+    /// a real hit.
+    ///
+    /// The group is carried, not assumed: a caller reading a fixed spelling out
+    /// of this error could not tell WHICH group's registry it missed, and the
+    /// group is the axis the whole key exists to separate.
+    #[error(
+        "no prompt template registered for prompt_group={prompt_group:?} node_type={node_type:?} action={action:?}"
+    )]
     PromptNotFound {
-        /// The node type half of the missing `(node_type, action)` key.
+        /// The group the lookup actually used — a [`crate::ProfileName`], so no
+        /// surface can report a raw string the registry never keyed on.
+        prompt_group: crate::ProfileName,
+        /// The node type half of the missing key.
         node_type: String,
-        /// The action half of the missing `(node_type, action)` key.
+        /// The action half of the missing key.
         action: String,
     },
 
