@@ -3,3 +3,20 @@
 # nextest + llvm-cov coverage floor. `cargo xtask ci` must be green before any
 # commit lands on main.
 xtask = "run --quiet --package xtask --"
+
+[build]
+# Incremental is OFF for every invocation from this repo, ad-hoc runs included.
+# Cargo already defaults it off under CI; this makes the local default match.
+#
+# WHY, measured: the standing gate dirs accumulated 54 GB of `incremental/`
+# because ad-hoc cargo commands pointed at CARGO_TARGET_DIR carried the target
+# override but not the incremental one. Setting it per-invocation is discipline,
+# and discipline was bypassed four times in one session. Setting it here is a
+# property of the repo instead.
+#
+# COST, stated so it is not rediscovered as a surprise: iterative local rebuilds
+# in `target/` lose incremental reuse and get slower. The gate runs full-workspace
+# suites where almost nothing is reused, so it pays nothing there; a tight
+# edit-compile loop pays the whole price. Override for one command with
+# `CARGO_INCREMENTAL=1` when that loop is what you are doing.
+incremental = false

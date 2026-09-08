@@ -1,0 +1,16 @@
+# app/src-tauri is EXCLUDED from the cargo workspace (root Cargo.toml), so no
+# workspace command builds it and none of the workspace's target-dir discipline
+# reaches it. Pin its target dir here so EVERY invocation lands in the one
+# standing gate dir DL-168 designates, not in an in-repo tree.
+#
+# WHY, measured 2026-09-07: a `cargo --manifest-path app/src-tauri/…` that did
+# not export CARGO_TARGET_DIR built 25 GiB into app/src-tauri/target. The machine
+# was carrying TWO Tauri build trees — that one and the 28 GiB standing dir — and
+# only the standing one is anything's job to watch. `cargo xtask reclaim` reports
+# on the standing dirs, so the in-repo tree was invisible to the very tool whose
+# job is to find it.
+#
+# Setting it here makes the destination a property of the crate rather than of
+# whoever typed the command.
+[build]
+target-dir = "/private/tmp/hylla-gate-tauri"
