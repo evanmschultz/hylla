@@ -11,10 +11,16 @@
 //! - **code** — per BLOCK KIND. bage's `HYLLA_NODE_CONTRACT.md` names only the
 //!   `code.*` family + the `code.Block` semantic container, never an exhaustive
 //!   kind enumeration. This crate registers the `INV-101` set: function, method,
-//!   struct/class, trait/interface, module, file, const/static, macro, test,
-//!   config-block. [`CodeBlockKind::from_bage_kind`] maps a raw bage kind string
+//!   struct/class, trait/interface, module, file, package, project,
+//!   const/static, macro, test, config-block — package and project carry their
+//!   OWN bodies rather than borrowing a container's (DL-297 obligation 1).
+//!   [`CodeBlockKind::from_bage_kind`] maps a raw bage kind string
 //!   onto this set and FAILS LOUD on anything outside it.
 //! - **papers** — per level: chunk, section, page, whole-paper.
+//! - **books** — per level: chunk, section, page, chapter, whole-book. A SECOND
+//!   document form beside papers, not a level added to them: a chapter has no
+//!   paper analogue, and one shared level enum would admit exactly one body per
+//!   level and so reuse the paper body for books (DL-297 obligation 1).
 //! - **concepts** — per phase: extract, refine/merge-split-repoint, cross-artifact judge.
 //! - plus **embed-input** and **analogy-judge** standalone templates.
 
@@ -72,10 +78,16 @@ pub enum CodeBlockKind {
     StructOrClass,
     /// Trait or interface — a behavioral contract.
     TraitOrInterface,
-    /// Module / namespace / package container.
+    /// Module / namespace container.
     Module,
     /// Whole-file container node.
     File,
+    /// Distributable package / crate — the unit a dependency resolver names.
+    /// Distinct from [`Self::Module`]: a package summary is about what the unit
+    /// PUBLISHES and depends on, not about one namespace's contents.
+    Package,
+    /// Whole project / workspace root — the outermost containment level.
+    Project,
     /// Constant or static binding.
     ConstOrStatic,
     /// Macro definition.
@@ -102,8 +114,10 @@ impl CodeBlockKind {
             "method" => Self::Method,
             "struct" | "class" | "enum" | "record" | "structorclass" => Self::StructOrClass,
             "trait" | "interface" | "traitorinterface" | "protocol" => Self::TraitOrInterface,
-            "module" | "namespace" | "package" => Self::Module,
+            "module" | "namespace" => Self::Module,
             "file" => Self::File,
+            "package" => Self::Package,
+            "project" => Self::Project,
             "const" | "static" | "constant" | "constorstatic" => Self::ConstOrStatic,
             "macro" => Self::Macro,
             "test" => Self::Test,
@@ -129,7 +143,9 @@ impl CodeBlockKind {
             Self::StructOrClass => Some(Self::TraitOrInterface),
             Self::TraitOrInterface => Some(Self::Module),
             Self::Module => Some(Self::File),
-            Self::File => Some(Self::ConstOrStatic),
+            Self::File => Some(Self::Package),
+            Self::Package => Some(Self::Project),
+            Self::Project => Some(Self::ConstOrStatic),
             Self::ConstOrStatic => Some(Self::Macro),
             Self::Macro => Some(Self::Test),
             Self::Test => Some(Self::ConfigBlock),
@@ -163,6 +179,44 @@ impl PaperLevel {
             Self::Section => Some(Self::Page),
             Self::Page => Some(Self::Paper),
             Self::Paper => None,
+        }
+    }
+}
+
+/// Book enrichment level — the SECOND document form, parallel to
+/// [`PaperLevel`] rather than inside it.
+///
+/// Separate because the vocabularies and the whole-work bodies genuinely
+/// differ: [`Self::Chapter`] has no paper analogue, and thesis/method/result is
+/// the wrong framing for a book. One shared level enum admits exactly one body
+/// per level, which forces books onto the paper bodies (DL-297 obligation 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BookLevel {
+    /// Paragraph-aligned chunk.
+    Chunk,
+    /// Heading-anchored section within a chapter.
+    Section,
+    /// Rendered page (PDF page node).
+    Page,
+    /// Chapter container — the book-only level.
+    Chapter,
+    /// Whole-book container.
+    Book,
+}
+
+impl BookLevel {
+    /// Head of the enumeration order.
+    const FIRST: Self = Self::Chunk;
+
+    /// Successor in the enumeration order; `None` ends it. Exhaustive, so a new
+    /// level cannot be omitted from the enumeration (DL-260).
+    const fn next(self) -> Option<Self> {
+        match self {
+            Self::Chunk => Some(Self::Section),
+            Self::Section => Some(Self::Page),
+            Self::Page => Some(Self::Chapter),
+            Self::Chapter => Some(Self::Book),
+            Self::Book => None,
         }
     }
 }
@@ -203,6 +257,8 @@ pub enum PromptKind {
     Code(CodeBlockKind),
     /// Summarize a paper node at the given level.
     Paper(PaperLevel),
+    /// Summarize a book node at the given level.
+    Book(BookLevel),
     /// Run the given concept-mapping phase.
     Concept(ConceptPhase),
     /// Build the text handed to the embedder for the analogy prefilter.
@@ -230,6 +286,10 @@ impl PromptKind {
             }),
             Self::Paper(level) => Some(match level.next() {
                 Some(next) => Self::Paper(next),
+                None => Self::Book(BookLevel::FIRST),
+            }),
+            Self::Book(level) => Some(match level.next() {
+                Some(next) => Self::Book(next),
                 None => Self::Concept(ConceptPhase::FIRST),
             }),
             Self::Concept(phase) => Some(match phase.next() {
@@ -333,6 +393,12 @@ pub fn lookup(kind: PromptKind) -> Result<Template, PromptError> {
         PromptKind::Code(CodeBlockKind::File) => shipped_body!(
             "summarize this file — state its overall purpose and the roles of its top-level items, grounded in the fenced contents and child summaries"
         ),
+        PromptKind::Code(CodeBlockKind::Package) => shipped_body!(
+            "summarize this package — state what it publishes to dependants, the capability it packages, and the dependencies it pulls in, grounded in the fenced manifest and its module summaries"
+        ),
+        PromptKind::Code(CodeBlockKind::Project) => shipped_body!(
+            "summarize this project — state the problem it solves, how its packages divide the work, and the boundaries between them, grounded in the fenced root content and its package summaries"
+        ),
         PromptKind::Code(CodeBlockKind::ConstOrStatic) => shipped_body!(
             "summarize this constant/static — state the value's meaning, unit, and where it is used, grounded in the fenced definition"
         ),
@@ -357,6 +423,22 @@ pub fn lookup(kind: PromptKind) -> Result<Template, PromptError> {
         ),
         PromptKind::Paper(PaperLevel::Paper) => shipped_body!(
             "summarize this paper — state its thesis, method, and result, grounded in the fenced abstract and section summaries"
+        ),
+        // ── books: per level ────────────────────────────────────────────────
+        PromptKind::Book(BookLevel::Chunk) => shipped_body!(
+            "summarize this book passage — capture the single point it makes and how it moves the surrounding argument or narrative along, grounded only in the fenced text"
+        ),
+        PromptKind::Book(BookLevel::Section) => shipped_body!(
+            "summarize this book section — state what it establishes and how its passages build toward the chapter's purpose, grounded in the fenced text and child-passage summaries"
+        ),
+        PromptKind::Book(BookLevel::Page) => shipped_body!(
+            "summarize this book page — state the material it covers and where it sits in the running argument or narrative, grounded in the fenced page text and any child summaries"
+        ),
+        PromptKind::Book(BookLevel::Chapter) => shipped_body!(
+            "summarize this chapter — state what it sets out to do, the ground it covers, and what the reader is left holding at its end, grounded in the fenced text and section summaries"
+        ),
+        PromptKind::Book(BookLevel::Book) => shipped_body!(
+            "summarize this book — state its subject, how it is organized, the through-line connecting its chapters, and who it is written for, grounded in the chapter summaries"
         ),
         // ── concepts: per phase ─────────────────────────────────────────────
         PromptKind::Concept(ConceptPhase::Extract) => shipped_body!(
@@ -389,7 +471,120 @@ mod tests {
 
     /// Cardinality pin: catches a registry emptied to make a check pass. It is
     /// NOT the range — the range is the exhaustive `next` chain.
-    const REGISTERED: usize = 19;
+    const REGISTERED: usize = 26;
+
+    /// Level name of a document-form key, or `None` for a non-document key.
+    /// Pairing the two forms on this NAME is what makes the comparison below
+    /// derived rather than a named pair.
+    fn document_level(kind: PromptKind) -> Option<(&'static str, String)> {
+        match kind {
+            PromptKind::Paper(level) => Some(("paper", format!("{level:?}"))),
+            PromptKind::Book(level) => Some(("book", format!("{level:?}"))),
+            _ => None,
+        }
+    }
+
+    /// Every key of one document form, in enumeration order, with its body.
+    fn form(form_name: &str) -> Vec<(String, &'static str)> {
+        PromptKind::all()
+            .filter_map(|k| document_level(k).map(|(f, level)| (k, f, level)))
+            .filter(|(_, f, _)| *f == form_name)
+            .map(|(k, _, level)| {
+                let body = lookup(k)
+                    .unwrap_or_else(|e| panic!("{k:?} must be registered: {e}"))
+                    .body;
+                (level, body)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn no_book_body_equals_any_paper_body_at_any_level_pair() {
+        // Books beside papers exist so a book gets its OWN instructions; a
+        // shared body is that intent silently undone (DL-297 obligation 1).
+        // Pairs are the FULL CROSS PRODUCT of the two enumerations, not shared
+        // level names: an UNSHARED level — Chapter has no paper analogue — can
+        // carry a paper body verbatim, and name pairing never looks at it.
+        let papers = form("paper");
+        let books = form("book");
+        let mut compared = 0;
+        for (p_level, p_body) in &papers {
+            for (b_level, b_body) in &books {
+                compared += 1;
+                assert_ne!(
+                    p_body, b_body,
+                    "paper {p_level} and book {b_level} share one body — the book form borrowed the paper instructions"
+                );
+            }
+        }
+        assert!(
+            compared > 0,
+            "a document form enumerated nothing — the pairing inspected nothing"
+        );
+        let (p_whole, p_body) = papers.last().expect("paper form is non-empty");
+        let (b_whole, b_body) = books.last().expect("book form is non-empty");
+        assert_ne!(
+            p_body, b_body,
+            "whole-{p_whole} and whole-{b_whole} share one body"
+        );
+    }
+
+    #[test]
+    fn no_book_body_borrows_paper_vocabulary() {
+        // GUARD ONLY, and its boundary is the token list: a case-insensitive
+        // SUBSTRING search for "thesis", "abstract", "paper". Paraphrase evades
+        // it; a near-spelling such as a plural evades it; and a copy-paste whose
+        // text contains none of the three — Paper/Page does not — passes here.
+        // Verbatim reuse is the CROSS-PRODUCT test's job, never this one's.
+        let books = form("book");
+        assert!(!books.is_empty(), "the book form enumerated nothing");
+        for (level, body) in &books {
+            let lowered = body.to_ascii_lowercase();
+            for token in ["thesis", "abstract", "paper"] {
+                assert!(
+                    !lowered.contains(token),
+                    "book body at level {level} uses paper vocabulary {token:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_code_body_differs_from_every_other_code_body() {
+        // A body reused up the containment chain — a package borrowing the
+        // module instructions — is the defect DL-297 obligation 1 names. The
+        // pair set is DERIVED from the enumeration, never a named pair, so a
+        // future kind is compared without touching this test.
+        let code: Vec<(PromptKind, &'static str)> = PromptKind::all()
+            .filter(|k| matches!(k, PromptKind::Code(_)))
+            .map(|k| {
+                let body = lookup(k)
+                    .unwrap_or_else(|e| panic!("{k:?} must be registered: {e}"))
+                    .body;
+                (k, body)
+            })
+            .collect();
+        for (i, (a_kind, a_body)) in code.iter().enumerate() {
+            for (b_kind, b_body) in &code[i + 1..] {
+                assert_ne!(
+                    a_body, b_body,
+                    "{a_kind:?} and {b_kind:?} share one body — a level borrowed its container's instructions"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn package_and_project_resolve_to_their_own_kinds_never_a_container() {
+        assert_eq!(
+            CodeBlockKind::from_bage_kind("package").unwrap(),
+            CodeBlockKind::Package
+        );
+        assert_eq!(
+            CodeBlockKind::from_bage_kind("code.Project").unwrap(),
+            CodeBlockKind::Project
+        );
+    }
 
     #[test]
     fn every_registered_type_resolves_to_a_template() {
