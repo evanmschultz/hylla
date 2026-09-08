@@ -30,6 +30,12 @@ use crate::provenance::Resolved;
 /// semantic thing whether it arrived as a Markdown file (`doc.File`) or as a
 /// paged document (`doc.Doc`), so both declare the same semantic kind.
 ///
+/// A book form takes its OWN `book.*` raw namespace rather than reusing a
+/// `doc.*` kind: one raw kind admits exactly one entry, so sharing a raw
+/// spelling would force books onto the paper semantic kind. The raw kinds are
+/// declared ahead of any emitter — an undeclared kind is a hard failure at
+/// enrichment, and a declared kind nothing mints costs nothing.
+///
 /// The required entries carry the EXPECTED registry key rather than leaving a
 /// consumer to derive one. A gate that authors its own pair-to-key table can
 /// only prove a pair resolves to SOME registered key, never to the RIGHT one.
@@ -46,11 +52,18 @@ node_types = [
   { raw = "code.Macro", semantic = "macro", required = [{ action = "summarize", key = "code.macro" }] },
   { raw = "code.Test", semantic = "test", required = [{ action = "summarize", key = "code.test" }] },
   { raw = "code.ConfigBlock", semantic = "config_block", required = [{ action = "summarize", key = "code.config_block" }] },
+  { raw = "code.Package", semantic = "package", required = [{ action = "summarize", key = "code.package" }] },
+  { raw = "code.Project", semantic = "project", required = [{ action = "summarize", key = "code.project" }] },
   { raw = "doc.File", semantic = "paper", required = [{ action = "summarize", key = "paper.paper" }] },
   { raw = "doc.Chunk", semantic = "paper_chunk", required = [{ action = "summarize", key = "paper.chunk" }] },
   { raw = "doc.Section", semantic = "paper_section", required = [{ action = "summarize", key = "paper.section" }] },
   { raw = "doc.Page", semantic = "paper_page", required = [{ action = "summarize", key = "paper.page" }] },
   { raw = "doc.Doc", semantic = "paper", required = [{ action = "summarize", key = "paper.paper" }] },
+  { raw = "book.Doc", semantic = "book", required = [{ action = "summarize", key = "book.book" }] },
+  { raw = "book.Chapter", semantic = "book_chapter", required = [{ action = "summarize", key = "book.chapter" }] },
+  { raw = "book.Section", semantic = "book_section", required = [{ action = "summarize", key = "book.section" }] },
+  { raw = "book.Chunk", semantic = "book_chunk", required = [{ action = "summarize", key = "book.chunk" }] },
+  { raw = "book.Page", semantic = "book_page", required = [{ action = "summarize", key = "book.page" }] },
 ]
 "#;
 
@@ -231,6 +244,79 @@ mod tests {
     const OTHER_KIND_ONLY: &str = "[prompts]\nnode_types = [{ raw = \"code.Method\", \
          semantic = \"method\", required = [{ action = \"summarize\", key = \"code.method\" }] }]\n";
 
+    /// A cascade carrying ONLY the shipped defaults, so what resolves is what
+    /// ships rather than whatever an operator file happens to add.
+    fn defaults_cascade() -> Cascade {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(PROMPT_TAXONOMY_DEFAULTS_TOML).expect("valid defaults toml"));
+        cascade
+    }
+
+    /// ENUMERATES, and says so. The universal counterpart — that the declared
+    /// key set equals the prompt registry's key set — cannot be written in this
+    /// crate at all: it has zero `hylla-*` dependencies and therefore cannot
+    /// name `PromptKind`. A presence check over the container and book kinds is
+    /// what is honestly available here; the ranging property lives one crate up.
+    #[test]
+    fn prompts_taxonomy_declares_the_code_container_and_book_raw_kinds() {
+        let cascade = defaults_cascade();
+
+        for raw in [
+            "code.Package",
+            "code.Project",
+            "book.Doc",
+            "book.Chapter",
+            "book.Section",
+            "book.Chunk",
+            "book.Page",
+        ] {
+            let got = resolve_node_type(raw, &cascade, &BTreeMap::new())
+                .unwrap_or_else(|err| panic!("{raw} has no declaration route: {err:?}"));
+
+            assert!(
+                !got.value.semantic.is_empty(),
+                "{raw} resolved to an empty semantic kind"
+            );
+            let key =
+                got.value.required.first().unwrap_or_else(|| {
+                    panic!("{raw} requires no template, so nothing selects a body")
+                });
+            assert!(!key.key.is_empty(), "{raw} names an empty registry key");
+        }
+    }
+
+    /// RANGES over the shipped declaration: the population is derived at run
+    /// time, never listed, so an entry added later is covered without editing
+    /// this test.
+    ///
+    /// STATED LIMIT: this sees the DECLARATION only. It cannot tell whether a
+    /// declared key names a body anything registers — that comparison needs a
+    /// crate able to see both sides.
+    #[test]
+    fn prompts_taxonomy_every_shipped_entry_resolves_and_names_a_required_key() {
+        let cascade = defaults_cascade();
+        let declared = resolve_declared_node_types(&cascade)
+            .expect("the shipped declaration parses")
+            .value;
+
+        for raw in declared.keys() {
+            let got = resolve_node_type(raw, &cascade, &BTreeMap::new())
+                .unwrap_or_else(|err| panic!("declared {raw} does not resolve: {err:?}"));
+
+            assert!(
+                !got.value.semantic.is_empty(),
+                "{raw} declares an empty semantic kind"
+            );
+            assert!(
+                got.value
+                    .required
+                    .iter()
+                    .any(|required| !required.key.is_empty()),
+                "{raw} carries no required entry with a non-empty key"
+            );
+        }
+    }
+
     #[test]
     fn prompts_taxonomy_kind_declared_only_in_the_shipped_defaults_is_badged_default() {
         let (_dir, _path, cascade) = file_cascade(OTHER_KIND_ONLY);
@@ -283,22 +369,29 @@ mod tests {
     /// Provenance is asserted per kind alongside the value because this crate's
     /// contract IS provenance — right bytes badged to the wrong layer is the
     /// same defect as wrong bytes.
-    #[test]
-    fn prompts_taxonomy_settings_override_of_one_kind_leaves_every_other_kind_on_its_own_layer() {
+    fn assert_override_of_one_kind_isolates_every_other(overridden: &str) {
         let builtin = builtin_node_types().expect("the shipped declaration parses");
         let redeclared = "code.Method";
+        assert_ne!(
+            overridden, redeclared,
+            "the two override subjects must be distinct kinds"
+        );
+        assert!(
+            builtin.contains_key(overridden),
+            "{overridden} is not a shipped kind, so overriding it proves nothing"
+        );
         let (_dir, path, cascade) = file_cascade(
             "[prompts]\nnode_types = [{ raw = \"code.Method\", semantic = \"file-method\", \
              required = [{ action = \"summarize\", key = \"code.method\" }] }]\n",
         );
-        let stored = node_type("stored-fn", "summarize", "code.function");
-        let settings = BTreeMap::from([(RAW.to_owned(), stored.clone())]);
+        let stored = node_type("stored-kind", "summarize", "code.function");
+        let settings = BTreeMap::from([(overridden.to_owned(), stored.clone())]);
 
         for (raw, builtin_value) in &builtin {
             let got = resolve_node_type(raw, &cascade, &settings)
-                .unwrap_or_else(|err| panic!("overriding {RAW} deleted {raw}: {err:?}"));
+                .unwrap_or_else(|err| panic!("overriding {overridden} deleted {raw}: {err:?}"));
 
-            let (want_value, want_provenance) = if raw == RAW {
+            let (want_value, want_provenance) = if raw == overridden {
                 (
                     stored.clone(),
                     Provenance::Settings(format!("{NODE_TYPES_KEY}.{raw}")),
@@ -318,6 +411,18 @@ mod tests {
                 "{raw} badged the wrong layer"
             );
         }
+    }
+
+    #[test]
+    fn prompts_taxonomy_settings_override_of_one_kind_leaves_every_other_kind_on_its_own_layer() {
+        assert_override_of_one_kind_isolates_every_other(RAW);
+    }
+
+    /// Same property over a kind this droplet ADDED, so the layering is
+    /// exercised on the widened population rather than only the old one.
+    #[test]
+    fn prompts_taxonomy_settings_override_of_a_newly_declared_kind_isolates_every_other_kind() {
+        assert_override_of_one_kind_isolates_every_other("book.Chapter");
     }
 
     /// Cross-declaration guard: a raw kind THIS CRATE's ingest declaration names
