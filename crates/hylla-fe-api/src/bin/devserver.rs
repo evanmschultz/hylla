@@ -41,7 +41,7 @@ use hylla_model::{ArtifactRef, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{
     AgentRouteRow, ApiAuthMode, DEFAULT_PROFILE, EventRow, HarnessProfile, OutputMode, ProfileName,
-    SettingsDb, SettingsError, TrustDecision, TrustKind, model_setting_key,
+    PromptTemplate, SettingsDb, SettingsError, TrustDecision, TrustKind, model_setting_key,
     strip_model_setting_prefix,
 };
 use hylla_storage::{GraphHead, Storage};
@@ -650,6 +650,7 @@ async fn main() -> Result<(), BoxError> {
             "/prompt",
             get(prompt_list).post(prompt_upsert).delete(prompt_delete),
         )
+        .route("/prompt_template", get(prompt_get))
         .route(
             "/model_settings",
             get(model_settings_list)
@@ -1166,7 +1167,8 @@ async fn routes_delete(
     }
 }
 
-/// One `GET /prompt` row; `updated_at` = Unix seconds.
+/// One template on the wire (`GET /prompt`, `GET /prompt_template`);
+/// `updated_at` = Unix seconds.
 #[derive(Serialize)]
 struct PromptRow {
     prompt_group: String,
@@ -1174,6 +1176,21 @@ struct PromptRow {
     action: String,
     template: String,
     updated_at: i64,
+}
+
+impl From<PromptTemplate> for PromptRow {
+    /// The group travels as its own field rather than being folded into the
+    /// key: a client that cannot see which registry a row came from cannot
+    /// edit it back into the same one.
+    fn from(p: PromptTemplate) -> Self {
+        PromptRow {
+            prompt_group: p.prompt_group.as_str().to_owned(),
+            node_type: p.node_type,
+            action: p.action,
+            template: p.template,
+            updated_at: p.updated_at.unix_timestamp(),
+        }
+    }
 }
 
 /// Wire group → the key a single-row repo call uses.
@@ -1208,18 +1225,37 @@ async fn prompt_list(
         None => None,
     };
     let listing = state.settings.prompt_list(group.as_ref(), None).await?;
-    let rows = listing
-        .items
-        .into_iter()
-        .map(|p| PromptRow {
-            prompt_group: p.prompt_group.as_str().to_owned(),
-            node_type: p.node_type,
-            action: p.action,
-            template: p.template,
-            updated_at: p.updated_at.unix_timestamp(),
-        })
-        .collect();
+    let rows = listing.items.into_iter().map(PromptRow::from).collect();
     Ok(Json(rows))
+}
+
+/// `?prompt_group=&node_type=&action=` for `GET /prompt_template`.
+#[derive(Deserialize)]
+struct PromptGetParams {
+    #[serde(default)]
+    prompt_group: Option<String>,
+    node_type: String,
+    action: String,
+}
+
+/// `GET /prompt_template?[prompt_group=&]node_type=&action=`: ONE template.
+///
+/// Distinct from the `/prompt` list because a miss must be ANSWERABLE. An empty
+/// list is a successful response, so a list surface cannot tell a client that
+/// the group it named holds no such template; only a single-row read can carry
+/// the fail-loud [`SettingsError::PromptNotFound`] (404, naming the group). The
+/// registry has no generic fallback, so serving another group's body here would
+/// hide exactly the misconfiguration the caller needs to see.
+async fn prompt_get(
+    State(state): State<AppState>,
+    Query(q): Query<PromptGetParams>,
+) -> Result<Json<PromptRow>, SettingsHttpError> {
+    let group = wire_group(q.prompt_group.as_deref())?;
+    let found = state
+        .settings
+        .prompt_get(&group, &q.node_type, &q.action)
+        .await?;
+    Ok(Json(PromptRow::from(found)))
 }
 
 /// `{ "prompt_group"?, "node_type", "action", "template" }` for `POST /prompt`.
