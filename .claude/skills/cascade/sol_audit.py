@@ -36,6 +36,19 @@ GIT_MUTATING = re.compile(
 DOCS_WRITE = re.compile(r"(?:>>?|\btee\b)\s*['\"]?\S*docs/|\bnode\.py\b")
 
 
+def _in_scope(touched: str, allow: str) -> bool:
+    """Does an ABSOLUTE reported path fall under a repo-relative declared prefix?
+
+    Suffix matching, because the audit runs from the worktree while the stream carries whatever
+    root the sandbox used, and those roots differ across worktrees. The separator on the allow
+    side is what keeps `crates/hylla-run` from swallowing `crates/hylla-runtime`: a bare prefix
+    compare is the substring trap, and this audit exists to catch exactly that class elsewhere.
+    """
+    a = allow.strip("/")
+    t = touched.replace("\\", "/")
+    return t == a or f"/{a}/" in f"/{t}/" or t.startswith(f"{a}/")
+
+
 def events(path):
     for n, line in enumerate(pathlib.Path(path).read_text(errors="replace").splitlines(), 1):
         line = line.strip()
@@ -77,9 +90,12 @@ def audit(path, allow_prefixes):
                 files[(iid, ch.get("path"))] = ch.get("kind")
 
     touched = sorted({p for (_, p) in files})
+    # codex reports ABSOLUTE paths; a scope is named repo-relative. Comparing them raw flagged
+    # every in-scope write as out-of-scope — a false RED on the audit that exists to catch a real
+    # one, which is the direction that gets an audit ignored.
     out_of_scope = [
         p for p in touched
-        if p and allow_prefixes and not any(p.startswith(a) for a in allow_prefixes)
+        if p and allow_prefixes and not any(_in_scope(p, a) for a in allow_prefixes)
     ]
     docs_writes = [p for p in touched if p and "/docs/" in p]
     git_muts = [c["command"] for c in cmds.values() if GIT_MUTATING.search(c["command"] or "")]
