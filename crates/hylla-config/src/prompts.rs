@@ -236,10 +236,10 @@ pub fn resolve_node_type(
     let builtin = builtin_node_types()?;
 
     let mut keys = vec![raw.to_owned()];
-    if let Some(fallback) = namespace_fallback_key(raw) {
-        if fallback != raw {
-            keys.push(fallback);
-        }
+    if let Some(fallback) = namespace_fallback_key(raw)
+        && fallback != raw
+    {
+        keys.push(fallback);
     }
 
     for key in &keys {
