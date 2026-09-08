@@ -464,6 +464,54 @@ def _refuse_close_over_unrun_twin(d: pathlib.Path, nid: str, n: dict, status: st
             f"Run the lens, or supersede the twin with `rerun` if it is dead.")
 
 
+def _load_kind(d: pathlib.Path, nid: str) -> str:
+    p = d / f"{nid}.json"
+    if not p.exists():
+        return ""
+    try:
+        return json.loads(p.read_text()).get("kind") or ""
+    except json.JSONDecodeError:
+        return ""
+
+
+def _refuse_terminal_with_live_dependents(d: pathlib.Path, nid: str, status: str) -> None:
+    """`failed` is terminal, so a live node still blocked_by this one can NEVER start.
+
+    `rerun` handles the twin case by minting a successor and re-pointing dependents. A DROPLET
+    superseded by differently-named successors has no such verb, so the re-point is manual — and
+    a manual re-point is done from memory, which is how one dependent gets missed while its
+    siblings are moved.
+
+    Measured 2026-09-08: DG-2 was retired as superseded, DG-5 and DG-6 were re-pointed onto the
+    successors, and DG-3 was not. It sat permanently unstartable and nothing said so until the
+    whole tree was swept. The `blocked` status is a fine holding state; only TERMINAL failure
+    strands a dependent.
+    """
+    if status != "failed":
+        return
+    # A QA TWIN IS EXEMPT, and the exemption is the whole reason `rerun` exists: refuting is
+    # `failed` FIRST and re-pointing SECOND, so a guard applied here would forbid step one of
+    # the sanctioned sequence. `rerun` moves every dependent onto the replacement itself.
+    # Only a DROPLET has no such verb, which is where the manual re-point gets missed.
+    if str(_load_kind(d, nid)).startswith("qa"):
+        return
+    stranded = []
+    for f in sorted(d.glob("*.json")):
+        try:
+            t = json.loads(f.read_text())
+        except json.JSONDecodeError:
+            die(f"{f.name} is not valid JSON — cannot prove {nid} strands nobody")
+        if t.get("status") in ("complete", "failed"):
+            continue
+        if nid in (t.get("blocked_by") or []):
+            stranded.append(t.get("id"))
+    if stranded:
+        die(f"{nid} cannot go `failed`: {sorted(stranded)} are still blocked_by it and `failed` "
+            f"is terminal, so they could never start. Re-point them onto the successor first "
+            f"(`node.py unblock <dep> --on {nid}` then `node.py block <dep> --on <successor>`), "
+            f"or use `rerun` if this is a QA twin.")
+
+
 def cmd_outcome(a):
     f, n = load(pathlib.Path(a.dir), a.id)
     if n.get("outcome"):
@@ -475,6 +523,7 @@ def cmd_outcome(a):
             and a.verdict.strip().lower() not in SEALING:
         die("refuting verdict cannot be `complete` — use --status failed (DL-212)")
     _refuse_close_over_unrun_twin(pathlib.Path(a.dir), a.id, n, a.status)
+    _refuse_terminal_with_live_dependents(pathlib.Path(a.dir), a.id, a.status)
     evidence = list(a.evidence or [])
     for item in evidence:
         if BACKTICK_RUN.search(item):

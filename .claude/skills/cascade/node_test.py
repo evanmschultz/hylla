@@ -2351,10 +2351,13 @@ R = [
          "outcome", "--id", "PC-plan-qa-proof", "--verdict", "refuted (3)",
          "--status", "failed", "--ts", "2026-08-09",
          after=lambda d: node(d, "PC-plan-qa-proof")["status"] == "failed"),
+    # PC-B2 rather than PC-P0: the subject here is WRITE-ONCE, and PC-P0 has a live dependent,
+    # so terminally failing it is refused before the second write can be attempted. Using a
+    # node nothing waits on keeps the assertion about the property it names.
     case("outcome is written once", "REFUSE",
-         "outcome", "--id", "PC-P0", "--verdict", "supported", "--status", "failed",
+         "outcome", "--id", "PC-B2", "--verdict", "supported", "--status", "failed",
          "--ts", "2026-08-09", "--evidence", "x",
-         pre=("outcome", "--id", "PC-P0", "--verdict", "first",
+         pre=("outcome", "--id", "PC-B2", "--verdict", "first",
               "--status", "failed", "--ts", "2026-08-09")),
 
     # --- blockers must resolve; the checker's dangling rule enforced at WRITE time ---

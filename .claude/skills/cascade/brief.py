@@ -36,6 +36,8 @@ Read files with `Read`, search with `rg`. Never `cat`/`head`/`sed -n`/heredoc/`s
 
 `rg` here is `ripgrep`; plain `grep` is `ugrep` and REJECTS `--no-ignore` to stderr, so `grep -rn … --no-ignore … 2>/dev/null` prints nothing and looks byte-identical to a clean zero-hit result. Never build an absence claim on it.
 
+**DO NOT BIND A LISTENING SOCKET.** No HTTP server, no capture endpoint, no proxy — not even on loopback. macOS raises a Local Network privacy prompt on ANY bind, which interrupts the developer with a security decision they did not ask for and cannot evaluate out of context. Measured: a research agent stood up a loopback capture server and the prompt reached the developer as an apparent network scan. If a task seems to need one, STOP and report what you needed it for; the orchestrator either authorizes it explicitly or finds another instrument. Running a test suite that binds its own port is different and is fine — this is about servers YOU write.
+
 Line numbers in this brief are HINTS to RE-DERIVE, never facts."""
 
 BUILDER = """You hold `Edit`. Implement exactly this droplet and nothing adjacent.
