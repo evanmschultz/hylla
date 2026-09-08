@@ -57,8 +57,16 @@ Read those there. What you must ACT on here:
   target's own record. **Ids are PHASE-SCOPED**: `<target>-plan-qa-{proof,falsification}` and
   `<target>-build-qa-{proof,falsification}`. A planner node gets FOUR over its lifetime; an
   unphased id silently collides the two pairs and loses one.
+- **EVERY DISPATCH BRIEF IS RENDERED FROM THE RECORD BY `brief.py`, NEVER TYPED.** Builders and
+  lenses alike: `python3 -B .claude/skills/cascade/brief.py <dir> --id <node>`. The record carries
+  the objective, the acceptance array, the paths and the validation plan, and twins have graded
+  all of it; prose retyped from those fields is graded by nobody. **Fill the RECORD, then render.**
+  A dispatch that needs something the record does not carry is a record to repair, not a brief to
+  embellish — `--note` exists for genuine scheduling context and is stamped as outside the graded
+  record.
 - **A BRIEF MUST NOT ASSERT WHAT THE LENS IS THERE TO DETERMINE. Give it the RULE and the BYTES,
-  never the CONCLUSION.** Measured 2026-08-31: three lenses across two cascades independently
+  never the CONCLUSION.** Rendering is most of this guarantee, because a rendered brief can only
+  say what the record says. Measured 2026-08-31: three lenses across two cascades independently
   "confirmed" a trust-boundary hole because every brief told them *"TRUST BOUNDARY, and it is the
   one substantive risk in this cascade … any path by which a read reaches an untrusted repo is
   BLOCKING."* `HYLLA.md` already ruled the opposite — falsifiers do NOT hunt untrusted-repo exec
@@ -144,8 +152,19 @@ codex exec -m gpt-5.6-sol -c model_reasoning_effort="high" \
   -c project_doc_max_bytes=0 \
   -c sandbox_workspace_write.network_access=true \
   -s workspace-write --add-dir /private/tmp/hylla-gate \
-  --json "$(cat <prompt-file>)" < /dev/null
+  --json "$(python3 -B .claude/skills/cascade/brief.py <dir> --id <node> --persona codex)" < /dev/null
 ```
+
+**RENDER THE BRIEF, NEVER WRITE ONE.** `brief.py` emits the dispatch text from the record's own
+bytes — objective, acceptance, validation_plan, paths, context_blocks — plus fixed boilerplate.
+The record is graded by twins; a hand-authored brief is not, so retyping it inserts an UNGRADED
+layer between the graded artifact and the work, and that layer drifts. It is also where a brief
+acquires a sentence the lens can only agree with, which has already produced three convergent
+false findings from one seeded premise.
+The ONLY per-dispatch judgement is `--note`, stamped `ORCHESTRATOR NOTE — not part of the graded
+record` so a reader can always separate it. **If a note restates acceptance, the record is wrong
+and the record is what to fix** — the generator surfaces exactly that disagreement, because an
+objective and an acceptance array that describe different work render side by side.
 
 **`-c sandbox_workspace_write.network_access=true` IS MANDATORY ON EVERY SOL DISPATCH (DL-248).**
 Without it the sandbox DENIES binding a local port, so every suite that stands up a fixture HTTP
