@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! FIFTEEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! SIXTEEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -23,7 +23,9 @@
 //! `(prompt_group, node_type, action)`, v14 `summary_granularity`, the
 //! per-`(prompt_group, node_type)` summarization granularity the user
 //! declares, v15 `prompt_groups`, the registry of the group names themselves,
-//! so a group a user created is resolvable without any template row). Each
+//! so a group a user created is resolvable without any template row, v16
+//! `agent_routes.deny_set_ref`, the nullable per-route builtin-tool deny-set
+//! reference that ends the compiled deny constant). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -38,7 +40,7 @@ use serde_json::Value as JsonValue;
 use crate::{SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 15;
+pub const SCHEMA_VERSION: i64 = 16;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -557,6 +559,34 @@ CREATE TABLE IF NOT EXISTS prompt_groups (
     name       TEXT PRIMARY KEY NOT NULL,
     updated_at TEXT NOT NULL
 );
+"#;
+
+/// The v16 DDL: adds the nullable `deny_set_ref` column to `agent_routes`, the
+/// builtin-tool deny set a route DECLARES. The v12 column set can express which
+/// profile, model, sealed policy and upstream command a spawn uses and nothing
+/// about which builtin tools it withholds, so that policy can only live as a
+/// compiled constant, which HYLLA.md §1 forbids.
+///
+/// It names a packaging asset rather than embedding a deny LIST, on the same
+/// argument [`DDL_V12`] gives for `base_policy_ref`: the set is loaded at spawn,
+/// and a copy on this row could diverge from the file the spawn actually reads.
+///
+/// NULLABLE and NO SQL `DEFAULT`, and that is the load-bearing half. NULL is
+/// ABSENCE — a route that declared nothing — and it must stay distinguishable
+/// from a route that declared something, or the compiled constant survives as a
+/// silent fallback under a new name. A default would be Hylla assigning every
+/// surviving route a tool policy its owner never wrote (the reason [`DDL_V14`]
+/// and [`DDL_V15`] carry too). NO `CHECK` enumerating references either: which
+/// assets may exist is the user's, and an unresolvable reference is a typed
+/// refusal at the resolve layer, not a constraint that turns a bad declaration
+/// into a migration failure.
+///
+/// UNLIKE the CREATE-IF-NOT-EXISTS steps, `ALTER TABLE ADD COLUMN` is NOT
+/// self-idempotent (a re-run raises "duplicate column"), so [`migrate`] guards
+/// it with a [`column_exists`] presence check — a crash between this ALTER and
+/// its `user_version` stamp re-runs the step cleanly. FROZEN once shipped.
+const DDL_V16: &str = r#"
+ALTER TABLE agent_routes ADD COLUMN deny_set_ref TEXT;
 "#;
 
 /// True iff `table` already has a column named `column`, via `PRAGMA
@@ -1101,7 +1131,21 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(DDL_V15).await?;
         }
-        // Unreachable while SCHEMA_VERSION == 15: every gap has a step above.
+        15 => {
+            // TWO guards, both reachable. The TABLE probe: a db that reached
+            // this step without `agent_routes` — fixtures building only
+            // `settings` really do produce one — has no route that could be
+            // missing a deny reference, so hard-failing would refuse a file
+            // with nothing to lose. The COLUMN probe, as on the `4` arm:
+            // `ALTER ADD COLUMN` is not self-idempotent, so a file left
+            // part-applied must re-enter cleanly.
+            if table_exists(tx, "agent_routes").await?
+                && !column_exists(tx, "agent_routes", "deny_set_ref").await?
+            {
+                tx.execute_batch(DDL_V16).await?;
+            }
+        }
+        // Unreachable while SCHEMA_VERSION == 16: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
@@ -2764,9 +2808,12 @@ mod tests {
         );
     }
 
-    /// The nine columns DL-188's follow-up ruling fixed, in `table_info` order.
-    const V12_ROUTE_COLUMNS: &str = "agent_type,kind,profile_name,model,base_policy_ref,\
-                                     upstream_command,upstream_args,upstream_env_names,updated_at";
+    /// Every ruled `agent_routes` column, in `table_info` order: the nine
+    /// DL-188's follow-up ruling fixed, then the deny-set reference DL-304
+    /// rules PER ROUTE.
+    const ROUTE_COLUMNS: &str = "agent_type,kind,profile_name,model,base_policy_ref,\
+                                 upstream_command,upstream_args,upstream_env_names,updated_at,\
+                                 deny_set_ref";
 
     /// Comma-joined column names of `table`, in `PRAGMA table_info` order.
     async fn table_column_list(conn: &Connection, table: &str) -> String {
@@ -2982,15 +3029,15 @@ mod tests {
         assert_eq!(db.routes_list(None).await.expect("list").items.len(), 1);
     }
 
-    /// GUARD. The table holds EXACTLY the ruled nine columns. Equality is the
+    /// GUARD. The table holds EXACTLY the ruled columns. Equality is the
     /// oracle — it forbids an unruled column as strongly as it requires a ruled
     /// one — and the named FORK fields are checked separately only so the
     /// diagnostic says which one appeared.
     #[tokio::test]
-    async fn agent_routes_columns_are_exactly_the_ruled_nine() {
+    async fn agent_routes_columns_are_exactly_the_ruled_set() {
         let db = crate::SettingsDb::open_in_memory().await.expect("open");
         let columns = table_column_list(db.conn(), "agent_routes").await;
-        assert_eq!(columns, V12_ROUTE_COLUMNS);
+        assert_eq!(columns, ROUTE_COLUMNS);
 
         // A column minted to hold an unruled field is the compiled-in policy
         // HYLLA.md §1 forbids; `credentials` additionally reintroduces the
@@ -3507,6 +3554,112 @@ mod tests {
             before,
             "every template row — group, key, body AND updated_at — must be \
              untouched by a step that only adds a table"
+        );
+    }
+
+    /// Advances a real v14 FILE through the PRODUCTION v15 step, so the v16
+    /// step runs against the bytes a shipped v15 install holds.
+    async fn advance_to_v15(conn: &Connection) {
+        let tx = begin_migration_tx(conn).await.expect("step transaction");
+        apply_step(&tx, 14).await.expect("v15 step");
+        tx.execute_batch(&stamp_sql(15)).await.expect("stamp 15");
+        tx.commit().await.expect("commit v15");
+    }
+
+    /// The `agent_routes` row every v16 fixture carries. A route that predates
+    /// the column is the ONLY row shape that can witness absence surviving the
+    /// step, so the fixture is worthless without one.
+    const V15_ROUTE: (&str, &str) = ("cascade.builder", "opus");
+
+    /// A REAL file at the PRE-CHANGE version 15, carrying one `agent_routes`
+    /// row declared through the FROZEN v12 nine-column shape.
+    async fn v15_file_conn(dir: &tempfile::TempDir) -> Connection {
+        let conn = v14_file_conn(dir, "carried body").await;
+        advance_to_v15(&conn).await;
+        conn.execute(
+            "INSERT INTO agent_routes (agent_type, kind, profile_name, model, base_policy_ref, \
+             upstream_command, upstream_args, upstream_env_names, updated_at) \
+             VALUES (?1, 'builder', 'claude', ?2, 'policies/builder.json', 'claude', '[\"-p\"]', \
+             '[]', '2020-01-01T00:00:00Z')",
+            [
+                Value::Text(V15_ROUTE.0.to_string()),
+                Value::Text(V15_ROUTE.1.to_string()),
+            ],
+        )
+        .await
+        .expect("seed v15 route");
+        assert_eq!(user_version(&conn).await.expect("uv"), 15, "fixture is v15");
+        conn
+    }
+
+    /// `(model, deny_set_ref)` for the carried route, or `None` if the row is
+    /// gone. Reads the VALUE, so a step that assigned one fails here.
+    async fn carried_route(conn: &Connection) -> Option<(String, Option<String>)> {
+        let mut rows = conn
+            .query(
+                "SELECT model, deny_set_ref FROM agent_routes WHERE agent_type = ?1",
+                [Value::Text(V15_ROUTE.0.to_string())],
+            )
+            .await
+            .expect("query route");
+        rows.next().await.expect("next").map(|r| {
+            (
+                r.get::<String>(0).expect("model"),
+                r.get::<Option<String>>(1).expect("deny_set_ref"),
+            )
+        })
+    }
+
+    /// THE ORACLE for the step. A real on-disk v15 file carrying a route opens
+    /// at the new version with that route still readable and its deny-set
+    /// reference reading NULL — ABSENCE, the state a route that declared no
+    /// deny set must be in. A value here is Hylla handing back a tool policy
+    /// nobody declared, which is the compiled constant surviving under a new
+    /// name.
+    ///
+    /// COVERAGE LIMIT: the v15 -> v16 step over a staged file only. It says
+    /// nothing about fresh-file creation, and nothing about whether any
+    /// consumer reads the column.
+    #[tokio::test]
+    async fn v16_carries_the_route_and_its_deny_set_reference_reads_null() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = v15_file_conn(&dir).await;
+        drop(conn);
+
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("migrate 15 -> 16");
+        assert_eq!(
+            user_version(db.conn()).await.expect("uv"),
+            SCHEMA_VERSION,
+            "the step must complete, not stall"
+        );
+
+        assert_eq!(
+            carried_route(db.conn()).await,
+            Some((V15_ROUTE.1.to_owned(), None)),
+            "the pre-column route must survive with its deny-set reference \
+             ABSENT, never defaulted"
+        );
+    }
+
+    /// The guard the non-idempotent `ALTER ADD COLUMN` owes: replaying the step
+    /// against an already-migrated file re-enters cleanly instead of raising
+    /// "duplicate column".
+    #[tokio::test]
+    async fn v16_replays_cleanly_against_an_already_migrated_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = v15_file_conn(&dir).await;
+
+        migrate(&conn).await.expect("first migrate");
+        migrate(&conn).await.expect("replay from the applied state");
+
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
+        assert_eq!(
+            carried_route(&conn).await,
+            Some((V15_ROUTE.1.to_owned(), None))
         );
     }
 

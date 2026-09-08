@@ -157,7 +157,10 @@ mod tests {
 
         let v = pragma_user_version(&db).await;
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(v, 15);
+        // Literal, deliberately: the symbolic assertion above proves the
+        // migrator REACHES the constant, this one proves the constant is the
+        // value this build intends, so an unintended bump cannot pass silently.
+        assert_eq!(v, 16);
 
         for table in [
             "settings",

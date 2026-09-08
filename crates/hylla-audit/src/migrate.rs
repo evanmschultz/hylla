@@ -6,10 +6,11 @@
 //! build fails loudly ([`AuditError::UnsupportedSchemaVersion`]) rather than
 //! being read through stale column assumptions.
 //!
-//! Four versions today: v1 (all four tables) + v2 (adds the `pct` fraction CHECK
+//! Five versions today: v1 (all four tables) + v2 (adds the `pct` fraction CHECK
 //! to `contributions`, [`DDL_V2`]) + v3 (adds `workflow_admissions`, the spawn
 //! lineage record, [`DDL_V3`]) + v4 (pins each admission's graph scope,
-//! [`DDL_V4`]). Each future change appends a `DDL_V{n}` step
+//! [`DDL_V4`]) + v5 (records the deny declaration a run applied, [`DDL_V5`]).
+//! Each future change appends a `DDL_V{n}` step
 //! keyed on the pre-step version in [`migrate`] and bumps [`SCHEMA_VERSION`];
 //! every shipped `DDL_V*` block is FROZEN once released — later reshapes are new
 //! steps, never edits to an old block.
@@ -19,7 +20,7 @@ use libsql::Connection;
 use crate::AuditError;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// The v1 DDL (all four audit tables) applied as one `execute_batch`. The
 /// `user_version` stamp is a SEPARATE `execute_batch` issued after the DDL —
@@ -217,6 +218,30 @@ ALTER TABLE workflow_admissions_rebuilt RENAME TO workflow_admissions;
 COMMIT;
 "#;
 
+/// v5: `runs.applied_deny_json` — the builtin-tool deny declaration a run
+/// actually applied, so an EMPTY deny set (a full-shell spawn) is a recorded
+/// choice rather than an accident. `docs/MVP_DECISIONS_LOG.md` DL-304 (a).
+///
+/// NULLABLE WITH NO SQL DEFAULT, and that is the invariant, not an oversight. A
+/// default would state that every pre-existing run deliberately denied that set;
+/// NULL is the only honest reading of a row written before the column existed,
+/// and it is what keeps EMPTY distinguishable from ABSENT.
+///
+/// `ALTER TABLE ADD COLUMN` is NOT self-idempotent (contrast [`DDL_V3`]) — a
+/// replay after a crash between this batch and its stamp would trip a duplicate
+/// column. The step is therefore guarded by [`v5_column_present`] rather than by
+/// the batch's own shape.
+///
+/// FROZEN once released, like [`DDL_V1`].
+const DDL_V5: &str = r#"
+ALTER TABLE runs ADD COLUMN applied_deny_json TEXT;
+"#;
+
+/// Whether [`DDL_V5`]'s column is already present — the replay guard for a step
+/// whose own SQL cannot express `IF NOT EXISTS`.
+const V5_COLUMN_PRESENT: &str =
+    "SELECT count(*) FROM pragma_table_info('runs') WHERE name = 'applied_deny_json'";
+
 /// Reads the current `PRAGMA user_version` (0 on a fresh file).
 async fn user_version(conn: &Connection) -> Result<i64, AuditError> {
     let mut rows = conn.query("PRAGMA user_version", ()).await?;
@@ -225,6 +250,16 @@ async fn user_version(conn: &Connection) -> Result<i64, AuditError> {
         .await?
         .ok_or_else(|| AuditError::CorruptRow("PRAGMA user_version returned no row".into()))?;
     Ok(row.get::<i64>(0)?)
+}
+
+/// Whether [`DDL_V5`] has already landed on this file.
+async fn v5_column_present(conn: &Connection) -> Result<bool, AuditError> {
+    let mut rows = conn.query(V5_COLUMN_PRESENT, ()).await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| AuditError::CorruptRow("pragma_table_info returned no row".into()))?;
+    Ok(row.get::<i64>(0)? > 0)
 }
 
 /// Migrates the connection's database up to [`SCHEMA_VERSION`].
@@ -266,7 +301,14 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), AuditError> {
             3 => {
                 conn.execute_batch(DDL_V4).await?;
             }
-            // Unreachable while SCHEMA_VERSION == 4: every gap has a step above.
+            4 => {
+                // ADD COLUMN cannot say IF NOT EXISTS, so the guard replaces the
+                // self-idempotence the other additive steps get from their SQL.
+                if !v5_column_present(conn).await? {
+                    conn.execute_batch(DDL_V5).await?;
+                }
+            }
+            // Unreachable while SCHEMA_VERSION == 5: every gap has a step above.
             other => {
                 return Err(AuditError::CorruptRow(format!(
                     "no migration step from schema version {other}"
@@ -316,14 +358,27 @@ mod tests {
             .expect("stamp");
     }
 
+    /// Seeds a real v4 file (schema + stamp) so the v4 -> v5 step is exercised
+    /// against the shape that actually shipped, never a hand-modelled one.
+    async fn seed_v4(conn: &Connection) {
+        seed_v3(conn).await;
+        conn.execute_batch(DDL_V4).await.expect("v4");
+        conn.execute_batch("PRAGMA user_version = 4")
+            .await
+            .expect("stamp");
+    }
+
     /// A fresh file lands on the current schema, and the new lineage table is
     /// real (queryable), not merely stamped.
     #[tokio::test]
-    async fn fresh_file_opens_at_user_version_4_with_workflow_admissions() {
+    async fn fresh_file_opens_at_current_version_with_workflow_admissions() {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = file_conn(dir.path()).await;
         migrate(&conn).await.expect("migrate");
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 4);
+        assert_eq!(
+            scalar_i64(&conn, "PRAGMA user_version").await,
+            SCHEMA_VERSION
+        );
         assert_eq!(
             scalar_i64(&conn, "SELECT count(*) FROM workflow_admissions").await,
             0
@@ -421,12 +476,102 @@ mod tests {
     /// An EMPTY v3 admissions table upgrades cleanly: the refusal is about rows
     /// that cannot be scoped, never about the step itself.
     #[tokio::test]
-    async fn empty_v3_admissions_table_upgrades_to_4() {
+    async fn empty_v3_admissions_table_upgrades_past_4() {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = file_conn(dir.path()).await;
         seed_v3(&conn).await;
         migrate(&conn).await.expect("upgrade");
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 4);
+        assert_eq!(
+            scalar_i64(&conn, "PRAGMA user_version").await,
+            SCHEMA_VERSION
+        );
+    }
+
+    /// A staged v4 file carrying a real `runs` row upgrades, the row survives,
+    /// and its deny declaration reads NULL. NULL is the point: a row written
+    /// before the column existed applied no declaration, and a value here would
+    /// describe a policy that run never ran — collapsing EMPTY (a recorded
+    /// full-shell choice) into ABSENT.
+    #[tokio::test]
+    async fn staged_v4_run_row_survives_and_its_deny_declaration_reads_null() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = file_conn(dir.path()).await;
+        seed_v4(&conn).await;
+        conn.execute_batch(
+            "INSERT INTO runs VALUES ('r1','wf','a','agent','s','claude','opus',1,2,'ok','{}','xh')",
+        )
+        .await
+        .expect("seed run");
+
+        migrate(&conn).await.expect("upgrade");
+
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 5);
+        let mut rows = conn
+            .query("SELECT run_id, applied_deny_json FROM runs", ())
+            .await
+            .expect("read back");
+        let row = rows.next().await.expect("rows").expect("seeded row");
+        assert_eq!(row.get::<String>(0).expect("run_id"), "r1");
+        assert_eq!(
+            row.get::<Option<String>>(1).expect("declaration column"),
+            None,
+            "a pre-v5 row applied no declaration; any value here is fabricated"
+        );
+        assert!(rows.next().await.expect("drain").is_none());
+    }
+
+    /// The column carries no SQL default, so nothing can backfill a policy onto
+    /// rows that never applied one — read off `table_info`, not inferred from an
+    /// INSERT.
+    #[tokio::test]
+    async fn deny_declaration_column_is_nullable_with_no_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = file_conn(dir.path()).await;
+        migrate(&conn).await.expect("migrate");
+        let mut rows = conn
+            .query(
+                "SELECT \"notnull\", dflt_value FROM pragma_table_info('runs') \
+                 WHERE name = 'applied_deny_json'",
+                (),
+            )
+            .await
+            .expect("table_info");
+        let row = rows.next().await.expect("rows").expect("the column exists");
+        assert_eq!(row.get::<i64>(0).expect("notnull"), 0);
+        assert_eq!(row.get::<Option<String>>(1).expect("dflt_value"), None);
+    }
+
+    /// GUARD: `ADD COLUMN` has no `IF NOT EXISTS`, so replaying the v5 step over
+    /// a file that already carries the column must re-enter cleanly — the exact
+    /// state a crash between the step and its stamp leaves.
+    #[tokio::test]
+    async fn replaying_the_v5_step_over_a_migrated_file_re_enters_cleanly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = file_conn(dir.path()).await;
+        migrate(&conn).await.expect("migrate");
+        conn.execute_batch(
+            "INSERT INTO runs (run_id, agent_id, run_kind, harness, model, started_ms, \
+             outcome, usage_json, transcript_xxh64, applied_deny_json) \
+             VALUES ('r1','a','agent','claude','opus',1,'ok','{}','xh','[]')",
+        )
+        .await
+        .expect("seed run");
+        conn.execute_batch("PRAGMA user_version = 4")
+            .await
+            .expect("rewind");
+
+        migrate(&conn).await.expect("replayed v5 step");
+
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 5);
+        let mut rows = conn
+            .query("SELECT applied_deny_json FROM runs", ())
+            .await
+            .expect("read back");
+        let row = rows.next().await.expect("rows").expect("seeded row");
+        assert_eq!(
+            row.get::<Option<String>>(0).expect("declaration column"),
+            Some("[]".to_string())
+        );
     }
 
     /// A real v2 file's existing `runs` rows survive byte-identical across every
@@ -449,7 +594,10 @@ mod tests {
 
         migrate(&conn).await.expect("upgrade");
 
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 4);
+        assert_eq!(
+            scalar_i64(&conn, "PRAGMA user_version").await,
+            SCHEMA_VERSION
+        );
         let mut rows = conn
             .query("SELECT * FROM runs", ())
             .await
@@ -480,13 +628,16 @@ mod tests {
         let conn = file_conn(dir.path()).await;
         migrate(&conn).await.expect("first");
         migrate(&conn).await.expect("second");
-        // Un-stamp to force the v3 and v4 steps to re-execute against their own
+        // Un-stamp to force every later step to re-execute against its own
         // tables — the exact state a crash between a step and its stamp leaves.
         conn.execute_batch("PRAGMA user_version = 2")
             .await
             .expect("rewind");
-        migrate(&conn).await.expect("replayed v3 and v4 steps");
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 4);
+        migrate(&conn).await.expect("replayed v3 onward");
+        assert_eq!(
+            scalar_i64(&conn, "PRAGMA user_version").await,
+            SCHEMA_VERSION
+        );
     }
 
     /// The `depth` column stores 4096 unchanged — the DDL declares no ceiling
