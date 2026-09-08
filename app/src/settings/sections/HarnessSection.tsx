@@ -31,14 +31,29 @@ import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 
-/** Fresh-profile template for the create form (backend restamps `updated_at`). */
-const BLANK: HarnessProfile = {
+/**
+ * Form-side profile: `mcp_seed` carried as RAW TEXT, lowered to JSON only on
+ * save. WHY: a half-typed object must survive keystrokes, and a parse per
+ * keystroke would either destroy it or coerce it to `null` — the exact seedless
+ * shape the spawn path cannot compensate for.
+ */
+export type HarnessDraft = Omit<HarnessProfile, "mcp_seed"> & {
+  mcp_seed: string;
+};
+
+/**
+ * Fresh-profile template for the create form (backend restamps `updated_at`).
+ * Seed starts EMPTY, never `null`: a default seed would be compiled-in isolation
+ * policy, and a `null` one ships a profile whose only backstop is a refusal
+ * downstream — so the seed is DECLARED here or the form refuses to save.
+ */
+export const BLANK: HarnessDraft = {
   name: "",
   argv: [],
   env: {},
   cwd: null,
   config_dir: "",
-  mcp_seed: null,
+  mcp_seed: "",
   output_mode: "json",
   timeout_ms: 120_000,
   api_auth_mode: "subscription",
@@ -64,18 +79,37 @@ function narrowSelect<T extends string>(allowed: readonly T[], v: string): T {
   return found;
 }
 
+/** Stored seed → editable text. A seedless stored row surfaces as EMPTY, so re-saving it must supply one. */
+function seedText(seed: unknown): string {
+  return seed === null || seed === undefined
+    ? ""
+    : JSON.stringify(seed, null, 2);
+}
+
+/** Seed text → JSON, or `null` when unparseable. Wrapped so a legitimate `null` seed is not confused with a parse failure. */
+function parseMcpSeed(text: string): { value: unknown } | null {
+  try {
+    return { value: JSON.parse(text) as unknown };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Pure fail-loud validator — returns the FIRST human-facing error, or `null` if
  * every required predicate holds. Mirrors the backend guards so an invalid form
  * is rejected before any request (acceptance-2), never round-tripped.
  */
-function validate(d: HarnessProfile): string | null {
+export function validateHarnessDraft(d: HarnessDraft): string | null {
   if (!d.name.trim()) return "Name is required.";
   if (d.argv.length === 0 || !d.argv[0]?.trim())
     return "argv is required — one argument per line, argv[0] = program.";
   if (d.argv.some((a) => a.trim().length === 0))
     return "argv has a blank line — one argument per line, no empties.";
   if (!d.config_dir.trim()) return "Config dir is required.";
+  if (!d.mcp_seed.trim())
+    return "MCP seed is required — the JSON seeded into the run's MCP config.";
+  if (!parseMcpSeed(d.mcp_seed)) return "MCP seed must be valid JSON.";
   if (!Number.isFinite(d.timeout_ms) || d.timeout_ms <= 0)
     return "Timeout (ms) must be greater than 0.";
   if (d.api_auth_mode === "api_key" && !(d.api_key_env_var ?? "").trim())
@@ -106,7 +140,7 @@ export function HarnessSection() {
   const client = useMemo(() => createHyllaClient(), []);
   const [profiles, setProfiles] = useState<HarnessProfile[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [draft, setDraft] = useState<HarnessProfile | null>(null);
+  const [draft, setDraft] = useState<HarnessDraft | null>(null);
   const [isNew, setIsNew] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -142,24 +176,25 @@ export function HarnessSection() {
     };
   }, [client]);
 
-  function set<K extends keyof HarnessProfile>(
+  function set<K extends keyof HarnessDraft>(
     key: K,
-    value: HarnessProfile[K],
+    value: HarnessDraft[K],
   ): void {
     setDraft((d) => (d ? { ...d, [key]: value } : d));
   }
 
   async function save(): Promise<void> {
     if (!draft) return;
-    const err = validate(draft);
-    if (err) {
+    const err = validateHarnessDraft(draft);
+    const seed = err ? null : parseMcpSeed(draft.mcp_seed);
+    if (err || !seed) {
       // Fail-loud: set the inline alert and RETURN before any request fires.
-      setFormError(err);
+      setFormError(err ?? "MCP seed must be valid JSON.");
       return;
     }
     setBusy(true);
     try {
-      await client.harnessUpsert(draft);
+      await client.harnessUpsert({ ...draft, mcp_seed: seed.value });
       setDraft(null);
       setFormError(null);
       await reload();
@@ -241,7 +276,7 @@ export function HarnessSection() {
                 size="xs"
                 data-testid={`harness-edit-${p.name}`}
                 onClick={() => {
-                  setDraft({ ...p });
+                  setDraft({ ...p, mcp_seed: seedText(p.mcp_seed) });
                   setIsNew(false);
                   setFormError(null);
                 }}
@@ -316,6 +351,17 @@ export function HarnessSection() {
                 placeholder={"claude\n-p\ntwo words"}
                 value={draft.argv.join("\n")}
                 onChange={(e) => set("argv", parseArgv(e.target.value))}
+              />
+            </Field>
+            <Field label="MCP seed (JSON)" htmlFor="harness-mcp-seed">
+              <Textarea
+                id="harness-mcp-seed"
+                rows={4}
+                spellCheck={false}
+                data-testid="harness-field-mcp_seed"
+                placeholder={'{"mcpServers": {}}'}
+                value={draft.mcp_seed}
+                onChange={(e) => set("mcp_seed", e.target.value)}
               />
             </Field>
             <Field label="Timeout (ms)" htmlFor="harness-timeout">
