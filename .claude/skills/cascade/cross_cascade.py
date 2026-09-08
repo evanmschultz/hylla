@@ -13,7 +13,12 @@ import pathlib
 import sys
 from collections import defaultdict
 
-LIVE = {"pending", "in_progress", "blocked"}
+# `blocked` is deliberately absent: a blocked node cannot dispatch, so it is a HELD collision,
+# not a live one. Counting it hides which pairs still need a decision behind pairs already
+# decided — and holding-by-status is the only instrument available once a collision crosses
+# cascades, so the fix would keep reading as the defect.
+LIVE = {"pending", "in_progress"}
+HELD = {"blocked"}
 
 
 def candidates(root):
