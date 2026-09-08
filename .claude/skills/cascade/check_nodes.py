@@ -741,6 +741,15 @@ def _kin(a, b):
     return b in _ancestors(a) or a in _ancestors(b)
 
 
+# A COLLISION NEEDS TWO NODES THAT CAN STILL BE DISPATCHED. `complete` is terminal for
+# scheduling exactly as `failed` is, so a pair of finished nodes names contention that can
+# never happen, and reporting it buries the pairs an author can still act on. The filter is
+# PAIRWISE and not a collector skip: a live node sharing a file with a finished one is still
+# an unordered writer against bytes it did not author, so that pair stays raised.
+def _dispatchable(nid):
+    return nodes.get(nid, {}).get("status") not in ("complete", "failed")
+
+
 def rule_collect_file_owners(_nid, _n):
     if _n.get("kind") not in _WRITER_KINDS:
         return
@@ -759,6 +768,8 @@ for _path, _owners in sorted(_shares.items()):
         continue
     for _i, _a in enumerate(sorted(_owners)):
         for _b in sorted(_owners)[_i + 1:]:
+            if not _dispatchable(_a) and not _dispatchable(_b):
+                continue
             if _b in downstream_of(_a) or _a in downstream_of(_b) or _kin(_a, _b):
                 continue
             problems.append(

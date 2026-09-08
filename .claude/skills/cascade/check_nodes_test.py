@@ -223,6 +223,18 @@ def build_twins(target, blocked):
     return mutate
 
 
+def _share(*targets, path="crates/hylla-model/src/lib.rs"):
+    """Give every named record the same `paths` entry, and nothing else.
+
+    A real crate file, because a bare name reads as a directory to the write-scope rule and
+    the resulting diagnosis would be about the fixture rather than about the collision.
+    """
+    def mutate(d):
+        for t in targets:
+            edit(d, f"{t}.json", lambda n: n.__setitem__("paths", [path]))
+    return mutate
+
+
 def mint_build_twins(dst, target, **overrides):
     """Clone a real twin record into <target>'s build-QA pair; -> the two ids.
 
@@ -1702,6 +1714,34 @@ RESULTS = [
     # THE APPEND IS BY DESIGN AND THE DISAGREEMENT IS THE DRIFT SIGNAL. On a closed record that
     # history is exactly what the field is for; only a record that can still DISPATCH hands the
     # stale canonical number to a builder as its contract.
+    # --- the same-file collision is a SCHEDULING claim, so it needs two schedulable nodes ---
+    # The four cases below differ only in WHO IS FINISHED, so the verdict moves on status alone.
+    # `_share` is the whole mutation for the live arms; `build_twins` is what makes a droplet
+    # `complete` without tripping the twins-required rule, which would supply a foreign RED.
+    case("[N45] two live builders sharing a file are flagged", "RED",
+         _share("PC-B1", "PC-B2"),
+         needle="PC-B1 and PC-B2: both build 'crates/hylla-model/src/lib.rs' with NO blocker"),
+    # ONE FINISHED SIDE IS STILL A COLLISION: the live one can be dispatched onto bytes the
+    # finished one already wrote, with nothing ordering it behind that work. The second needle
+    # pins the twin-versus-builder family alive on the same fixture — a filter reaching the twin
+    # collector instead of this loop would silence it and still pass the first needle.
+    case("[N45] a finished builder against a live one is still flagged", "RED",
+         lambda d: (_share("PC-B1", "PC-B2")(d), build_twins("PC-B1", blocked=True)(d)),
+         needle=("PC-B1 and PC-B2: both build 'crates/hylla-model/src/lib.rs' with NO blocker",
+                 "re-runs PC-B1's required REDs")),
+    # THE ACCEPT ARM. Neither node can dispatch, so the pair names contention that cannot occur.
+    # The needle is the twin-pair family on the SAME path with both twins complete: it proves the
+    # run reached the end AND that the two collectors stayed distinct.
+    case("[N45] two finished builders are no longer a collision", "RED",
+         lambda d: (_share("PC-B1", "PC-B2")(d), build_twins("PC-B1", blocked=True)(d),
+                    build_twins("PC-B2", blocked=True)(d)),
+         needle="two build-QA twins of the SAME target both write "
+                "'crates/hylla-model/src/lib.rs'",
+         absent="PC-B1 and PC-B2: both build"),
+    # THE PLAN-TIME GUARD. Every node pending is the state the check was written for, and the
+    # reference cascade is exactly that: six builders, no shared path, nothing suppressed.
+    case("[N45] an all-pending cascade is untouched", "GREEN",
+         lambda _d: None, absent="with NO blocker between them"),
     case("[R6] the same disagreement on a complete droplet is the drift record, not a defect",
          "GREEN",
          lambda d: (build_twins("PC-B1", blocked=True)(d),
