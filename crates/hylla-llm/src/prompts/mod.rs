@@ -752,10 +752,10 @@ mod tests {
             };
             let params = &rest[open + 1..close];
             inspected += 1;
-            if forbidden.is_none() {
-                if let Some(word) = forbidden_word_in(params) {
-                    forbidden = Some((word, params.to_string()));
-                }
+            if forbidden.is_none()
+                && let Some(word) = forbidden_word_in(params)
+            {
+                forbidden = Some((word, params.to_string()));
             }
             // Resume just past this `fn` token rather than past its parameter
             // list, so the walk visits every `fn ` the region holds one for one
