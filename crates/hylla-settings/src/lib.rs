@@ -157,7 +157,7 @@ mod tests {
 
         let v = pragma_user_version(&db).await;
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(v, 14);
+        assert_eq!(v, 15);
 
         for table in [
             "settings",
@@ -171,6 +171,7 @@ mod tests {
             "usage_skills",
             "agent_routes",
             "summary_granularity",
+            "prompt_groups",
         ] {
             let mut rows = db
                 .conn()

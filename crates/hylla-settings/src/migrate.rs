@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! FOURTEEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! FIFTEEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -22,7 +22,9 @@
 //! user-named PROMPT GROUP axis, widening its PK to
 //! `(prompt_group, node_type, action)`, v14 `summary_granularity`, the
 //! per-`(prompt_group, node_type)` summarization granularity the user
-//! declares). Each future change appends a `DDL_V{n}`
+//! declares, v15 `prompt_groups`, the registry of the group names themselves,
+//! so a group a user created is resolvable without any template row). Each
+//! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
 //! later reshapes are new steps, never edits to an old block.
@@ -36,7 +38,7 @@ use serde_json::Value as JsonValue;
 use crate::{SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 15;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -527,6 +529,33 @@ CREATE TABLE IF NOT EXISTS summary_granularity (
     granularity  TEXT NOT NULL,
     updated_at   TEXT NOT NULL,
     PRIMARY KEY (prompt_group, node_type)
+);
+"#;
+
+/// The v15 DDL: `prompt_groups`, the registry of the group names the v13
+/// template key and the v14 granularity key are filed under. A group exists
+/// because it was CREATED, not because some row happens to reference it: a
+/// template miss cannot otherwise distinguish an unknown group from a known
+/// empty one.
+///
+/// `name` is an OPAQUE user-declared string. NO `CHECK` enumerating names and
+/// NO SQL `DEFAULT`: a compiled vocabulary would be Hylla deciding which groups
+/// may exist, and a default would mint a group nobody declared where the repo
+/// owes a fail-loud miss (HYLLA.md §1).
+///
+/// No foreign key from `prompt_templates.prompt_group` to here: the referencing
+/// tables are shipped shapes this step may not reshape, and SQLite enforces FKs
+/// only under a pragma this connection does not own, so a declared key would
+/// read as protection nobody applies. The referential refusal belongs to the
+/// repo that deletes a group.
+///
+/// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent, so unlike v5/v6/v8
+/// (`ALTER ADD COLUMN`) and v10 (`DROP COLUMN`) it needs no [`column_exists`]
+/// guard: a rolled-back step re-enters cleanly. FROZEN once shipped.
+const DDL_V15: &str = r#"
+CREATE TABLE IF NOT EXISTS prompt_groups (
+    name       TEXT PRIMARY KEY NOT NULL,
+    updated_at TEXT NOT NULL
 );
 "#;
 
@@ -1068,7 +1097,11 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(DDL_V14).await?;
         }
-        // Unreachable while SCHEMA_VERSION == 14: every gap has a step above.
+        14 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(DDL_V15).await?;
+        }
+        // Unreachable while SCHEMA_VERSION == 15: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
@@ -3395,6 +3428,85 @@ mod tests {
             .await
             .as_deref(),
             Some("carried body")
+        );
+    }
+
+    /// Advances a real v12 FILE through the PRODUCTION v13 and v14 steps, so the
+    /// v15 step runs against the bytes a shipped v14 install holds rather than
+    /// against a hand-built table.
+    async fn advance_to_v14(conn: &Connection) {
+        for from in [12, 13] {
+            let tx = begin_migration_tx(conn).await.expect("step transaction");
+            apply_step(&tx, from).await.expect("step");
+            tx.execute_batch(&stamp_sql(from + 1)).await.expect("stamp");
+            tx.commit().await.expect("commit");
+        }
+    }
+
+    /// A REAL file at the PRE-CHANGE version 14, carrying the [`V12_SEED`] rows
+    /// already regrouped by the v13 rebuild.
+    async fn v14_file_conn(dir: &tempfile::TempDir, body: &str) -> Connection {
+        let conn = v12_file_conn(dir, body).await;
+        advance_to_v14(&conn).await;
+        assert_eq!(user_version(&conn).await.expect("uv"), 14, "fixture is v14");
+        conn
+    }
+
+    /// THE ORACLE for the step. A real on-disk v14 file migrates up and the
+    /// group registry EXISTS with its declared shape, read from the LIVE
+    /// MIGRATED CONNECTION via PRAGMA — never from [`DDL_V15`], which the
+    /// applied table could diverge from.
+    #[tokio::test]
+    async fn v15_registry_table_exists_with_its_declared_shape() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = v14_file_conn(&dir, "carried body").await;
+        drop(conn);
+
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("migrate 14 -> 15");
+        assert_eq!(
+            user_version(db.conn()).await.expect("uv"),
+            SCHEMA_VERSION,
+            "the step must complete, not stall"
+        );
+
+        assert!(
+            table_present(db.conn(), "prompt_groups").await,
+            "a version stamp without the registry table is a db that claims a \
+             capability it does not have"
+        );
+        assert_eq!(
+            table_key_ordinals(db.conn(), "prompt_groups").await,
+            vec![("name".to_owned(), 1), ("updated_at".to_owned(), 0)],
+            "the live table must key on the group NAME alone"
+        );
+    }
+
+    /// A second full `migrate` over an already-current file is a clean no-op,
+    /// and every carried `prompt_templates` row still reads back BYTE FOR BYTE:
+    /// this step only adds a table, so a step that touches the template rows
+    /// fails here.
+    #[tokio::test]
+    async fn v15_replays_cleanly_and_leaves_the_carried_template_rows_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let body = "⟪HYLLA_DATA⟫ pre-existing body";
+        let conn = v14_file_conn(&dir, body).await;
+        let before = raw_prompt_rows(&conn).await;
+        assert_eq!(before.len(), V12_SEED.len(), "fixture carries every row");
+
+        migrate(&conn).await.expect("first migrate");
+        migrate(&conn).await.expect("replay from the applied state");
+
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
+        assert!(table_present(&conn, "prompt_groups").await);
+        assert_eq!(
+            raw_prompt_rows(&conn).await,
+            before,
+            "every template row — group, key, body AND updated_at — must be \
+             untouched by a step that only adds a table"
         );
     }
 
