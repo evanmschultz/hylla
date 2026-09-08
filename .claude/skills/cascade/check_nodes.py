@@ -777,14 +777,23 @@ for _path, _owners in sorted(_shares.items()):
                 f"they may dispatch concurrently onto the same bytes. Order them, or split "
                 f"the file so each owns its own region")
 
-# A BUILD-QA TWIN IS A WRITER. It inherits its target's file scope and RE-RUNS that target's
-# required REDs, and a required RED mutates PRODUCTION with the assertion fixed. So a twin edits
-# the same bytes its target edits. Ordering a node behind a predecessor WITHOUT also ordering it
-# behind that predecessor's twins therefore leaves a writer concurrent with a writer, and the
-# check above cannot see it: that one maps `kind == "build"` only, so twins never enter the
-# ownership map. Plan-QA twins are excluded here — they are read-only and mutate nothing.
-_twin_writers = {}
-def rule_collect_twin_writers(_nid, _n):
+# A NODE'S TWO BUILD-QA TWINS ARE NOT SYMMETRIC, and only the ASYMMETRY is a collision. The proof
+# lens grades by reading and holds no edit surface at all. The falsification lens is reached
+# outside that gate and runs under a workspace-write sandbox — it must, or it cannot invoke cargo —
+# and it executes adversarial mutations by design. So a target's own pair is one mutator and one
+# reader over the SAME file with nothing ordering them, and the reader grades bytes its target
+# never authored: measured as four mutations landing mid-run and a declaration table read one row
+# short, one step from a false BLOCKING against correct work.
+#
+# The methodology says to run a node's build-QA twins in parallel, so this collision is scheduled
+# BY DESIGN rather than by an omission. Serializing the pair costs one edge and leaves every OTHER
+# twin pair parallel; the alternative that would restore full parallelism is per-twin filesystem
+# isolation, which does not exist yet.
+#
+# A twin is indexed under its TARGET's paths because it owns no scope of its own. Plan-QA twins are
+# excluded: they grade a record, so no falsifier of theirs touches the tree.
+_build_twins_by_path = {}
+def rule_collect_build_twins(_nid, _n):
     if not _n.get("kind", "").startswith("qa") or _n.get("qa_phase") != "build":
         return
     if _n.get("status") == "failed":
@@ -794,47 +803,22 @@ def rule_collect_twin_writers(_nid, _n):
     if _t is None or _t.get("status") == "failed":
         return
     for _path in (_t.get("paths") or []):
-        _twin_writers.setdefault(_path, []).append((_nid, _tgt))
-sweep(rule_collect_twin_writers)
-for _path, _twins in sorted(_twin_writers.items()):
-    for _writer in sorted(_shares.get(_path, [])):
-        for _twin, _tgt in sorted(_twins):
-            if _writer == _tgt:
-                continue
-            if (_twin in downstream_of(_writer) or _writer in downstream_of(_twin)
-                    or _kin(_writer, _tgt)):
-                continue
-            problems.append(
-                f"{_writer} and {_twin}: both write {_path!r} with NO blocker between them — "
-                f"{_twin} re-runs {_tgt}'s required REDs, which MUTATE PRODUCTION, so a twin is a "
-                f"WRITER and not a reader. Ordering {_writer} behind {_tgt} is not enough; order "
-                f"it behind {_tgt}'s build-QA twins too")
-
-# TWIN AGAINST TWIN. If a twin is a writer, then a TARGET'S OWN PAIR is two writers of one file
-# with nothing between them — and the rule above cannot see it, because it draws `_writer` from
-# `_shares`, which no `qa-*` kind ever enters. The doctrine was applied to successors and skipped
-# over the pair it most obviously covers.
-#
-# This is the one place the methodology says to run two nodes CONCURRENTLY ("run the node's
-# build-QA twins in parallel"), so the collision is scheduled BY DESIGN rather than by an omission.
-# Serializing the pair costs one edge and keeps every OTHER twin pair parallel; the alternative
-# that would restore full parallelism is per-twin filesystem isolation, which does not exist yet.
-for _path, _twins in sorted(_twin_writers.items()):
+        _build_twins_by_path.setdefault(_path, []).append((_nid, _tgt))
+sweep(rule_collect_build_twins)
+for _path, _twins in sorted(_build_twins_by_path.items()):
     for _i, (_ta, _tgta) in enumerate(sorted(_twins)):
         for _tb, _tgtb in sorted(_twins)[_i + 1:]:
-            # SAME TARGET only. A pair from two DIFFERENT targets is already covered: fencing
-            # each successor behind its predecessor's twins orders those targets, and the twins
-            # with them. Reporting every cross-target pair as well is O(n^2) over a shared file
-            # and measured in the thousands — noise that buries the one case nothing else sees.
+            # SAME TARGET only. Twins of two DIFFERENT targets are ordered by whatever orders those
+            # targets. Reporting every cross-target pair as well is O(n^2) over a shared file and
+            # measured in the thousands — noise that buries the one case nothing else sees.
             if _tgta != _tgtb:
                 continue
             if _tb in downstream_of(_ta) or _ta in downstream_of(_tb):
                 continue
-            same = " of the SAME target"
             problems.append(
-                f"{_ta} and {_tb}: two build-QA twins{same} both write {_path!r} with NO blocker "
-                f"between them. Each re-runs a required RED, which MUTATES PRODUCTION, so they are "
-                f"two writers of one file running concurrently. Serialize the pair — the "
+                f"{_ta} and {_tb}: two build-QA twins of the SAME target both write {_path!r} "
+                f"with NO blocker between them. The falsification lens executes its mutations "
+                f"while the proof lens reads the same tree. Serialize the pair — the "
                 f"falsification twin blocked_by the proof twin")
 
 # A builder off the seal's downstream set can dispatch while a plan-QA lens is still open,

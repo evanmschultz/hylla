@@ -1723,12 +1723,13 @@ RESULTS = [
          needle="PC-B1 and PC-B2: both build 'crates/hylla-model/src/lib.rs' with NO blocker"),
     # ONE FINISHED SIDE IS STILL A COLLISION: the live one can be dispatched onto bytes the
     # finished one already wrote, with nothing ordering it behind that work. The second needle
-    # pins the twin-versus-builder family alive on the same fixture — a filter reaching the twin
-    # collector instead of this loop would silence it and still pass the first needle.
+    # pins the twin-PAIR family alive on the same fixture — a filter reaching the twin collector
+    # instead of this loop would silence it and still pass the first needle.
     case("[N45] a finished builder against a live one is still flagged", "RED",
          lambda d: (_share("PC-B1", "PC-B2")(d), build_twins("PC-B1", blocked=True)(d)),
          needle=("PC-B1 and PC-B2: both build 'crates/hylla-model/src/lib.rs' with NO blocker",
-                 "re-runs PC-B1's required REDs")),
+                 "two build-QA twins of the SAME target both write "
+                 "'crates/hylla-model/src/lib.rs'")),
     # THE ACCEPT ARM. Neither node can dispatch, so the pair names contention that cannot occur.
     # The needle is the twin-pair family on the SAME path with both twins complete: it proves the
     # run reached the end AND that the two collectors stayed distinct.
