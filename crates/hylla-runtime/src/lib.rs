@@ -44,10 +44,22 @@ pub mod routes;
 /// `hylla_audit` lifecycle into one entry point — the assembly site the engine has never had.
 /// Wiring only, so a workflow's shape stays entirely in the user's definition.
 pub mod run {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use hylla_audit::{AdmissionRecord, AuditDb};
     use hylla_config::providers::{EnvVarName, resolve_secret_from_env};
-    use hylla_harness::{AuthMode, HarnessProfile};
+    use hylla_harness::{AuthMode, HarnessProfile, SpawnEngine, WorkflowAgentSpawner};
+    use hylla_settings::SettingsDb;
+    use hylla_workflow::{
+        CancelToken, Engine, EventEmitter, RetryPolicy, RunReport, RunSpec, StepCache,
+        WorkflowDefinition,
+    };
 
     use crate::RuntimeError;
+    use crate::admission::{AdmissionError, admit};
+    use crate::routes::{SpawnInputs, resolve_route_table};
 
     /// Declaration-site label for a NAME that came from a `settings.db` harness row rather than
     /// the config cascade. Not an env-var name and never resolved — it only tells an operator
@@ -83,6 +95,183 @@ pub mod run {
         let value = resolve_secret_from_env(&var)?;
         resolved.env.insert(var.as_str().to_owned(), value);
         Ok(resolved)
+    }
+
+    /// PROOF that a run was admitted, and the only argument [`run_admitted`] accepts.
+    ///
+    /// Both fields are PRIVATE and the module exposes no other constructor, so from outside this
+    /// crate [`admit_run`] is the sole way a value of this type comes into existence. That is the
+    /// whole point: an unadmitted run is not merely rejected at assembly, it cannot be EXPRESSED.
+    /// A public constructor — or a public field — would demote a structural guarantee to a
+    /// convention nobody re-checks.
+    ///
+    /// The type is nameable from outside, so the two `compile_fail` locks below cannot pass merely
+    /// because a path is wrong:
+    ///
+    /// ```
+    /// fn nameable(
+    ///     _: &hylla_runtime::run::AdmittedRun,
+    ///     _: &hylla_audit::AdmissionRecord,
+    ///     _: &hylla_workflow::WorkflowDefinition,
+    /// ) {
+    /// }
+    /// ```
+    ///
+    /// No struct literal: the fields are private.
+    ///
+    /// ```compile_fail
+    /// fn forge(
+    ///     record: hylla_audit::AdmissionRecord,
+    ///     definition: hylla_workflow::WorkflowDefinition,
+    /// ) -> hylla_runtime::run::AdmittedRun {
+    ///     hylla_runtime::run::AdmittedRun { definition, record }
+    /// }
+    /// ```
+    ///
+    /// No bypassing constructor: admission is the only mint.
+    ///
+    /// ```compile_fail
+    /// fn forge(
+    ///     record: hylla_audit::AdmissionRecord,
+    ///     definition: hylla_workflow::WorkflowDefinition,
+    /// ) -> hylla_runtime::run::AdmittedRun {
+    ///     hylla_runtime::run::AdmittedRun::new(definition, record)
+    /// }
+    /// ```
+    #[derive(Debug)]
+    pub struct AdmittedRun {
+        /// The definition the capability was checked against — carried, never re-supplied at
+        /// assembly, so the run cannot execute a definition other than the admitted one.
+        definition: WorkflowDefinition,
+        /// The lineage the capability resolved to. Its scope IS the run's scope.
+        record: AdmissionRecord,
+    }
+
+    impl AdmittedRun {
+        /// The admitted lineage — scope and ancestry, for a caller that must report them.
+        pub fn record(&self) -> &AdmissionRecord {
+            &self.record
+        }
+
+        /// The admitted definition.
+        pub fn definition(&self) -> &WorkflowDefinition {
+            &self.definition
+        }
+    }
+
+    /// Spend a capability token on `definition` at one corpus scope, yielding the assembly proof.
+    ///
+    /// Thin over [`admit`] by design: the check stays in one place, and this adds only the
+    /// structural half — binding the admitted lineage to the definition it was checked against, so
+    /// assembly cannot later be handed a different one.
+    ///
+    /// # Errors
+    /// Whatever [`admit`] refuses — an unminted, ambiguous, out-of-scope or out-of-ancestry
+    /// capability. No mutation on any refusal path.
+    pub async fn admit_run(
+        audit: &AuditDb,
+        token: &str,
+        definition: WorkflowDefinition,
+        artifact_id: &str,
+        branch: &str,
+        snapshot: i64,
+    ) -> Result<AdmittedRun, AdmissionError> {
+        let record = admit(audit, token, &definition.id, artifact_id, branch, snapshot).await?;
+        Ok(AdmittedRun { definition, record })
+    }
+
+    /// Everything assembly needs that is not the admission itself — every field a caller-resolved
+    /// DECLARATION, never a value this crate picks.
+    ///
+    /// Taken as one struct so the entry point's signature stays readable as the four seams meet;
+    /// the alternative is an eleven-argument call whose positional mistakes type-check.
+    pub struct RunComposition {
+        /// Open `settings.db` — the route declarations, and the durable event log.
+        pub settings: SettingsDb,
+        /// Open `audit.db` — the spawner promotes each finished agent transcript into it.
+        pub audit: AuditDb,
+        /// Directory the persisted `base_policy_ref` values are relative to. Caller-supplied: a
+        /// compiled-in asset root is exactly the policy §1 forbids.
+        pub policy_root: PathBuf,
+        /// Run-tree base every isolated agent RunDir is minted under.
+        pub run_root: String,
+        /// Step-result cache root. Distinct from `run_root`: cache survives a run, a RunDir does
+        /// not.
+        pub step_cache_root: PathBuf,
+        /// Per-`agent_type` spawn-scoped half of each route (prompt text, identity, live tool
+        /// schemas, credentials). Absent for a persisted route = a typed refusal, never a synthesized
+        /// spawn.
+        pub spawn_inputs: HashMap<String, SpawnInputs>,
+        /// Concurrent STEPS the engine schedules.
+        pub step_concurrency: usize,
+        /// Concurrent harness SPAWNS. Declared separately from `step_concurrency` because the two
+        /// bound different resources; folding them into one constant would compile in a coupling
+        /// the user never declared.
+        pub spawn_concurrency: usize,
+        /// Buffered events a lagging subscriber may fall behind by before it is told it lagged.
+        pub event_capacity: usize,
+        /// Replay seed pinning every conditional predicate's deterministic clock/rng.
+        pub hook_seed: u64,
+        /// Backoff for a failing spawn.
+        pub retry: RetryPolicy,
+    }
+
+    /// THE ASSEMBLY SITE: resolve the declared route table, build the spawner, the emitter and the
+    /// engine, and drive the admitted run to a terminal disposition.
+    ///
+    /// This is the production caller the engine has never had. Composition is wiring ONLY — the
+    /// run's shape is entirely the user's definition, and every bound above is declared.
+    ///
+    /// The run's identity and scope are read off the admission record rather than re-supplied, so
+    /// a run cannot execute at a scope its capability was not minted for. `hook_seed` is the one
+    /// spec field admission has nothing to say about.
+    ///
+    /// A returned [`RunReport`] carries a run DISPOSITION; an infrastructure fault is an `Err`.
+    /// The durable evidence a run happened is the settings event log the emitter writes, not this
+    /// return value.
+    ///
+    /// # Errors
+    /// [`RuntimeError::Settings`] and the route-resolution refusals from
+    /// [`resolve_route_table`]; [`RuntimeError::Engine`] when the run cannot be driven at all.
+    pub async fn run_admitted(
+        admitted: &AdmittedRun,
+        composition: RunComposition,
+        cancel: CancelToken,
+    ) -> Result<RunReport, RuntimeError> {
+        let routes = resolve_route_table(
+            &composition.settings,
+            &composition.policy_root,
+            &composition.spawn_inputs,
+        )
+        .await?;
+        let spawner = WorkflowAgentSpawner::new(
+            routes,
+            SpawnEngine::new(composition.spawn_concurrency),
+            composition.audit,
+            composition.run_root,
+        );
+        let emitter = Arc::new(EventEmitter::new(
+            composition.settings,
+            composition.event_capacity,
+        ));
+        let engine = Engine::new(
+            spawner,
+            StepCache::new(composition.step_cache_root),
+            emitter,
+            composition.step_concurrency,
+            composition.retry,
+        );
+
+        let record = admitted.record();
+        let spec = RunSpec {
+            run_id: record.workflow_run_id.clone(),
+            definition: admitted.definition().clone(),
+            artifact_id: record.artifact_id.clone(),
+            branch: record.branch.clone(),
+            snapshot: record.snapshot,
+            hook_seed: composition.hook_seed,
+        };
+        Ok(engine.run(spec, cancel).await?)
     }
 
     #[cfg(test)]
