@@ -410,6 +410,37 @@ def cmd_comment(a):
     save(f, n)
 
 
+def _refuse_close_over_unrun_twin(d: pathlib.Path, nid: str, n: dict, status: str) -> None:
+    """A target may not reach `complete` while a lens that grades it has not run.
+
+    `check_nodes.py` already reports this, but it reports it AFTERWARDS, and `complete` is
+    terminal — by the time the checker is read the node is frozen with one lens instead of two.
+    Refusing at the write is the only point where the answer is still repairable.
+
+    Measured twice in one session: a target closed on its proof twin alone while the
+    falsification twin sat pending, once immediately after the orchestrator had named the defect.
+    Knowing the rule is plainly not what enforces it.
+    """
+    if status != "complete" or str(n.get("kind", "")).startswith("qa"):
+        return
+    unrun = []
+    for f in sorted(d.glob("*.json")):
+        try:
+            t = json.loads(f.read_text())
+        except json.JSONDecodeError:
+            # A record that cannot be read cannot be cleared, and closing over it would be
+            # exactly the silent pass this guard exists to refuse.
+            die(f"{f.name} is not valid JSON — cannot prove {nid} is fully graded")
+        if t.get("target_id") != nid or not str(t.get("kind", "")).startswith("qa"):
+            continue
+        if not (t.get("outcome") or {}).get("verdict"):
+            unrun.append(t.get("id"))
+    if unrun:
+        die(f"{nid} cannot close: its lens {sorted(unrun)} has no verdict. `complete` is "
+            f"terminal, so closing now freezes this node with one lens instead of two (DL-213). "
+            f"Run the lens, or supersede the twin with `rerun` if it is dead.")
+
+
 def cmd_outcome(a):
     f, n = load(pathlib.Path(a.dir), a.id)
     if n.get("outcome"):
@@ -420,6 +451,7 @@ def cmd_outcome(a):
     if str(n.get("kind", "")).startswith("qa") and a.status == "complete" \
             and a.verdict.strip().lower() not in SEALING:
         die("refuting verdict cannot be `complete` — use --status failed (DL-212)")
+    _refuse_close_over_unrun_twin(pathlib.Path(a.dir), a.id, n, a.status)
     evidence = list(a.evidence or [])
     for item in evidence:
         if BACKTICK_RUN.search(item):
