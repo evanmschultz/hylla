@@ -11898,3 +11898,230 @@ not compiled-in comms policy. It does not make the kanban vertical part of the d
 *Falsifiable: an MVP plan omitting board-to-agent communication; a dogfood droplet that bakes
 one-shot request/response into a persisted contract or a public type; this clause being cited to pull
 kanban work into the dogfood scope.*
+
+## DL-296 · INGEST HAS THREE MODES AND THE DEFAULT IS FULL ENRICHMENT — summaries are PART OF INGESTION, never a separate later step (dev-ruled 2026-09-07)
+
+**THE RULING, given on being shown that ingest ends at structure + embeddings.** Verbatim: *"summaries
+and embeddings need to happen on ALL ingestion by default, with an optional just embeddings and
+structural, or just structural. 3 options, default is FULL enrichment! and all llms are through a
+harness"*.
+
+**THE THREE MODES. `full` IS THE DEFAULT — a bare `hylla ingest` produces a SUMMARIZED graph.**
+1. **`full` — DEFAULT:** structural + embeddings + summaries.
+2. structural + embeddings, no summaries.
+3. structural only.
+The narrow modes are OPT-IN. A surface that offers no choice MUST behave as `full`. **Ordering an
+ingest that stops at embeddings, and calling the graph finished, is a DEFECT against this ruling.**
+
+**GENERATION STAYS ON THE HARNESS — DL-193 IS REAFFIRMED, NOT WEAKENED.** "All llms are through a
+harness" restates it: summary and concept generation run as spawned harness agents, and `ChatModel` is
+not the generation path. **The two rulings are ORTHOGONAL and were conflated once already:** DL-193
+governs WHO generates, this entry governs WHEN. DL-193 never deferred summaries out of ingestion, and
+no document may cite it as though it had.
+
+**⚠ THE CONFLATION THIS ENTRY EXISTS TO KILL.** The orchestrator told the developer that summaries were
+absent from ingest *"BY RULING"*, citing DL-193. **That was FALSE and the developer had ruled no such
+thing** — the inference was the orchestrator's, laid on top of a ruling that says nothing about
+ingest-time triggering. The developer's response — *"I NEVER NEVER NEVER made that ruling and NEVER
+would"* — is the correction of record. **A ruling governs exactly what it says; an architectural
+consequence derived from it is the deriver's claim and must be labelled as such** (DL-285's failure
+mode, reaching a governance doc this time rather than a droplet).
+
+**WHY THIS IS LOAD-BEARING AND NOT A CONVENIENCE FLAG.** Summaries are the substrate the rest of Hylla
+stands on: bottom-up grounded summaries are what concept mapping consumes (§1 requires ENFORCED
+bottom-up summaries grounded in ALL containment children), what the embeddings prefilter ranks over,
+and what `hylla-search` serves as grounded context. **A structure-only graph is not a reduced Hylla; it
+is a Hylla that cannot do its job.** Shipping ingest whose default stops before summaries makes the
+degenerate case the normal one.
+
+**THREE UNBUILT DEPENDENCIES STAND BETWEEN THIS RULING AND CONFORMANCE. NAMED SO THE DEFAULT IS NOT
+SHIPPED OVER A HOLE.** All three are the SAME defect class — a complete, tested mechanism with no
+production call path — and none is a missing feature:
+1. **AGENT-SPAWN ASSEMBLY (DL-283).** No production path joins route resolution → spawner → engine, so
+   nothing can spawn an enrichment agent. This gates the ruling absolutely.
+2. **NO INGEST→ENRICH TRIGGER.** Ingest returns and exits; there is no `enrich` subcommand, no
+   post-ingest hook, no daemon.
+3. **THE PROMPT LAYER IS UNWIRED.** No model path reads a stored template — a template edited in the FE
+   is never rendered. Enrichment references no template at all. The fail-loud fence checker has no
+   caller, so DL-253's custom-template refusal is never exercised. DL-253's PROFILE axis is a minted
+   type with no consumer, and the declared node-type taxonomy resolver has no consumer either.
+**A `full` default wired over any of these would produce a silent structural-only ingest — the exact
+failure this ruling forbids. Ship the modes only behind a TYPED, LOUD refusal until all three land.**
+
+**WHAT MUST NOT BE READ INTO THIS.** It does not repeal the ready-NOW frontier: enrichment remains a
+per-unit dependency-ordered pull, never a level batch, and never a blocking serial pass inside the
+write. It does not make the narrow modes second-class — they are declared, supported, and tested. It
+does not touch DL-256's priced re-ingest gap (RM27), which stays roadmap.
+
+*Falsifiable: an ingest surface whose default omits summaries; a doc citing DL-193 as deferring
+summaries out of ingestion; a `full` mode that silently degrades to structural when it cannot spawn;
+`ChatModel` reached on a summary or concept generation path.*
+
+## DL-297 · PROMPT GROUPS ARE A FIRST-CLASS, USER-OWNED AXIS — shipped defaults for EVERY node type, full Tauri + MCP control, recorded in artifact metadata, and FILTERABLE (dev-ruled 2026-09-07)
+
+**THE RULING, verbatim:** *"We need to make sure we have sensible default prompt templates for each
+block type. So for code it is all code block types, packages, and project, they all get their own good
+default promp templates. For documents (e.g. papers, books) we need good defaults too. But generic, no
+by topic or whatever. The user needs to be able to view, edit, customize all of that in the tauri app
+or through the mcp. It needs to allow them to pick the granularity for every node type and can make
+groups specific to artifact kinds. Ie math, or ts project, however they want to do it and how ever many
+they want. Those will be stored in the settings db, also same thing for the concept node mapping stuff.
+This also means that we need the full interface and interactivity in the tauri app as well as mcp
+control. Also, we need to make sure that ingestion, be it intimated from the tauri app or mcp needs args
+for artifacte type and prompt group and those should be saved in the artifacts meta data in the db as a
+first class facit. And we need to be able to filter searches and queries based on it."*
+
+### SEVEN OBLIGATIONS, each independently falsifiable
+
+**1. SHIPPED DEFAULT BODIES FOR EVERY NODE TYPE — coverage is the bar, not registry presence.**
+CODE: every code block kind, **PLUS `package` AND `project`**, each with its OWN body — not one body
+reused up the containment chain, because a project summary and a function summary are different
+artefacts. DOCUMENTS: papers and books, with their own bodies. **DEFAULTS ARE GENERIC — NEVER
+TOPIC-SPECIALISED.** No `math` body, no `chemistry` body ships as a default; topic specialisation is
+exactly what the USER expresses via groups, and shipping one pre-empts them.
+
+**2. A PROMPT GROUP IS A USER-NAMED SET, ARTIFACT-KIND-SCOPED, UNBOUNDED IN NUMBER.** `math`,
+`ts project`, anything — *"however they want to do it and how ever many they want."* **NO FIXED
+VOCABULARY, and no compiled list of group names** (§1 first rule). This RATIFIES and CONCRETISES
+DL-253's PROFILE axis, which currently exists as a minted `ProfileName` type with zero consumers: the
+axis becomes real, keyed in storage and reachable from every surface.
+
+**3. GRANULARITY IS PER NODE TYPE AND USER-CHOSEN.** The user selects, for each node type, the
+granularity at which it is summarized. Hylla supplies a sensible default and ENFORCES the choice; it
+does not decide it.
+
+**4. CONCEPT NODE MAPPING GETS THE SAME TREATMENT** — same defaults obligation, same group axis, same
+settings.db storage, same Tauri and MCP control. *"same thing for the concept node mapping stuff."*
+Not a follow-on; part of this ruling.
+
+**5. FULL CONTROL ON TWO SURFACES, AND MCP IS NOT OPTIONAL.** View, edit, customize, create and delete
+— templates, groups, and granularity — through the Tauri app **AND through MCP**. MCP has NO prompt
+surface at all today, so this is new construction, not an extension. **A surface that can only READ is
+not control.**
+
+**6. INGEST TAKES ARTIFACT TYPE AND PROMPT GROUP, AND THEY LAND IN ARTIFACT METADATA AS A FIRST-CLASS
+FACET.** Every initiating surface — Tauri app, MCP, CLI — accepts both, and both are persisted with the
+artifact. **FIRST-CLASS means a real queryable column, NOT a JSON blob** — the same rule DL-222 (as
+amended by DL-224, whose test is WHETHER HYLLA QUERIES IT rather than who owns it) applied
+to enrichment: anything Hylla filters or schedules on lives at the DB level, never behind a parse.
+
+**7. SEARCH AND QUERY FILTER ON BOTH FACETS.** Artifact type and prompt group are filter dimensions on
+search and query surfaces. A facet recorded but unfilterable does not satisfy this clause.
+
+### WHY, AND WHAT IT CHANGES
+
+**This makes HARDCODES-NOTHING real at the prompt layer, in the shape the developer clarified this
+session: sensible defaults that ship, that a user can then view, edit and replace.** Defaults are not
+policy — they are a starting point that must be OPENABLE. A compiled body a user cannot see or override
+violates §1 exactly as a compiled workflow would.
+
+**IT ALSO CLOSES A MEASURED GAP RATHER THAN ADDING A FEATURE.** The prompt layer is built and unwired:
+the settings table, repo CRUD, Tauri commands, devserver routes, a real FE editing UI, 19 shipped
+bodies, an exhaustive compile-enforced kind enum, a fail-loud fence checker and a declared-taxonomy
+resolver ALL exist — and no model path reads a stored template, 1 of 19 bodies reaches a model,
+enrichment references no template at all, and the fence checker, the `ProfileName` type and the
+taxonomy resolver each have ZERO consumers. **The dominant work here is CALL PATHS AND KEYING, not new
+mechanism** — and any plan that reads as greenfield has mis-scoped it.
+
+**SEQUENCING CONSTRAINT.** The storage key gains the group axis BEFORE the surfaces that key on it;
+artifact metadata lands BEFORE the filtering that reads it. Neither the Tauri nor the MCP surface may
+be called complete while the reader gap (DL-296 dependency 3) stands — **a group a user can create but
+that never reaches a model is the same defect one layer up.**
+
+*Falsifiable: a node type reachable by ingest with no shipped default body; a topic-specialised
+default; a compiled list of group names or a fixed group vocabulary; a prompt/group/granularity
+operation available in Tauri but not MCP, or vice versa; artifact type or prompt group stored only
+inside a JSON blob; a search surface that cannot filter on either facet; a stored template that no
+model path renders.*
+
+## DL-298 · NODE KINDS ARE CANONICALISED AT THE INGEST BUILDER — ingest mints SEMANTIC kinds, and the grammar vocabulary stops at the parser boundary (dev-ruled 2026-09-07)
+
+**THE MEASURED DEFECT, byte-verified twice — by a planner and independently by the orchestrator.** Ingest
+mints `format!("code.{}", block.kind)` where `block.kind` is the RAW TREE-SITTER GRAMMAR NODE KIND
+(`crates/hylla-ingest/src/builder/code.rs`), so a real Rust ingest emits `code.function_item`,
+`code.impl_item`, `code.class_declaration`. The prompt registry's `from_bage_kind`
+(`crates/hylla-llm/src/prompts/mod.rs`) strips `code.` and matches TEN SEMANTIC spellings — `function`,
+`method`, `struct`, `trait`, `module`, `file`, `const`, `macro`, `test`, `config` — returning
+`UnknownNodeType` on anything else. **THE TWO SETS ARE ESSENTIALLY DISJOINT: the resolver REFUSES the
+kinds production ingest actually emits.**
+
+**THE RULING: ingest CANONICALISES. The builder mints the SEMANTIC kind, and the raw grammar spelling
+does not survive past the parser boundary.** One vocabulary exists in the graph; the registry needs no
+per-language map, because there is nothing left to map.
+
+**REJECTED — a per-language grammar-to-semantic map in `hylla-llm`:** smallest blast radius, and it is
+exactly the duplicated-abstraction defect this repo already carries THREE confirmed instances of
+(`docs/CASCADE_METHODOLOGY.md` §2.2.1 names this very vocabulary split as one of them). It grows with
+every grammar added and `crates/hylla-enrich/src/policy.rs`'s own comments name the shape as a Go-MVP
+defect. **REJECTED — canonicalising inside bage:** conceptually cleanest since bage owns parsing, but
+bage is an external repo PINNED at `v0.8.6`, so it needs an upstream change and a pin bump before
+anything here can land. Not rejected on merit — rejected on sequencing, and it remains the better
+long-run home if bage ever grows the concept.
+
+**WHAT THIS RULING DOES NOT DECIDE, stated so no builder infers it.** The canonical vocabulary's
+MEMBERSHIP is not fixed here beyond the ten the registry already admits plus DL-297's `package` and
+`project`. **A grammar kind with no semantic home MUST fail loud at the builder** rather than being
+silently dropped or mapped to a neighbour — a silent fold would move the defect from a refusal we can
+see to a wrong body we cannot. Existing corpora carry the old grammar kinds; whether they are migrated,
+re-ingested, or left as historical windows is NOT ruled here and is owed its own decision.
+
+**THE COMPOUNDING FACT THAT MAKES THIS URGENT.** `crates/hylla-enrich/src/policy.rs` eligibility is a
+DENYLIST, so every emitted kind outside its carve-outs is Summarizable and therefore OWES a body —
+including `ci.Workflow`, `build.Dockerfile`, `deps.Package.cargo`, `doc.Doc`, `doc.Page`, `doc.File`,
+`doc.Section`, `doc.Chunk` and `code.File`.
+**⚠ THAT LIST IS NOT THE POPULATION, AND THIS ENTRY'S FIRST DRAFT PRESENTED IT AS ONE.** **MEASURED BY
+EXECUTION 2026-09-07 (probe `PG-B1`, 6,407 files walked through the production symbols): THE GAP IS
+57 KINDS, NOT NINE** — 50 raw code grammar kinds plus `build.Dockerfile`, `build.Lockfile.Cargo`,
+`build.Lockfile.Npm`, `build.Lockfile.Pnpm`, `ci.Workflow`, `deps.Package.cargo` and
+`external.RetractionNotice`. **There are THREE lockfile variants, not two** (`lockfile.rs:37-39`); the
+`Pnpm` one is what this repo actually emits and it was missing from every prior inventory INCLUDING
+this entry's own first correction. **ELIGIBLE-BUT-REFUSED IS THE WHOLE EMITTED SET: the probe measured
+INELIGIBLE = 0** — the denylist never fires on anything a real walk mints, so every emitted kind owes a
+body.
+**AND THE DECLARED TAXONOMY POINTS THE OTHER WAY: NINE OF ITS TEN `code.*` RAW KINDS ARE EMITTED BY
+NOTHING.** `PROMPT_TAXONOMY_DEFAULTS_TOML` declares `code.Function`, `code.Struct`, `code.Trait` and
+so on, while ingest mints `code.function_item`, `code.struct_item`, `code.impl_item`. The declaration
+describes a vocabulary production never produced, which is why the gap reads as disjoint rather than
+partial.
+**DERIVE THE OWED SET FROM THE DENYLIST AND THE EMITTERS, never from this paragraph** — any
+enumeration here is a sample and is the ENUMERATES defect `docs/CASCADE_METHODOLOGY.md` §2.9 rejects,
+and the code half is an OPEN set: those 50 range over 9 of bage's 20 grammars, so a fuller corpus emits
+strictly more and no closed range exists.
+**THE CANONICALISATION IS NOT CODE-ONLY.** `code.*` is minted in the code decl builder, but `ci.*`,
+`build.*`, `deps.*` and `doc.*` are minted in the surface and document builders, so a canonicalisation
+scoped to the code builder NARROWS this gap without closing it and MUST NOT be described as closing it. **DL-297 obligation 1's coverage claim cannot be stated as
+"every node type reachable by ingest" until this gap closes.** Separately: NO production ingest path
+emits `code.Package` or `code.Project` today, so obligation 1 for those two is REGISTRY-SIDE ONLY until
+an emitter exists, and that emitter is not in cascade 37.
+
+*Falsifiable: a production ingest emitting a raw grammar kind; a per-language grammar map in
+`hylla-llm`; a grammar kind silently folded onto a neighbouring semantic kind instead of failing loud.*
+
+## DL-299 · THE INJECTION FENCE IS A CHAT-MODEL CONTROL — embedder inputs get a DECLARED NON-FENCED render path, never a silent one (dev-ruled 2026-09-07)
+
+**THE PROBLEM, escalated by a planner rather than picked.** `PromptKind::EmbedInput` has ZERO consumers
+anywhere outside its own registry module, which DL-297 names as a falsifier — a template no model path
+renders. But wiring it through the ordinary render would interpolate the ⟪HYLLA_DATA⟫ fence markers
+into VECTOR INPUT TEXT, and **an embedder does not follow instructions from its input**, so the fence
+buys nothing there and the markers become noise inside the embedded string.
+
+**THE RULING: the registry gains a SECOND, EXPLICIT render path for embedder inputs that omits the
+fence, and `EmbedInput` renders through it.** The template becomes real and rendered, satisfying
+DL-297, without pretending a chat-model control means something for an embedding call.
+
+**THE PROPERTY THAT MAKES THIS SAFE RATHER THAN A HOLE IN INV-102 — it is load-bearing and a builder
+must not weaken it.** The non-fenced path is SELECTED BY THE PROMPT KIND, never by a caller flag and
+never by a fallback. A chat-destined body that reaches the non-fenced path is a DEFECT, and the
+fail-loud fence check (`checked_render`) remains mandatory on every chat path. **This is a carve-out
+that REFUSES MORE, not less: the fenced path keeps its refusal, and the new path is reachable only for
+kinds whose destination is an embedding call.** A carve-out that let a caller opt OUT of fencing would
+be the bypass this entry exists to forbid.
+
+**WHY NOT THE ALTERNATIVES.** A dated deferral of `EmbedInput` was available and honest, but it leaves
+a registry entry nothing uses and pushes the same question forward. Deleting the variant discards a
+designed capability — shaping the text that gets embedded is a real lever, and the prefilter currently
+embeds the raw concept summary with no shaping at all.
+
+*Falsifiable: a caller-supplied flag or fallback selecting the non-fenced path; a chat-destined prompt
+kind rendering through it; a chat path reaching `Template::render` instead of `checked_render` once
+this lands.*

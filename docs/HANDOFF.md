@@ -1041,15 +1041,15 @@
 >   behaves identically. **A POSITIVE CONTROL PROVES THE ASSERTIONS CAN PASS**: the same shape on the
 >   evict route drives open embeddings 1→0 and `top_k` to `[]`. Re-run survived
 >   `cargo clean -p hylla-storage-libsql` (14.0 GiB reclaimed), so it is not a stale-artifact
->   artefact. **Two probe harnesses are now UNTRACKED IN THE TREE:
->   `crates/hylla-storage-libsql/tests/probe_deleted_node_vector_leak.rs` is RED BY DESIGN and WILL
->   FAIL THE §2.1 WAVE GATE until the leak is fixed** — that is deliberate, it is the oracle for the
->   fix, and it must not be deleted or `#[ignore]`d to make a gate green;
->   `probe_control_evict_retires_embedding.rs` is the green control and proves the red is real.
->   Embedding retirement is populated ONLY inside the `evict_file_paths` loop (`apply.rs:1694`,
->   `:1714`). `apply_node` contributes none, and `promote_working` — reached from the live
->   `hylla_gdd_commit` — closes committed node windows (`promote.rs:342-357`) and never touches
->   `node_embeddings`. `top_k` filters the EMBEDDING row's window, not the node's (`vector.rs:773`),
+>   artefact. **✅ THE LEAK IS FIXED AND BOTH PROBES NOW PASS — re-run by execution 2026-09-07:
+>   `cargo nextest run -p hylla-storage-libsql --test probe_deleted_node_vector_leak` → `2 tests run:
+>   2 passed`.** `promote_working` now calls `vector::sweep_orphan_embedding_windows`
+>   (`promote.rs:386`, production — that file's `#[cfg(test)]` starts at `:517`), ordered after the
+>   node legs, and both probes assert `open_after == 0` on the `hylla_gdd_commit` route AND the
+>   plain-apply route. **The "RED BY DESIGN / WILL FAIL THE §2.1 WAVE GATE" text above is SUPERSEDED —
+>   do not cite it, and do not expect a red here.** The probes remain the regression oracle and must
+>   still never be deleted or `#[ignore]`d. `probe_control_evict_retires_embedding.rs` stays as the
+>   control. `top_k` filters the EMBEDDING row's window, not the node's (`vector.rs:773`),
 >   and MCP vector mode hands `top_k` output straight to the wire with NO join-back node read
 >   (`search.rs:498-505`). So: GDD-delete a node, commit, then vector-search at `@LATEST` and it comes
 >   back. Latent-but-not-live twins of the same gap: `gdd/src/rename.rs:73,100` and
