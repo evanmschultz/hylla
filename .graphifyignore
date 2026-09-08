@@ -1,0 +1,10 @@
+# Read by graphify only. `.ignore` is NOT consulted by graphify (it serves
+# ripgrep and Hylla's own ingest walker), so graphify-specific exclusions
+# must live here or in .gitignore.
+
+# graphify's TypeScript `import(...)` type-argument normalizer
+# (_TS_IMPORT_TYPE_CALL_RE in graphify/extract.py) backtracks catastrophically
+# on this file: a `+` wrapping two lazy `[^;{}]*?` quantifiers, fed a module
+# whose body is a long brace-free table of dynamic `import("...")` arrows.
+# Extraction never terminates, stalling the whole update at the AST phase.
+app/src/components/ai-elements/chat-code-lezer.ts

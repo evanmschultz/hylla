@@ -19,6 +19,11 @@ required = true
 startup_timeout_sec = 30
 tool_timeout_sec = 60
 default_tools_approval_mode = "auto"
+# Codex's default subprocess env filter drops any name matching KEY/SECRET/TOKEN,
+# so `hylla serve` cannot resolve the embedding key DL-161 requires and exits
+# before the MCP handshake. Whitelisting the NAME forwards the value from the
+# parent environment; the value is never stored here (DL-164).
+env_vars = ["OPENROUTER_API_KEY"]
 enabled_tools = [
   "hylla_search",
   "hylla_node_full",
