@@ -375,6 +375,24 @@ def acceptance(name, clauses):
     return lambda d: edit(d, name, lambda n: n.__setitem__("acceptance", clauses))
 
 
+# REAL bytes, because the rule under test opens a crate tree. `EnrichmentStatus` is declared in
+# enrichment.rs and re-exported from lib.rs and lives in no other file of hylla-model;
+# `SnapshotWindow` spans six, none of them enrichment.rs. Those two spreads are what separate a
+# seam from a shared type, so the pair must keep them — a case moving to a symbol whose spread has
+# drifted stops testing what it names.
+MODEL_SYM = "EnrichmentStatus"
+WIDE_SYM = "SnapshotWindow"
+MODEL_FILE = "crates/hylla-model/src/node.rs"
+SYM_FILES = ("crates/hylla-model/src/enrichment.rs", "crates/hylla-model/src/lib.rs")
+
+
+def scoped(paths, clause, name="PC-B2.json"):
+    """Give <name> a real crate scope and ONE acceptance clause."""
+    return lambda d: edit(d, name, lambda n: (n.__setitem__("paths", list(paths)),
+                                              n.__setitem__("crates", ["hylla-model"]),
+                                              n.__setitem__("acceptance", [clause])))
+
+
 def block(name, **fields):
     """Append a context_block built field by field.
 
@@ -1751,6 +1769,59 @@ RESULTS = [
                          "derived": {"prod_symbols": 4, "prod_loc": 48, "test_loc": 80,
                                      "prod_files": 1}}]))),
          absent="canonical `sizing` disagrees"),
+
+    # --- THE SCOPE ADVISORY: a symbol the acceptance names whose bytes no declared path carries.
+    # The fixture rides a REAL crate tree because the rule opens one; a synthesized tree would
+    # prove the regex and nothing about the search. `EnrichmentStatus` is declared in
+    # crates/hylla-model/src/enrichment.rs and re-exported from lib.rs and appears in no other file
+    # of that crate, so a droplet scoped to node.rs reproduces the shape four builders returned
+    # BLOCKED on: the symbol's only construction site is a sibling module the record does not
+    # carry. GREEN in every direction — the rule never moves an exit code. ---
+    case("[CW-N52] a symbol living OUTSIDE the droplet's paths is ADVISED", "GREEN",
+         scoped([MODEL_FILE], f"The reader threads {MODEL_SYM} through the summary it writes."),
+         needle=[f"ADVISORY: PC-B2: acceptance names '{MODEL_SYM}', which lives in "
+                 f"{SYM_FILES[0]}, {SYM_FILES[1]} and in NO file this droplet's `paths` carry",
+                 "RESULT: GREEN"]),
+    case("[CW-N52] the OBJECTIVE is read on the same terms as the acceptance", "GREEN",
+         lambda d: (scoped([MODEL_FILE], "The clause names no symbol at all.")(d),
+                    edit(d, "PC-B2.json", lambda n: n.__setitem__(
+                        "objective", f"Thread {MODEL_SYM} through the summary it writes."))),
+         needle=f"ADVISORY: PC-B2: objective names '{MODEL_SYM}'"),
+    # THE GUARD THAT KEEPS THE RULE USABLE, in its two shapes. A record whose paths carry EVERY
+    # file the symbol lives in is correct by construction; a record carrying ONE of them can build
+    # the seam and the rest are call sites it may leave alone. Firing on either accuses correct
+    # work, which is the failure mode that gets advisories skipped wholesale.
+    case("[CW-N52] GUARD every file the symbol lives in IS in paths — silent", "GREEN",
+         scoped(list(SYM_FILES), f"The reader threads {MODEL_SYM} through the summary."),
+         absent=f"names '{MODEL_SYM}'"),
+    case("[CW-N52] GUARD owning ONE of the symbol's files is enough", "GREEN",
+         scoped([SYM_FILES[0]], f"The reader threads {MODEL_SYM} through the summary."),
+         absent=f"names '{MODEL_SYM}'"),
+    # A name reaching most of a crate is a shared type, and where it is declared tells a builder
+    # nothing about its own scope. `SnapshotWindow` spans six files of hylla-model and none of them
+    # is the one owned here, so only the hit-file cap can silence it.
+    case("[CW-N52] GUARD a name spread across MANY files is not a seam", "GREEN",
+         scoped([SYM_FILES[0]], f"The window {WIDE_SYM} bounds every read the clause names."),
+         absent=f"names '{WIDE_SYM}'"),
+    # CLAUSE 3. The extraction goes through the SAME shape test as the prose-citation rule, so a
+    # run the shared test throws out is invisible here too: a lone `:` makes a `path:line`, never a
+    # name, and a second detector written for this rule would have to rediscover that.
+    case("[CW-N52] GUARD a run the SHARED shape test rejects raises nothing", "GREEN",
+         scoped([MODEL_FILE],
+                f"The reader threads `{MODEL_SYM}:Ready` through the summary it writes."),
+         absent=f"names '{MODEL_SYM}'"),
+    # CLAUSE 4. A terminal node's paths are history: it will never dispatch, so the widening the
+    # advisory asks for is an edit nobody can make.
+    case("[CW-N52] GUARD a FAILED droplet is not advised", "GREEN",
+         lambda d: (scoped([MODEL_FILE], f"The reader threads {MODEL_SYM} through it.")(d),
+                    edit(d, "PC-B2.json", lambda n: n.__setitem__("status", "failed"))),
+         absent=f"names '{MODEL_SYM}'"),
+    # RED for the build-QA-at-complete rule, which is the point: the advisory must stay absent
+    # while a neighbour speaks, or the case passes on somebody else's silence.
+    case("[CW-N52] GUARD a COMPLETE droplet is not advised", "RED",
+         lambda d: (scoped([MODEL_FILE], f"The reader threads {MODEL_SYM} through it.")(d),
+                    complete("PC-B2.json")(d)),
+         absent=f"names '{MODEL_SYM}'"),
 ]
 
 print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")

@@ -2101,6 +2101,123 @@ def rule_named_file_has_an_owner(nid, n):
                 f"the file an owner, or declare it a residual with a named owner")
 sweep(rule_named_file_has_an_owner, sort=True)
 
+# A SYMBOL WHOSE BYTES THE DROPLET IS NOT SCOPED TO EDIT. The acceptance names a symbol, that
+# symbol's definition or call sites live in a file absent from `paths`, and the droplet therefore
+# cannot build and lint alone: it must either edit an undeclared file or ship an inert change.
+# Measured, four builders returned BLOCKED with zero bytes on exactly this shape, every one of them
+# correct, and no rule here could see it — `rule_named_file_has_an_owner` reads paths WRITTEN IN
+# PROSE, `rule_no_symbol_a_named_sibling_refuses` reads other RECORDS. Neither opens a crate tree.
+#
+# ADVISORY, NEVER A FAIL, AND THE HIT-FILE CAP IS WHAT KEEPS IT READABLE. A droplet legitimately
+# names types it does not own, so a rule firing on every reference would redden every correct record
+# and train the reader to skip advisories — the state this checker was in before its false-positive
+# families were cut. A name reaching MANY files is a shared type and carries no scoping signal at
+# all; a name reaching one or two is a seam, which is the shape every real BLOCKED had.
+_MAX_HIT_FILES = 3
+# `src` and `tests` only. A crate's `benches`, `examples` and generated `target` bytes are not where
+# an acceptance clause is written, and indexing them buys hits nobody can act on.
+_SRC_SUBTREES = ("src", "tests")
+
+
+def _referenced_names(n) -> list:
+    """-> (field, name) for every CODE-SHAPED run in <n>'s objective and acceptance.
+
+    `_code_shaped` is SHARED with the prose-citation rule rather than restated. Two notions of
+    "code-shaped name" drift apart and then disagree about the same record, and the reader has no
+    way to tell which one spoke.
+
+    Trailing call parens are stripped because a source tree spells the declaration bare, so a
+    literal `foo()` search finds the call sites and misses the definition it is really about.
+    """
+    out, seen = [], set()
+    fields = [("objective", n.get("objective") or "")]
+    fields += [("acceptance", c) for c in (n.get("acceptance") or []) if isinstance(c, str)]
+    for field, text in fields:
+        for m in _WORD.finditer(text):
+            run = m.group(1) if m.group(1) is not None else m.group(2)
+            if not _code_shaped(run):
+                continue
+            name = run[:-2] if run.endswith("()") else run
+            # A record id or a schema field is prose ABOUT the cascade, not a product symbol.
+            if not name or name in nodes or name in _RECORD_WORDS or name in seen:
+                continue
+            seen.add(name)
+            out.append((field, name))
+    return out
+
+
+@functools.lru_cache(maxsize=None)
+def _crate_files(crate: str) -> tuple:
+    root = REPO / "crates" / crate
+    return tuple(str(f.relative_to(REPO))
+                 for sub in _SRC_SUBTREES if (root / sub).is_dir()
+                 for f in sorted((root / sub).rglob("*.rs")))
+
+
+def _scan_crates(crates, names) -> dict:
+    """-> crate -> name -> the files under that crate carrying <name> as a whole word.
+
+    ONE alternation pass per FILE, never one pass per name, and once for the whole directory rather
+    than once per record. The population is every `.rs` file of every crate the cascade declares, so
+    a per-name or per-record scan turns a checker run into minutes over bytes that never changed.
+
+    Longest alternative first, so a qualified `Foo::bar` binds ahead of the bare `Foo` it opens with
+    — otherwise the shorter name consumes the site and the qualified one reads as absent.
+    """
+    if not crates or not names:
+        return {}
+    rx = re.compile(r"(?<![A-Za-z0-9_])(?:"
+                    + "|".join(re.escape(s) for s in sorted(names, key=len, reverse=True))
+                    + r")(?![A-Za-z0-9_])")
+    hits = {}
+    for crate in crates:
+        per = hits.setdefault(crate, {})
+        for rel in _crate_files(crate):
+            for m in rx.finditer((REPO / rel).read_text(errors="replace")):
+                per.setdefault(m.group(0), set()).add(rel)
+    return hits
+
+
+_symbol_refs = {}
+
+
+def rule_collect_symbol_refs(nid, n):
+    # A terminal node's `paths` are history: it will never dispatch, so naming a file it cannot
+    # carry asks for an edit nobody can make. Same reasoning the collision check already applies.
+    if n.get("kind") != "build" or n.get("structural_type") != "droplet" or not _dispatchable(nid):
+        return
+    owned = {p for p in n.get("paths") or [] if isinstance(p, str)}
+    crates = [c for c in n.get("crates") or [] if isinstance(c, str)]
+    if not owned or not crates:
+        return
+    refs = _referenced_names(n)
+    if refs:
+        _symbol_refs[nid] = (refs, crates, owned)
+sweep(rule_collect_symbol_refs)
+
+_hits = _scan_crates(sorted({c for _r, cs, _o in _symbol_refs.values() for c in cs}),
+                     {nm for refs, _c, _o in _symbol_refs.values() for _f, nm in refs})
+for _nid in sorted(_symbol_refs):
+    _refs, _crates, _owned = _symbol_refs[_nid]
+    for _field, _name in _refs:
+        _files = set()
+        for _c in _crates:
+            _files |= _hits.get(_c, {}).get(_name, set())
+        if not _files or len(_files) > _MAX_HIT_FILES:
+            continue
+        # OWNING ONE HIT FILE ANSWERS THE WHOLE QUESTION. A droplet whose `paths` carry any file
+        # holding the symbol can build the seam; the remaining hits are call sites it is free to
+        # leave alone, and advising them accuses correct records — measured, that shape alone was
+        # half the volume. Every real BLOCKED owned ZERO of its symbol's files, which is why it
+        # could not build.
+        if _files & _owned:
+            continue
+        advisories.append(
+            f"{_nid}: {_field} names {_name!r}, which lives in {', '.join(sorted(_files))} and in "
+            f"NO file this droplet's `paths` carry. If the acceptance needs those bytes the droplet "
+            f"cannot build alone; add the file to `paths` or restate the clause against a surface "
+            f"it owns. If the symbol is only REFERENCED, reading this advisory answers it")
+
 # THE CANONICAL `sizing` IS WHAT A BUILDER READS, AND A RE-DERIVATION APPENDS BESIDE IT RATHER
 # THAN INTO IT. The append is BY DESIGN — the disagreement is the drift signal — so a HISTORICAL
 # disagreement on a closed record is exactly what the field is for and is not flagged here. What
