@@ -1084,23 +1084,22 @@ mod tests {
             math.as_str()
         );
         assert_eq!(
-            prompt_list_impl(&db, Some(&math)).await.expect("list").len(),
+            prompt_list_impl(&db, Some(&math))
+                .await
+                .expect("list")
+                .len(),
             1,
             "a scoped list sees only its own group"
         );
         assert_eq!(prompt_list_impl(&db, None).await.expect("list").len(), 2);
-        assert!(
-            prompt_delete_impl(&db, &math, "function", "summarize")
-                .await
-                .expect("scoped delete")
-        );
+        assert!(prompt_delete_impl(&db, &math, "function", "summarize")
+            .await
+            .expect("scoped delete"));
 
         assert_eq!(prompt_list_impl(&db, None).await.expect("list").len(), 1);
-        assert!(
-            prompt_delete_impl(&db, &default, "function", "summarize")
-                .await
-                .expect("delete")
-        );
+        assert!(prompt_delete_impl(&db, &default, "function", "summarize")
+            .await
+            .expect("delete"));
         assert!(prompt_list_impl(&db, None).await.expect("list").is_empty());
         assert!(
             !prompt_delete_impl(&db, &default, "function", "summarize")

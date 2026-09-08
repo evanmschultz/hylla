@@ -10,7 +10,15 @@
 # on the standing dirs, so the in-repo tree was invisible to the very tool whose
 # job is to find it.
 #
-# Setting it here makes the destination a property of the crate rather than of
-# whoever typed the command.
+# STATED LIMIT, measured rather than assumed: cargo discovers config relative to
+# the CURRENT WORKING DIRECTORY, not to --manifest-path. So this pin binds a
+# `cd app/src-tauri && cargo …` and does NOT bind a
+# `cargo … --manifest-path app/src-tauri/Cargo.toml` run from the repo root —
+# that one still finds only the root config and lands in-repo. Verified both ways
+# with `cargo metadata`.
+#
+# So this closes the common case and NOT the case that actually caused the 25 GiB.
+# The authoritative enforcement remains an explicit CARGO_TARGET_DIR on every
+# invocation, which is what HYLLA.md §2.1's recipe already does.
 [build]
 target-dir = "/private/tmp/hylla-gate-tauri"
