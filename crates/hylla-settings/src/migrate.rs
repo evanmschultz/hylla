@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! THIRTEEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! FOURTEEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -20,7 +20,9 @@
 //! `prefix|cmd|headless_cmd|args`, v12 `agent_routes`, the user-declared
 //! agent-type route surface, v13 rebuilds `prompt_templates` onto the
 //! user-named PROMPT GROUP axis, widening its PK to
-//! `(prompt_group, node_type, action)`). Each future change appends a `DDL_V{n}`
+//! `(prompt_group, node_type, action)`, v14 `summary_granularity`, the
+//! per-`(prompt_group, node_type)` summarization granularity the user
+//! declares). Each future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
 //! later reshapes are new steps, never edits to an old block.
@@ -34,7 +36,7 @@ use serde_json::Value as JsonValue;
 use crate::{SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -501,6 +503,32 @@ async fn regroup_prompt_templates(tx: &Transaction) -> Result<(), SettingsError>
         .await?;
     Ok(())
 }
+
+/// The v14 DDL: `summary_granularity`, the granularity at which each node type
+/// is summarized, keyed on the same `(prompt_group, node_type)` group axis the
+/// v13 template registry uses so one declared group carries both.
+///
+/// `granularity` is an OPAQUE user-declared string. NO `CHECK` enumerating
+/// values and NO SQL `DEFAULT`: a compiled vocabulary would be Hylla deciding
+/// the granularity, and a default would hand back a value nobody declared where
+/// the repo owes a fail-loud miss (HYLLA.md §1).
+///
+/// The key is `(prompt_group, node_type)` and NOT node type alone, for the
+/// reason the v13 rebuild widened its own PK: two groups must be able to
+/// summarize the same node type differently.
+///
+/// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent, so unlike v5/v6/v8
+/// (`ALTER ADD COLUMN`) and v10 (`DROP COLUMN`) it needs no [`column_exists`]
+/// guard: a rolled-back step re-enters cleanly. FROZEN once shipped.
+const DDL_V14: &str = r#"
+CREATE TABLE IF NOT EXISTS summary_granularity (
+    prompt_group TEXT NOT NULL,
+    node_type    TEXT NOT NULL,
+    granularity  TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,
+    PRIMARY KEY (prompt_group, node_type)
+);
+"#;
 
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
@@ -1036,7 +1064,11 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // rebuild, so the probe must be the SURVIVOR.
             regroup_prompt_templates(tx).await?;
         }
-        // Unreachable while SCHEMA_VERSION == 13: every gap has a step above.
+        13 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(DDL_V14).await?;
+        }
+        // Unreachable while SCHEMA_VERSION == 14: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"

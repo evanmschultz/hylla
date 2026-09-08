@@ -18,7 +18,7 @@
 //! - [`Listing`] + cursor-drained list reads honor SPEC §1.1.22 (no silent
 //!   caps): default reads drain fully, an explicit `limit` reports truncation.
 //! - Repos are inherent `impl SettingsDb` blocks per table (`settings`,
-//!   `harness`, `prompt`, `workflow`, `event_log` modules).
+//!   `harness`, `prompt`, `granularity`, `workflow`, `event_log` modules).
 //! - Secrets: a harness write refuses THREE declarations before serialization —
 //!   the `env` MAP by variable NAME, an `env` table declared at any depth inside
 //!   `mcp_seed` by variable NAME, and [`HarnessProfile::api_key_env_var`] by
@@ -29,6 +29,7 @@
 
 mod error;
 mod event_log;
+mod granularity;
 mod harness;
 mod lsp;
 mod migrate;
@@ -45,6 +46,7 @@ mod workflow;
 
 pub use error::SettingsError;
 pub use event_log::EventRow;
+pub use granularity::{GranularityError, NodeTypeGranularity};
 pub use harness::{ApiAuthMode, HarnessProfile, OutputMode};
 pub use lsp::LspServer;
 pub use migrate::SCHEMA_VERSION;
@@ -155,7 +157,7 @@ mod tests {
 
         let v = pragma_user_version(&db).await;
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(v, 13);
+        assert_eq!(v, 14);
 
         for table in [
             "settings",
@@ -168,6 +170,7 @@ mod tests {
             "gdd_sessions",
             "usage_skills",
             "agent_routes",
+            "summary_granularity",
         ] {
             let mut rows = db
                 .conn()
