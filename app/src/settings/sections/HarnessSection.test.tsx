@@ -22,6 +22,7 @@ import {
   BLANK,
   type HarnessDraft,
   HarnessSection,
+  SEED_SHAPE,
   validateHarnessDraft,
 } from "./HarnessSection";
 
@@ -69,30 +70,56 @@ describe("validateHarnessDraft — MCP seed", () => {
     );
   });
 
-  it("refuses a seed that parses to JSON null", () => {
-    expect(validateHarnessDraft(otherwiseValid("null"))).toMatch(
-      /MCP seed is required/,
-    );
-  });
-
-  it("refuses a seed that parses to a bare scalar", () => {
-    for (const scalar of ["5", '"x"', "true"]) {
-      expect(validateHarnessDraft(otherwiseValid(scalar))).toMatch(
-        /MCP seed is required/,
-      );
-    }
-  });
-
-  it("refuses a seed that parses to an array — it cannot address a server", () => {
-    expect(validateHarnessDraft(otherwiseValid("[]"))).toMatch(
-      /MCP seed is required/,
-    );
-  });
-
   it("still refuses the earlier required fields before reaching the seed", () => {
     expect(validateHarnessDraft({ ...BLANK, mcp_seed: "{}" })).toBe(
       "Name is required.",
     );
+  });
+});
+
+/**
+ * The JSON type domain, CLOSED. Keying a `Record` on the union makes the table
+ * total by construction: a type nobody enumerated fails to compile rather than
+ * escaping the sweep.
+ */
+type JsonType = "null" | "boolean" | "number" | "string" | "array" | "object";
+
+const JSON_LITERAL: Record<JsonType, string> = {
+  null: "null",
+  boolean: "true",
+  number: "5",
+  string: '"x"',
+  array: "[]",
+  object: "{}",
+};
+
+describe("validateHarnessDraft — seed shape across the JSON type domain", () => {
+  for (const [type, literal] of Object.entries(JSON_LITERAL) as [
+    JsonType,
+    string,
+  ][]) {
+    const accepted = type === "object";
+
+    it(`${accepted ? "accepts" : "refuses"} a ROOT that is a JSON ${type}`, () => {
+      expect(validateHarnessDraft(otherwiseValid(literal))).toBe(
+        accepted ? null : SEED_SHAPE,
+      );
+    });
+
+    it(`${accepted ? "accepts" : "refuses"} an mcpServers value that is a JSON ${type}`, () => {
+      expect(
+        validateHarnessDraft(otherwiseValid(`{"mcpServers":${literal}}`)),
+      ).toBe(accepted ? null : SEED_SHAPE);
+    });
+  }
+
+  it("accepts a root object with NO mcpServers key — the harness reads that as zero servers", () => {
+    expect(validateHarnessDraft(otherwiseValid('{"other":1}'))).toBeNull();
+  });
+
+  it("refuses shape by naming the shape, not a capability", () => {
+    expect(SEED_SHAPE).toMatch(/JSON object/);
+    expect(SEED_SHAPE).not.toMatch(/address/i);
   });
 });
 

@@ -155,12 +155,30 @@ def main():
             continue
         seen[k] = ref
 
-        if not (text and lineno and lines):
+        if not (text and lines):
             fine += 1
             out.append(b)
             continue
 
         hits = [i for i, ln in enumerate(lines, 1) if text in ln]
+
+        if not lineno:
+            # A whole-file ref carrying anchor_text is never compared by the checker — there is
+            # no range to read — so the text silently guarantees nothing. Pinning it is what
+            # turns the field back into a claim that can be wrong.
+            if len(hits) == 1:
+                moved += 1
+                print(f"  PINNED {path} -> :{hits[0]}   ({text!r})")
+                b["ref"] = f"{path}:{hits[0]}"
+            elif not hits:
+                unresolved += 1
+                print(f"  UNRESOLVED {path}: {text!r} matches nothing — drop the anchor_text or "
+                      f"correct it")
+            else:
+                ambiguous += 1
+                print(f"  AMBIGUOUS {path}: {text!r} matches {hits} — pin by hand")
+            out.append(b)
+            continue
         if not hits:
             unresolved += 1
             print(f"  UNRESOLVED {path}: {text!r} matches nothing — genuine drift, decide by hand")

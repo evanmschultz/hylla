@@ -95,17 +95,21 @@ function parseMcpSeed(text: string): { value: unknown } | null {
   }
 }
 
-/**
- * A seed must be a JSON MAP. `null`, a scalar and an array all parse, and none
- * can address an MCP server — so each is a SEEDLESS seed, refused with the
- * missing-seed message rather than admitted as a supplied one.
- */
+/** JSON object test, applied to BOTH seed slots the harness reads. */
 function isSeedObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
 const SEED_REQUIRED =
   "MCP seed is required — the JSON seeded into the run's MCP config.";
+
+/**
+ * Shape refusal, ONE spelling for both slots so they cannot drift. Names the
+ * shape the harness can render, never a capability: `{}` is accepted and
+ * addresses no server either, so addressability was never the discriminator.
+ */
+export const SEED_SHAPE =
+  'MCP seed must be a JSON object whose optional "mcpServers" value is also a JSON object. {} is valid and declares zero servers.';
 
 /**
  * Pure fail-loud validator — returns the FIRST human-facing error, or `null` if
@@ -122,7 +126,11 @@ export function validateHarnessDraft(d: HarnessDraft): string | null {
   if (!d.mcp_seed.trim()) return SEED_REQUIRED;
   const seed = parseMcpSeed(d.mcp_seed);
   if (!seed) return "MCP seed must be valid JSON.";
-  if (!isSeedObject(seed.value)) return SEED_REQUIRED;
+  if (!isSeedObject(seed.value)) return SEED_SHAPE;
+  // Mirrors the harness: an ABSENT key is the valid zero-servers case, so
+  // requiring it would refuse a seed the runner accepts.
+  if ("mcpServers" in seed.value && !isSeedObject(seed.value.mcpServers))
+    return SEED_SHAPE;
   if (!Number.isFinite(d.timeout_ms) || d.timeout_ms <= 0)
     return "Timeout (ms) must be greater than 0.";
   if (d.api_auth_mode === "api_key" && !(d.api_key_env_var ?? "").trim())
