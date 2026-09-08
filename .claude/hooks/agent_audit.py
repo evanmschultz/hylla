@@ -410,10 +410,34 @@ def is_graphify_probe(c) -> bool:
     return bool(re.search(r"which\s+graphify|ls\s+graphify-out", cmd))
 
 
+# Cascade personas are the agent definitions under .claude/agents/, and they
+# share one name prefix. Applicability is DERIVED from that convention rather
+# than rostered: a roster goes dead the moment a persona is renamed or added,
+# and it goes dead SILENTLY, because a rule that no longer applies to anyone
+# and an agent that is genuinely exempt print the same sentinel.
+CASCADE_PERSONA_PREFIX = "cas_"
+
+# AN EXEMPTION, NOT AN ABSENCE OF THE RULE: these roles ground their findings in
+# transcripts, records and outside sources rather than in this repository's code
+# graph, so no graphify call is owed. Keyed on the trailing role segment so a
+# family variant of the same role inherits the basis without an edit here.
+GRAPHIFY_EXEMPT_ROLES = frozenset({"research", "retro"})
+
+
+def carries_graphify_mandate(agent_type: str) -> bool:
+    """Whether CLAUDE.md's graphify-first HARD RULE binds this agent type.
+
+    False for general-purpose and utility agents, which are not cascade
+    personas at all, and for the exempt roles above.
+    """
+    if not agent_type.startswith(CASCADE_PERSONA_PREFIX):
+        return False
+    role = agent_type[len(CASCADE_PERSONA_PREFIX):]
+    return role.rsplit("_", 1)[-1] not in GRAPHIFY_EXEMPT_ROLES
+
+
 def graphify_verdict(calls, agent_type: str) -> str:
-    # Graphify-first is a ta-* persona mandate (CLAUDE.md). Research/utility
-    # agents (general-purpose, Explore, claude-code-guide, ...) are exempt.
-    if not agent_type.startswith("ta-"):
+    if not carries_graphify_mandate(agent_type):
         return "N/A_NON_PERSONA"
     first_graphify = next((i for i, c in enumerate(calls)
                            if is_graphify_call(c)), None)

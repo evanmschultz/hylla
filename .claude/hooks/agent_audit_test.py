@@ -128,6 +128,41 @@ PARSE_MISS_CASES = [
 ]
 
 
+# --- THE GRAPHIFY-FIRST MANDATE -------------------------------------------
+# Zero rows covered this verdict, which is how it survived a persona rename
+# enforcing nothing: the sentinel it returned for EVERY agent is the same token
+# a genuinely exempt agent earns, so the digest read as a passing check.
+#
+# The ranging row is the one that stops a recurrence. A roster of today's
+# persona names would pass every other row here and fail that one, which is
+# exactly the failure the rename produced.
+GRAPHIFY_CALL = {"id": "g1", "name": "mcp__graphify__query_graph", "input": {}}
+EDIT_CALL = {"id": "e1", "name": "Edit", "input": {"file_path": "x.rs"}}
+BASH_CALL = {"id": "b1", "name": "Bash", "input": {"command": "cargo check"}}
+
+GRAPHIFY_CASES = [
+    ("a cascade persona that never reached graphify is a violation",
+     "cas_rs_build", [BASH_CALL, EDIT_CALL], "FAIL_NO_GRAPHIFY"),
+    ("a cascade persona that grounded first passes",
+     "cas_rs_build", [GRAPHIFY_CALL, EDIT_CALL], "PASS"),
+    ("grounding after substantive work is still late",
+     "cas_rs_build", [EDIT_CALL, GRAPHIFY_CALL], "LATE_AFTER_SUBSTANTIVE"),
+    # RANGES over the convention: a persona minted later is covered with no
+    # edit to the hook.
+    ("a persona name no roster could hold is still covered",
+     "cas_future_lens", [BASH_CALL], "FAIL_NO_GRAPHIFY"),
+    ("the same later persona passes when it grounds",
+     "cas_future_lens", [GRAPHIFY_CALL, BASH_CALL], "PASS"),
+    # The exemptions, which can only say NO.
+    ("a research persona is exempt, not in violation",
+     "cas_research", [BASH_CALL], "N/A_NON_PERSONA"),
+    ("a retro persona is exempt, not in violation",
+     "cas_retro", [BASH_CALL], "N/A_NON_PERSONA"),
+    ("a general-purpose agent is not a cascade persona",
+     "general-purpose", [BASH_CALL], "N/A_NON_PERSONA"),
+]
+
+
 def _toon(calls):
     """One rendered audit over a synthetic stream — no transcript on disk.
 
@@ -256,6 +291,15 @@ for label, fixture in PARSE_MISS_CASES:
     if not ok:
         print(f"        got={got!r}")
 
+for label, agent_type, calls, expected in GRAPHIFY_CASES:
+    got = audit.graphify_verdict(calls, agent_type)
+    ok = got == expected
+    if not ok:
+        fails += 1
+    print(f"{'ok  ' if ok else 'FAIL'}  [{expected}] GRAPHIFY: {label}")
+    if not ok:
+        print(f"        got={got} agent_type={agent_type}")
+
 got, detail = _hook_under_a_link()
 ok = got == "RESOLVED"
 if not ok:
@@ -283,6 +327,7 @@ print(f"{'ok  ' if ok else 'FAIL'}  [RAN     ] SENTINEL: "
 if not ok:
     print(f"        got={got} detail={detail}")
 
-total = len(GIT_CASES) + len(DIGEST_CASES) + len(PARSE_MISS_CASES) + 3
+total = (len(GIT_CASES) + len(DIGEST_CASES) + len(PARSE_MISS_CASES)
+         + len(GRAPHIFY_CASES) + 3)
 print(f"\n{total - fails}/{total} passed")
 sys.exit(1 if fails else 0)
