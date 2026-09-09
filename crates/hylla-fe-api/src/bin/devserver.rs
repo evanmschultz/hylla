@@ -40,9 +40,9 @@ use hylla_ingest::ContentRuntimeError;
 use hylla_model::{ArtifactRef, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{
-    AgentRouteRow, ApiAuthMode, DEFAULT_PROFILE, EventRow, HarnessProfile, OutputMode, ProfileName,
-    PromptTemplate, SettingsDb, SettingsError, TrustDecision, TrustKind, model_setting_key,
-    strip_model_setting_prefix,
+    AgentRouteRow, ApiAuthMode, DEFAULT_PROFILE, EventRow, GranularityError, HarnessProfile,
+    NodeTypeGranularity, OutputMode, ProfileName, PromptTemplate, SettingsDb, SettingsError,
+    TrustDecision, TrustKind, model_setting_key, strip_model_setting_prefix,
 };
 use hylla_storage::{GraphHead, Storage};
 use hylla_storage_libsql::LibsqlStorage;
@@ -651,6 +651,7 @@ async fn main() -> Result<(), BoxError> {
             get(prompt_list).post(prompt_upsert).delete(prompt_delete),
         )
         .route("/prompt_template", get(prompt_get))
+        .route("/granularity", get(granularity_get).post(granularity_set))
         .route(
             "/model_settings",
             get(model_settings_list)
@@ -1315,6 +1316,102 @@ async fn prompt_delete(
             q.action
         )))
     }
+}
+
+// ---------------------------------------------------------------------------
+// PG — per-node-type summarization granularity HTTP shim.
+//
+// Projects the `hylla-settings` granularity repo (DL-297 obligation 3) onto the
+// wire. The FULL `(prompt_group, node_type)` key travels in both directions:
+// the group axis exists so two groups can summarize the same node type
+// differently, so a shim that dropped either half would let one group's choice
+// govern the other's nodes. The value itself is opaque and passes through
+// untouched — the vocabulary is the user's declaration, never this shim's.
+// ---------------------------------------------------------------------------
+
+/// One granularity declaration on the wire (`GET /granularity`); `updated_at` =
+/// Unix seconds, matching [`PromptRow`].
+#[derive(Serialize)]
+struct GranularityRow {
+    prompt_group: String,
+    node_type: String,
+    granularity: String,
+    updated_at: i64,
+}
+
+impl From<NodeTypeGranularity> for GranularityRow {
+    /// Both key halves travel as their own fields: a client that cannot see
+    /// which group answered cannot write the value back into the same one.
+    fn from(g: NodeTypeGranularity) -> Self {
+        GranularityRow {
+            prompt_group: g.prompt_group.as_str().to_owned(),
+            node_type: g.node_type,
+            granularity: g.granularity,
+            updated_at: g.updated_at.unix_timestamp(),
+        }
+    }
+}
+
+impl From<GranularityError> for SettingsHttpError {
+    /// An undeclared key is a 404 carrying the repo's own message, which names
+    /// BOTH halves — never a substituted value. An absent declaration is not a
+    /// user decision, and a shim that invented one would hide from the caller
+    /// the very declaration they still owe.
+    fn from(e: GranularityError) -> Self {
+        // Rendered before the match so the 404 body stays the repo's wording and
+        // cannot drift from it.
+        let msg = e.to_string();
+        match e {
+            GranularityError::NotFound { .. } => SettingsHttpError::NotFound(msg),
+            GranularityError::Settings(inner) => SettingsHttpError::Settings(inner),
+        }
+    }
+}
+
+/// `?prompt_group=&node_type=` for `GET /granularity`.
+#[derive(Deserialize)]
+struct GranularityGetParams {
+    #[serde(default)]
+    prompt_group: Option<String>,
+    node_type: String,
+}
+
+/// `GET /granularity?[prompt_group=&]node_type=`: the granularity declared for
+/// ONE `(group, node type)`, or a 404 when the user declared none.
+async fn granularity_get(
+    State(state): State<AppState>,
+    Query(q): Query<GranularityGetParams>,
+) -> Result<Json<GranularityRow>, SettingsHttpError> {
+    let group = wire_group(q.prompt_group.as_deref())?;
+    let found = state.settings.granularity_get(&group, &q.node_type).await?;
+    Ok(Json(GranularityRow::from(found)))
+}
+
+/// `{ "prompt_group"?, "node_type", "granularity" }` for `POST /granularity`.
+#[derive(Deserialize)]
+struct GranularitySetReq {
+    #[serde(default)]
+    prompt_group: Option<String>,
+    node_type: String,
+    granularity: String,
+}
+
+/// `POST /granularity`: declares the granularity for `(group, node type)`.
+///
+/// `granularity` is forwarded verbatim — no trim, no fold. A value this shim
+/// rewrote is a value Hylla decided.
+async fn granularity_set(
+    State(state): State<AppState>,
+    WireJson(req): WireJson<GranularitySetReq>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let group = wire_group(req.prompt_group.as_deref())?;
+    // ENV-2: serialize settings.db writers.
+    let _write = state.write_lock.lock().await;
+    state
+        .settings
+        .granularity_set(&group, &req.node_type, &req.granularity)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // ---------------------------------------------------------------------------
