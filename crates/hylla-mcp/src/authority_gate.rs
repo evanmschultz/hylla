@@ -10,16 +10,23 @@
 //! 1. loose parts → [`AuthorityBinding::from_optional_parts`] (AC1: partial or
 //!    absent call authority fails LOUD as [`McpError::AuthorityMissing`] BEFORE
 //!    any storage touch);
-//! 2. `version_pin` → a CONCRETE [`Snapshot`] (AC2): a [`VersionPin::Snapshot`]
+//! 2. an explicit `snapshot:` pin landing in the GDD WORKING band is REFUSED
+//!    ([`reject_working_band_pin`]): a working overlay belongs to the edit
+//!    session that opened it, and this funnel carries NO session identity, so
+//!    answering such a pin would hand a session-less reader another session's
+//!    in-flight bytes. The GDD legs that legitimately read their own overlay
+//!    never enter here — they route through the session-pinned write/read gate
+//!    ([`enforce_write_authority`]), which is what tells the two apart;
+//! 3. `version_pin` → a CONCRETE [`Snapshot`] (AC2): a [`VersionPin::Snapshot`]
 //!    passes through; [`VersionPin::Release`]/[`VersionPin::GitHash`] resolve via
 //!    the tested [`resolve_version_range`]/[`resolve_git_hash_range`] joins;
 //!    [`VersionPin::Latest`] resolves to the artifact's current committed HEAD
 //!    AT CALL TIME — the returned value is a snapshot-in-time, never a live
 //!    ceiling (AC5);
-//! 3. optional `version_range` → [`SnapshotBounds`] through the same resolvers;
+//! 4. optional `version_range` → [`SnapshotBounds`] through the same resolvers;
 //!    a resolved upper past the pin is [`McpError::SnapshotBoundExceeded`],
 //!    NEVER clamped (AC3);
-//! 4. when the server binding is `Some`, the call's artifact+branch must EQUAL
+//! 5. when the server binding is `Some`, the call's artifact+branch must EQUAL
 //!    the binding's and the resolved pin must be `<=` the binding's resolved
 //!    ceiling — else artifact-out-of-scope / branch-mismatch /
 //!    snapshot-bound-exceeded; `None` = unbound serve, call authority used as-is
@@ -121,6 +128,13 @@ pub async fn resolve_bounded_read(
         }
     }
 
+    // Session isolation: the pin is the ONLY thing between a session-less read
+    // and an edit session's private overlay, so refuse a working-band pin HERE,
+    // before any storage touch — never by filtering rows after the read (the
+    // rows are already in hand by then) and never by coercing the pin down to a
+    // committed band (that answers a question the caller did not ask).
+    reject_working_band_pin(&call.version_pin)?;
+
     // AC2: the pin → the concrete read point (and the range's own ceiling).
     let at_snap = resolve_pin(&call.version_pin, &call.artifact, storage).await?;
 
@@ -158,6 +172,54 @@ pub async fn resolve_bounded_read(
         artifact_ref: call.artifact,
         at: SnapshotPredicate::At(at_snap),
         window,
+    })
+}
+
+/// A session-less bounded read was pinned INSIDE the GDD working band.
+///
+/// Rendered into [`McpError::AuthorityMissing`]'s `detail` — the module's typed
+/// fail-loud surface — as ONE single-sourced sentence, so the refusal message
+/// cannot drift between the gate and a caller that reproduces it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "version_pin `snapshot:{pin}` names working sub-sequence {seq} inside committed band {band}: \
+     working overlays are session-scoped and a session-less read cannot address one — pin the \
+     committed band instead"
+)]
+pub(crate) struct WorkingBandPinRefused {
+    /// The refused packed snapshot value, exactly as the caller spelled it.
+    pub(crate) pin: i64,
+    /// The committed band the value sits inside.
+    pub(crate) band: i64,
+    /// The working sub-sequence packed into the value.
+    pub(crate) seq: i64,
+}
+
+/// Refuses an EXPLICIT `snapshot:` pin that lands in the GDD working band.
+///
+/// The predicate is `value >= SCALE && !is_committed()`, NOT bare
+/// [`Snapshot::is_working`]: a legacy raw sub-`SCALE` row (`Snapshot::new(7)`)
+/// reports working by that same modulo while being ordinary committed content,
+/// so refusing on `is_working` alone would deny readable history.
+///
+/// Only the [`VersionPin::Snapshot`] arm needs it, which is what keeps this a
+/// pure pre-storage predicate: `Release`/`GitHash` resolve through
+/// `snapshot_versions`, whose rows are committed stamps, and `Latest` already
+/// collapses a working head to its committed base ([`head_committed`]).
+fn reject_working_band_pin(pin: &VersionPin) -> Result<(), McpError> {
+    let VersionPin::Snapshot(s) = pin else {
+        return Ok(());
+    };
+    if s.value() < Snapshot::SCALE || s.is_committed() {
+        return Ok(());
+    }
+    Err(McpError::AuthorityMissing {
+        detail: WorkingBandPinRefused {
+            pin: s.value(),
+            band: s.band(),
+            seq: s.seq(),
+        }
+        .to_string(),
     })
 }
 
@@ -1225,5 +1287,193 @@ mod tests {
             enforce_orch_only("hylla_settings_model_get", Some(&binding)),
             Err(SettingsAdminForbidden { .. })
         ));
+    }
+}
+
+/// Session isolation over the real R tool entry: a session-less read pinned into
+/// the GDD working band never surfaces another session's in-flight row.
+///
+/// Driven through [`crate::HyllaServer::run_node_full`] — the actual
+/// `hylla_node_full` body — rather than [`read_node_at`](crate::tools::search::read_node_at),
+/// because storage still answers a working `At` faithfully (that is storage's
+/// job); the property under test is that the AUTHORITY funnel never asks it to.
+#[cfg(test)]
+mod working_band_isolation {
+    use std::sync::Arc;
+
+    use hylla_model::{Scope, SnapshotPredicate};
+    use hylla_storage::{Storage, WorkingOpen, WorkingSetOp};
+    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_test_support::fixtures::{make_changeset, make_located_node};
+
+    use super::*;
+    use crate::tools::read::NodeFullParams;
+    use crate::tools::search::read_node_at;
+    use crate::{HyllaServer, ScopeBinding};
+
+    /// The overlay row's content — the exact bytes a leak surfaces, so the
+    /// refutation is observable rather than inferred.
+    const OVERLAY_SEGMENT: &str = "in_flight_keystrokes.rs";
+    const COMMITTED_SEGMENT: &str = "already_committed.rs";
+    const REGION_HEX: &str = "1122334455667788";
+
+    fn art() -> ArtifactRef {
+        ArtifactRef::new("github.com/me/isolation", "main").unwrap()
+    }
+
+    /// Committed band 1 plus ANOTHER session's open overlay at `working(1,1)`,
+    /// minted through the production `advance_working_set` leg — a raw
+    /// sub-`SCALE` mint would exercise the LEGACY band-0 class instead, which is
+    /// exactly the class the gate must keep readable.
+    async fn overlay_corpus() -> (LibsqlStorage, hylla_model::Node, hylla_model::Node) {
+        let a = art();
+        let scope = Scope::Artifact(a.clone());
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+
+        let committed = make_located_node(
+            &a,
+            COMMITTED_SEGMENT,
+            Snapshot::committed(1).unwrap().value(),
+            REGION_HEX,
+        );
+        storage
+            .apply(make_changeset(scope, vec![committed.clone()]))
+            .await
+            .expect("apply committed band 1");
+
+        let overlay = make_located_node(
+            &a,
+            OVERLAY_SEGMENT,
+            Snapshot::working(1, 1).unwrap().value(),
+            REGION_HEX,
+        );
+        storage
+            .advance_working_set(vec![WorkingSetOp::Open(WorkingOpen {
+                node: overlay.clone(),
+            })])
+            .await
+            .expect("another session opens its overlay");
+
+        (storage, committed, overlay)
+    }
+
+    fn params(node: &hylla_model::Node, pin: &str) -> NodeFullParams {
+        NodeFullParams {
+            id: node.core.id.to_string(),
+            artifact_id: art().artifact_id.to_string(),
+            branch: art().branch.to_string(),
+            version_pin: pin.into(),
+            version_range: None,
+        }
+    }
+
+    /// ORACLE. Arm 1: `hylla_node_full` pinned at `SCALE*1 + 1` is REFUSED, the
+    /// error names the pin, and neither the overlay's name nor its content
+    /// reaches the wire. Arm 2 (control): the same tool at the committed pin
+    /// still answers with the committed row. Arm 3 (control): the overlay row
+    /// itself is untouched — storage still yields it at that same working `At`,
+    /// so the refusal is a property of the session-less ENTRY POINT, not a
+    /// blanket ban on reading working rows (which would break the GDD legs that
+    /// carry a session).
+    #[tokio::test]
+    async fn session_less_read_refuses_a_working_band_pin_and_leaks_no_overlay() {
+        let (storage, committed, overlay) = overlay_corpus().await;
+        let working = Snapshot::working(1, 1).unwrap();
+        let scope = Scope::Artifact(art());
+        let storage: Arc<dyn Storage> = Arc::new(storage);
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::clone(&storage));
+
+        // Arm 1 — the refusal.
+        let err = server
+            .run_node_full(params(&overlay, &format!("snapshot:{}", working.value())))
+            .await
+            .expect_err("a session-less read must not address another session's overlay");
+        let rendered = format!("{err:?} {err}");
+        assert!(
+            rendered.contains(
+                &WorkingBandPinRefused {
+                    pin: working.value(),
+                    band: 1,
+                    seq: 1,
+                }
+                .to_string()
+            ),
+            "refusal carries the single-sourced working-band sentence naming the pin: {rendered}"
+        );
+        assert!(
+            !rendered.contains(OVERLAY_SEGMENT),
+            "REFUTED: the overlay's name/content reached the R tool's wire: {rendered}"
+        );
+
+        // Arm 2 — control: the committed pin still answers.
+        let out = server
+            .run_node_full(params(
+                &committed,
+                &format!("snapshot:{}", Snapshot::committed(1).unwrap().value()),
+            ))
+            .await
+            .expect("a committed pin is unaffected");
+        assert_eq!(out.name, COMMITTED_SEGMENT);
+
+        // Arm 3 — control: storage still serves the overlay at the working `At`,
+        // so nothing about the working band itself changed.
+        let still_there = read_node_at(
+            storage.as_ref(),
+            &scope,
+            &overlay.core.id,
+            SnapshotPredicate::At(working),
+        )
+        .await
+        .expect("the overlay row is still readable at its own working pin");
+        assert_eq!(still_there.core.name.as_str(), OVERLAY_SEGMENT);
+    }
+
+    /// GUARD: the link tools inherit the refusal through the SAME funnel — this
+    /// is the one call `run_graph_nav`/`run_imports_find` make with their own
+    /// `params.version_pin`. Driven at the funnel because both link bodies are
+    /// private to `tools::link` and unreachable from here.
+    #[tokio::test]
+    async fn link_tool_authority_call_inherits_the_refusal() {
+        let (storage, _committed, _overlay) = overlay_corpus().await;
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+        let pin = format!("snapshot:{}", Snapshot::working(1, 1).unwrap().value());
+
+        let err = server
+            .resolve_authority(
+                art().artifact_id.to_string(),
+                art().branch.to_string(),
+                &pin,
+                None,
+            )
+            .await
+            .expect_err("the shared read funnel refuses a working-band pin");
+        assert!(
+            format!("{err}").contains("session-scoped"),
+            "the link tools' funnel raises the working-band refusal: {err}"
+        );
+    }
+
+    /// GUARD: a LEGACY raw band-0 row reports `is_working()` by the same modulo
+    /// yet is ordinary committed content — refusing it would deny readable
+    /// history, so the gate's `value >= SCALE` half is load-bearing.
+    #[tokio::test]
+    async fn legacy_sub_scale_pin_is_not_refused() {
+        let (storage, _committed, _overlay) = overlay_corpus().await;
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
+
+        let err = server
+            .resolve_authority(
+                art().artifact_id.to_string(),
+                art().branch.to_string(),
+                "snapshot:7",
+                None,
+            )
+            .await
+            .err();
+        assert!(
+            err.is_none(),
+            "a legacy band-0 pin must resolve, not hit the working-band gate: {err:?}"
+        );
     }
 }

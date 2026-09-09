@@ -32,6 +32,12 @@ use crate::error::McpError;
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum VersionPin {
     /// A concrete ingest-count snapshot ceiling (the resolved form).
+    ///
+    /// Carries any packed `i64` — the WORKING-band values are refused at the
+    /// session-less read gate ([`crate::authority_gate::resolve_bounded_read`]),
+    /// not here, because whether a working overlay is addressable depends on
+    /// whether the CALLER holds the session that opened it, which a parse cannot
+    /// see.
     Snapshot(Snapshot),
     /// A bit-packed release identity (§3.1.2.1) — resolved to its snapshot at
     /// bind time via the persisted `snapshot_versions` mapping.

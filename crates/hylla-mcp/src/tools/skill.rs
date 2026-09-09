@@ -588,11 +588,6 @@ const CI_WORKFLOW_EXPOSURE_CHECK: &str = "deps/ci-workflow-exposure";
 /// target belongs to — the JOIN slice [`CI_WORKFLOW_EXPOSURE_CHECK`] keeps.
 const CI_SURFACE: &str = "ci";
 
-/// The fixed opening of the working-pin check-read caveat, shared with the tests
-/// so both the emission and its SILENCE are locked on the same bytes: a lock
-/// spelled out by hand drifts from the sentence and then guards nothing.
-const CHECK_READ_CAVEAT_PREFIX: &str = "checks resolve rows whose window contains the pin";
-
 /// The concrete [`hylla_skill::CheckRegistry`] wiring the MCP check-pack names
 /// to their producers (FORK-A: the port trait is provider-pure in
 /// `hylla-skill`; the impls — which alone link `hylla-checks`/`hylla-deps`/
@@ -1016,31 +1011,13 @@ impl HyllaServer {
         .await?;
 
         // The check pack reads at the SAME pin the pull does, so a pinned run
-        // needs no caveat — except at a GDD WORKING pin, where the read drops the
-        // band clause and the checks therefore also see that session's in-flight
-        // overlay. A consumer reading a finding as a statement about committed
-        // content would be wrong there, so say it (NO SILENT CAPS). This
-        // describes what the read YIELDS; it pins no policy a declaration could
-        // vary. Gated on the RESOLVED read point, not the pin's spelling:
-        // `snapshot:`, `release:` and `git_hash:` all reach the same predicate.
-        //
-        // BAND-AWARE, not bare `is_working`: a legacy raw pin (`1..SCALE`) also
-        // reports `is_working`, yet it addresses committed band-0 content that no
-        // scaled overlay can sit below — `push_exclude_working_band` keeps exactly
-        // that content — so the caveat would be false there.
-        let mut unknowns = result.unknowns;
-        let working_pin = matches!(
-            bounded.at,
-            hylla_model::SnapshotPredicate::At(s)
-                if s.is_working() && s.value() >= hylla_model::Snapshot::SCALE
-        );
-        if working_pin && !skill_def.checks.is_empty() {
-            unknowns.push(format!(
-                "{CHECK_READ_CAVEAT_PREFIX} (version_pin={}) — committed and \
-                 working alike, so an in-flight edit is part of what it saw",
-                params.version_pin
-            ));
-        }
+        // has no second temporal question to disclose. A GDD WORKING pin — the
+        // one read point whose rows would span both bands — never reaches here:
+        // the authority funnel REFUSES it, because a session-less caller cannot
+        // address another session's overlay at all. A refusal is what NO SILENT
+        // CAPS owes here, and a disclosure beside it would describe a run the
+        // gate makes unreachable.
+        let unknowns = result.unknowns;
 
         Ok(SkillRunOutput {
             group: GraphGroupDto {
@@ -3462,28 +3439,12 @@ mod tests {
         assert_eq!(loc.start_line, Some(3));
         // The pull still happened alongside the checks.
         assert_eq!(out.group.nodes, vec![func.core.id.to_string()]);
-        assert!(
-            !caveats_check_read(&out),
-            "the checks answered AT this committed pin, so no working-read caveat is due: {:?}",
-            out.unknowns
-        );
     }
 
-    /// True when a run disclosed the working-pin check-read caveat. Keyed on the
-    /// production constant the sentence is built from, so a rewording moves the
-    /// lock with it instead of leaving one that passes against bytes nobody
-    /// emits. Asserted in BOTH directions below, so a constant-`false` body
-    /// cannot satisfy the suite.
-    fn caveats_check_read(out: &SkillRunOutput) -> bool {
-        out.unknowns
-            .iter()
-            .any(|u| u.contains(CHECK_READ_CAVEAT_PREFIX))
-    }
-
-    /// A check-pack run at a COMMITTED pin reads at that pin, so no working-read
-    /// caveat is due — whether or not the pin happens to be the newest band.
+    /// A check-pack run at a COMMITTED pin answers exactly at that pin — the
+    /// findings are the pinned read's, with no second band folded in.
     #[tokio::test]
-    async fn check_pack_at_a_committed_pin_caveats_no_working_read() {
+    async fn check_pack_at_a_committed_pin_answers_only_at_that_pin() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let func = tier2_node(&artifact, "open_reader", "code.function_item", "a.rs", 2);
@@ -3520,16 +3481,11 @@ mod tests {
             .await
             .expect("committed-pinned skill run");
 
-        // The pack really ran here, so the absence below is a silent caveat, not
-        // a silently empty run.
-        assert!(
-            !out.findings.is_empty(),
-            "the check pack must have produced findings for the absence to mean anything"
-        );
-        assert!(
-            !caveats_check_read(&out),
-            "a committed-pinned check-pack run may not caveat a working read: {:?}",
-            out.unknowns
+        assert_eq!(
+            leak_lines(&out),
+            vec![Some(3)],
+            "the committed pin yields exactly the site its own read contains: {:?}",
+            out.findings
         );
     }
 
@@ -3750,13 +3706,58 @@ mod tests {
             .expect("pinned check-pack skill run")
     }
 
-    /// ORACLE: the caveat tracks the READ POINT'S BAND, not `is_working`. A
+    /// The same run, expecting the authority funnel to REFUSE the pin — rendered
+    /// so an assertion can read the whole typed chain, not just its head.
+    async fn pairing_refusal_at(
+        server: &HyllaServer,
+        artifact: &ArtifactRef,
+        func: &Node,
+        pin: &str,
+    ) -> String {
+        let err = server
+            .run_skill_run(SkillRunParams {
+                skill_name: "audit-resource-pairing".into(),
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                version_pin: pin.to_string(),
+                version_range: None,
+                seeds: vec![func.core.id.to_string()],
+            })
+            .await
+            .expect_err("a session-less skill run must not address another session's overlay");
+        format!("{err:?} {err}")
+    }
+
+    /// The overlay row really is a site this check flags — read through
+    /// [`Tier2CheckRegistry`] directly at the working `At`, BELOW the authority
+    /// funnel. That is the only place the control can live now that the funnel
+    /// refuses the pin, and it is what makes the tool's silence about line 9 an
+    /// exclusion rather than an inert fixture row.
+    async fn overlay_site_lines(server: &HyllaServer, working: Snapshot) -> Vec<Option<u32>> {
+        use hylla_skill::CheckRegistry;
+        let reg = Tier2CheckRegistry(
+            server.storage(),
+            hylla_model::SnapshotPredicate::at(working),
+        );
+        reg.run_check(
+            "tier2.resource-acquire-without-release",
+            &Scope::Artifact(artifact()),
+        )
+        .await
+        .expect("the pairing check runs at the working pin")
+        .iter()
+        .map(|f| f.source_location.as_ref().and_then(|l| l.start_line))
+        .collect()
+    }
+
+    /// ORACLE: the refusal tracks the READ POINT'S BAND, not `is_working`. A
     /// LEGACY RAW pin addresses committed band-0 content — the same content a
-    /// committed pin answers from — so it emits no caveat and yields the same
-    /// findings; only a SCALED working pin, whose read also resolves the in-flight
-    /// overlay, emits it.
+    /// committed pin answers from — so it RESOLVES and yields the same findings;
+    /// only a SCALED working pin, which would resolve another session's in-flight
+    /// overlay, is refused. Both halves matter: a bare `is_working` gate would
+    /// refuse the legacy pin too and deny readable history.
     #[tokio::test]
-    async fn check_pack_caveat_tracks_the_bands_not_is_working() {
+    async fn check_pack_refusal_tracks_the_bands_not_is_working() {
         let artifact = artifact();
         let (server, func, working) = check_band_fixture(&artifact).await;
 
@@ -3768,19 +3769,12 @@ mod tests {
             &format!("snapshot:{}", Snapshot::committed(1).unwrap().value()),
         )
         .await;
-        let working_pin = run_pairing_at(
-            &server,
-            &artifact,
-            &func,
-            &format!("snapshot:{}", working.value()),
-        )
-        .await;
 
-        // The pack really ran at the silent pins, so their silence is a decision
-        // rather than an empty run.
+        // The pack really ran at the resolving pins, so their equality is a
+        // decision about content rather than two empty runs.
         assert!(
             !leak_lines(&legacy_pin).is_empty(),
-            "the legacy-pin run must produce findings for its silence to mean anything: {:?}",
+            "the legacy-pin run must produce findings for the comparison to mean anything: {:?}",
             legacy_pin.findings
         );
         assert_eq!(
@@ -3788,22 +3782,26 @@ mod tests {
             leak_lines(&committed_pin),
             "a legacy raw pin answers from the same committed content as a committed pin"
         );
+
+        // The refusing half, on the SAME fixture and the SAME funnel — so the two
+        // outcomes differ only in the pin's band.
+        let refused = pairing_refusal_at(
+            &server,
+            &artifact,
+            &func,
+            &format!("snapshot:{}", working.value()),
+        )
+        .await;
         assert!(
-            !caveats_check_read(&legacy_pin),
-            "a legacy raw pin (1..SCALE) is committed content — no overlay can sit below it, so \
-             the caveat would be false: {:?}",
-            legacy_pin.unknowns
-        );
-        assert!(
-            !caveats_check_read(&committed_pin),
-            "the caveat tracks the PIN's seq, and a committed pin is not a working one, so none \
-             is due — the read here excludes the overlay by window ordering anyway: {:?}",
-            committed_pin.unknowns
-        );
-        assert!(
-            caveats_check_read(&working_pin),
-            "a SCALED working pin resolves the in-flight overlay and must disclose it: {:?}",
-            working_pin.unknowns
+            refused.contains(
+                &crate::authority_gate::WorkingBandPinRefused {
+                    pin: working.value(),
+                    band: 1,
+                    seq: 1,
+                }
+                .to_string()
+            ),
+            "the refusal carries the single-sourced working-band sentence naming the pin: {refused}"
         );
     }
 
@@ -3840,53 +3838,31 @@ mod tests {
             committed.findings
         );
 
-        // Positive control on the fixture: the overlay really is a site this
-        // check flags, so its absence above is exclusion, not an inert row.
-        let in_session = server
-            .run_skill_run(SkillRunParams {
-                skill_name: "audit-resource-pairing".into(),
-                artifact_id: artifact.artifact_id.to_string(),
-                branch: artifact.branch.to_string(),
-                version_pin: format!("snapshot:{}", working.value()),
-                version_range: None,
-                seeds: vec![func.core.id.to_string()],
-            })
-            .await
-            .expect("working-pinned skill run");
+        // Positive control, taken BELOW the funnel because the funnel no longer
+        // lets a caller stand at that pin: the overlay really is a site this
+        // check flags, so line 9's absence above is exclusion, not an inert row.
         assert_eq!(
-            leak_lines(&in_session),
+            overlay_site_lines(&server, working).await,
             vec![Some(3), Some(9)],
-            "at its own working pin the overlay site is flagged alongside the legacy site — the \
-             working read has no band clause, so it excludes nothing below the pin: {:?}",
-            in_session.findings
+            "at the working `At` the check itself sees the overlay site alongside the legacy one"
         );
-        // The caveat's positive control: the ONE residual is emitted exactly
-        // where the overlay is visible, so its absence at a committed pin is a
-        // decision rather than dead code.
+
+        // And the session-less TOOL cannot reach that pin at all — the stronger
+        // half: the overlay is excluded by refusal, not merely by a band clause.
+        let refused = pairing_refusal_at(
+            &server,
+            &artifact,
+            &func,
+            &format!("snapshot:{}", working.value()),
+        )
+        .await;
         assert!(
-            caveats_check_read(&in_session),
-            "a working-pinned check run must disclose that it resolved the overlay: {:?}",
-            in_session.unknowns
-        );
-        // The WHOLE sentence, spelled by hand from head clause to tail. Every
-        // other lock here keys on the production constant and therefore MOVES
-        // with a rewording; this one does not, so the words a consumer actually
-        // reads cannot drift unnoticed.
-        let expected_caveat = format!(
-            "checks resolve rows whose window contains the pin (version_pin=snapshot:{}) — \
-             committed and working alike, so an in-flight edit is part of what it saw",
-            working.value()
+            refused.contains("session-scoped"),
+            "the skill tool's funnel refuses a session-less working-band pin: {refused}"
         );
         assert!(
-            in_session.unknowns.contains(&expected_caveat),
-            "the caveat names what the working read resolves — rows whose window contains the \
-             pin, of either band: {:?}",
-            in_session.unknowns
-        );
-        assert!(
-            !caveats_check_read(&committed),
-            "the committed arm reads at its pin, so it caveats no working read: {:?}",
-            committed.unknowns
+            !refused.contains("Overlay_open"),
+            "REFUTED: the refusal leaked the overlay row it was protecting: {refused}"
         );
     }
 
@@ -4310,15 +4286,9 @@ version = "1.0.0"
             ci.reasons
         );
 
-        // This run is PINNED (committed band 1) AND composes checks, and the
-        // checks answered at that pin — so there is no read point to caveat.
-        assert!(
-            !caveats_check_read(&out),
-            "a committed-pinned check run over an ingested corpus caveats no working read: {:?}",
-            out.unknowns
-        );
-
-        // The SAME skill run at @LATEST likewise resolves to a committed pin.
+        // The SAME skill run at @LATEST resolves to a committed pin and folds in
+        // the same JOIN — `@LATEST` collapses a working head to its committed
+        // base, so it can never stand where the funnel refuses a spelled pin.
         let unpinned = server
             .run_skill_run(SkillRunParams {
                 skill_name: "trace-dependencies".into(),
@@ -4331,9 +4301,12 @@ version = "1.0.0"
             .await
             .expect("unpinned skill run");
         assert!(
-            !caveats_check_read(&unpinned),
-            "an @LATEST run caveats no working read either: {:?}",
-            unpinned.unknowns
+            unpinned
+                .findings
+                .iter()
+                .any(|f| f.check == "deps/ci-workflow-exposure"),
+            "an @LATEST run reaches the same committed content: {:?}",
+            unpinned.findings
         );
     }
 
