@@ -1864,10 +1864,15 @@ def rule_escalations_are_routed(nid, n):
     # The coarseness is real and deliberate: one discharge comment naming an existing node clears
     # every escalation on that node. Finer grain would need a comment id the format does not carry,
     # and an undischargeable rule is worse than a coarse one, because it trains readers to ignore it.
+    # A ROUTE TO SELF IS NOT A ROUTE. Measured the day this rule shipped: a discharge reading
+    # `ROUTED TO HD-C` was written onto HD-C, and a cross-family lens caught what the rule did not —
+    # *"the final comment merely says ROUTED TO HD-C; it supplies no ruling."* The obligation had
+    # not moved anywhere, and the node still carried the unresolved design fork that raised it.
+    # Accepting a self-route made the check dischargeable by restating the problem.
     raised, discharged = [], False
     for c in n.get("comments") or []:
         body = c.get("body", "")
-        if [m for m in _ROUTED.findall(body) if m in nodes]:
+        if [m for m in _ROUTED.findall(body) if m in nodes and m != nid]:
             discharged = True
         if any(w in body for w in _ESCALATION):
             raised.append(next(w for w in _ESCALATION if w in body))

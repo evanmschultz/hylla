@@ -1911,6 +1911,22 @@ RESULTS = [
          lambda d: (comment("PC-B1.json", "M7 - VERIFIED, UNOWNED, ESCALATED.")(d),
                     comment("PC-B1.json", "ESCALATION DISCHARGED. ROUTED TO PC-B2.")(d)),
          absent="carries no discharge"),
+    # A ROUTE TO SELF IS NOT A ROUTE. A cross-family lens caught this the day the rule shipped:
+    # a discharge reading "ROUTED TO HD-C" was written onto HD-C, and the lens observed that it
+    # "supplies no ruling" — the obligation had not moved, and the node still carried the fork that
+    # raised it. Without this the check is dischargeable by restating the problem.
+    case("[ESC] ROUTED TO ITSELF does not discharge", "RED",
+         lambda d: (comment("PC-B1.json", "The mcp_seed design fork is UNOWNED.")(d),
+                    comment("PC-B1.json", "ESCALATION DISCHARGED. ROUTED TO PC-B1.")(d)),
+         needle="carries no discharge"),
+    # ...but a self-route BESIDE a real one still discharges, or the fix would punish a comment
+    # that routes part of the work onward and keeps the rest.
+    case("[ESC] a real route alongside a self-route still discharges", "GREEN",
+         lambda d: (comment("PC-B1.json", "M7 is UNOWNED.")(d),
+                    comment("PC-B1.json", "ROUTED TO PC-B1 for the guard, ROUTED TO PC-B2 for "
+                                          "the transport half.")(d)),
+         absent="carries no discharge"),
+
     # A node id that does not exist is not a routing — it is a sentence. Without this the rule is
     # discharged by typing anything after the phrase.
     case("[ESC] ROUTED TO a nonexistent node does NOT discharge it", "RED",
