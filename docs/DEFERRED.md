@@ -1266,3 +1266,42 @@ route exists would fix the vocabulary to a case nobody has run.
 before per-route scoping ships; an MVP droplet persisting a credential VALUE anywhere, including the
 Linux JSON fallback; a community-facing document describing MVP's single-process-env model without
 naming this row.
+
+## RM36 · DEPRECATION AS A GATED WORKFLOW STATE (dev-ruled 2026-09-08)
+
+A measurement, a definition, or a record that can only accumulate and never retire is a terminal
+state with no defined exit — the shape DL-292 already named for `failed` nodes. The exit we built
+for nodes is `supersede`; the same hole exists for evidence and would exist for any artifact a
+Hylla workflow produces.
+
+**The design, if it is ever built.** An artifact is not a file, it is a CLAIM ABOUT A PROPERTY AT A
+SHA, so it declares a SUBJECT. Two artifacts sharing a subject are comparable, and the newer
+supersedes the older mechanically with no human deciding. Three terminal states, never collapsed
+into one another: SUPERSEDED (a newer measurement of the same subject exists), EXPIRED (the thing
+measured no longer exists), REFUTED (the measurement was WRONG). The predecessor always stays — it
+is the audit trail — and only a proven byte-duplicate is deleted.
+
+**WHY IT IS DEFERRED RATHER THAN CUT.** Dev-ruled 2026-09-08: *"deprecation would NEED to ALWAYS, no
+matter the model or whatever, be respected, so deprecated would need to only be reachable by select
+agents."* That is the load-bearing constraint and it is an AUTHORITY problem, not a bookkeeping one.
+A deprecation state any agent may set is decoration: the first model that helpfully marks something
+deprecated destroys the guarantee, and nothing downstream can trust the marker again. Gating it
+belongs with the lagom authority model — pinned tool arguments and a sealed policy, not a denylist
+— and that is a larger design than the bookkeeping it would serve. Building the bookkeeping first
+would ship a marker that looks authoritative and is not, which is worse than no marker.
+
+**WHERE IT SHOULD LAND.** Not as Hylla-internal plumbing but as a capability offered TO users of
+Hylla workflows: a declared artifact lifecycle they can adopt, with Hylla enforcing whichever
+authority they declared may move an artifact between states. That keeps it on the right side of
+HYLLA §1 — Hylla supplies the mechanism, the user supplies the policy.
+
+**Interim posture, MVP.** Evidence accumulates. Nothing is swept. A near-miss on 2026-09-08 is the
+reason: an orchestrator sweep of 86 apparently-orphaned files was stopped one check short of
+deleting 27 MB of lens verdicts and raw audit streams, because `node.py outcome --evidence-file`
+and `sol_record.py` embed verdict TEXT and write no PATH, so genuine evidence looks uncited by
+construction. Until a gated lifecycle exists, deleting evidence on a citation heuristic is
+forbidden.
+
+**Falsifiable:** any MVP droplet that marks an artifact deprecated, superseded or expired through a
+path an ordinary agent can reach; any evidence sweep that deletes a file on a citation heuristic
+rather than a proven byte-duplicate.
