@@ -50,6 +50,18 @@ pub struct RunMeta {
     /// xxHash64 (hex) of the full rundir transcript, provenance for the
     /// promoted stream.
     pub transcript_xxh64: String,
+    /// The builtin-tool deny declaration this run APPLIED — opaque JSON stored
+    /// verbatim, never parsed here — or `None` for a run that recorded none.
+    ///
+    /// `Some` of an empty set and `None` are DIFFERENT facts: an empty set is a
+    /// full-shell spawn deliberately chosen, `None` is a run that declared
+    /// nothing, and collapsing them makes an accident indistinguishable from a
+    /// decision (`docs/MVP_DECISIONS_LOG.md` DL-304 (a)).
+    ///
+    /// The RESOLVED declaration, never the reference alone: the referenced asset
+    /// is editable, so a stored pointer would later describe a policy that never
+    /// ran.
+    pub applied_deny_json: Option<String>,
 }
 
 /// One tool call in a run's stream — one row of the `tool_calls` table. The

@@ -84,6 +84,10 @@ pub struct RunMetaDto {
     pub usage_json: String,
     /// xxHash64 (hex) of the full promoted transcript.
     pub transcript_xxh64: String,
+    /// The deny declaration the run applied, verbatim JSON, or `None` for a run
+    /// that recorded none. An empty declaration is a chosen full-shell spawn and
+    /// must not read as a missing field.
+    pub applied_deny_json: Option<String>,
 }
 
 impl From<RunMeta> for RunMetaDto {
@@ -106,6 +110,7 @@ impl From<RunMeta> for RunMetaDto {
             outcome,
             usage_json,
             transcript_xxh64,
+            applied_deny_json,
         } = r;
         Self {
             run_id,
@@ -120,6 +125,7 @@ impl From<RunMeta> for RunMetaDto {
             outcome,
             usage_json,
             transcript_xxh64,
+            applied_deny_json,
         }
     }
 }
@@ -340,6 +346,7 @@ mod tests {
             outcome: "ok".to_owned(),
             usage_json: r#"{"in":10,"out":20}"#.to_owned(),
             transcript_xxh64: "deadbeef".to_owned(),
+            applied_deny_json: None,
         }
     }
 
