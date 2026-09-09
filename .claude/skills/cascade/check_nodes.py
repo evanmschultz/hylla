@@ -1846,20 +1846,25 @@ _ROUTED = re.compile(r"ROUTED TO ([A-Za-z0-9][A-Za-z0-9-]*)")
 
 
 def rule_escalations_are_routed(nid, n):
-    open_rows = []
+    # DISCHARGE IS NODE-LEVEL, and it has to be: `comments` is APPEND-ONLY by design, so the route
+    # can never be written into the comment that raised the escalation. Requiring that made the
+    # rule undischargeable — it fired on 71 obligations that had just been routed correctly.
+    # The coarseness is real and deliberate: one discharge comment naming an existing node clears
+    # every escalation on that node. Finer grain would need a comment id the format does not carry,
+    # and an undischargeable rule is worse than a coarse one, because it trains readers to ignore it.
+    raised, discharged = [], False
     for c in n.get("comments") or []:
         body = c.get("body", "")
-        if not any(w in body for w in _ESCALATION):
-            continue
-        routed = [m for m in _ROUTED.findall(body) if m in nodes]
-        if not routed:
-            open_rows.append(next(w for w in _ESCALATION if w in body))
-    if open_rows:
+        if [m for m in _ROUTED.findall(body) if m in nodes]:
+            discharged = True
+        if any(w in body for w in _ESCALATION):
+            raised.append(next(w for w in _ESCALATION if w in body))
+    if raised and not discharged:
         problems.append(
-            f"{nid}: {len(open_rows)} comment(s) carry {sorted(set(open_rows))} with no routed "
-            f"node — an obligation a planner correctly refused to mint into another scope, which "
-            f"nothing else here will notice going unrouted. Mint the node and write 'ROUTED TO "
-            f"<id>' into the comment, or record why the obligation is dropped")
+            f"{nid}: {len(raised)} comment(s) carry {sorted(set(raised))} and this node carries no "
+            f"discharge — an obligation a planner correctly refused to mint into another scope, "
+            f"which nothing else here will notice going unrouted. Mint the node and add a comment "
+            f"saying 'ROUTED TO <id>', or record why the obligation is dropped")
 sweep(rule_escalations_are_routed, sort=True)
 
 # A WITHDRAWAL THAT REACHED ONLY THE FIELD A LENS CITED. A repair's scope is the union of the

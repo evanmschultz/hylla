@@ -1854,20 +1854,27 @@ RESULTS = [
     case("[ESC] an ESCALATED comment with no routed node is RED", "RED",
          comment("PC-B1.json", "M7 - VERIFIED, UNOWNED, ESCALATED - I did NOT mint into another "
                                "planner's crates. Recommend routing the MCP leg elsewhere."),
-         needle="with no routed node"),
+         needle="carries no discharge"),
     case("[ESC] DECISION REQUIRED counts as an escalation", "RED",
          comment("PC-B1.json", "DECISION REQUIRED: which layer owns the translation."),
-         needle="with no routed node"),
+         needle="carries no discharge"),
     # DISCHARGE. Naming a node that EXISTS closes it — the planner's refusal stays cheap and the
     # orchestrator's inaction is what costs.
     case("[ESC] ROUTED TO an existing node discharges it", "GREEN",
          comment("PC-B1.json", "M7 - UNOWNED here. ROUTED TO PC-B2, which now owns the MCP leg."),
-         absent="with no routed node"),
+         absent="carries no discharge"),
+    # `comments` is APPEND-ONLY, so the route can NEVER be written into the comment that raised the
+    # escalation. A rule demanding that is undischargeable — it fired on 71 obligations that had
+    # just been routed correctly. Discharge therefore has to be node-level.
+    case("[ESC] a LATER discharge comment clears an earlier escalation", "GREEN",
+         lambda d: (comment("PC-B1.json", "M7 - VERIFIED, UNOWNED, ESCALATED.")(d),
+                    comment("PC-B1.json", "ESCALATION DISCHARGED. ROUTED TO PC-B2.")(d)),
+         absent="carries no discharge"),
     # A node id that does not exist is not a routing — it is a sentence. Without this the rule is
     # discharged by typing anything after the phrase.
     case("[ESC] ROUTED TO a nonexistent node does NOT discharge it", "RED",
          comment("PC-B1.json", "M7 - UNOWNED. ROUTED TO PC-NOPE, which owns it."),
-         needle="with no routed node"),
+         needle="carries no discharge"),
 
     # --- SPLIT VERDICT vs a pair being RE-GRADED. The FIRING control comes first: without it, a
     # rule that never fires would pass the suppression case for the wrong reason. ---
