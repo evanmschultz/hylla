@@ -811,6 +811,83 @@ def cmd_rerun(a):
         print(f"NOTE no node was blocked_by {a.id} — nothing to re-point")
 
 
+def cmd_supersede(a) -> None:
+    """Retire a node onto a NAMED successor, moving every dependent in one pass.
+
+    `rerun` is the QA-lens form of this and mints its own id from the round chain. A DROPLET, a
+    PLAN or a SEAL has no round chain, so its replacement is a DIFFERENT id the caller chooses —
+    which is why `rerun` refuses non-QA kinds and why this verb exists rather than widening it.
+
+    DL-292 rules the exit from `failed`: audit, fix the systemic cause or ask, then supersede. It
+    names the tooling that makes `failed` a terminal sink a DEFECT, and requires the supersede path
+    reach every node kind. The 2026-09-08 round-accounting ruling adds the other half — a
+    materially repaired plan is superseded to a NEW id with fresh round-1 twins, because grading
+    new bytes against the old plan's round budget is what fires the DL-237 cap spuriously.
+
+    SUPERSEDING IS NOT REOPENING. The predecessor stays on disk at `failed`, visible for audit,
+    and stops participating in scheduling. Reopening in place would erase that it ever failed,
+    which is the audit trail every acceptance decision rests on.
+
+    ORDER IS THE WHOLE POINT, and it is why doing this by hand is a defect: dependents move FIRST,
+    then the predecessor retires. `_refuse_terminal_with_live_dependents` rejects the reverse, so a
+    hand-rolled sequence that retires first simply fails — after some writes have already landed.
+    Here it is one validate-all-before-any-write pass.
+    """
+    d = pathlib.Path(a.dir)
+    if not d.is_dir():
+        die(f"{d} is not a directory")
+    recs = _records(d)
+    if a.id not in recs:
+        die(f"no node {a.id!r} in {d}")
+    if a.onto not in recs:
+        die(f"--onto {a.onto!r} is no record in {d} — the successor must EXIST before anything is "
+            f"re-pointed at it, or every dependent lands on a dangling id")
+    if a.onto == a.id:
+        die(f"--onto {a.onto!r} is the node itself")
+
+    _, old = recs[a.id]
+    _, new = recs[a.onto]
+    if str(old.get("kind", "")).startswith("qa"):
+        die(f"{a.id} is a QA lens — use `rerun`, which derives the next round from the id chain "
+            f"and refreshes the twin contract from the target as it stands")
+    if new.get("status") in ("complete", "failed"):
+        die(f"--onto {a.onto!r} is {new.get('status')!r} and terminal — a successor must be able "
+            f"to run, or the dependents move from one dead blocker to another")
+
+    # Validate every move before writing any of them.
+    moves = []
+    for nid, (f, n) in sorted(recs.items()):
+        if nid == a.id:
+            continue
+        blockers = n.get("blocked_by") or []
+        if a.id not in blockers:
+            continue
+        if a.onto in blockers:
+            die(f"{nid} is already blocked_by {a.onto!r} while still blocked_by {a.id!r} — "
+                f"refusing to collapse two edges the caller wrote separately")
+        moves.append((nid, f, n, [a.onto if b == a.id else b for b in blockers]))
+
+    cur = old.get("status")
+    if cur not in ("failed", "complete") and "failed" not in LEGAL_NEXT.get(cur, set()):
+        die(f"{a.id} is {cur!r} and cannot reach 'failed'. Legal: "
+            f"{sorted(LEGAL_NEXT.get(cur, set())) or 'none — terminal'}")
+
+    for nid, f, n, blockers in moves:
+        n["blocked_by"] = blockers
+        f.write_text(json.dumps(n, indent=2) + "\n")
+        print(f"REPOINTED {nid}: blocked_by {a.id} -> {a.onto}")
+    if not moves:
+        print(f"NOTE no node was blocked_by {a.id} — nothing to re-point")
+
+    if cur not in ("failed", "complete"):
+        f, n = recs[a.id]
+        n["status"] = "failed"
+        f.write_text(json.dumps(n, indent=2) + "\n")
+        print(f"OK {a.id} -> failed, superseded by {a.onto} (left in place for audit)")
+    else:
+        print(f"NOTE {a.id} was already {cur!r} — left as is")
+
+
 p = argparse.ArgumentParser(prog="node.py", description=__doc__)
 sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -910,6 +987,13 @@ u.add_argument("--on", required=True)
 u.set_defaults(fn=cmd_unblock)
 
 common(sub.add_parser("rerun")).set_defaults(fn=cmd_rerun)
+sp = common(sub.add_parser("supersede"))
+sp.add_argument("--onto", required=True,
+                help="the successor id, which must already EXIST and be non-terminal. Every "
+                     "dependent moves onto it, then this node retires to `failed`, visible for "
+                     "audit. QA lenses use `rerun` instead — it derives its own id from the "
+                     "round chain.")
+sp.set_defaults(fn=cmd_supersede)
 
 if __name__ == "__main__":
     args = p.parse_args()
