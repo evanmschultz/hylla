@@ -2476,6 +2476,24 @@ R = [
          == {"prod_symbols": 5, "prod_loc": 150, "test_loc": 350, "prod_files": 1}
          and node(d, "PC-B1")["sizing_rederived"][-1]["by"] == "planner-astra"),
 
+    # --- SUPERSEDE ADOPTS THE CHILDREN. Re-pointing only `blocked_by` leaves the successor an
+    # EMPTY JOIN — `require_children_complete` with nothing naming it as parent — so it completes
+    # vacuously and releases everything behind it. Three lenses refuted three superseded plans on
+    # exactly this, independently, the first time the verb ran at scale. ---
+    case("supersede moves the predecessor's CHILDREN to the successor", "OK",
+         "supersede", "--id", "PC-B1", "--onto", "PC-B2",
+         pre=[("create", "--id", "PC-CHILD", "--cascade", "fx", "--parent", "PC-B1",
+               "--structural-type", "droplet", "--kind", "build", "--title", "a child",
+               "--objective", "child of the node being superseded",
+               "--acceptance", "placeholder")],
+         out_has="ADOPTED PC-CHILD",
+         after=lambda d: node(d, "PC-CHILD")["parent"] == "PC-B2"),
+    # The successor must not adopt ITSELF if it happened to be a child of the predecessor.
+    case("supersede does not make the successor its own parent", "OK",
+         "supersede", "--id", "PC-B1", "--onto", "PC-B2",
+         pre=[("set", "--id", "PC-B2", "--field", "parent", "--value", "PC-B1")],
+         after=lambda d: node(d, "PC-B2")["parent"] != "PC-B2"),
+
     # --- `kind` REPAIR. Opened deliberately after a batch of twins was minted through the wrong
     # tool and landed as `build`; `kind` is not otherwise settable because a wrong value corrupts
     # the SHAPE of the tree. The verb is therefore narrower than the field: a record may only move

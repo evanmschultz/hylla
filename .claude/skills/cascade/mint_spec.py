@@ -52,11 +52,20 @@ for n in spec:
         acc_file = f.name
     argv = ["python3", "-B", NODE, "create", d,
             "--cascade", cascade, "--id", n["id"],
-            "--structural-type", "droplet", "--kind", "build",
+            # STRUCTURAL_TYPE AND KIND COME FROM THE RECORD. Hardcoding them minted four QA twins
+            # as `build` droplets — which no rule can pair with a target, and which `kind` was
+            # create-only to prevent repairing. A spec stating neither still gets droplet/build,
+            # which is what most build specs are.
+            "--structural-type", n.get("structural_type", "droplet"),
+            "--kind", n.get("kind", "build"),
             "--title", n["title"], "--objective", n["objective"],
             "--acceptance-file", acc_file]
-    if parent:
-        argv += ["--parent", parent]
+    # A PER-RECORD `parent` WINS over the batch flag. A planner's field set states where each
+    # droplet belongs, and a batch flag cannot express a spec spanning several segments — so
+    # honouring only the flag silently minted 306 parentless records, every one an orphan whose
+    # work composes into nothing. The flag stays as the fallback for a spec that omits it.
+    if n.get("parent") or parent:
+        argv += ["--parent", n.get("parent") or parent]
     if n.get("risky"):
         argv.append("--risky")
     for p in n.get("paths", []):

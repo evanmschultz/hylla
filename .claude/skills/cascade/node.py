@@ -1081,6 +1081,15 @@ def cmd_supersede(a) -> None:
                 f"refusing to collapse two edges the caller wrote separately")
         moves.append((nid, f, n, [a.onto if b == a.id else b for b in blockers]))
 
+    # CHILDREN MOVE TOO. Re-pointing only `blocked_by` leaves the successor an EMPTY JOIN: it
+    # carries `require_children_complete` while no record names it as parent, so it can complete
+    # with every child still pending and release everything behind it. Measured — three fresh
+    # lenses refuted three superseded plans on exactly this, independently, the first time the
+    # verb was used at scale. A successor that took the duty must also take the children, or the
+    # duty it took is unenforceable.
+    adopted = [(nid, f, n) for nid, (f, n) in sorted(recs.items())
+               if nid not in (a.id, a.onto) and n.get("parent") == a.id]
+
     cur = old.get("status")
     if cur not in ("failed", "complete") and "failed" not in LEGAL_NEXT.get(cur, set()):
         die(f"{a.id} is {cur!r} and cannot reach 'failed'. Legal: "
@@ -1092,6 +1101,12 @@ def cmd_supersede(a) -> None:
         print(f"REPOINTED {nid}: blocked_by {a.id} -> {a.onto}")
     if not moves:
         print(f"NOTE no node was blocked_by {a.id} — nothing to re-point")
+    for nid, f, n in adopted:
+        n["parent"] = a.onto
+        f.write_text(json.dumps(n, indent=2) + "\n")
+        print(f"ADOPTED {nid}: parent {a.id} -> {a.onto}")
+    if not adopted:
+        print(f"NOTE no node had parent {a.id} — nothing to adopt")
 
     # `superseded_by` IS STAMPED UNCONDITIONALLY, and that is the point of this block.
     # A `complete` predecessor cannot move to `failed` — complete is terminal — so the old code
