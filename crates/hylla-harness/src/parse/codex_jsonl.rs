@@ -4,14 +4,28 @@
 //! Recognized types → normalized [`RunEvent`]s:
 //! - `thread.started` → [`RunEvent::Init`] (`session_id` = `thread_id`; codex
 //!   reports no model on this line, so `model = None`).
+//! - `item.started` → [`RunEvent::ToolCall`] keyed by the codex item id, `name`
+//!   = the item `type` verbatim (`command_execution`, `file_change`, …), `input`
+//!   = the whole `item` object. Codex ships no separate tool-name field: the item
+//!   type IS the capability it names, so taking the wire word verbatim keeps the
+//!   mapping generic over kinds codex adds later instead of inventing a
+//!   Hylla-side vocabulary. Without this the audit stream is empty for a codex
+//!   run and HYLLA.md §5 — prove no forbidden tool was even ATTEMPTED — is
+//!   unsatisfiable.
 //! - `item.completed` with `item.type == "agent_message"` →
 //!   [`RunEvent::AssistantText`] (its `text` is also the running result text).
-//!   Any other `item.type` (`reasoning`, `command_execution`, `mcp_tool_call`,
-//!   `file_change`, …) is preserved as [`RunEvent::Raw`].
+//!   Any other item kind → [`RunEvent::ToolResult`] carrying the whole `item`
+//!   object, `is_error` from `status != "completed"` OR a non-zero numeric
+//!   `exit_code` (`file_change` carries no `exit_code`, so status alone decides
+//!   it). Emitted ONLY for an id still open from an `item.started`, which is why
+//!   [`OutcomeError::DanglingToolResult`](crate::outcome::OutcomeError::DanglingToolResult)
+//!   is unconstructible from this parser rather than merely unlikely.
 //! - `turn.completed` → [`RunEvent::Usage`] (`cached_input_tokens` →
 //!   `cache_read_tokens`) + a terminal [`RunEvent::Result`]; marks success.
 //! - `turn.failed` / `error` → terminal [`RunEvent::Result`] flagged errored.
-//! - `turn.started` and any other control line → [`RunEvent::Raw`] (preserved).
+//! - `turn.started`, any other control line, an `item.started` carrying no
+//!   `item` object, and an `item.completed` for an id never opened → preserved
+//!   as [`RunEvent::Raw`] — nothing is dropped, ever.
 //!
 //! # `#15451` degraded-stream tolerance
 //! Under active MCP, codex `--json` (+`--output-schema`) can emit partial or
@@ -21,6 +35,8 @@
 //! `turn.completed` still finalizes as [`OutcomeStatus::Success`](crate::outcome::OutcomeStatus::Success)
 //! (the agent answer is the terminal signal). Only a stream with NO usable
 //! terminal signal at all falls through to `SchemaInvalid`.
+
+use std::collections::HashSet;
 
 use serde_json::Value;
 
@@ -41,6 +57,10 @@ pub struct CodexJsonlParser {
     saw_agent_message: bool,
     /// A `turn.failed` / `error` event was seen.
     is_error: bool,
+    /// Item ids opened by an `item.started` and not yet completed. A
+    /// [`RunEvent::ToolResult`] is emitted ONLY from this set, so a result can
+    /// never precede or outnumber its call.
+    open_calls: HashSet<String>,
 }
 
 impl CodexJsonlParser {
@@ -66,6 +86,7 @@ impl CodexJsonlParser {
                     model: None,
                 });
             }
+            Some("item.started") => self.push_item_started(&v),
             Some("item.completed") => self.push_item(&v),
             Some("turn.completed") => self.push_turn_completed(&v),
             Some("turn.failed") | Some("error") => {
@@ -81,8 +102,39 @@ impl CodexJsonlParser {
         }
     }
 
-    /// `item.completed`: only `agent_message` items normalize to assistant text;
-    /// every other item kind is preserved as Raw.
+    /// `item.started`: the codex item lifecycle's CALL half. Opens the item id
+    /// so the matching `item.completed` may pair to it. Ranges over every item
+    /// kind rather than an allowlist — an unenumerated kind therefore yields a
+    /// row NAMED by its own codex type (visible, attributable) instead of a
+    /// silently missing tool call. A line carrying no `item` object cannot be
+    /// keyed or named, so it is preserved verbatim as Raw.
+    fn push_item_started(&mut self, v: &Value) {
+        let Some(item) = v.get("item") else {
+            self.events.push(RunEvent::Raw { value: v.clone() });
+            return;
+        };
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let name = item
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        self.open_calls.insert(id.clone());
+        self.events.push(RunEvent::ToolCall {
+            id,
+            name,
+            input: item.clone(),
+        });
+    }
+
+    /// `item.completed`: `agent_message` normalizes to assistant text; any other
+    /// kind is the RESULT half of an open call. The open-call lookup is what
+    /// makes a dangling result unconstructible — an id never started falls to
+    /// Raw, which is simultaneously the `#15451` degraded-stream tolerance.
     fn push_item(&mut self, v: &Value) {
         let item = v.get("item");
         let item_type = item.and_then(|i| i.get("type")).and_then(Value::as_str);
@@ -95,8 +147,19 @@ impl CodexJsonlParser {
             self.saw_agent_message = true;
             self.result_text = Some(text.clone());
             self.events.push(RunEvent::AssistantText { text });
-        } else {
-            self.events.push(RunEvent::Raw { value: v.clone() });
+            return;
+        }
+        let id = item.and_then(|i| i.get("id")).and_then(Value::as_str);
+        match id.filter(|id| self.open_calls.remove(*id)) {
+            Some(id) => {
+                let item = item.expect("id came from item");
+                self.events.push(RunEvent::ToolResult {
+                    id: id.to_string(),
+                    output: item.clone(),
+                    is_error: completed_item_is_error(item),
+                });
+            }
+            None => self.events.push(RunEvent::Raw { value: v.clone() }),
         }
     }
 
@@ -143,6 +206,20 @@ impl CodexJsonlParser {
             stderr: crate::outcome::CapturedStderr::default(),
         }
     }
+}
+
+/// Error attribution for a completed codex item: a `status` other than the
+/// literal `completed`, OR a numeric `exit_code` other than zero. BOTH signals
+/// are read because the captures do not settle which spelling codex uses for a
+/// failed shell command; `file_change` carries no `exit_code` at all, so status
+/// alone decides it.
+fn completed_item_is_error(item: &Value) -> bool {
+    let status_bad = item.get("status").and_then(Value::as_str) != Some("completed");
+    let exit_bad = item
+        .get("exit_code")
+        .and_then(Value::as_i64)
+        .is_some_and(|c| c != 0);
+    status_bad || exit_bad
 }
 
 impl LineParser for CodexJsonlParser {
@@ -242,6 +319,56 @@ mod tests {
         p.push_line(r#"{"type":"turn.failed","error":{"message":"boom"}}"#);
         let outcome = p.finalize(Some(0), 1);
         assert_eq!(outcome.status, OutcomeStatus::Failed);
+    }
+
+    /// Unconstructibility guard: a completed item whose id was never opened by an
+    /// `item.started` produces Raw and NO ToolResult, so
+    /// [`OutcomeError::DanglingToolResult`](crate::outcome::OutcomeError::DanglingToolResult)
+    /// is unreachable from any input to this parser.
+    #[test]
+    fn unstarted_item_completed_emits_no_tool_result() {
+        let mut p = CodexJsonlParser::default();
+        p.push_line(
+            r#"{"type":"item.completed","item":{"id":"item_9","type":"command_execution","command":"true","exit_code":0,"status":"completed"}}"#,
+        );
+        let outcome = p.finalize(Some(0), 1);
+        assert!(matches!(outcome.events[0], RunEvent::Raw { .. }));
+        assert!(
+            !outcome
+                .events
+                .iter()
+                .any(|e| matches!(e, RunEvent::ToolResult { .. })),
+            "no result may be emitted for an id never opened"
+        );
+    }
+
+    /// Error attribution reads BOTH spellings: a non-`completed` status, and a
+    /// non-zero numeric `exit_code` under a `completed` status.
+    #[test]
+    fn completed_item_error_attribution_reads_status_and_exit_code() {
+        let mut p = CodexJsonlParser::default();
+        p.push_line(
+            r#"{"type":"item.started","item":{"id":"a","type":"command_execution","status":"in_progress"}}"#,
+        );
+        p.push_line(
+            r#"{"type":"item.completed","item":{"id":"a","type":"command_execution","status":"failed"}}"#,
+        );
+        p.push_line(
+            r#"{"type":"item.started","item":{"id":"b","type":"command_execution","status":"in_progress"}}"#,
+        );
+        p.push_line(
+            r#"{"type":"item.completed","item":{"id":"b","type":"command_execution","exit_code":2,"status":"completed"}}"#,
+        );
+        let errs: Vec<bool> = p
+            .finalize(Some(0), 1)
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                RunEvent::ToolResult { is_error, .. } => Some(*is_error),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errs, vec![true, true]);
     }
 
     #[test]
