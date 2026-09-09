@@ -432,9 +432,71 @@ async fn remove_tree(root: &Utf8Path) -> Result<(), PromoteError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parse::ClaudeJsonParser;
+    use crate::parse::{ClaudeJsonParser, CodexJsonlParser};
     use crate::rundir::RunDir;
     use crate::spawn::LineParser;
+
+    /// A VERBATIM `codex exec --json` capture (codex-cli 0.153.4) — provenance in
+    /// `tests/fixtures/PROVENANCE.md`. A real capture cannot drift from what codex
+    /// emits the way a hand-written stream can; it can only go stale, visibly.
+    const CODEX_TOOLS_FIXTURE: &str = include_str!("../tests/fixtures/codex_jsonl_tools.jsonl");
+
+    /// Count of fixture lines whose TOP-LEVEL `type` is `item.started` — computed,
+    /// never a literal and never a list of item kinds, so a capture that later
+    /// gains a new codex tool kind is covered by construction.
+    fn fixture_item_started_lines() -> usize {
+        CODEX_TOOLS_FIXTURE
+            .lines()
+            .filter(|line| {
+                serde_json::from_str::<serde_json::Value>(line)
+                    .ok()
+                    .and_then(|v| {
+                        v.get("type")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .as_deref()
+                    == Some("item.started")
+            })
+            .count()
+    }
+
+    /// ORACLE, observed at the layer that writes audit rows: a codex stream
+    /// promotes exactly one [`ToolCallRecord`] per `item.started` line, and every
+    /// one of them is PAIRED — non-empty `result_digest`, non-zero `result_bytes`
+    /// — which only an `item.completed` carrying the same id, ordered after its
+    /// call, can produce. Before this mapping a codex run promoted ZERO rows.
+    #[test]
+    fn codex_tool_items_promote_one_paired_row_per_item_started() {
+        let expected = fixture_item_started_lines();
+        assert!(expected > 0, "fixture must carry item.started lines");
+
+        let mut p = CodexJsonlParser::default();
+        for line in CODEX_TOOLS_FIXTURE.lines() {
+            p.push_line(line);
+        }
+        let events = p.finalize(Some(0), 1).events;
+        let rows = tool_calls_from_events(&events, 100);
+
+        assert_eq!(rows.len(), expected, "one audit row per item.started");
+        for row in &rows {
+            assert!(
+                !row.result_digest.is_empty(),
+                "{} unpaired: empty digest",
+                row.tool_name
+            );
+            assert!(
+                row.result_bytes > 0,
+                "{} unpaired: zero result bytes",
+                row.tool_name
+            );
+            assert!(
+                !row.is_error,
+                "{} is a successful capture item",
+                row.tool_name
+            );
+        }
+    }
 
     fn base() -> (tempfile::TempDir, Utf8PathBuf) {
         let tmp = tempfile::tempdir().expect("tempdir");
