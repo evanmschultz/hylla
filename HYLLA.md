@@ -22,7 +22,12 @@
 > stale and does not gate anything ·
 > `docs/MVP_EXECUTION_PLAN.md` (unit specs/tracks; wave framing superseded by handoff groups) ·
 > `docs/PLATFORM_VISION.md` (ratified rulings) · `docs/DEFERRED.md` (everything postponed +
-> why) · `docs/DEPENDENCIES.md` (verified pins).
+> why).
+> **DEPENDENCY STATE IS `Cargo.toml` + `Cargo.lock` AND NOTHING ELSE.** `docs/DEPENDENCIES.md` was
+> DELETED (DL-305): a prose pin ledger is state in prose, it documented its own 16-dependency gap, and
+> it fed a reader a stale version while the manifest held the right one. Deviation rationale — observed
+> failure, rejected alternatives, advisory/yank status, re-evaluation trigger — lives in
+> `docs/MVP_DECISIONS_LOG.md`, beside a `WHY` comment at the pin itself. Never re-create a successor.
 > `docs/archive/` is HISTORICAL — never cite it as current state (DL-203).
 
 ## 1. What Hylla is
@@ -344,7 +349,9 @@ buggy, incompatible w/ required functionality, or less safe: prefer root-cause r
 narrowly verified patch; evidence-backed temporary downgrade allowed ONLY by explicit
 developer/orchestrator ruling. NEVER downgrade silently. Record exact pin, observed
 failure/security evidence, rejected alternatives, advisory/yank status, and a dated or
-event-based re-evaluation trigger in `docs/DEPENDENCIES.md`. `[patch]`/git-rev = verified
+event-based re-evaluation trigger as a dated entry in `docs/MVP_DECISIONS_LOG.md` (DL-305), beside a
+`WHY` comment at the pin in the manifest so it cannot drift from the version it explains.
+`[patch]`/git-rev = verified
 vulnerability fixes/forks only. Audit before each wave. Orch may `cargo add`/`update`; agents
 NEVER (surface to orch). **THAT LAST CLAUSE IS ABOUT ACQUIRING AN EXTERNAL DEP AND DOES NOT REACH A
 WORKSPACE-INTERNAL `path` DEPENDENCY between crates already in this workspace, which a builder MAY
@@ -1124,5 +1131,5 @@ Normative detail: `SPEC.md`. Process: `docs/CASCADE_METHODOLOGY.md`.
 
 1. `git status` + `git log --oneline -20`. 2. Read the current built-in plan state.
 3. Re-read HYLLA.md + `docs/HANDOFF.md` §0-START +
-`docs/MVP_EXECUTION_PLAN.md` + `docs/DEFERRED.md` + `docs/DEPENDENCIES.md`.
+`docs/MVP_EXECUTION_PLAN.md` + `docs/DEFERRED.md`. For dependency state read `Cargo.lock`, never a doc.
 4. Refresh Graphify, then run the appropriate quiet-tree gate before pushing.

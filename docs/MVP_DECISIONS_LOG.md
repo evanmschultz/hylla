@@ -12333,3 +12333,86 @@ being true and being aspirational, and it is a larger change than anything ruled
 *Falsifiable: a deny set that cannot be declared per route after this lands; a declared cwd, config dir
 or seed discarded at spawn; an `argv` placeholder a user writes that is not substituted; documentation
 claiming an unknown harness works perfectly.*
+
+## DL-305 · `docs/DEPENDENCIES.md` IS DELETED — a pin ledger in prose is state in prose, and it rotted (dev-ruled 2026-09-08)
+
+**THE RULING: the file is removed. `Cargo.toml` and `Cargo.lock` are the ONLY authority for what is
+pinned, and nothing may re-create a prose mirror of them.** The §2 dependency policy stands unchanged
+in every other respect — the 72h rule, the two hard licence limits, the no-silent-downgrade rule,
+agents-never-`cargo add`. What changes is WHERE the evidence lands.
+
+**WHY, and the evidence is the file's own text.** It carried a heading reading *"⚠ LEDGER GAP — 16
+direct dependencies are recorded NOWHERE in this file (audited 2026-08-09)"*. A ledger that documents
+its own incompleteness is not a ledger. It also produced a measured wrong answer on 2026-09-08: the
+orchestrator reported `lagom` v0.1.0 as current because it read the file instead of the manifest,
+while `git ls-remote` showed upstream `v0.1.1` at `bdc00f08` — the pin at `Cargo.toml:78,82` is
+`v0.1.0` (`9221c59f`). This is the STATE-NEVER-LIVES-IN-PROSE ruling applied to dependencies: a
+version number written into an `.md` is stale the moment the manifest moves, and nothing reconciles
+them.
+
+**THE THREE SITES THAT KEPT SENDING READERS BACK ARE AMENDED, because the instruction — not habit —
+was the cause:** `HYLLA.md` read-first set, the §2 record-the-pin sentence, and the §13 recovery list.
+
+**WHAT WAS NOT STATE, AND IS PRESERVED HERE BECAUSE IT HAS NO OTHER HOME.** A manifest can record what
+we took; it structurally cannot record what we EVALUATED AND DECLINED, because the crate is absent.
+Losing that means re-researching the same candidates and re-hitting the same traps.
+
+- **Ferrules** (Rust PDF structure extraction) — REJECTED. GPL-3.0 against Apache-2.0, not on
+  crates.io, hard-pins `ort = "=2.0.0-rc.9"` (a release candidate, a direct §2 conflict), needs a
+  runtime ONNX YOLO model, macOS-first, and depends on `pdfium-render` 0.8.27 **static** against our
+  0.9.2 dylib — colliding with the `OnceCell` panic our own loader documents. It does genuinely
+  extract figures; every other axis disqualifies it.
+- **Microsoft `markitdown`** (Python) — NOT A DEPENDENCY. **ZERO epub support**, which was the gap it
+  was proposed to close; its core dep `magika` pulls onnxruntime plus a bundled neural net that
+  `cargo xtask size` would report as zero. If ever wanted it is a **user-declared external
+  converter**, never a shipped dep — so §2 never has to govern PyPI.
+- **Firecrawl** — server REJECTED (AGPL-3.0, EXECUTES REMOTE JAVASCRIPT); SDK conditionally allowed as
+  a **user-declared option** against a service the USER operates, never bundled or spawned by us.
+  Kept because its ARCHITECTURE is the one Hylla wants: the browser is a DETACHABLE SERVICE, not
+  embedded — the API holds no browser and POSTs to `PLAYWRIGHT_MICROSERVICE_URL`.
+  **Do NOT copy their failure mode:** their static-vs-dynamic choice is a QUALITY WATERFALL, not
+  detection — 15 engines tried cheapest-first with the only content signal applied post-hoc as
+  `isLongEnough = checkMarkdown.trim().length > 0`, so **thin SPA content returns SUCCESS**. That is a
+  silent cap; an empty extraction from a client-rendered page MUST be reported.
+  SDK licence is **MIT BY MANIFEST ONLY — `apps/rust-sdk/LICENSE` is 404** (commit `162e6604`); treat
+  a manifest claim as weaker evidence than a licence file.
+- **Browser-driving crates — NONE ADOPTED**, evaluated so DL-251 rests on manifests rather than
+  reputation. `chromiumoxide` 0.9.1 ships zero browser bytes by default and LAUNCHES a discovered
+  browser as well as attaching. `fantoccini` 0.22.1 is connect-only to a WebDriver the user already
+  runs — **the cleanest fit for DL-251**. **`thirtyfour` 0.37.5 IS THE TRAP AND IT IS ON BY DEFAULT:**
+  `manager` sits in the DEFAULT feature set and runtime-downloads chromedriver/geckodriver/
+  msedgedriver on the managed constructor, so it **requires `default-features = false`** under
+  DL-251's ban on unattended executable downloads.
+- **Pure-Rust static web path — the DEFAULT route under DL-251, no browser at any point:**
+  `html5ever` 0.39.0 · `scraper` 0.27.0 (ISC) · `htmd` 0.5.5 (Apache-2.0) for HTML→Markdown.
+  **`html2md` 0.2.17 is REJECTED — GPL-3.0+**, and it is the obvious search hit, which is why the
+  rejection is recorded rather than left implicit.
+  ⚠ **UNMEASURED:** `htmd` 0.5.5 pins html5ever **0.38** while `scraper` 0.27.0 is on **0.39**, so
+  taking both may duplicate html5ever. Flagged from manifests, not a resolved lockfile — settle with
+  `cargo tree -d` before adopting both.
+- **The `epub` crate** — REJECTED, GPL-3.0. **`rbook` (Apache-2.0)** is the permissive alternative for
+  the pure-Rust epub path. Recorded because `epub` is the obvious search hit and the licence is easy
+  to miss.
+- **Community detection (CD-1) — NO PIN TAKEN, and DL-254 already closed the route** to our own
+  pure-Rust crate. Rows retained as the REJECTION EVIDENCE that ruling rests on, never a live
+  shortlist. `infomap-rs` 0.1.1 (MIT OR Apache-2.0, 0 OSV with positive controls passed) — admissible
+  on paper, REJECTED on compiled `max_iterations`/`min_improvement` plus a 404 declared repo.
+  `scirs2-graph` 0.6.5 — REJECTED, symmetrizes silently and uses an unseeded RNG. `graphina`
+  0.4.0-alpha.5 — REJECTED, `max_stable_version = null`, all stable-numbered releases yanked.
+  `rust-igraph` 0.7.0 — REJECTED on licence (GPL-2.0-or-later). `mapequation/infomap` C++ v2.15.1 —
+  the only arm satisfying all three declaration clauses; GPL-3.0 is the deciding risk.
+  **Advisory state for the last four is UNASKED, not zero** — they were rejected on other grounds
+  before a sweep, and that distinction must survive.
+  **The resolution-role parameter is MARKOV TIME, not a Louvain-style γ** — `ParameterCatalog.cpp`
+  v2.15.1, *"Scale link flow to change the cost of moving between modules. Higher values result in
+  fewer modules."*, default `1`, key `Config::markovTime`. A declaration must use that key and must
+  not invent a γ.
+
+**WHERE A DEVIATION'S EVIDENCE GOES NOW.** A pin that departs from latest-stable is a DECISION, so it
+gets a dated entry in THIS file naming the observed failure, the rejected alternatives, the advisory
+and yank status, and the re-evaluation trigger — beside the pin's own `WHY` comment in the manifest,
+where it cannot drift from the version it explains.
+
+*Falsifiable: a re-created `docs/DEPENDENCIES.md` or any successor prose file listing current
+versions; a dependency deviation landed with no dated entry here; a reader citing a version number
+from an `.md` rather than from `Cargo.lock`.*
