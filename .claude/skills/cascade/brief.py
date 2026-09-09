@@ -102,7 +102,26 @@ and report which commands you ran. Every symbol you write is a CLAIM: `anchor_st
 resolve against real bytes, so verify before writing it.
 
 Two droplets that would run the same test command are NOT parallel work — they are serial work you
-have not ordered yet, so give one a `blocked_by` (§2.3)."""
+have not ordered yet, so give one a `blocked_by` (§2.3).
+
+**EMIT EVERY FIELD SET AS A LABELLED ```json BLOCK.** `apply_repair.py` pairs each block to a node
+by the heading on the line ABOVE it, so an unlabelled block cannot be landed and would have to be
+retyped — which is the ungraded layer this whole render-don't-type rule exists to remove. Use
+exactly one of these, verbatim:
+
+    **<node-id> — replacement fields**
+    **New droplet <node-id> — full field set**
+
+A replacement block carries ONLY the fields that CHANGE, from: objective, title, acceptance,
+validation_plan, paths, crates, blocked_by. A new droplet carries the full set. One heading per
+fence — fourteen small fences beat one big one. An array of objects each carrying its own `id`
+also lands, and there the element's `id` wins over the heading.
+
+**`sizing` GOES IN ITS OWN FINAL FENCE**, as an array of `{id, prod_symbols, prod_loc, test_loc,
+prod_files, why}`. It is landed by a different verb that records the BASIS and prints the drift
+against any earlier figure, so `why` must say what you counted and how you apportioned it. A number
+with no basis cannot be attacked. State plainly that these are planner ESTIMATES; build-QA
+re-derives them from the diff and the disagreement is the signal."""
 
 CODEX = """Lead with `VERDICT: SUPPORTED` or `VERDICT: REFUTED` on line one. Keep it short — earlier broad runs ran out of budget before reporting, so scope discipline beats breadth. Give each finding its own severity (BLOCKING / MAJOR / MINOR).
 
