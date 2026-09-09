@@ -453,6 +453,10 @@ async fn spawn_one(
         outcome: outcome_str,
         usage_json: usage_json(&outcome),
         transcript_xxh64,
+        // NONE, not an empty set: this path resolves no deny declaration yet, and
+        // an empty value here would record a full-shell spawn as a deliberate
+        // choice nobody made.
+        applied_deny_json: None,
     };
 
     // Promote EVERY terminal disposition BEFORE returning — success OR failure.

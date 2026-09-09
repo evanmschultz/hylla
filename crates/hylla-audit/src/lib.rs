@@ -961,7 +961,8 @@ impl AuditDb {
 
 /// The `runs` column list, in [`run_from_row`] order.
 const RUN_SELECT: &str = "SELECT run_id, workflow_id, agent_id, run_kind, step_key, harness, \
-     model, started_ms, ended_ms, outcome, usage_json, transcript_xxh64 FROM runs";
+     model, started_ms, ended_ms, outcome, usage_json, transcript_xxh64, \
+     applied_deny_json FROM runs";
 
 /// The `tool_calls` column list, in [`tool_call_from_row`] order.
 const CALL_SELECT: &str = "SELECT seq, ts_ms, tool_name, args_json, result_digest, \
@@ -982,6 +983,10 @@ fn running_meta(start: &LiveRunStart) -> RunMeta {
         outcome: RUNNING_OUTCOME.to_owned(),
         usage_json: RUNNING_USAGE_JSON.to_owned(),
         transcript_xxh64: RUNNING_TRANSCRIPT_XXH64.to_owned(),
+        // A live MCP session is not a spawned agent, so no deny declaration was
+        // applied to it; `start_live_run`'s INSERT leaves the column NULL to
+        // match, rather than claiming an empty set nobody chose.
+        applied_deny_json: None,
     }
 }
 
@@ -1197,8 +1202,9 @@ async fn insert_run_atomic(
     tx.execute(
         "INSERT INTO runs (
             run_id, workflow_id, agent_id, run_kind, step_key, harness, model,
-            started_ms, ended_ms, outcome, usage_json, transcript_xxh64
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            started_ms, ended_ms, outcome, usage_json, transcript_xxh64,
+            applied_deny_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             run.run_id.clone(),
             opt_text(run.workflow_id.clone()),
@@ -1212,6 +1218,9 @@ async fn insert_run_atomic(
             run.outcome.clone(),
             run.usage_json.clone(),
             run.transcript_xxh64.clone(),
+            // Verbatim, and NULL only for a run that declared nothing: an empty
+            // declaration must stay readable as a choice.
+            opt_text(run.applied_deny_json.clone()),
         ],
     )
     .await?;
@@ -1355,6 +1364,7 @@ fn run_from_row(row: &libsql::Row) -> Result<RunMeta, AuditError> {
         outcome: row.get(9)?,
         usage_json: row.get(10)?,
         transcript_xxh64: row.get(11)?,
+        applied_deny_json: row.get::<Option<String>>(12)?,
     })
 }
 
@@ -1410,6 +1420,7 @@ mod tests {
             outcome: "ok".to_owned(),
             usage_json: r#"{"in":10,"out":20}"#.to_owned(),
             transcript_xxh64: "deadbeef".to_owned(),
+            applied_deny_json: None,
         }
     }
 
@@ -2061,6 +2072,62 @@ mod tests {
         // Exactly ONE set of rows landed despite 8 concurrent drives.
         let listed = db.tool_calls("race", None).await.expect("calls");
         assert_eq!(listed.items.len(), 5, "no duplicate rows under concurrency");
+    }
+
+    /// An EMPTY deny declaration survives promote + read as EMPTY and stays
+    /// distinguishable from a run that declared nothing. Collapsing the two makes
+    /// a full-shell spawn look like a missing field instead of the recorded
+    /// choice DL-304 (a) requires it to be.
+    ///
+    /// File-backed on purpose: the memory substrate shares ONE connection, so a
+    /// value can survive there without ever crossing a durable boundary.
+    #[tokio::test]
+    async fn empty_deny_declaration_reads_back_distinct_from_no_declaration() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
+        let db = AuditDb::open(&path).await.expect("open file db");
+
+        let mut declared_empty = run("r-empty", Some("wf1"), "a", 100);
+        declared_empty.applied_deny_json = Some("[]".to_owned());
+        db.promote(&declared_empty, &[], &[])
+            .await
+            .expect("promote a run that denied nothing, deliberately");
+
+        let absent = run("r-absent", Some("wf1"), "a", 200);
+        assert_eq!(absent.applied_deny_json, None, "this run declares nothing");
+        db.promote(&absent, &[], &[])
+            .await
+            .expect("promote a run carrying no declaration");
+
+        let read_empty = db.run("r-empty").await.expect("read").expect("empty row");
+        let read_absent = db.run("r-absent").await.expect("read").expect("absent row");
+        assert_eq!(read_empty.applied_deny_json, Some("[]".to_owned()));
+        assert_eq!(read_absent.applied_deny_json, None);
+        assert_ne!(
+            read_empty.applied_deny_json, read_absent.applied_deny_json,
+            "an empty declaration must not read back as no declaration"
+        );
+    }
+
+    /// GUARD: a non-empty declaration round-trips BYTE-IDENTICAL through the
+    /// insert and the read — odd spacing and key order included. A re-serialized
+    /// value would record a policy that is not the one applied.
+    #[tokio::test]
+    async fn non_empty_deny_declaration_round_trips_byte_identical() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
+        let db = AuditDb::open(&path).await.expect("open file db");
+
+        let declared =
+            r#"{ "ref":"packaging/lagom/deny/enricher.toml" ,  "tools":["Bash","Edit"] }"#;
+        let mut promoted = run("r-declared", Some("wf1"), "a", 300);
+        promoted.applied_deny_json = Some(declared.to_owned());
+        db.promote(&promoted, &[], &[]).await.expect("promote");
+
+        let read = db.run("r-declared").await.expect("read").expect("row");
+        assert_eq!(read.applied_deny_json.as_deref(), Some(declared));
     }
 
     /// A same-run_id retry with a DIVERGENT `transcript_xxh64` is fail-loud
