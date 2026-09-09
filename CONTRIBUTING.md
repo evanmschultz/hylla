@@ -31,6 +31,13 @@ doesn't fit the roadmap.
   `docs/MVP_DECISIONS_LOG.md` beside a `WHY` comment at the pin itself.
   **Latest stable means latest stable that is MORE than 72 hours old** — anything younger sits in a
   supply-chain and fresh-regression window, so take the previous stable and note the pending bump.
+- **⚠ Never run a broad `pnpm update` in `app/` — update the named packages.** `package.json` declares
+  `streamdown: ^2.5.0`, and `streamdown 2.6.0` clears its advisories by DELETING `mermaid` outright.
+  Its dependency list is byte-identical to 2.5.0's minus that one entry, so a range-wide update takes
+  a silent loss of Mermaid diagram rendering and presents it as a security fix. Verified 2026-09-09
+  against the npm registry. The same shape can hide in any caret range: an advisory that clears
+  because the vulnerable package was REMOVED is a functional regression, not a patch — check what a
+  bump drops, not only what it fixes.
 - **`lagom` and `bage` are ours, and a defect in either is fixed THERE, never worked around here.**
   Both are open-source packages Hylla consumes as git dependencies. A fix lands in the package with
   its own tests and its own green CI, is released, and Hylla then bumps to it. A Hylla-side shim
