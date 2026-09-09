@@ -22,8 +22,12 @@
 //! macro-generated member; a re-export through a third crate; an impl block for either type placed
 //! in a file other than its declaration site; and a route through the declared type of some OTHER
 //! composition field. Each is an exclusion only where the LOCAL declared text does not itself name
-//! the token. A `Fn() -> T` field type perturbs the angle-bracket depth counter, which can only
-//! end a field early and so can only over-report.
+//! the token. A `Fn() -> T` field type perturbs the angle-bracket depth counter: the arrow's `>`
+//! drives it negative, so a comma INSIDE the return type ends the field early and TRUNCATES the
+//! recorded yield. Executed — `pub disguised: fn() -> Wrapper<(), AuditDb>` records
+//! `fn() -> Wrapper<()`, the `AuditDb` is dropped, and that reachable member goes UNREPORTED. So
+//! the error direction here is SILENCE, not a loud false positive; no bound is claimed the other
+//! way, and a shape that over-reports through the same counter is not ruled out.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

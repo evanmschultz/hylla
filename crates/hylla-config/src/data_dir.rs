@@ -147,6 +147,29 @@ impl DataDirs {
             provenance: PathProvenance::UnderRoot,
         }
     }
+
+    /// Root of the workflow step-result cache (`step-cache/` beneath
+    /// [`DataDirs::root`]).
+    ///
+    /// A SIBLING of [`DataDirs::agent_runs`], never a child: a cache outlives
+    /// the run that filled it while a RunDir does not, so nesting it in the run
+    /// tree would hand completed step results to run-tree cleanup and make a
+    /// resume re-run work already paid for.
+    ///
+    /// Hylla-owned derived state, not a user declaration — hence a default
+    /// under the root, unlike [`resolve_policy_root`]. Derived from the root
+    /// and never from [`DataDirs::corpus_db`]: a `storage.db_path` override
+    /// moves the CORPUS db only, so a corpus parked on a shared volume must not
+    /// scatter cache entries beside it.
+    ///
+    /// A method rather than a struct field for the additive reason spelled out
+    /// on [`DataDirs::audit_db`].
+    pub fn step_cache(&self) -> ResolvedPath {
+        ResolvedPath {
+            path: self.root.path.join("step-cache"),
+            provenance: PathProvenance::UnderRoot,
+        }
+    }
 }
 
 /// Resolve all Hylla data paths from a config cascade plus an optional
@@ -514,6 +537,57 @@ mod tests {
         assert!(runs.path.starts_with(&dirs.root.path));
         assert!(!runs.path.starts_with("/elsewhere"));
         assert_ne!(runs.path, dirs.blobs.path);
+    }
+
+    /// The step-cache root lands under the resolved root and is NOT moved by a
+    /// `storage.db_path` override pointing OUTSIDE that root — the override
+    /// relocates the corpus db only, so derived Hylla state must not follow it
+    /// off-root onto whatever volume the corpus happens to live on.
+    #[test]
+    fn step_cache_is_under_root_and_ignores_corpus_db_override() {
+        let cascade = cascade_from(&[
+            ("HYLLA_DATA_DIR", "/root"),
+            ("HYLLA_STORAGE__DB_PATH", "/elsewhere/corpus.sqlite3"),
+        ]);
+        let dirs = resolve_data_dirs(&cascade, None).expect("ok");
+        let cache = dirs.step_cache();
+
+        // Under-root, not a pinned literal: WHERE beneath the root is clause
+        // 2's business, and pinning it here would collapse the two clauses.
+        assert!(
+            cache.path.starts_with(&dirs.root.path),
+            "step cache {} escaped the resolved root {}",
+            cache.path,
+            dirs.root.path
+        );
+        assert_eq!(cache.provenance, PathProvenance::UnderRoot);
+        // The corpus override's directory is off-root and must not attract it.
+        assert!(
+            !cache
+                .path
+                .starts_with(dirs.corpus_db.path.parent().expect("override has a parent")),
+            "step cache {} followed the corpus override off-root",
+            cache.path
+        );
+    }
+
+    /// Guard: the step cache is a SIBLING of the agent run tree, never equal to
+    /// it and never nested inside it — run-tree cleanup is free to delete its
+    /// whole subtree, and a cache that survives its run must be out of reach.
+    #[test]
+    fn step_cache_is_not_inside_the_agent_run_tree() {
+        let cascade = cascade_from(&[("HYLLA_DATA_DIR", "/root")]);
+        let dirs = resolve_data_dirs(&cascade, None).expect("ok");
+        let cache = dirs.step_cache();
+        let runs = dirs.agent_runs();
+
+        assert_ne!(cache.path, runs.path);
+        assert!(
+            !cache.path.starts_with(&runs.path),
+            "step cache {} is inside the run tree {} and would be GC'd with it",
+            cache.path,
+            runs.path
+        );
     }
 
     /// The `:memory:` sentinel is preserved verbatim as the corpus db with
