@@ -3,8 +3,18 @@
 DL-212/DL-236: the seal is the barrier a builder is ordered behind, and it is required of every
 cascade rather than only ones already holding droplets. Its blocked_by is derived from the tree
 so a twin minted later cannot be silently outside the barrier.
+
+THE SEAL-SPECIFIC HALF OF THE OBJECTIVE IS THE CALLER'S AND IS REQUIRED. This script previously
+carried one cascade's node names in a hardcoded body while accepting a cascade argument, so every
+later cascade got a seal whose prose described a DIFFERENT tree and whose validation command
+pointed at a DIFFERENT directory. A lens found the symptom, a planner found this cause. A script
+that invents prose for a record is the ungraded layer `brief.py` exists to prevent, so the
+cascade-specific sentence is now an argument and its absence is a refusal, never a default.
+
+    mint_seal.py <dir> <cascade> <seal-id> --objective-file <path>
 """
 
+import argparse
 import json
 import pathlib
 import subprocess
@@ -12,9 +22,25 @@ import sys
 
 # Derived from this file so the script works from any cwd — it now lives BESIDE node.py.
 NODE = str(pathlib.Path(__file__).resolve().parent / "node.py")
-d = pathlib.Path(sys.argv[1])
-cascade = sys.argv[2]
-seal_id = sys.argv[3]
+
+_ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+_ap.add_argument("dir")
+_ap.add_argument("cascade")
+_ap.add_argument("seal_id")
+_ap.add_argument("--objective-file", required=True,
+                 help="file holding the CASCADE-SPECIFIC half of the seal objective: which files "
+                      "are contended, which subtrees are serial, which orderings must be "
+                      "re-derived. Required, because a default here silently describes the wrong "
+                      "tree.")
+_a = _ap.parse_args()
+
+d = pathlib.Path(_a.dir)
+cascade = _a.cascade
+seal_id = _a.seal_id
+_specific = pathlib.Path(_a.objective_file).read_text().strip()
+if not _specific:
+    sys.exit("REFUSED: --objective-file is empty. The seal's cascade-specific clause cannot be "
+             "defaulted; an empty one produces a barrier that describes no tree.")
 
 twins = []
 for f in sorted(d.glob("*.json")):
@@ -30,15 +56,14 @@ argv = ["python3", "-B", NODE, "create", str(d),
         "--risky",
         "--title", "Whole-tree seal before any builder dispatches",
         "--objective",
-        "Run the DL-212 whole-tree sweep over cascade 40 and hold every builder shut until both "
-        "lenses pass. Verify: the blocker graph is acyclic; no two sibling droplets share a file "
-        "without blocked_by; leaf acceptance composes into the cascade outcome; there are no "
-        "orphan droplets; every blocked_by resolves; no duplicate id; and run the seam-deferral "
-        "hunt. AP-M-1 through AP-M-3 land in three separate files but AP-M-2 and AP-M-3 both "
-        "depend on AP-M-1, so confirm the ordering is real rather than assumed. AP-P-1 and AP-P-2 "
-        "share both files and one test command and are already serialized; confirm no third node "
-        "reaches those files. The 23 AP-T-C* segments each own a distinct cascade directory and "
-        "must be genuinely disjoint.",
+        f"Run the DL-212 whole-tree sweep over cascade {cascade} and hold every builder shut "
+        f"until both lenses pass. Verify: the blocker graph is acyclic; no two sibling droplets "
+        f"share a file without blocked_by; leaf acceptance composes into the cascade outcome; "
+        f"there are no orphan droplets; every blocked_by resolves; no duplicate id; and run the "
+        f"seam-deferral hunt. CONFIRM NO kind=plan NODE IS TRANSITIVELY ORDERED BEHIND THIS SEAL: "
+        f"DL-212 requires planning to COMPLETE before the seal, so a planner behind the barrier "
+        f"can never run, and check_nodes carries no rule for it — a lens had to find exactly that "
+        f"defect by hand. {_specific}",
         "--acceptance",
         "ORACLE: The whole-tree sweep completes over every node in the cascade and reports each "
         "of the seven checks by name with its result. A sweep that skips a check silently is not "
@@ -50,7 +75,7 @@ argv = ["python3", "-B", NODE, "create", str(d),
         "GUARD: Every plan-QA twin in the tree is ordered before this node, including any twin "
         "minted after this record was written.",
         "--validation-plan",
-        "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/40-2026-09-08-astra-planning",
+        f"python3 -B .claude/skills/cascade/check_nodes.py {d} must report RESULT: GREEN",
         "--validation-plan",
         "Re-derive the blocked_by graph from the records rather than from any planner's edge list "
         "(methodology §9.1 rule 4).",
