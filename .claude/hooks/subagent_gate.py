@@ -2190,6 +2190,82 @@ def _string_mutates(command: str) -> bool:
     return False
 
 
+# `${parameter@operator}` transforms. The operator is one char before the `}`.
+# The closed, documented bash set — ranged, not sampled, because unlike the Rust
+# attribute grammar it is FINITE:
+#   U u L  case fold        Q  shell-quote        E  ANSI-C backslash escapes
+#   A      assignment form  K k array key/value   a  attribute flags
+#   P      PROMPT expansion
+# Only `P` re-parses the VALUE as a prompt, and prompt expansion runs command
+# substitution — so a value holding `$(cmd)` or a backtick EXECUTES when expanded
+# this way, while the same bytes are inert stored, read with a plain `$var`, or
+# put through any other operator (each transforms bytes without re-parsing them
+# as a command). So `P` is the whole re-evaluating class and the rest are left
+# alone. Verified against bash 5.3: `@E` expands `\n`/`\xNN` but NOT `$()`.
+_PARAM_TRANSFORM_OPS = frozenset("UuLQEPAKka")
+_REEVALUATING_PARAM_OPS = frozenset("P")
+
+
+def _reevaluating_param_ops(command: str) -> set:
+    """Operator chars of every `${…@op}` transform that RE-EVALUATES its value,
+    reading EXPANDING context only.
+
+    Single quotes suppress the expansion, so an op inside them is inert text left
+    alone — denying it would breach the storage-is-inert rule and teach agents to
+    route around the gate. A backslash escapes the `$`. Double quotes suppress
+    NEITHER. Brace depth is counted so a nested `${…@P}` is seen on its own `}`
+    rather than skipped whole with the outer expansion.
+
+    Reports only the re-evaluating operators: a plain `$var`, a `${var}`, or a
+    byte-transform op is not a carrier and is never flagged.
+    """
+    found, i, n, sq, dq, depth = set(), 0, len(command), False, False, 0
+    while i < n:
+        c = command[i]
+        if c == "\\" and not sq:
+            i += 2
+        elif c == "'" and not dq:
+            sq = not sq
+            i += 1
+        elif c == '"' and not sq:
+            dq = not dq
+            i += 1
+        elif not sq and command[i:i + 2] == "${":
+            depth += 1
+            i += 2
+        elif not sq and c == "}" and depth:
+            if i >= 2 and command[i - 2] == "@":
+                op = command[i - 1]
+                if op in _REEVALUATING_PARAM_OPS:
+                    found.add(op)
+            depth -= 1
+            i += 1
+        else:
+            i += 1
+    return found
+
+
+# Names its own cause and carries the remedy: a refusal an agent cannot act on is
+# the one it routes around. States the LIMIT where the claim is made — this rules
+# on the `@P` OPERATOR only. It does NOT track variable VALUES, so it cannot tell
+# an inert `@P` from a live one and refuses every one; and it does not cover
+# re-evaluation reached another way — `eval`, `source`, a here-doc fed to a shell
+# — which their own arms judge.
+PROMPT_EXPANSION_DENY = (
+    "a `${var@P}` prompt expansion is denied: it re-parses the variable's value "
+    "as a prompt, and prompt expansion runs command substitution — so text the "
+    "gate read as an inert stored `$(...)` or backtick EXECUTES when expanded "
+    "this way, and what it runs cannot be seen here. The other `@` transforms "
+    "(@Q @E @U @u @L @A @K @k @a) do not re-parse the value and are allowed; "
+    "this rule reasons about the OPERATOR, not the variable's value, so it "
+    "cannot tell an inert @P from a live one and refuses all of them, and it "
+    "does not cover re-evaluation reached through eval/source/a here-doc, which "
+    "their own arms judge. Spell the command inline (`bash -c '<command>'`) so "
+    "it is judged, or use the Edit/Write tool. Report BLOCKED to the "
+    "orchestrator if neither can express what you need."
+)
+
+
 def command_verdict(command: str, write_confined: bool, depth: int = 0,
                     mechanism: bool = True,
                     dir_changed: bool = False,
@@ -2210,6 +2286,12 @@ def command_verdict(command: str, write_confined: bool, depth: int = 0,
     reaches whatever the payload names.
     """
     command, substitutions = _mask_substitutions(_prerender(command))
+    # A re-evaluating prompt expansion runs a command the mask never saw — the
+    # value lives in an assignment masking left as inert text. `${…}` survives
+    # the mask (only `$(…)` and backticks are replaced), and a `@P` inside a
+    # `$(…)` body reaches this check when that body recurses below.
+    if _reevaluating_param_ops(command):
+        return PROMPT_EXPANSION_DENY
     # The bodies are asked SEPARATELY because `command` no longer holds them:
     # masking is what lets the outer segment stay honest, and it is also what
     # hid a mutating body from the guard. The body's mutation is the string's.

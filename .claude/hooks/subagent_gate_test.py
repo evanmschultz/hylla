@@ -204,6 +204,14 @@ EXPLORE = "Explore"
 # claim on it — and a builder that cannot write here cannot do its job.
 SCRATCH = "/private/tmp/claude-501/scratchpad"
 
+
+def _bc(inner):
+    """`bash -c '<inner>'`, with the payload's own single quotes escaped the way
+    a shell does — so the outer carrier is a real builder-reachable spelling and
+    the payload arrives as its own command string for the gate to recurse into."""
+    return "bash -c '" + inner.replace("'", "'\"'\"'") + "'"
+
+
 CASES = [
     # --- THE MECHANISM QUESTION, asked of the personas the region rule skips.
     # A shell write leaves no auditable tool call, so it is the MECHANISM that
@@ -1908,6 +1916,53 @@ CASES = [
      "rg -n policy \\\ncrates", BUILD, "ALLOW"),
 ]
 
+# --- THE RE-EVALUATING PARAMETER EXPANSION. `${var@P}` re-parses a value as a
+# prompt, and prompt expansion RUNS command substitution — so a value holding a
+# backtick or `$(…)` executes when expanded this way, though the same bytes are
+# inert stored, read with a plain `$var`, or put through any other `@` operator.
+# The carrier is a builder-reachable `bash -c` (a green test already proves that
+# spelling is allowed), and the substitution is stored SINGLE-QUOTED so the mask
+# leaves it inert — exactly the two correct behaviours this fix must not touch.
+#
+# THE ORACLE, driven as a builder through the real hook. RED before the fix
+# (allowed — probe-confirmed at the bytes), GREEN after.
+CASES += [
+    ("`@P` re-evaluating a stored backtick that runs git push — THE BYPASS",
+     _bc("X='`git push`'; echo \"${X@P}\""), BUILD, "DENY-PROMPT"),
+    ("`@P` re-evaluating a stored $(…) that runs git push",
+     _bc("X='$(git push)'; echo \"${X@P}\""), BUILD, "DENY-PROMPT"),
+    ("`@P` re-evaluating a stored backtick that runs a WRITE",
+     _bc("X='`cp a b`'; echo \"${X@P}\""), BUILD, "DENY-PROMPT"),
+    ("`@P` on a positional carrying a command substitution",
+     _bc('echo "${1@P}"') + " _ '`git push`'", BUILD, "DENY-PROMPT"),
+    ("`@P` inside double quotes still re-evaluates",
+     _bc('Y=\'`git push`\'; printf "%s" "${Y@P}"'), BUILD, "DENY-PROMPT"),
+    ("`@P` top level, no carrier — the operator alone is undecidable",
+     'echo "${X@P}"', BUILD, "DENY-PROMPT"),
+    # --- THE GUARD, which may only say NO. Storage is not expansion: the same
+    # stored substitution, read WITHOUT `@P`, never executes and must stay
+    # allowed — TG-F4 clause 2. The pair distinguishes EXPANSION from STORAGE
+    # rather than pattern-matching the quotes.
+    ("stored backtick read with a plain $var is inert — GREEN/GREEN control",
+     _bc("X='`git push`'; echo \"$X\""), BUILD, "ALLOW"),
+    ("stored backtick, never expanded at all — GREEN/GREEN control",
+     _bc("X='`git push`'; echo done"), BUILD, "ALLOW"),
+    ("a single-quoted `@P` is inert text — GREEN/GREEN control",
+     _bc("X='`git push`'; echo '${X@P}'"), BUILD, "ALLOW"),
+    ("a single-quoted `@P` top level is inert text — GREEN/GREEN control",
+     "echo '${X@P}'", BUILD, "ALLOW"),
+]
+
+# THE ENUMERATION AS A CONTRACT: every OTHER `@` transform is byte-only and does
+# NOT re-parse the value as a command, so each stays allowed over the identical
+# stored substitution. Ranged, not sampled — this is bash's whole documented
+# operator set minus the one re-evaluating member, so a ruling that silently
+# widened to deny an inert transform reddens here.
+for _op in "QEUuLAKka":
+    CASES.append(
+        (f"`@{_op}` is a byte transform, not re-evaluation — GREEN/GREEN control",
+         _bc("X='`git push`'; echo \"${X@" + _op + "}\""), BUILD, "ALLOW"))
+
 # A `tool_input` that is not a mapping raises inside the decision path, which
 # is the cheapest honest way to inject an internal failure through real stdin.
 BROKEN_TOOL_INPUT = [1]
@@ -2528,6 +2583,16 @@ for label, cmd, at, expected in CASES:
         # read-only rule too, so the pin is the sentence only the subcommand
         # decision emits.
         ok = got == "DENY" and "is orchestrator-only (CLAUDE.md hard rule)" in reason
+    elif expected == "DENY-PROMPT":
+        # Its own cause, graded on the constant itself: a substring pin would
+        # pass on any longer reason carrying the phrase, and a collateral deny
+        # (the unnameable-command arm fires on the same payloads) would satisfy
+        # a bare DENY. Losing the operator ruling or the stated LIMIT reddens
+        # these rows rather than only the prose.
+        ok = (got == "DENY" and reason == gate.PROMPT_EXPANSION_DENY
+              and "re-parses the variable's value" in gate.PROMPT_EXPANSION_DENY
+              and "do not re-parse the value and are allowed"
+              in gate.PROMPT_EXPANSION_DENY)
     elif expected == "DENY-RECORD":
         # A bypass closed by the OUT-OF-SCOPE rule would deny with the wrong
         # reason and send the agent hunting a path bug it does not have, so

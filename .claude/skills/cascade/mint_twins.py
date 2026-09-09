@@ -1,4 +1,8 @@
-"""Mint the missing plan-QA twins for every planner node in a cascade.
+"""Mint the missing QA twins for every gradeable node in a cascade, for one phase.
+
+Phase selects what gets graded: `plan` grades planner nodes, `build` grades the droplets a builder
+took. DL-213 owes a lens to EVERY droplet, routine included — the deterministic gate is a floor that
+sees compile and test failure and nothing else, so it never substituted for one.
 
 Methodology §4.6: the ORCHESTRATOR authors QA nodes, never the planner — a self-authored twin
 lets the author define the test it is graded by. The CONTENT still comes from the target's own
@@ -26,6 +30,9 @@ NODE = str(HERE / "node.py")
 d = pathlib.Path(sys.argv[1])
 cascade = sys.argv[2]
 phase = sys.argv[3] if len(sys.argv) > 3 else "plan"
+# Optional comma-separated id allowlist. Minting a lens for a droplet nobody has built yet buries
+# the ones actually owed a verdict, so the caller may name the debt instead of sweeping the tree.
+only = set(filter(None, (sys.argv[4] if len(sys.argv) > 4 else "").split(",")))
 
 records = {}
 for f in sorted(d.glob("*.json")):
@@ -33,8 +40,15 @@ for f in sorted(d.glob("*.json")):
     records[n["id"]] = n
 
 made = skipped = failed = 0
+# A phase grades the node kind that PRODUCED it: plan-QA grades planners, build-QA grades the
+# droplets a builder took. Filtering on "plan" alone left every build droplet lensless, which is
+# the DL-213 obligation silently unmet rather than reported.
+TARGET_KIND = {"plan": "plan", "build": "build"}[phase]
+
 for nid, n in sorted(records.items()):
-    if n.get("kind") != "plan":
+    if n.get("kind") != TARGET_KIND:
+        continue
+    if only and nid not in only:
         continue
     for kind in sorted(LENS_PREAMBLE):
         tid = f"{nid}-{phase}-qa-{'proof' if kind == 'qa-proof' else 'falsification'}"
