@@ -12522,3 +12522,79 @@ not read "zero copyleft" as covering the npm tree.
 *Falsifiable: an MPL-2.0 dependency rejected or removed on licence grounds alone; a wave held for one;
 a GPL/AGPL crate reaching the shipped binary; `r-efi` recorded as a copyleft violation; a claim that
 the npm transitive tree has been licence-swept.*
+
+## DL-309 · COMMUNITY DETECTION — two-level map equation, UNDIRECTED, PRNG-free (dev-delegated 2026-09-09)
+
+**AMENDS DL-173 R2. Its CONCLUSION stands; its RATIONALE is superseded and its flow model is now
+RULED.** R2 chose the map equation because it is *"the semantically right objective for `imports` (a
+flow)"* — reasoning that is CODE-SPECIFIC. The developer's instruction retires that framing:
+*"Graph communities algos I leave to you based on best models that are simple to implement and are
+generalized as Hylla is meant for so much more than code."*
+
+**THE STANDING THAT MATTERS, and it reorders the priorities: CONCEPT MAPPING IS THE SUBSTANCE;
+TOPOLOGICAL COMMUNITIES ARE PARITY.** Hylla's semantics rest on LLM-evaluated concept nodes over
+enforced bottom-up summaries, with embeddings prefilter, pairwise verdict and user input. Community
+detection exists so graphify parity can be claimed and graphify retired. So the bar is SIMPLE and
+GENERAL, never state-of-the-art.
+
+**RULED:**
+1. **Objective: the two-level map equation.** Not modularity.
+2. **Flow model: UNDIRECTED, mandatory.** Directed is rejected outright.
+3. **Optimizer: a Louvain-style local-move plus aggregation loop**, with the map-equation delta.
+4. **NO PRNG ANYWHERE.** Determinism is achieved by REMOVING randomness, not seeding it.
+5. **A deterministic connected-components split-pass** runs on the returned partition.
+6. **Markov time defaults to 1 and is NOT exposed at MVP.** If exposed later it is a DECLARED setting.
+
+**WHY THE MAP EQUATION AND NOT MODULARITY — the reason is topological, so it generalizes.**
+Fortunato & Barthélemy (PNAS 104:36-41): modularity *"may fail to identify modules smaller than a
+scale which depends on the total number L of links"*, at risk below ~√(2L) internal links. **That is
+exactly the size of the units a prose corpus is made of** — a chapter's sections, one paper's
+related-work cluster — and the limit TIGHTENS AS THE CORPUS GROWS, so the feature would degrade
+precisely as a user's library became valuable. Code at least has chunky package boundaries. The map
+equation's limit is instead set by inter-module links (Kawamoto & Rosvall, PRE 91:012809).
+
+**WHY UNDIRECTED IS MANDATORY, and it is not merely a preference.** On an undirected graph the
+two-level objective is CLOSED-FORM from weighted degrees — *"the node visit frequency of node α
+simply corresponds to the relative weight wα of the links connected to the node."* No power
+iteration, no convergence tolerance, no teleportation. **The directed model would import THREE
+compiled constants a user cannot override** — τ=0.15, a power-iteration tolerance, and an iteration
+cap — which §1's first rule forbids. And for books, papers and notes, edge direction is largely
+meaningless: containment is a hierarchy, semantic similarity is symmetric. Directed flow would model
+a property our corpora do not have. **This also DISSOLVES the orientation fork CD-8 delivered
+unresolved**: the arms were measured at Rand 0.9976, so the choice was empirically near-free, and it
+is now settled on principle instead of on a margin.
+
+**WHY NOT LEIDEN, whose defect is real.** Traag et al. prove Louvain *"may yield arbitrarily badly
+connected communities"*, up to 16% disconnected — but *"especially when running the algorithm
+iteratively"*, and we run once. Leiden's guarantee is DEFINED in terms of randomized merging and
+random visit order, so a de-randomized Leiden is no longer the algorithm whose theorem is being
+cited. The symptom is cheaply detectable and repairable by the split-pass in (5) — which restores
+CONNECTEDNESS and does NOT restore Leiden's local-optimality property. **Say that limit in the docs
+rather than claiming Leiden-equivalence.** Revisit if the split-pass fires often on real corpora —
+a measurable trigger, not a hunch.
+
+**WHY NOT LABEL PROPAGATION**, despite being cheapest to write: it has no objective function, so
+there is no quality number to report; *"there is no unique solution and more than one distinct
+partition… satisfies the stop criterion"*; and *"the mathematical convergence is hard to prove"*.
+
+**A SEED IS NOT DETERMINISM.** Infomap's `--seed` promises reproducibility for one build and says
+nothing about byte-identical output across processes. Our real hazards are hash-map iteration order
+and float summation order, which no seed touches. So: visit nodes in a fixed order derived from the
+stable path-derived node id (DL-217 guarantees one exists), break ties by that id, accumulate sums in
+a fixed order, and use no PRNG at all — leaving no seed to declare and nothing to get wrong.
+
+**LICENCE — IMPLEMENT FROM THE PAPERS, NEVER FROM THE SOURCE.** `mapequation/infomap` is GPL-3.0-or-later.
+Do not consult or port it. Brief every builder accordingly.
+
+**EDGE WEIGHTING IS A DECLARATION, NOT AN ALGORITHM CHOICE.** No candidate resolves a graph mixing
+imports, containment and semantic edges. Per-edge-kind weights MUST be user-declarable or we have
+hardcoded a taxonomy, which §1 forbids. DL-149's *weighted* stands; what a weight MEANS is declared.
+
+**UNVERIFIED AND CARRIED AS SUCH:** that the undirected map equation is well-defined on a
+DISCONNECTED graph is an inference from the closed-form visit-frequency result, not a cited claim —
+a fresh corpus is many disjoint artifacts, so PROBE IT on a disconnected fixture before relying on
+it. Infomap's default markov-time of 1 could not be retrieved from a primary source.
+
+*Falsifiable: a directed flow model shipped; a PRNG in the detection path; a compiled τ, tolerance or
+iteration cap a user cannot override; a modularity objective; a claim that the split-pass restores
+Leiden's local-optimality; code ported from the GPL implementation.*
