@@ -2435,6 +2435,22 @@ R = [
          "--test-loc", "600", "--prod-files", "7", "--by", "build-qa",
          "--why", "re-derived from the diff", "--ts", "2026-08-29",
          out_has="DRIFT prod_symbols"),
+    # --- `sizing` is the contract a builder reads, so a REPLAN must be able to rewrite it. The
+    # default must stay append-only: QA erasing the disagreement erases the signal DL-152 exists
+    # for. These two cases are each other's control — same verb, opposite effect on `sizing`. ---
+    case("without --canonical, `sizing` is left alone", "OK",
+         "sizing", "--id", "PC-B1", "--prod-symbols", "4", "--prod-loc", "44",
+         "--test-loc", "88", "--prod-files", "2", "--by", "build-qa",
+         "--why", "re-derived from the diff", "--ts", "2026-09-09",
+         after=lambda d: node(d, "PC-B1")["sizing"]["prod_symbols"] == 0
+         and node(d, "PC-B1")["sizing_rederived"][-1]["derived"]["prod_symbols"] == 4),
+    case("--canonical rewrites `sizing` AND still appends the entry", "OK",
+         "sizing", "--id", "PC-B1", "--prod-symbols", "5", "--prod-loc", "150",
+         "--test-loc", "350", "--prod-files", "1", "--by", "planner-astra", "--canonical",
+         "--why", "replan re-authored the contract", "--ts", "2026-09-09",
+         after=lambda d: node(d, "PC-B1")["sizing"]
+         == {"prod_symbols": 5, "prod_loc": 150, "test_loc": 350, "prod_files": 1}
+         and node(d, "PC-B1")["sizing_rederived"][-1]["by"] == "planner-astra"),
 
     # --- a prose field reaches the record VERBATIM. A separator with no escape shreds any clause
     # that legitimately contains it, and the wreckage is valid JSON: bare fragments that read as

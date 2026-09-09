@@ -606,6 +606,11 @@ def cmd_sizing(a):
         {"ts": a.ts, "by": a.by, "basis": prose(a.why, a.why_file, "why"),
          "derived": derived,
          "drift": {k: {"recorded": c, "measured": m} for k, (c, m) in drift.items()}})
+    # A REPLAN re-authors the contract, so the planner's number IS the canonical one and leaving
+    # the superseded figure in `sizing` hands the builder a contract nobody now stands behind.
+    # Ordinary QA re-derivation still only appends: erasing the disagreement erases the signal.
+    if a.canonical:
+        n["sizing"] = derived
     save(f, n)
     for k, (c, m) in sorted(drift.items()):
         print(f"DRIFT {k}: recorded {c} -> measured {m}")
@@ -1014,6 +1019,10 @@ z.add_argument("--by", required=True)
 z.add_argument("--why", default=None)
 z.add_argument("--why-file", dest="why_file", default=None)
 z.add_argument("--ts", required=True)
+z.add_argument("--canonical", action="store_true",
+               help="ALSO overwrite `sizing`. For a REPLAN only, where the planner re-authored the "
+                    "contract and the old figure is what a builder would otherwise be handed. QA "
+                    "re-derivation must NOT pass this: the drift between the two numbers is the signal")
 z.set_defaults(fn=cmd_sizing)
 
 b = common(sub.add_parser("block"))

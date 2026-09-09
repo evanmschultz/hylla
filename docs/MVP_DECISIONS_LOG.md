@@ -12768,3 +12768,41 @@ verification that is the reason the content is trustworthy.
 *Falsifiable: a compiled event, column or failure-mode enum surviving in the engine; a docstring
 citing DL-10 OQ5/OQ6 as authority for closure; seed content lost in the conversion; an undeclared
 name silently accepted; a golden test deleted rather than inverted.*
+
+## DL-313 · FOUR SEALS LIFTED OVER UNMET BLOCKERS — reopen and finish the lenses (dev-ruled 2026-09-09)
+
+**MEASURED, by a sweep over every cascade on disk:** four seals carry `status: complete` while
+blockers of theirs never completed — `PG-SEAL` over **18** of 20, `HD-SEAL` over **6** of 8,
+`DG-SEAL` over 1 of 2, `SE-SEAL` over 2 of 4. DL-212 makes the seal the barrier every builder in a
+cascade sits behind, so **20 droplets were built behind a barrier that the thing meant to lower it
+never lowered.**
+
+**THE TOOLING WAS NOT AT FAULT AND MUST NOT BE "FIXED".** `check_nodes.py` already reports this
+exactly — *"seal is COMPLETE while N blocker(s) are not … Reopen it; a lifted seal releases every
+builder behind it"* — and reports `RESULT: RED` on all four. **The orchestrator dispatched builders
+without running it.** A guard that fires into a room nobody is in is not a missing guard; adding a
+second one would have changed nothing. **The process fix is the ordering: `check_nodes.py` AND
+`reconcile.py` run BEFORE a wave, not after it.** Three of five builders in the wave that surfaced
+this returned *already built at HEAD, zero diff* — the same omission, a different symptom.
+
+**THE RULING: reopen and finish the lenses.** Audit-and-re-seal-forward was rejected: it would
+permanently discard whatever those lenses would have found, and a decomposition defect surviving
+into dogfood is the expensive kind. Bounding the breach to already-built work was rejected on the
+same ground.
+
+**A SEAL CANNOT BE REOPENED, AND THAT IS CORRECT.** `complete` is terminal — `node.py` answers
+*"illegal transition complete -> pending. Legal: none — terminal"*. The exit is DL-292's: mint a
+SUCCESSOR seal blocked on the live plan-QA twins, supersede the old seal onto it so every dependent
+moves in one validated pass, and leave the predecessor on disk at `failed`. **Superseding is not
+reopening: the record that it lifted wrongly must survive, because that record is the audit trail.**
+
+**A `failed` TWIN IS NOT RE-RUN, AND THE DL-237 CAP IS NOT THE OBSTACLE IT LOOKS LIKE.** A refuted
+twin is terminal, so a successor seal blocking on it could never lift. Its refutation discharges
+through the 2026-09-08 round-accounting ruling: **the PLAN it refuted is superseded to a NEW id
+carrying FRESH ROUND-1 twins**, because grading materially new bytes against the old plan's round
+budget is precisely what fires the two-round cap spuriously. Cascade 37 owes eight of these.
+
+*Falsifiable: a seal at `complete` over a blocker that is not; a builder dispatched into a cascade
+whose `check_nodes.py` is RED; a wave opened without `reconcile.py`; a seal reopened in place rather
+than superseded; a successor seal blocking on a `failed` twin; a third plan-QA round on an id that
+already holds two.*
