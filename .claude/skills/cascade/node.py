@@ -184,6 +184,34 @@ def save(f: pathlib.Path, n: dict):
     print(f"OK {f.name}")
 
 
+def _acceptance(a):
+    """Clauses from repeated `--acceptance`, or from a JSON array via `--acceptance-file`.
+
+    ARGV CANNOT CARRY EVERY CLAUSE. A clause quoting code carries backticks, quotes and `$`, and a
+    shell eats them before this process sees them — the measured result is a multi-clause list
+    arriving as one mangled string, in a record that stays valid JSON and grades nothing. The file
+    route sidesteps the shell entirely, so a clause may contain any character.
+
+    JSON array, not lines: a clause legitimately spans lines, so a line-delimited file would shred
+    exactly the long clauses that most need this route.
+    """
+    path = getattr(a, "acceptance_file", None)
+    if not path:
+        return [c for c in (a.acceptance or []) if c.strip()]
+    if a.acceptance:
+        die("pass --acceptance OR --acceptance-file, never both — two sources silently disagree")
+    try:
+        loaded = json.loads(pathlib.Path(path).read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        die(f"--acceptance-file {path}: {exc}")
+    if not isinstance(loaded, list) or not all(isinstance(c, str) for c in loaded):
+        die(f"--acceptance-file {path}: expected a JSON array of strings")
+    kept = [c for c in loaded if c.strip()]
+    if not kept:
+        die(f"--acceptance-file {path}: no non-empty clause — an empty acceptance grades nothing")
+    return kept
+
+
 def cmd_create(a):
     d = pathlib.Path(a.dir)
     if not d.is_dir():
@@ -223,7 +251,7 @@ def cmd_create(a):
         # standing between a planner and an unfalsifiable droplet, so a writer that silently
         # rewrites it is worse than one that cannot express a list — and repeated flags already
         # express the list exactly.
-        "acceptance": [c for c in (a.acceptance or []) if c.strip()],
+        "acceptance": _acceptance(a),
         "context_blocks": _parse_blocks(getattr(a, "context_block", None)),
         "sizing": {"prod_symbols": a.prod_symbols, "prod_loc": a.prod_loc,
                    "test_loc": a.test_loc, "prod_files": a.prod_files},
@@ -919,6 +947,9 @@ c.add_argument("--paths", action="append")
 c.add_argument("--crates", action="append")
 c.add_argument("--acceptance", action="append",
                help="ONE clause; repeat the flag per clause. Stored verbatim, never split")
+c.add_argument("--acceptance-file", dest="acceptance_file", default=None,
+               help="JSON array of clause strings. Use when a clause carries backticks, quotes or $ "
+                    "that a shell would eat before argv is built")
 c.add_argument("--validation-plan", dest="validation_plan", action="append")
 c.add_argument("--target-id", dest="target_id", default=None)
 c.add_argument("--qa-phase", dest="qa_phase", default=None)
