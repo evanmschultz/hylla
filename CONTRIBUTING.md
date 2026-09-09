@@ -25,8 +25,10 @@ doesn't fit the roadmap.
 - **Docstrings are mandatory and dense.** Every public item gets rustdoc (TSDoc in `app/`):
   telegraphic, why > what, zero filler. Missing or padded docstrings both fail review.
 - **Dependencies:** latest stable only; no new heavy dependency (>5 MB compiled Rust-side,
-  >50 KB gzip in the client bundle) without written justification. Pins live in
-  `docs/DEPENDENCIES.md`.
+  >50 KB gzip in the client bundle) without written justification. Pins live in `Cargo.toml`
+  and `Cargo.lock`; why a pin departs from latest stable — observed failure, rejected
+  alternatives, advisory/yank status, re-evaluation trigger — goes in
+  `docs/MVP_DECISIONS_LOG.md` beside a `WHY` comment at the pin itself.
 - **AI-generated code is welcome if you have demonstrably read and understood it.** Low-effort
   generated PRs that weren't read by their author will be closed.
 - **No grand claims — paper posture.** Docs, benchmarks, and outward comms state only what has

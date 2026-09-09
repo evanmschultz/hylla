@@ -31,7 +31,7 @@ use crate::screened::screen_then_parse;
 use crate::text::extract_page_text;
 
 /// The bblanchon `pdfium-binaries` release this workspace targets
-/// (`chromium/7934`, matching `docs/DEPENDENCIES.md`), mac-arm64 asset.
+/// (`chromium/7934`), mac-arm64 asset.
 ///
 /// There is no xtask target that downloads this automatically (pdfium's
 /// native library is a large, platform-specific binary blob unsuited to a

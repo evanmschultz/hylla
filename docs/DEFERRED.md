@@ -1256,7 +1256,7 @@ others.
 `keyring::Entry::new(service, account)` takes both as caller strings, so nothing about the scoping
 vocabulary is compiled in. `settings.db` already holds the key NAME. **Linux has no keychain arm —
 its fallback is a plaintext mode-0600 JSON file — so Linux is part of this work, not a footnote to
-it.** Ledger row: `docs/DEPENDENCIES.md`.
+it.** The pin is `keyring` in `app/src-tauri/Cargo.toml`.
 
 **Why deferred:** at MVP the developer is the only user and the environment is their own shell, so
 scope has no observable consequence. Building a scoped credential model before a second declared

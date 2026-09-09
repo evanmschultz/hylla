@@ -73,7 +73,8 @@ pub enum LlmError {
 
     /// A tokenizer NAME from Em3 `models.<algo>.tokenizer` did not resolve to a
     /// wired counter. `cl100k_base` is the ONLY supported encoding today
-    /// (`o200k_base` deferred — DEPENDENCIES.md size note, no consumer yet).
+    /// (`o200k_base` deferred — naming it links a second vocab asset and no
+    /// consumer requests it).
     /// Fail-loud (§1.1.22): a wrong/guessed tokenizer yields wrong pre-flight
     /// token counts (the silent-cap class), so an unknown name errors at guard
     /// setup rather than counting with the wrong BPE.

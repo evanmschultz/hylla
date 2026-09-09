@@ -1157,7 +1157,7 @@ three files carry uncommitted Rust — `crates/hylla-audit/src/lib.rs` (the `adm
 read-back), `crates/hylla-cli/src/cmd/capability.rs` and `crates/hylla-runtime/src/admission.rs`
 (both test-only). `cargo check --workspace --all-targets --all-features` is clean over them.
 **A §2.1 gate is therefore OWED before any push.** `git status --porcelain` also carries
-`HYLLA.md`, `docs/CASCADE_METHODOLOGY.md`, `docs/DEPENDENCIES.md`, `docs/MVP_DECISIONS_LOG.md`,
+`HYLLA.md`, `docs/CASCADE_METHODOLOGY.md`, `docs/MVP_DECISIONS_LOG.md`,
 `docs/cascades/FORMAT.md`, and the cascade tooling —
 `.claude/skills/cascade/{SKILL.md,node.py,node_test.py,check_nodes_test.py,sol_record.py}`.
 **`node.py` is among them, so every census below was taken with an uncommitted writer.**

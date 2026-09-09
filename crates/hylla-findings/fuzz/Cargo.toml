@@ -15,7 +15,6 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
-# Orch-verified EXACT pin (DEPENDENCIES.md, verified 2026-07-21); fuzz crate ONLY.
 # `=` (not caret): the libfuzzer-sys<->cargo-fuzz ABI is nightly/version-coupled, so a silent
 # minor bump could break the harness under a matched cargo-fuzz — pin exact, bump deliberately.
 libfuzzer-sys = "=0.4.13"

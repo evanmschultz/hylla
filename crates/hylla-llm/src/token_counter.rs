@@ -18,8 +18,8 @@
 //!
 //! Scope: `cl100k_base` ONLY (text-embedding-3-*, ada-002 — the encodings Hylla
 //! embeds today). Referencing only `cl100k_base_singleton` keeps the o200k vocab
-//! asset linker-stripped (DEPENDENCIES.md: cl100k ≈ +1.7MiB, o200k ≈ +3.6MiB
-//! more). `o200k_base` is DEFERRED until a consumer exists; requesting it — or
+//! asset linker-stripped: cl100k costs ≈ +1.7MiB, and naming o200k as well adds
+//! ≈ +3.6MiB more. `o200k_base` is DEFERRED until a consumer exists; requesting it — or
 //! any unknown name — is a fail-loud [`LlmError::UnknownTokenizer`], never a
 //! silent fallback to a wrong tokenizer.
 

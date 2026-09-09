@@ -114,8 +114,8 @@ them, no speculative abstraction.
   `LibsqlStorage::search()` is FTS5 only. Vector search is the differentiator and it is not yet
   exposed; wiring the read leg is a named, unshipped unit.)*
 
-Verified dependency pins live in `docs/DEPENDENCIES.md` (owned by a separate
-research pass) — this README intentionally does not hardcode version numbers.
+Dependency pins live in `Cargo.toml` and `Cargo.lock` — this README intentionally
+does not hardcode version numbers.
 
 ## Honesty
 

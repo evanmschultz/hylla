@@ -83,17 +83,18 @@ Pre-1.0: only the latest release receives security fixes.
   filterable; never artifact-copy-per-branch). **Designed, not yet demonstrated — see the status
   note above; "structurally cannot" is exactly the unfalsifiable phrasing we are retiring.**
 - Untrusted corpus content is fenced (⟪HYLLA_DATA⟫) before reaching any model prompt.
-- Dependency policy: latest stable everything, pins recorded in `docs/DEPENDENCIES.md`.
+- Dependency policy: latest stable everything; the pins themselves are `Cargo.toml` and
+  `Cargo.lock`, and no prose file mirrors them.
   **NOT TRUE AND REMOVED: "advisory scanning in CI."** `rg -in 'cargo-audit|cargo-deny|osv-scanner|rustsec|advisory' .github/workflows/`
   returns **nothing** — no advisory scanner runs anywhere in CI.
   **Do not narrow this to "push CI only":**
   push CI (`ci.yml`) runs env-guard, fmt, clippy and nextest, but `.github/workflows/coverage.yml`
   additionally runs `cargo-llvm-cov` with the 70% floor on a nightly `0 3 * * *` cron plus manual
   dispatch, and is BLOCKING where it runs. Absent = advisory scanning; present = nightly coverage.
-  **Also honest about the ledger itself:** ~17 direct manifest dependencies have no entry in
-  `docs/DEPENDENCIES.md` at all (including `focaccia`, the Unicode case-fold crate the trust-path
-  boundary runs on), and only two pins in that file carry the re-evaluation trigger HYLLA.md §2
-  makes mandatory per pin. Both are named gaps, not claims.
+  **Also honest about deviation rationale:** HYLLA.md §2 requires every pin that departs from
+  latest stable to record its observed failure, rejected alternatives, advisory/yank status and
+  re-evaluation trigger in `docs/MVP_DECISIONS_LOG.md`. Which of the workspace's current pins
+  actually carry that record has not been audited — a named gap, not a claim.
 
 ## What we can't promise
 

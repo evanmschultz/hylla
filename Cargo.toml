@@ -12,7 +12,8 @@ license = "Apache-2.0"
 repository = "https://github.com/evanmschultz/hylla"
 authors = ["Evan Schultz <evan@hylla.io>"]
 
-# Verified-latest-STABLE pins live in docs/DEPENDENCIES.md (audited before each wave).
+# THIS TABLE IS THE PIN AUTHORITY — no prose file mirrors it. A pin that departs from latest
+# stable carries a WHY here and a dated entry in docs/MVP_DECISIONS_LOG.md.
 # Member crates reference these with `{ workspace = true }`. Adding/updating a dep is an
 # orchestrator-only action — builders surface the need, never edit this table.
 [workspace.dependencies]
@@ -58,9 +59,11 @@ axum = "0.8"
 # fs walk (gitignore-aware)
 ignore = "0.4.27"
 # pure-Rust git (isolated, no subprocess): ingest reader + GDD commit leg
-# (DEPENDENCIES.md tail: commit_as headless, write_blob/edit_tree/index_from_tree verified)
+# default-features off: the legs here need only commit_as (headless), write_blob, edit_tree and
+# index_from_tree, so the default feature set is surface we would carry without calling.
 gix = { version = "0.85.0", default-features = false }
-# OpenAI BPE token pre-count (Em1 embed guard; cl100k only — o200k deferred, DEPENDENCIES.md)
+# OpenAI BPE token pre-count (Em1 embed guard). cl100k only: naming o200k would link its vocab
+# asset (~+3.6MiB) for an encoding no consumer requests.
 tiktoken-rs = { version = "0.12.0", default-features = false }
 # mcp
 rmcp = { version = "2.1", features = ["server", "transport-io"] }
@@ -80,7 +83,8 @@ lagom-core = { git = "https://github.com/hylla-io/lagom", tag = "v0.1.0" }
 # `workspace = true` path dep, so differing tags resolve to two distinct git sources, two
 # `lagom_core` crates, and a `Policy` from `load()` that is type-incompatible with hylla-harness's.
 lagom-config = { git = "https://github.com/hylla-io/lagom", tag = "v0.1.0" }
-# sandboxed workflow-hook JS runtime (quickjs-ng 0.15.1 vendored; DEPENDENCIES.md §rquickjs)
+# sandboxed workflow-hook JS runtime (vendors quickjs-ng; QJS1 must fail-loud reject the proven
+# memory_bytes host-crash band until an audited upstream fix removes it)
 rquickjs = "0.12.1"
 # dev / test
 insta = "1.48"

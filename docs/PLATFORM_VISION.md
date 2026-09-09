@@ -210,7 +210,7 @@ Full synthesis: session scratchpad; per-agent reports in workflow journal. Verdi
   settings.db, statically validated, FE-renderable, auto-triggers typed agents) + rquickjs
   (no-JIT QuickJS) sandboxed JS hooks for conditionals/dynamic fan-out/custom fusion-judge
   reducers; hooks capability-scoped to injected hylla ops only (no fs/net/env), ops/memory/timeout
-  caps. RUSTSEC/GHSA sweep before docs/DEPENDENCIES.md pin. Fallbacks noted: deno_core (TS-first),
+  caps. RUSTSEC/GHSA sweep before the pin lands in `Cargo.toml`. Fallbacks noted: deno_core (TS-first),
   wasmtime (guest-lang-agnostic).
 - **RATIFIED: terax = vendor snapshot of v0.8.5 into `app/`** (LICENSE + attribution + changes
   statement; upstream = local git remote for selective cherry-picks; hard fork, no

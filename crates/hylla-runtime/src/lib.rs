@@ -546,8 +546,9 @@ pub enum RuntimeError {
     /// Recording the run's tool-call lifecycle to `audit.db` failed (§14.5).
     #[error(transparent)]
     Audit(#[from] hylla_audit::AuditError),
-    /// Loading the declared lagom MCP policy failed. Never fall back to a raw `toml` parse —
-    /// that silently coerces a sealed allowlist to passthrough (DEPENDENCIES.md:193).
+    /// Loading the declared lagom MCP policy failed. `lagom_config` is the only reader: a
+    /// hand-rolled `toml` parse rebuilds the policy under permissive defaults, so a tool the
+    /// document does not name stays PRESENT and a sealed allowlist lowers to passthrough.
     #[error(transparent)]
     Policy(#[from] lagom_config::ConfigError),
     /// A declared harness tuple failed the harness's own structural `validate()`.
