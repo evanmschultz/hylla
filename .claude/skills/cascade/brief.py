@@ -75,6 +75,23 @@ one observable, emit a `kind=plan` sub-plan child rather than a multi-oracle `bu
 so — default to recursion when uncertain. A child whose acceptance an INERT change would satisfy is
 refused at plan time whatever its size.
 
+**IF THE DOMAIN ADMITS NO EXECUTABLE OBSERVABLE, SAY SO — that is a legal answer (§2.9b).**
+Normative PROSE is such a domain, and so is static analysis over a general-purpose language: a
+contradicting sentence carrying none of a scan's tokens evades any recogniser you can write. The
+correct output is then ONE ORACLE naming the RECOGNISER it actually admits, every remaining claim
+demoted to GUARD, and the residual named in `unknowns`. **Once the declared scope names the
+recogniser truthfully, a spelling outside it is NOT a refutation** — it is an enhancement request.
+Claiming totality is the defect; incompleteness is not.
+
+**DO NOT manufacture a second oracle to satisfy the falsifier rule.** Two independent ORACLEs in
+one droplet is refused under DL-241 whatever the domain, and bolting an executable clause beside an
+irreducibly semantic one produces exactly that.
+
+**AND THE `kind=plan` ESCAPE IS UNAVAILABLE BEHIND A SEAL.** DL-212 requires planning to COMPLETE
+before the seal, so a `kind=plan` child transitively ordered behind the seal is a BLOCKING
+structural defect. Where recursion is closed, the stopping rule above is the way out — not a
+manufactured oracle.
+
 For every child give: id, title, objective, acceptance clauses each marked ORACLE or GUARD, paths
 covering where the fix LANDS (not where the defect is visible), crates, `blocked_by`, a
 validation_plan naming the NARROWEST command that covers that child alone, `context_blocks` with

@@ -106,6 +106,33 @@ the defect.
 reach; a limit that is FALSE is the same defect as no limit.** Stated coverage exceeding actual
 coverage is not qualified by the disclaimer — the disclaimer is what makes it survive a round.
 
+## When the domain admits NO total instrument (METHODOLOGY §2.9b) — the STOPPING RULE
+
+**Some domains have no total form, and a droplet in one is not permitted to invent an executable
+oracle to look conformant.** Normative PROSE is such a domain: a contradicting sentence carrying
+none of a scan's tokens evades any recogniser you can write. So is static analysis over a
+general-purpose language.
+
+**NAME THE RECOGNISER, NEVER THE CATEGORY.** A category claim is false the moment someone spells it
+differently; a recogniser claim names the forms it admits, is true, and stays true.
+
+**THE SHAPE A DROPLET TAKES HERE, and it is legal:**
+- **ONE ORACLE**, naming the RECOGNISER it actually admits.
+- Every remaining claim demotes to **GUARD**.
+- The residual — what the recogniser provably does not reach — goes in **`unknowns`**, by name.
+
+**AND THE CONSEQUENCE THAT ENDS THE LOOP: once the declared scope names the recogniser truthfully,
+a spelling outside it is NOT A REFUTATION.** It is an enhancement request, graded MINOR or dropped.
+**Claiming totality is the defect; incompleteness is not.**
+
+**DO NOT manufacture a second oracle to satisfy the falsifier rule.** A droplet carrying two
+independent ORACLEs is refused under DL-241 whatever its domain, and bolting an executable clause
+beside an irreducibly semantic one produces exactly that — measured, three droplets in one round.
+
+**AND THE `kind=plan` ESCAPE IS UNAVAILABLE BEHIND A SEAL.** DL-212 requires planning to COMPLETE
+before the seal, so a `kind=plan` child ordered behind the barrier is a BLOCKING structural defect.
+Recursion is not the way out of a prose scope — the stopping rule is.
+
 ## Vocabulary (DL-146) — every child carries all three
 - `structural_type`: `cascade` (level-1 only) · `drop` · `segment` · `confluence` (MUST have
   non-empty `blocked_by`) · `droplet` (MUST have zero children).
