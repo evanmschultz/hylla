@@ -2940,7 +2940,13 @@ fn rust_sources(root: &std::path::Path, into: &mut Vec<std::path::PathBuf>) {
 ///
 /// WHAT IT DOES NOT SEE, so the floor below is PER BACKEND rather than a bare
 /// total: a total is satisfied by whichever side still matches, leaving the
-/// other side unexamined while the number stays healthy. Beyond that: other
+/// other side unexamined while the number stays healthy. That floor closes the
+/// WHOLE-backend case and only that one — a backend every one of whose
+/// renderers goes unrecognised contributes nothing and is named. It says
+/// nothing about the PARTIAL case: ONE renderer going unrecognised while a
+/// sibling keeps that backend's count above zero leaves the floor satisfied and
+/// that renderer unexamined, so the floor is not a claim that the recogniser
+/// reaches everything a backend owns. Beyond that: other
 /// crates; refusals of a DIFFERENT family, which carry no remedy marker — the
 /// surviving hand-written bound labels on the working-band apply refusal and the
 /// concurrent-write refusals sit outside this range and are owed their own work;
@@ -3109,6 +3115,53 @@ fn the_clobber_detail_scan_consumes_a_quote_char_literal_before_the_next_detail(
         seen.len(),
         1,
         "the char literal must be consumed whole so the detail after it is read"
+    );
+    assert_eq!(hand_written_bound(&seen[0]), Some(WindowBound::Start));
+}
+
+/// An escaped quote inside a string ends no literal. Losing the string arm's
+/// escape branch closes the literal on that quote and reopens on its real
+/// terminator, so every quote after it pairs off by one and the next detail is
+/// swallowed as ordinary text rather than read.
+#[test]
+fn the_clobber_detail_scan_reads_past_an_escaped_quote_to_the_next_detail() {
+    let label = WindowBound::Start.to_string();
+    let name = stringify!(REMEDY_MARKER);
+
+    let src = format!(
+        "{}{}",
+        fixture_detail_line(name, "quote \\\" here"),
+        fixture_detail_line(name, &format!("({label} 7)"))
+    );
+    let seen = clobber_detail_literals(&src);
+    assert_eq!(
+        seen.len(),
+        2,
+        "the escaped quote must not terminate its literal, so BOTH details are read"
+    );
+    assert_eq!(hand_written_bound(&seen[0]), None);
+    assert_eq!(hand_written_bound(&seen[1]), Some(WindowBound::Start));
+}
+
+/// A char literal spelling an ESCAPED double quote is consumed whole. That shape
+/// never reaches the string arm, so only the char arm's own escape branch spares
+/// it: without that branch the three-character test misses, the scan steps onto
+/// the double quote and opens a string there, and the detail after it goes
+/// unread.
+#[test]
+fn the_clobber_detail_scan_consumes_an_escaped_quote_char_literal_before_the_next_detail() {
+    let label = WindowBound::Start.to_string();
+    let name = stringify!(REMEDY_MARKER);
+
+    let src = format!(
+        "let c = '\\\"';\n{}",
+        fixture_detail_line(name, &format!("({label} 7)"))
+    );
+    let seen = clobber_detail_literals(&src);
+    assert_eq!(
+        seen.len(),
+        1,
+        "the escaped-quote char literal must be consumed whole so the detail after it is read"
     );
     assert_eq!(hand_written_bound(&seen[0]), Some(WindowBound::Start));
 }
