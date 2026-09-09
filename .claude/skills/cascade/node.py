@@ -52,7 +52,7 @@ SETTABLE = {"status", "title", "objective", "risky", "require_children_complete"
             # move towards what its own id already claims and refuses everything else. A
             # wrong kind corrupts the SHAPE of the tree, so the writer is deliberately
             # narrower than the field.
-            "parent", "kind"}
+            "parent", "kind", "structural_type"}
 # Fields a repair may set to JSON null. A cascade root, and a twin whose target IS the
 # root, both legitimately carry none — so a repair path that cannot express ABSENCE
 # cannot fix the case that motivated making the field repairable at all. Spelled as its
@@ -385,9 +385,44 @@ def cmd_set(a):
     elif a.field == "kind":
         _check_kind_repair(n, a.value)
         n["kind"] = a.value
+    elif a.field == "structural_type":
+        _check_structural_repair(pathlib.Path(a.dir), n, a.value)
+        n["structural_type"] = a.value
     else:
         n[a.field] = {"true": True, "false": False}.get(str(a.value).lower(), a.value)
     save(f, n)
+
+
+def _check_structural_repair(d: pathlib.Path, n, new) -> None:
+    """`structural_type` is repairable only TOWARDS what the tree already shows.
+
+    Same reasoning as `kind`: create-only because a wrong value corrupts the tree's SHAPE. The
+    repair exists because a supersede or a mint can leave a node holding children while typed
+    `droplet`, and §4.1 makes a droplet atomic — so the record asserts something the tree
+    contradicts, and nothing could fix it.
+
+    THE TREE IS THE AUTHORITY, not the caller: a node WITH children may not become a droplet, and
+    that is checked against real records rather than taken on trust. `cascade` is refused in both
+    directions — exactly one root exists and re-typing one silently mints or removes it.
+    """
+    if new not in STRUCTURAL:
+        die(f"structural_type {new!r} not in {sorted(STRUCTURAL)}")
+    cur = n.get("structural_type")
+    if cur == new:
+        die(f"{n['id']} is already {new!r} — nothing to repair")
+    if "cascade" in (cur, new):
+        die("a cascade root's structural_type is not repairable in place — exactly one root "
+            "exists, and re-typing one silently mints or removes it. Mint the successor and "
+            "`supersede` onto it")
+    if (n.get("outcome") or {}).get("verdict"):
+        die(f"{n['id']} carries a recorded verdict and keeps the shape it was graded as; "
+            f"supersede it instead")
+    kids = [f.stem for f in d.glob("*.json")
+            if json.loads(f.read_text(encoding="utf-8")).get("parent") == n["id"]]
+    if new == "droplet" and kids:
+        die(f"{n['id']} has {len(kids)} child(ren) {sorted(kids)[:5]}, so it cannot become a "
+            f"'droplet' — a droplet is ATOMIC and must have zero children (METHODOLOGY §4.1). "
+            f"Re-parent them first if the droplet shape is what you want")
 
 
 def _check_kind_repair(n, new) -> None:

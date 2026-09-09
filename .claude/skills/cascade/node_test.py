@@ -710,7 +710,7 @@ def deep_cycle_is_refused_and_a_deep_chain_is_not() -> bool:
 # settable field — `_check_kind_repair` only lets a record move towards what its own id already
 # claims — so the pin widening here is paired with six refusal cases below, not merely allowed.
 SETTABLE_PIN = {"status", "title", "objective", "risky", "require_children_complete",
-                "parent", "kind"}
+                "parent", "kind", "structural_type"}
 NULLABLE_PIN = {"parent"}
 # One accepted value per settable field, so "refuse everything" cannot satisfy the range
 # below. A settable field absent from here FAILS: an ungraded settable field is the half of
@@ -720,7 +720,10 @@ SETTABLE_VALUE = {"status": "in_progress", "title": "t2", "objective": "o2",
                   # `kind` accepts only a value the node's own id already licenses. The narrow
                   # fixture does not name a lens, so `plan` is the control that must pass; every
                   # lens value must refuse on it, which the cases below pin.
-                  "kind": "plan"}
+                  "kind": "plan",
+                  # The narrow fixture is a droplet with no children, so widening it
+                  # to a segment is the control that must pass.
+                  "structural_type": "segment"}
 NARROW = "PC-NARROW"
 
 
@@ -2475,6 +2478,25 @@ R = [
          after=lambda d: node(d, "PC-B1")["sizing"]
          == {"prod_symbols": 5, "prod_loc": 150, "test_loc": 350, "prod_files": 1}
          and node(d, "PC-B1")["sizing_rederived"][-1]["by"] == "planner-astra"),
+
+    # --- `structural_type` REPAIR. Same shape as `kind`: create-only because a wrong value
+    # corrupts the tree, repairable only towards what the TREE already shows. A supersede left
+    # `SB-A-v2` typed `droplet` while holding 33 adopted children, and §4.1 makes a droplet
+    # atomic — the record asserted something the tree contradicted, with no way to fix it. ---
+    case("a droplet holding children REFUSES staying a droplet's shape", "REFUSE",
+         "set", "--id", "PC-B1", "--field", "structural_type", "--value", "droplet",
+         pre=[("set", "--id", "PC-B1", "--field", "structural_type", "--value", "segment"),
+              ("create", "--id", "PC-KID", "--cascade", "fx", "--parent", "PC-B1",
+               "--structural-type", "droplet", "--kind", "build", "--title", "kid",
+               "--objective", "a child", "--acceptance", "placeholder")],
+         out_has="must have zero children"),
+    # THE TREE IS THE AUTHORITY, not the caller — the child count is read from real records.
+    case("a childless droplet may widen to a segment", "OK",
+         "set", "--id", "PC-B1", "--field", "structural_type", "--value", "segment",
+         after=lambda d: node(d, "PC-B1")["structural_type"] == "segment"),
+    case("a cascade root's structural_type REFUSES repair in place", "REFUSE",
+         "set", "--id", "PC", "--field", "structural_type", "--value", "segment",
+         out_has="not repairable in place"),
 
     # --- SUPERSEDE ADOPTS THE CHILDREN. Re-pointing only `blocked_by` leaves the successor an
     # EMPTY JOIN — `require_children_complete` with nothing naming it as parent — so it completes
