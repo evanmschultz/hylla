@@ -1499,6 +1499,54 @@ mod tests {
         assert_eq!(branch, "main");
     }
 
+    /// `LibsqlError`'s `Display` is the SECOND renderer of the abandon remedy,
+    /// and the operator pastes what it prints. Two hand-kept copies of one
+    /// operator instruction is how an unrunnable spelling once survived a fix,
+    /// so the assertion is byte identity with the PORT's function: whatever the
+    /// port's own hostile-key and control-byte oracles prove about that string
+    /// then holds here too, and a second literal cannot appear unobserved.
+    #[test]
+    fn checkpoint_version_refusal_renders_the_ports_remedy_for_a_hostile_key() {
+        for artifact in [
+            ArtifactRef {
+                artifact_id: "github.com/me/foo bar;touch pwned".into(),
+                branch: "de'v\"$(id)`id`".into(),
+            },
+            ArtifactRef {
+                artifact_id: "github.com/me/foo\u{0}bar".into(),
+                branch: "main".into(),
+            },
+            ArtifactRef {
+                artifact_id: "github.com/me/foo".into(),
+                branch: "ma\nin".into(),
+            },
+            ArtifactRef {
+                artifact_id: "github.com/me/foo".into(),
+                branch: "ma\u{7f}in".into(),
+            },
+        ] {
+            let rendered = LibsqlError::IngestPayloadVersionUnsupported {
+                artifact: artifact.clone(),
+                candidate: 3_000_000,
+                found: 9,
+                expected: 1,
+            }
+            .to_string();
+            let (_, remedy) = rendered
+                .rsplit_once("remedy: ")
+                .expect("refusal renders a remedy");
+            assert_eq!(
+                remedy,
+                hylla_storage::error::abandon_ingest_remedy(&artifact, 3_000_000),
+                "adapter drifted from the port's one remedy"
+            );
+            assert!(
+                !remedy.bytes().any(|b| b < 0x20 || b == 0x7f),
+                "control byte reached the pasteable remedy: {remedy:?}"
+            );
+        }
+    }
+
     #[test]
     fn scope_columns_corpus_scope_is_empty_strings() {
         let (kind, id, branch) = scope_columns(&Scope::Corpus);

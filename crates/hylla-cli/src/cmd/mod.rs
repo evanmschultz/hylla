@@ -453,17 +453,45 @@ mod tests {
         }
     }
 
+    /// A shell execs the first word of any line it can lex, whatever that word
+    /// spells — so every nonempty token counts. Deliberately liberal: this
+    /// predicate gates a REFUTATION, and a narrow reading of "executable" would
+    /// let a pasteable command through as harmless prose.
+    fn names_an_executable(token: &str) -> bool {
+        !token.is_empty()
+    }
+
     /// A control byte cannot be quoted, so the operator gets no command to
-    /// paste — never one whose bytes the pty acts on.
+    /// paste — never one whose bytes the pty acts on. The property is
+    /// UNRUNNABLE, not unbranded: a fallback that names no binary of ours is
+    /// still whatever the operator's shell runs if it lexes as a command line.
+    /// Oracle is therefore the lexer — a line that does not lex leaves a shell
+    /// waiting for the close with nothing to execute, and a line that lexes to
+    /// no words is no command at all.
     #[test]
     fn remedy_referent_renders_no_command_for_a_control_byte_key() {
-        let artifact = hylla_model::ArtifactRef {
-            artifact_id: "github.com/me/foo".into(),
-            branch: "ma\nin".into(),
-        };
-        let remedy = hylla_storage::error::abandon_ingest_remedy(&artifact, 3_000_000);
-        assert!(!remedy.contains("hylla"), "rendered a command: {remedy:?}");
-        assert!(Cli::try_parse_from(remedy.split_whitespace()).is_err());
+        for branch in ["ma\nin", "ma\u{0}in", "ma\u{7f}in"] {
+            let artifact = hylla_model::ArtifactRef {
+                artifact_id: "github.com/me/foo".into(),
+                branch: branch.into(),
+            };
+            let remedy = hylla_storage::error::abandon_ingest_remedy(&artifact, 3_000_000);
+            let runnable = match shlex::split(&remedy) {
+                None => false,
+                Some(tokens) => tokens
+                    .first()
+                    .is_some_and(|first| names_an_executable(first)),
+            };
+            assert!(
+                !runnable,
+                "fallback lexes as a runnable command line: {remedy:?}"
+            );
+            assert!(
+                !remedy.bytes().any(|b| b < 0x20 || b == 0x7f),
+                "control byte reached the rendered string: {remedy:?}"
+            );
+            assert!(Cli::try_parse_from(remedy.split_whitespace()).is_err());
+        }
     }
 
     /// Through the REAL command tree, not the `Args`-flatten harness
