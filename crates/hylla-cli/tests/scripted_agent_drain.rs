@@ -67,6 +67,10 @@ fn ingest_two_level_fixture(dir: &Path, config_path: &Path) {
     )
     .expect("write fixture source file");
 
+    // `embeddings`, never the `full` default: this setup MUST leave the nodes
+    // unsummarized, because unsummarized nodes are the work the agent under
+    // test exists to drain. An enrichment route here would consume the chain
+    // before the agent ever saw it.
     let ingest = Command::new(env!("CARGO_BIN_EXE_hylla"))
         .args([
             "--config",
@@ -74,6 +78,8 @@ fn ingest_two_level_fixture(dir: &Path, config_path: &Path) {
             "ingest",
             "repo",
             repo_dir.to_str().unwrap(),
+            "--mode",
+            "embeddings",
             "--artifact-id",
             ARTIFACT,
             "--branch",
