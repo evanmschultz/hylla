@@ -1,28 +1,41 @@
 //! `hylla workflow run <workflow-id>` — ADMITS the presented capability against
-//! the requested scope, then resolves the DECLARED workflow definition named by
-//! `workflow-id` out of `settings.db`.
+//! the requested scope, resolves the DECLARED workflow definition named by
+//! `workflow-id` out of `settings.db`, composes the spawner and the run over the
+//! declarations the config cascade supplies, and DRIVES that run to a terminal
+//! disposition.
 //!
 //! HARDCODE NOTHING (HYLLA.md §1, supreme): `workflow_id` NAMES a
 //! user-declared definition; nothing about a workflow's shape — no route, no
-//! fusion, no judge, no hook, no taxonomy — appears in this module. A missing
+//! fusion, no judge, no hook, no taxonomy — appears in this module, and every
+//! resource bound, policy root and path comes off the cascade. A missing
 //! declaration is a fail-loud error, NEVER a compiled-in default.
 //!
-//! Admission is separate from execution: this handler returns the resolved
-//! [`WorkflowDefinition`] and spawns nothing. Engine assembly lives in
-//! `hylla-runtime`, so an unadmitted, undeclared or malformed workflow fails
-//! before a run dir exists or any authority is spent.
+//! The spawn-scoped half of the route table is supplied EMPTY here. Those six
+//! fields — prompt text, agent identity, live tool schemas, credentials — have no
+//! per-route source, so synthesizing them would spawn an agent under a
+//! declaration nobody wrote. `resolve_route_table` therefore REFUSES by name for
+//! every persisted route, which is loud rather than papered over.
 //!
-//! ADMISSION FIRST, before the settings read: a request nobody granted must not
-//! be able to prove a definition exists by which error it gets back.
+//! ADMISSION FIRST, before the settings read and before anything is composed: a
+//! request nobody granted must not be able to prove a definition exists by which
+//! error it gets back, nor touch state before its authority is checked.
+
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use anyhow::Context;
 use camino::Utf8Path;
 use clap::Args;
 use clap::builder::NonEmptyStringValueParser;
 use hylla_audit::AuditDb;
+use hylla_config::{resolve_policy_root, resolve_workflow_run_bounds};
 use hylla_model::ArtifactRef;
 use hylla_runtime::admission::admit;
-use hylla_workflow::WorkflowDefinition;
+use hylla_runtime::run::{
+    RunComposition, SpawnerComposition, admit_run, resolve_spawner, run_admitted,
+};
+use hylla_workflow::{CancelToken, EventEmitter, RetryPolicy, RunStatus, WorkflowDefinition};
+use serde::Serialize;
 
 use crate::cmd::common;
 
@@ -58,12 +71,64 @@ pub struct WorkflowArgs {
     /// of every `Report`, `tracing` call and `context()` string on every arm.
     #[arg(long, value_parser = NonEmptyStringValueParser::new())]
     pub capability: String,
+    /// Replay seed pinning every conditional predicate's deterministic clock and
+    /// rng for THIS run. MANDATORY with NO default, exactly as `--branch` is:
+    /// the seed is part of a run's replay identity, so a compiled one would pin
+    /// every run ever executed on this install to a single identity and make one
+    /// run's conditional cache entries hit under another's inputs. An absent
+    /// seed is a typed clap refusal, never a value Hylla picked.
+    #[arg(long)]
+    pub hook_seed: u64,
 }
 
-/// Admits the presented capability, then resolves `args.workflow_id` to its
-/// declared [`WorkflowDefinition`] under the `settings.db` that `hylla-config`'s
-/// cascade (via [`common::open_settings_db`], the SOLE env/config reader —
-/// never `std::env` here) locates.
+/// What `hylla workflow run` tells the operator: the DECLARATION it resolved and
+/// the RUN it drove.
+///
+/// The run id is the join key into the `settings.db` workflow event log the
+/// emitter wrote — the durable evidence the run happened — so an operator (or a
+/// test) can read the log for exactly the run they were told about.
+///
+/// Carries neither the `definition` body (an unbounded user declaration) nor
+/// `--capability` (secret-class: never logged, never persisted, never reported).
+#[derive(Debug, Serialize)]
+pub struct WorkflowRunReport {
+    /// The declared id that was resolved and run.
+    pub workflow_id: String,
+    /// The declaration's human-facing name.
+    pub name: String,
+    /// The definition-format schema version the declaration carries.
+    pub schema_version: i64,
+    /// The admitted run's id — the `run_id` every event row carries.
+    pub run_id: String,
+    /// Terminal disposition of the driven run.
+    pub status: RunStatus,
+    /// Failure detail when the disposition is `failed`. Reported rather than
+    /// dropped: a disposition whose reason is invisible is a silent cap.
+    pub error: Option<String>,
+}
+
+/// Admits the presented capability, resolves `args.workflow_id` to its declared
+/// [`WorkflowDefinition`] under the `settings.db` that `hylla-config`'s cascade
+/// (via [`common::open_settings_db`], the SOLE env/config reader — never
+/// `std::env` here) locates, composes the spawner and the run over the declared
+/// bounds and paths, and DRIVES the admitted run to a terminal disposition.
+///
+/// ADMISSION RUNS TWICE, and both calls are read-only. The first is the AUTHORITY
+/// GATE and is what fixes the ordering: it runs before `settings.db` is opened,
+/// so an unauthorized caller cannot learn from the error shape whether a
+/// definition exists. The second, [`admit_run`], is the PROOF MINT — it is the
+/// only constructor of the unforgeable `AdmittedRun`, and it binds the admitted
+/// lineage to the definition that was loaded, so assembly cannot later be handed a
+/// different one. Neither call mutates, so the repetition costs a lookup and buys
+/// both properties.
+///
+/// The route table's spawn-scoped half is supplied EMPTY (see the module doc), so
+/// a persisted `agent_routes` row is a typed
+/// [`hylla_runtime::RuntimeError::MissingSpawnInputs`] naming the key — the
+/// refusal comes from `resolve_route_table`, not from a rule restated here.
+///
+/// EVERY resource bound, the policy-asset root, the run tree and the step-cache
+/// root are RESOLVED from the cascade; this module picks none of them.
 ///
 /// Resolution goes through [`WorkflowDefinition::load`], never the raw
 /// `workflow_defs` row: the row's indexed `id`/`schema_version` columns are
@@ -88,16 +153,20 @@ pub struct WorkflowArgs {
 /// # Errors
 /// Empty/invalid `--artifact-id`/`--branch`, audit-db resolution/open failure,
 /// a refused capability, settings-db open failure, a stored declaration that
-/// fails the envelope/schema-version/validation gates, or no definition declared
-/// under `workflow_id`.
+/// fails the envelope/schema-version/validation gates, no definition declared
+/// under `workflow_id`, an undeclared or invalid run bound / policy root, a
+/// persisted route with no spawn inputs, or an engine fault that stopped the run
+/// being driven at all. A run that was driven and FAILED is an `Ok` report
+/// carrying that disposition, never an `Err`.
 pub async fn run(
     config_path: Option<&Utf8Path>,
     args: WorkflowArgs,
-) -> anyhow::Result<WorkflowDefinition> {
+) -> anyhow::Result<WorkflowRunReport> {
     let artifact = ArtifactRef::new(args.artifact_id, args.branch)
         .context("construct ArtifactRef from --artifact-id/--branch")?;
     let id = args.workflow_id;
-    let audit_path = common::resolve_dirs(config_path)?.audit_db().path;
+    let dirs = common::resolve_dirs(config_path)?;
+    let audit_path = dirs.audit_db().path;
     let audit = AuditDb::open(&audit_path)
         .await
         .with_context(|| format!("open audit db at {audit_path}"))?;
@@ -119,8 +188,9 @@ pub async fn run(
             artifact.artifact_id, artifact.branch, args.snapshot
         )
     })?;
+
     let db = common::open_settings_db(config_path).await?;
-    WorkflowDefinition::load(&db, &id)
+    let definition = WorkflowDefinition::load(&db, &id)
         .await
         .with_context(|| format!("read declared workflow {id} from settings.db"))?
         .with_context(|| {
@@ -128,7 +198,79 @@ pub async fn run(
                 "no workflow declared under id {id} in settings.db (scope {}/{} @{})",
                 artifact.artifact_id, artifact.branch, args.snapshot
             )
-        })
+        })?;
+    let admitted = admit_run(
+        &audit,
+        &args.capability,
+        definition,
+        &artifact.artifact_id,
+        &artifact.branch,
+        args.snapshot,
+    )
+    .await
+    .with_context(|| format!("bind the admitted lineage of workflow {id} to its declaration"))?;
+    let name = admitted.definition().name.clone();
+    let schema_version = admitted.definition().schema_version;
+
+    let cascade = common::build_cascade(config_path)?;
+    let bounds = resolve_workflow_run_bounds(&cascade)
+        .context("resolve the declared workflow-run bounds")?;
+    let policy_root =
+        resolve_policy_root(&cascade).context("resolve the declared lagom policy-asset root")?;
+
+    let spawner = resolve_spawner(SpawnerComposition {
+        settings: db.clone(),
+        audit,
+        policy_root: policy_root.path.into_std_path_buf(),
+        run_root: dirs.agent_runs().path.into_string(),
+        // EMPTY by design — see the module doc. Every persisted route refuses
+        // by name rather than being completed with values nobody declared.
+        spawn_inputs: HashMap::new(),
+        spawn_concurrency: bound(&bounds.spawn_concurrency.value, "spawn_concurrency")?,
+    })
+    .await
+    .context("resolve the declared agent routes into a spawner")?;
+
+    let emitter = EventEmitter::new(
+        db,
+        bound(&bounds.emitter_capacity.value, "emitter_capacity")?,
+    );
+    let driven = run_admitted(
+        &admitted,
+        RunComposition {
+            spawner,
+            step_cache_root: dirs.step_cache().path.into_std_path_buf(),
+            step_concurrency: bound(&bounds.step_concurrency.value, "step_concurrency")?,
+            emitter: Arc::new(emitter),
+            hook_seed: args.hook_seed,
+            retry: RetryPolicy {
+                max_retries: bounds.max_retries.value,
+                base_backoff_ms: bounds.base_backoff_ms.value,
+                max_backoff_ms: bounds.max_backoff_ms.value,
+            },
+        },
+        CancelToken::new(),
+    )
+    .await
+    .with_context(|| format!("drive admitted run of workflow {id}"))?;
+
+    Ok(WorkflowRunReport {
+        workflow_id: id,
+        name,
+        schema_version,
+        run_id: driven.run_id,
+        status: driven.status,
+        error: driven.error,
+    })
+}
+
+/// Narrows a resolved `u64` bound to the `usize` its consumer takes, fail-loud.
+///
+/// `as` would truncate on a 32-bit host and hand the engine a bound the operator
+/// never declared — silently, and in the direction that schedules less work.
+fn bound(value: &u64, key: &str) -> anyhow::Result<usize> {
+    usize::try_from(*value)
+        .with_context(|| format!("declared workflow.run.{key} = {value} exceeds this host's usize"))
 }
 
 #[cfg(test)]
@@ -163,12 +305,36 @@ mod tests {
             "1",
             "--capability",
             "cap-token",
+            "--hook-seed",
+            "42",
         ]);
         assert_eq!(parsed.args.workflow_id, "wf1");
         assert_eq!(parsed.args.artifact_id, "a");
         assert_eq!(parsed.args.branch, "main");
         assert_eq!(parsed.args.snapshot, 1);
         assert_eq!(parsed.args.capability, "cap-token");
+        assert_eq!(parsed.args.hook_seed, 42);
+    }
+
+    /// GUARD: the replay seed has NO default. A compiled seed would pin every run
+    /// on this install to one replay identity, so its absence must be a typed
+    /// refusal exactly as an absent `--capability` is.
+    #[test]
+    fn missing_hook_seed_is_rejected_not_defaulted() {
+        let err = Harness::try_parse_from([
+            "hylla-workflow-run",
+            "wf1",
+            "--artifact-id",
+            "a",
+            "--branch",
+            "main",
+            "--snapshot",
+            "1",
+            "--capability",
+            "cap-token",
+        ])
+        .expect_err("absent --hook-seed must be rejected");
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
     }
 
     /// An empty `--branch` is a typed clap rejection, NOT a silent default to
@@ -186,6 +352,8 @@ mod tests {
             "1",
             "--capability",
             "cap-token",
+            "--hook-seed",
+            "0",
         ])
         .expect_err("empty --branch must be rejected");
         // clap 4.6 `NonEmptyStringValueParser` → `Error::empty_value` →
@@ -207,6 +375,10 @@ mod tests {
             "dev",
             "--snapshot",
             "7",
+            // Supplied so `--capability` is the ONLY absent required arg and the
+            // refusal is attributable to it.
+            "--hook-seed",
+            "0",
         ])
         .expect_err("absent --capability must be rejected");
         assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
@@ -227,6 +399,8 @@ mod tests {
             "7",
             "--capability",
             "",
+            "--hook-seed",
+            "0",
         ])
         .expect_err("empty --capability must be rejected");
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
@@ -250,7 +424,11 @@ mod tests {
     const SNAPSHOT: i64 = 271_828_182;
 
     /// Pins `data_dir` into the sandbox so neither db lands in the platform
-    /// app_data_dir.
+    /// app_data_dir, and declares the lagom policy root the run leg resolves.
+    ///
+    /// The policy root is a REQUIRED declaration (`resolve_policy_root` refuses an
+    /// absent one rather than guessing), so it is pinned into the sandbox too — a
+    /// value outside it would reach assets this test does not own.
     fn pinned_config(dir: &std::path::Path) -> camino::Utf8PathBuf {
         assert!(
             std::env::var_os("HYLLA_DATA_DIR").is_none(),
@@ -259,7 +437,11 @@ mod tests {
         let path = camino::Utf8PathBuf::from_path_buf(dir.join("hylla.toml")).unwrap();
         std::fs::write(
             &path,
-            format!("data_dir = {:?}\n", dir.join("state").to_str().unwrap()),
+            format!(
+                "data_dir = {:?}\n[lagom]\npolicy_root = {:?}\n",
+                dir.join("state").to_str().unwrap(),
+                dir.join("policies").to_str().unwrap(),
+            ),
         )
         .unwrap();
         path
@@ -305,6 +487,7 @@ mod tests {
             branch: BRANCH.to_owned(),
             snapshot: SNAPSHOT,
             capability: capability.to_owned(),
+            hook_seed: 0xd6_2c_9a_11,
         }
     }
 
@@ -369,11 +552,14 @@ mod tests {
             "a minted capability leaked: {rendered}"
         );
 
-        let def = run(Some(&config), args(&minted.token))
+        let report = run(Some(&config), args(&minted.token))
             .await
             .expect("the minted capability admits and the declaration resolves");
-        assert_eq!(def.id, WF_ID);
-        assert_eq!(def.name, "Declared");
+        assert_eq!(report.workflow_id, WF_ID);
+        assert_eq!(report.name, "Declared");
+        // The run id is the ADMITTED lineage's, read off the grant rather than
+        // minted here — a run cannot execute under an identity nobody granted.
+        assert_eq!(report.run_id, minted.record.workflow_run_id);
     }
 
     /// THE ORACLE. A `workflow_defs` row whose stored body's `schema_version`
@@ -414,10 +600,10 @@ mod tests {
             .expect("mint and record the grant both arms are admitted under");
         drop(audit);
 
-        let def = run(Some(&config), args(&minted.token))
+        let report = run(Some(&config), args(&minted.token))
             .await
             .expect("CONTROL: the well-formed declaration resolves");
-        assert_eq!(def.id, WF_ID);
+        assert_eq!(report.workflow_id, WF_ID);
 
         // Implausible as a real version, so an envelope read that happened to
         // agree could not be a coincidence.
