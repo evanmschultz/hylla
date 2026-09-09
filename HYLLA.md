@@ -808,6 +808,25 @@ refresh for uncommitted drops (`docs/CASCADE_METHODOLOGY.md` §11.1). The graph 
 consumers re-read it after update.
 Hylla = the PRODUCT — never the agents' code-understanding tool.
 
+> **⏳ TEMPORARY — DELETE THIS BLOCK WHEN GRAPHIFY IS REMOVED.**
+> **GRAPHIFY IS SCAFFOLDING, AND IT IS FOR CODE.** It exists so agents can understand this
+> repository until Hylla can do that job itself. It goes away — the plan is replacement, not
+> coexistence.
+> **THE EXIT CONDITION IS TWO THINGS, BOTH PROVEN, NEITHER ASSUMED:** Hylla dogfoods itself, AND
+> Hylla is at PARITY OR BETTER. **Parity's named gate is genuine TOPOLOGICAL community detection**
+> (`docs/cascades/16-…-community-detection`, DL-173 R2 Unit B) — graphify has communities and Hylla
+> does not, so until that ships the comparison cannot honestly be made. Vector search is the axis
+> where Hylla is already ahead: graphify cannot do it at all.
+> **CASCADE RECORDS ARE DELIBERATELY OUTSIDE THE GRAPH, AND THAT IS NOT A GAP.** Graphify indexes
+> code. Records are transient process state and become Hylla's own storage once it dogfoods —
+> queryable, with real deprecation, so an agent searching sees CURRENT state and history stays
+> reachable without polluting the answer. **Never read "graphify is fresh" as saying anything about
+> record accuracy; it indexes zero records.** Do not add records to the graph, and do not mint a
+> parallel prose index of them.
+> *Falsifiable: cascade records appearing in `graphify-out/graph.json`; a claim that Hylla reaches
+> graphify parity while no topological community detection ships; graphify retained after both exit
+> conditions are proven.*
+
 ## 8. Rust development rules
 
 - Errors: `thiserror` typed/library, `anyhow` bin edges only; wrap with context; branch typed
