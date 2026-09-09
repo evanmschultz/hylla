@@ -24,8 +24,8 @@ use anyhow::Context;
 use camino::Utf8Path;
 use hylla_config::{
     Cascade, DataDirs, EMBED_BATCH_DEFAULTS_TOML, Layer, PathProvenance, Resolved, ResolvedPath,
-    WEIGHTS_DEFAULTS_TOML, WeightsConfig, models, resolve_data_dirs, resolve_git_identity,
-    resolve_weights_config,
+    WEIGHTS_DEFAULTS_TOML, WORKFLOW_RUN_DEFAULTS_TOML, WeightsConfig, models, resolve_data_dirs,
+    resolve_git_identity, resolve_weights_config,
 };
 use hylla_mcp::{CommitIdentity, TrustGate};
 use hylla_settings::SettingsDb;
@@ -66,6 +66,13 @@ const DEFAULT_CONFIG_TOML: &str = "[gdd]\nwal_dir = \".hylla/gdd-wal\"\n";
 /// The embed-batch definition is what makes `hylla ingest` work with NO declared
 /// batch bound: `resolve_max_batch_tokens` reads the cascade and compiles no
 /// fallback, so a CLI that never pushed this layer could not ingest at all.
+///
+/// [`WORKFLOW_RUN_DEFAULTS_TOML`] is here for the same reason and it is the only
+/// thing that makes those bounds real: `SpawnerComposition`/`RunComposition`
+/// take every bound as a caller-resolved declaration, and a definition that
+/// existed in `hylla-config` but was never folded in HERE would reach no binary
+/// — `resolve_workflow_run_bounds` would fail-loud `MissingKey` on every
+/// install.
 pub fn build_cascade(config_path: Option<&Utf8Path>) -> anyhow::Result<Cascade> {
     let mut cascade = Cascade::new();
     push_shipped_defaults(&mut cascade)?;
@@ -83,6 +90,10 @@ fn push_shipped_defaults(cascade: &mut Cascade) -> anyhow::Result<()> {
     cascade.push(
         Layer::defaults(EMBED_BATCH_DEFAULTS_TOML)
             .context("build the embed-batch defaults layer")?,
+    );
+    cascade.push(
+        Layer::defaults(WORKFLOW_RUN_DEFAULTS_TOML)
+            .context("build the workflow-run defaults layer")?,
     );
     Ok(())
 }
@@ -1327,6 +1338,102 @@ mod tests {
         assert_eq!(w.veracity_weight.value, 1.0);
         assert_eq!(w.activation_weight.value, 0.5);
         assert_eq!(w.decay_floor.value, 0.1);
+    }
+
+    /// Both arms of the run-bounds contract, over the cascade the shipped binary
+    /// itself builds rather than a hand-assembled one — a definition const that
+    /// reached no binary would pass a private cascade and fail here.
+    ///
+    /// One observable serves both: the resolved bounds plus the layer each came
+    /// from. This is the NO-FILE arm: the definition must answer and must report
+    /// ITSELF as the layer that did.
+    ///
+    /// Split from the override arm deliberately. The two arms discriminate only
+    /// when one of them can survive an unfolded definition, and an operator file
+    /// declaring every key does — so a definition that reached no binary reddens
+    /// exactly this test and nothing else.
+    #[test]
+    fn workflow_run_bounds_resolve_from_the_shipped_definition_with_no_operator_file() {
+        let shipped = hylla_config::resolve_workflow_run_bounds(&build_cascade(None).unwrap())
+            .expect("the folded definition answers on a fresh install");
+
+        assert_eq!(shipped.spawn_concurrency.value, 4);
+        assert_eq!(shipped.step_concurrency.value, 8);
+        assert_eq!(shipped.emitter_capacity.value, 1024);
+        assert_eq!(shipped.max_retries.value, 0);
+        assert_eq!(shipped.base_backoff_ms.value, 50);
+        assert_eq!(shipped.max_backoff_ms.value, 5000);
+
+        assert_eq!(
+            shipped.step_concurrency.provenance,
+            hylla_config::Provenance::Default
+        );
+        assert_eq!(
+            shipped.max_backoff_ms.provenance,
+            hylla_config::Provenance::Default
+        );
+    }
+
+    /// The OVERRIDE arm, over the same observable: an operator file declaring
+    /// every key supplies every value and is reported as their provenance.
+    ///
+    /// It declares all six on purpose — leaning on the definition for the rest
+    /// would make this arm fail whenever the no-file arm does, and the pair would
+    /// stop discriminating.
+    #[test]
+    fn an_operator_file_overrides_every_shipped_run_bound_and_reports_file_provenance() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(
+            &path,
+            "[workflow.run]\nspawn_concurrency = 2\nstep_concurrency = 3\n\
+             emitter_capacity = 16\nmax_retries = 5\nbase_backoff_ms = 7\nmax_backoff_ms = 77\n",
+        )
+        .unwrap();
+
+        let declared =
+            hylla_config::resolve_workflow_run_bounds(&build_cascade(Some(&path)).unwrap())
+                .expect("the operator file answers");
+
+        assert_eq!(declared.spawn_concurrency.value, 2);
+        assert_eq!(declared.step_concurrency.value, 3);
+        assert_eq!(declared.emitter_capacity.value, 16);
+        assert_eq!(declared.max_retries.value, 5);
+        assert_eq!(declared.base_backoff_ms.value, 7);
+        assert_eq!(declared.max_backoff_ms.value, 77);
+
+        assert!(matches!(
+            declared.step_concurrency.provenance,
+            hylla_config::Provenance::File(_)
+        ));
+        assert!(matches!(
+            declared.max_retries.provenance,
+            hylla_config::Provenance::File(_)
+        ));
+    }
+
+    /// A zero bound in the OPERATOR's own file is refused by name, through the
+    /// binary's cascade — the refusal is not a property of the definition layer.
+    ///
+    /// Declares all six keys so the refusal is provably about the zero and not
+    /// about a key the file happened to omit.
+    #[test]
+    fn a_zero_run_bound_in_the_operator_file_is_refused_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(
+            &path,
+            "[workflow.run]\nspawn_concurrency = 2\nstep_concurrency = 0\n\
+             emitter_capacity = 16\nmax_retries = 5\nbase_backoff_ms = 7\nmax_backoff_ms = 77\n",
+        )
+        .unwrap();
+
+        let err = hylla_config::resolve_workflow_run_bounds(&build_cascade(Some(&path)).unwrap())
+            .expect_err("zero schedules nothing; it is never `unlimited`");
+        assert!(
+            matches!(err, hylla_config::ConfigError::InvalidCap { key, value }
+                if key == hylla_config::STEP_CONCURRENCY_KEY && value == 0)
+        );
     }
 
     /// A `[weights]` override in the `--config` TOML beats the compiled-in
