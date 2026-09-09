@@ -30,6 +30,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::json;
 
 use hylla_settings::SettingsDb;
+use hylla_workflow::engine::RunAdmission;
 use hylla_workflow::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, Board, CancelToken,
     DEFINITION_SCHEMA_VERSION, Edge, Engine, EventEmitter, EventName, Graph, Inputs, Node,
@@ -101,13 +102,44 @@ fn sel(step: &str) -> Selector {
 
 /// A frozen run spec pinning a demo artifact/branch (ArtifactRef non-empty).
 fn spec(run_id: String, definition: WorkflowDefinition) -> RunSpec {
-    RunSpec {
-        run_id,
-        definition,
-        artifact_id: "github.com/hylla/demo".into(),
-        branch: "main".into(),
-        snapshot: 1,
-        hook_seed: 0,
+    RunSpec::admitted(
+        &StubAdmission {
+            run_id,
+            definition,
+            artifact_id: "github.com/hylla/demo".into(),
+            branch: "main".into(),
+            snapshot: 1,
+        },
+        0,
+    )
+}
+
+/// Stands in for `hylla_runtime::run::AdmittedRun`, unreachable from here because
+/// `hylla-runtime` depends on this crate. A demo still goes through the mint: a
+/// `RunSpec` is never built from a definition alone.
+struct StubAdmission {
+    run_id: String,
+    definition: WorkflowDefinition,
+    artifact_id: String,
+    branch: String,
+    snapshot: i64,
+}
+
+impl RunAdmission for StubAdmission {
+    fn run_id(&self) -> &str {
+        &self.run_id
+    }
+    fn definition(&self) -> &WorkflowDefinition {
+        &self.definition
+    }
+    fn artifact_id(&self) -> &str {
+        &self.artifact_id
+    }
+    fn branch(&self) -> &str {
+        &self.branch
+    }
+    fn snapshot(&self) -> i64 {
+        self.snapshot
     }
 }
 

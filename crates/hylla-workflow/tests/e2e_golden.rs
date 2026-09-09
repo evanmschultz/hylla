@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hylla_settings::SettingsDb;
+use hylla_workflow::engine::RunAdmission;
 use hylla_workflow::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, Arm, Board, CancelToken,
     DEFINITION_SCHEMA_VERSION, Edge, Engine, EventEmitter, EventName, Graph, Inputs, Node,
@@ -254,13 +255,45 @@ fn golden_def() -> WorkflowDefinition {
 /// A run spec with the given ids/seed; artifact/branch/snapshot pinned constant
 /// so the run identity (and thus the golden `content_hash`) is stable.
 fn spec(run_id: &str, def: WorkflowDefinition, seed: u64) -> RunSpec {
-    RunSpec {
-        run_id: run_id.into(),
-        definition: def,
-        artifact_id: "github.com/acme/repo".into(),
-        branch: "main".into(),
-        snapshot: 7,
-        hook_seed: seed,
+    RunSpec::admitted(
+        &StubAdmission {
+            run_id: run_id.into(),
+            definition: def,
+            artifact_id: "github.com/acme/repo".into(),
+            branch: "main".into(),
+            snapshot: 7,
+        },
+        seed,
+    )
+}
+
+/// Stands in for `hylla_runtime::run::AdmittedRun`, which this crate's tests cannot
+/// reach (`hylla-runtime` depends on this crate, not the reverse). Exercises the same
+/// external-caller path production uses: a `RunSpec` is minted from a proof, never
+/// from a definition alone.
+struct StubAdmission {
+    run_id: String,
+    definition: WorkflowDefinition,
+    artifact_id: String,
+    branch: String,
+    snapshot: i64,
+}
+
+impl RunAdmission for StubAdmission {
+    fn run_id(&self) -> &str {
+        &self.run_id
+    }
+    fn definition(&self) -> &WorkflowDefinition {
+        &self.definition
+    }
+    fn artifact_id(&self) -> &str {
+        &self.artifact_id
+    }
+    fn branch(&self) -> &str {
+        &self.branch
+    }
+    fn snapshot(&self) -> i64 {
+        self.snapshot
     }
 }
 

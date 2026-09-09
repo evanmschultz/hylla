@@ -406,28 +406,130 @@ pub trait AgentSpawner: Send + Sync {
     ) -> impl Future<Output = Result<AgentOutcome, AgentSpawnError>> + Send;
 }
 
+/// The admission PROOF a [`RunSpec`] is minted from — the run's identity and its
+/// whole corpus scope, read off the proof rather than re-supplied.
+///
+/// Exists because `hylla-runtime` depends on THIS crate, so the seal cannot be
+/// spelled as `Engine::new` taking `AdmittedRun` (dependency cycle). Inverting it
+/// into a trait lets the unforgeable proof stay in `hylla-runtime` while the
+/// constructor that consumes it stays here.
+///
+/// COVERAGE LIMIT, stated because a docstring claiming more would stop the search
+/// for the hole: this trait is `pub` and NOT sealed — a private supertrait would
+/// lock out `hylla-runtime` too, which is the one crate that must implement it.
+/// So an outside crate CAN implement it. What that buys is not nothing and is not
+/// everything: driving a run becomes an explicit type-level assertion that
+/// something was admitted, instead of a struct literal over a definition that
+/// asserts nothing. The unforgeability lives on `hylla_runtime::run::AdmittedRun`,
+/// whose fields are private and whose sole mint is `admit_run`.
+pub trait RunAdmission {
+    /// Stable run id — the admitted workflow run, never an agent run.
+    fn run_id(&self) -> &str;
+    /// The definition the capability was checked against.
+    fn definition(&self) -> &WorkflowDefinition;
+    /// Artifact the capability was granted over.
+    fn artifact_id(&self) -> &str;
+    /// Branch within that artifact.
+    fn branch(&self) -> &str;
+    /// Snapshot the grant is pinned to.
+    fn snapshot(&self) -> i64;
+}
+
 /// One workflow run's frozen inputs. `definition` is taken BY VALUE and never
 /// re-read — the def-snapshot pin (AC6).
+///
+/// EVERY FIELD IS PRIVATE AND [`RunSpec::admitted`] IS THE ONLY CONSTRUCTOR, so
+/// from outside this crate a run cannot be DRIVEN from a definition alone — DL-283
+/// wants an unadmitted run unexpressible, not merely refused by whichever entry
+/// point happens to ask. Restoring a public field, or adding a proof-free
+/// constructor, makes the two `compile_fail` locks below COMPILE and therefore
+/// fail.
+///
+/// The types are nameable from outside, so those locks cannot pass merely because
+/// a path is wrong:
+///
+/// ```
+/// fn nameable<A: hylla_workflow::engine::RunAdmission>(
+///     admission: &A,
+///     _: &hylla_workflow::WorkflowDefinition,
+/// ) -> hylla_workflow::RunSpec {
+///     hylla_workflow::RunSpec::admitted(admission, 0)
+/// }
+/// ```
+///
+/// No struct literal: the fields are private.
+///
+/// ```compile_fail
+/// fn forge(definition: hylla_workflow::WorkflowDefinition) -> hylla_workflow::RunSpec {
+///     hylla_workflow::RunSpec {
+///         run_id: "r".to_string(),
+///         definition,
+///         artifact_id: "a".to_string(),
+///         branch: "main".to_string(),
+///         snapshot: 1,
+///         hook_seed: 0,
+///     }
+/// }
+/// ```
+///
+/// No proof-free constructor: an admission is the only way in.
+///
+/// ```compile_fail
+/// fn forge(definition: hylla_workflow::WorkflowDefinition) -> hylla_workflow::RunSpec {
+///     hylla_workflow::RunSpec::new(
+///         "r".to_string(),
+///         definition,
+///         "a".to_string(),
+///         "main".to_string(),
+///         1,
+///         0,
+///     )
+/// }
+/// ```
+///
+/// COVERAGE LIMIT: this binds callers OUTSIDE this crate only — in-crate code can
+/// still name the private fields — and it constrains EXPRESSIBILITY, not whether
+/// the admission decision itself was correct, which the admission suite owns.
 #[derive(Debug, Clone)]
 pub struct RunSpec {
     /// Stable run id (cache namespace + event `run_id`).
-    pub run_id: String,
+    run_id: String,
     /// The frozen definition to execute (its `id` is the run's `workflow_id`).
-    pub definition: WorkflowDefinition,
+    definition: WorkflowDefinition,
     /// Pinned artifact id every spawn is lagom-scoped to (G14-D). MANDATORY — a
     /// workflow run always pins ONE artifact; the engine folds it (with the
     /// definition id) into each spawn's [`SpawnAuthority`], never inventing one.
-    pub artifact_id: String,
+    artifact_id: String,
     /// Pinned branch handed to every agent spawn.
-    pub branch: String,
+    branch: String,
     /// Pinned snapshot handed to every agent spawn.
-    pub snapshot: i64,
+    snapshot: i64,
     /// Explicit replay seed pinning EVERY conditional predicate's deterministic
     /// clock/rng for this run (W9-D AC5). Explicit (not derived) so a run can be
     /// byte-replayed by reusing the seed, and a fresh seed forces a conditional
     /// cache miss (AC6/AC7). Threaded into each [`HookRuntime`]; leaf steps ignore
     /// it (no hook).
-    pub hook_seed: u64,
+    hook_seed: u64,
+}
+
+impl RunSpec {
+    /// Mint the frozen run inputs from an admission proof.
+    ///
+    /// Every scope field is CARRIED THROUGH VERBATIM, never defaulted or
+    /// substituted: a placeholder here would lagom-pin every spawn to a scope no
+    /// capability was minted for, and would also hide an empty declaration from the
+    /// engine door that exists to fail loud on it. `hook_seed` is the one field
+    /// admission has nothing to say about, so it is the only argument.
+    pub fn admitted<A: RunAdmission + ?Sized>(admission: &A, hook_seed: u64) -> Self {
+        Self {
+            run_id: admission.run_id().to_string(),
+            definition: admission.definition().clone(),
+            artifact_id: admission.artifact_id().to_string(),
+            branch: admission.branch().to_string(),
+            snapshot: admission.snapshot(),
+            hook_seed,
+        }
+    }
 }
 
 /// Terminal disposition of a workflow run (mirrors the harness
@@ -1567,6 +1669,36 @@ mod tests {
         }
     }
 
+    /// A proof standing in for `hylla_runtime::run::AdmittedRun`, so the door test
+    /// can drive the real mint without this crate depending on the one above it.
+    /// Carries whatever scope the test declares, INCLUDING an empty one — that is
+    /// the case the door exists to refuse.
+    struct StubAdmission {
+        run_id: String,
+        definition: WorkflowDefinition,
+        artifact_id: String,
+        branch: String,
+        snapshot: i64,
+    }
+
+    impl RunAdmission for StubAdmission {
+        fn run_id(&self) -> &str {
+            &self.run_id
+        }
+        fn definition(&self) -> &WorkflowDefinition {
+            &self.definition
+        }
+        fn artifact_id(&self) -> &str {
+            &self.artifact_id
+        }
+        fn branch(&self) -> &str {
+            &self.branch
+        }
+        fn snapshot(&self) -> i64 {
+            self.snapshot
+        }
+    }
+
     /// A std-only tempdir guard (no `tempfile` dev-dep): unique per (pid, nanos,
     /// counter); removed on drop.
     struct TmpDir(PathBuf);
@@ -2596,19 +2728,26 @@ mod tests {
     /// non-empty invariant surfaces at the engine, not only the harness.
     #[tokio::test]
     async fn empty_run_fields_rejected_at_engine_door() {
-        let mk = |artifact: &str, branch: &str| RunSpec {
-            run_id: "r".into(),
-            definition: def(
-                "wf",
-                Graph {
-                    nodes: vec![agent("a", "enrichment", Inputs::new())],
-                    edges: vec![],
+        // Driven through the PRODUCTION mint, not a struct literal: the door can
+        // only refuse what the mint carries through, so a mint that substituted a
+        // placeholder for an absent declaration would be invisible to a literal.
+        let mk = |artifact: &str, branch: &str| {
+            RunSpec::admitted(
+                &StubAdmission {
+                    run_id: "r".into(),
+                    definition: def(
+                        "wf",
+                        Graph {
+                            nodes: vec![agent("a", "enrichment", Inputs::new())],
+                            edges: vec![],
+                        },
+                    ),
+                    artifact_id: artifact.into(),
+                    branch: branch.into(),
+                    snapshot: 7,
                 },
-            ),
-            artifact_id: artifact.into(),
-            branch: branch.into(),
-            snapshot: 7,
-            hook_seed: 1,
+                1,
+            )
         };
         // A spawner that must NEVER be reached (rejection precedes any step).
         let (_t1, c1) = cache_dir();

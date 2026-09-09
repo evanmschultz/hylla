@@ -52,6 +52,7 @@ pub mod run {
     use hylla_config::providers::{EnvVarName, resolve_secret_from_env};
     use hylla_harness::{AuthMode, HarnessProfile, SpawnEngine, WorkflowAgentSpawner};
     use hylla_settings::SettingsDb;
+    use hylla_workflow::engine::RunAdmission;
     use hylla_workflow::{
         CancelToken, Engine, EventEmitter, RetryPolicy, RunReport, RunSpec, StepCache,
         WorkflowDefinition,
@@ -156,6 +157,34 @@ pub mod run {
         /// The admitted definition.
         pub fn definition(&self) -> &WorkflowDefinition {
             &self.definition
+        }
+    }
+
+    /// The proof `hylla-workflow` mints a [`RunSpec`] from. This impl is the seam DL-283 asks
+    /// for: `hylla-workflow` cannot depend on this crate, so the unforgeable half stays here and
+    /// only the accessor obligation crosses.
+    ///
+    /// Every value is read off the admission record, so a run cannot execute at a scope its
+    /// capability was not minted for.
+    impl RunAdmission for AdmittedRun {
+        fn run_id(&self) -> &str {
+            &self.record.workflow_run_id
+        }
+
+        fn definition(&self) -> &WorkflowDefinition {
+            &self.definition
+        }
+
+        fn artifact_id(&self) -> &str {
+            &self.record.artifact_id
+        }
+
+        fn branch(&self) -> &str {
+            &self.record.branch
+        }
+
+        fn snapshot(&self) -> i64 {
+            self.record.snapshot
         }
     }
 
@@ -338,15 +367,7 @@ pub mod run {
             composition.retry,
         );
 
-        let record = admitted.record();
-        let spec = RunSpec {
-            run_id: record.workflow_run_id.clone(),
-            definition: admitted.definition().clone(),
-            artifact_id: record.artifact_id.clone(),
-            branch: record.branch.clone(),
-            snapshot: record.snapshot,
-            hook_seed: composition.hook_seed,
-        };
+        let spec = RunSpec::admitted(admitted, composition.hook_seed);
         Ok(engine.run(spec, cancel).await?)
     }
 
