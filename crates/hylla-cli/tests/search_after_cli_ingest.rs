@@ -65,6 +65,11 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
             "ingest",
             "repo",
             repo_dir.to_str().unwrap(),
+            // The tier this step always ran, now named. Search reads structure
+            // and vectors, so summaries would add nothing the regression below
+            // asserts on.
+            "--mode",
+            "embeddings",
             "--artifact-id",
             "github.com/hylla-io/cli-search-regression-fixture",
             "--branch",

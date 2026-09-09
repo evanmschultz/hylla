@@ -233,6 +233,12 @@ fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
             "ingest",
             "repo",
             repo_dir.to_str().unwrap(),
+            // The tier this step always ran, now named. The subject here is
+            // WHERE bytes land, so the narrowest tier that still writes a
+            // corpus and blobs keeps the environment-only declaration above
+            // sufficient.
+            "--mode",
+            "embeddings",
             "--artifact-id",
             "github.com/hylla-io/fresh-install-e2e-fixture",
             "--branch",
