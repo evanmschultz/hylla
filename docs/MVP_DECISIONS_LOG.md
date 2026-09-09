@@ -12488,3 +12488,37 @@ Hylla as a consumable crate, not a formality, and it is tracked as roadmap rathe
 *Falsifiable: a Hylla-side guard, shim or special case compensating for a `lagom` or `bage` defect
 instead of a fix upstream; an owned-package pin held back on 72h grounds; a claim that Hylla is
 crates.io-publishable while any git dependency remains in its manifest.*
+
+## DL-308 · MPL-2.0 IS PERMITTED; STRONG COPYLEFT IS NOT — and minimising MPL is a preference, not a gate (dev-ruled 2026-09-08)
+
+**THE RULING: GPL-2.0/3.0 and AGPL stay rejected in the shipped binary. MPL-2.0 is PERMITTED.
+Hylla is Apache-2.0 end to end, and that is unaffected by an MPL dependency.**
+
+**THE DISTINCTION, because §2's old "no copyleft" wording did not carry it.** Strong copyleft
+(GPL/AGPL) propagates to the WHOLE work — shipping against it would dictate Hylla's own licence, which
+is why it is a hard rejection. MPL-2.0 is FILE-LEVEL: the obligation attaches to that library's own
+source files, so modifying one of THEIR files obliges publishing that modified file, and nothing
+reaches our code. Linking does not infect. **A reader who treats "no copyleft" as covering MPL and
+rips out a working dependency has misread the rule — that risk is exactly why this is written down.**
+
+**MINIMISING MPL IS A STANDING PREFERENCE AND NEVER A BLOCKER.** Prefer a permissive equivalent where
+one exists and the swap is cheap, and record that in the pin's `WHY`. No MPL dependency is a defect,
+nothing is removed on licence grounds alone, and no wave is ever held for one.
+
+**THE MEASURED INVENTORY (audit 2026-09-09, both lockfiles, 1496 entries; ZERO GPL/AGPL anywhere):**
+`nucleo-matcher 0.3.1` — the only DIRECT one, `app/src-tauri/Cargo.toml:36`, terax's fuzzy finder,
+reached from exactly one file, `app/src-tauri/src/modules/fs/search.rs`; a cheap swap candidate ·
+`option-ext 0.2.0` — the only MPL edge in the CLI's own tree, via `dirs -> dirs-sys`, and reportedly
+dropped by `dirs 7.0.0` (UNVERIFIED — check the changelog before claiming the bump removes it) ·
+`cssparser 0.36.0`, `selectors 0.36.1`, `dtoa-short 0.3.5`, `cssparser-macros 0.6.1` — Mozilla CSS
+crates, app-only, transitive (`dom_query` is NOT a direct dependency).
+**`r-efi 6.0.0` IS NOT A COPYLEFT HIT** and must not be recorded as one: it is
+`MIT OR Apache-2.0 OR LGPL-2.1-or-later`, a disjunction, and the permissive arm is selectable.
+
+**SEPARATELY VERIFIED AND NOT A LICENCE MATTER:** JS TRANSITIVE licences are UNVERIFIED — the audit
+fetched licences for the 109 DIRECT js deps (zero copyleft) and did not sweep all 1351 packages. Do
+not read "zero copyleft" as covering the npm tree.
+
+*Falsifiable: an MPL-2.0 dependency rejected or removed on licence grounds alone; a wave held for one;
+a GPL/AGPL crate reaching the shipped binary; `r-efi` recorded as a copyleft violation; a claim that
+the npm transitive tree has been licence-swept.*

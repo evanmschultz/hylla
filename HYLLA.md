@@ -348,8 +348,16 @@ every THIRD-PARTY dependency as written above. A Hylla-side workaround for an ow
 is a §2 violation of the same weight as a licence violation.
 
 **PREFER RUST, AND TWO LICENCE LIMITS ARE HARD (DL-252's sibling, DL-254):** no licence violation,
-and **NO COPYLEFT DEPENDENCY IN THE SHIPPED BINARY** — GPL-2.0/3.0 crates are rejected on that
-ground alone, and this has already rejected four real candidates. The Rust preference breaks ties and
+and **NO STRONG-COPYLEFT DEPENDENCY IN THE SHIPPED BINARY** — GPL-2.0/3.0 and AGPL crates are
+rejected on that ground alone, and this has already rejected four real candidates.
+**MPL-2.0 IS PERMITTED, AND THE DISTINCTION IS THE WHOLE POINT (DL-308).** Strong copyleft would
+dictate HYLLA'S OWN LICENCE; MPL-2.0 is FILE-level and obliges publishing changes to THAT library's
+own files only, so it cannot reach our code and cannot stop Hylla being Apache-2.0. **A reader who
+treats "no copyleft" as covering MPL and removes a working dependency has misread this line.**
+**Hylla is Apache-2.0 END TO END and MINIMISING MPL IS A STANDING PREFERENCE, never a blocker:**
+prefer a permissive equivalent when one exists and the swap is cheap, and say so in the pin's `WHY`.
+No MPL dependency is a defect, nothing is removed on licence grounds alone, and no wave is ever held
+for one. The Rust preference breaks ties and
 obliges a written justification for a non-Rust dep; it is NOT a ban, and it does not touch the
 shipped non-Rust set (`libsql-ffi`, bundled `pdfium`, the tree-sitter C grammars), which stays
 correct. Where an off-the-shelf crate fails HARDCODES-NOTHING — a compiled constant a user cannot
