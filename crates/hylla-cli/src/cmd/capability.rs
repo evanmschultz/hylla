@@ -287,6 +287,13 @@ mod tests {
             "618033988",
             "--capability",
             &token,
+            // The replay seed is a required operator argument with no default, so
+            // a pasteable `workflow run` line must carry one. Its VALUE is
+            // irrelevant to what this test grades — that the PRINTED TOKEN binds
+            // verbatim — and it is deliberately unlike every scope value above, so
+            // it cannot be read as something the mint supplied.
+            "--hook-seed",
+            "42",
         ])
         .command
         {

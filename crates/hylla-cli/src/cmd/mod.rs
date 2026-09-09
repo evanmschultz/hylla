@@ -85,7 +85,7 @@ pub enum Commands {
     Trust(trust::TrustArgs),
     /// BYO language-server registry the code-language GDD write gate reads.
     Lsp(lsp::LspArgs),
-    /// Workflow surface: resolve a DECLARED workflow definition by id.
+    /// Workflow surface: run a DECLARED workflow definition by id.
     Workflow {
         /// Which workflow action to run.
         #[command(subcommand)]
@@ -114,7 +114,7 @@ pub enum CapabilityAction {
 /// Shape mirrors [`ingest::IngestAction`].
 #[derive(Debug, Subcommand)]
 pub enum WorkflowAction {
-    /// Resolves the definition DECLARED under `workflow-id` in `settings.db`
+    /// Runs the definition DECLARED under `workflow-id` in `settings.db`
     /// (HARDCODE NOTHING — an unknown id fails loud, never a built-in default).
     Run(workflow::WorkflowArgs),
 }
@@ -166,17 +166,12 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
         Commands::Trust(args) => Ok(Some(Report::Trust(trust::run(config_path, args).await?))),
         Commands::Lsp(args) => Ok(Some(Report::Lsp(lsp::run(config_path, args).await?))),
         Commands::Workflow { action } => match action {
-            WorkflowAction::Run(args) => {
-                let def = workflow::run(config_path, args).await?;
-                // Only the resolved IDENTITY is reported: the `definition` body
-                // is an unbounded user declaration, and `--capability` is
-                // secret-class (D2-α) so it never reaches a Report.
-                Ok(Some(Report::Workflow {
-                    workflow_id: def.id,
-                    name: def.name,
-                    schema_version: def.schema_version,
-                }))
-            }
+            // The handler drives the run and returns what it did; the report
+            // carries the resolved identity plus the run id and disposition, and
+            // never the `definition` body or the secret-class `--capability`.
+            WorkflowAction::Run(args) => Ok(Some(Report::Workflow(
+                workflow::run(config_path, args).await?,
+            ))),
         },
         Commands::Capability { action } => match action {
             // The token is DROPPED here: `capability::run` already printed it,
@@ -320,6 +315,8 @@ mod tests {
             "1",
             "--capability",
             "cap-token",
+            "--hook-seed",
+            "42",
         ]);
         match cli.command {
             Commands::Workflow {
@@ -330,6 +327,7 @@ mod tests {
                 assert_eq!(args.branch, "main");
                 assert_eq!(args.snapshot, 1);
                 assert_eq!(args.capability, "cap-token");
+                assert_eq!(args.hook_seed, 42);
             }
             other => panic!("expected Workflow/Run, got {other:?}"),
         }
@@ -352,6 +350,8 @@ mod tests {
             "1",
             "--capability",
             "cap-token",
+            "--hook-seed",
+            "0",
         ])
         .expect_err("empty --branch must be rejected");
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
@@ -372,8 +372,33 @@ mod tests {
             "main",
             "--snapshot",
             "1",
+            "--hook-seed",
+            "0",
         ])
         .expect_err("absent --capability must be rejected");
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    }
+
+    /// Through the REAL command tree: the replay seed reaches the wired surface
+    /// as a required arg, so no operator can start a run under a seed Hylla
+    /// picked.
+    #[test]
+    fn workflow_run_requires_a_hook_seed_through_the_command_tree() {
+        let err = Cli::try_parse_from([
+            "hylla",
+            "workflow",
+            "run",
+            "wf1",
+            "--artifact-id",
+            "a",
+            "--branch",
+            "main",
+            "--snapshot",
+            "1",
+            "--capability",
+            "cap-token",
+        ])
+        .expect_err("absent --hook-seed must be rejected");
         assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
     }
 

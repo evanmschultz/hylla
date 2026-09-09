@@ -7,6 +7,7 @@
 //! why (stdout protocol purity: only the MCP JSON-RPC stream may touch
 //! stdout while serving).
 
+use hylla_workflow::RunStatus;
 use serde::Serialize;
 
 use crate::cmd::config::ConfigReport;
@@ -16,6 +17,7 @@ use crate::cmd::lsp::LspReport;
 use crate::cmd::retraction::RetractionReport;
 use crate::cmd::skill::SkillReport;
 use crate::cmd::trust::TrustReport;
+use crate::cmd::workflow::WorkflowRunReport;
 
 /// One subcommand's typed result, tagged by kind so `--json` output is
 /// self-describing without a caller needing to know which subcommand ran.
@@ -38,18 +40,10 @@ pub enum Report {
     /// `hylla ingest retractions`' result — real veracity-reconcile counts plus
     /// resolved conflicts + unmatched DOIs surfaced verbatim.
     Retraction(RetractionReport),
-    /// `hylla workflow run`'s result — the IDENTITY of the definition resolved
-    /// out of `settings.db`. Deliberately carries neither the `definition`
-    /// body (an unbounded user declaration) nor `--capability` (secret-class,
-    /// D2-α: never logged, never persisted, never reported).
-    Workflow {
-        /// The declared id that was resolved.
-        workflow_id: String,
-        /// The declaration's human-facing name.
-        name: String,
-        /// The definition-format schema version the declaration carries.
-        schema_version: i64,
-    },
+    /// `hylla workflow run`'s result — the declaration it resolved plus the run
+    /// it drove. Field contract and secret discipline live on
+    /// [`WorkflowRunReport`].
+    Workflow(WorkflowRunReport),
 }
 
 impl Report {
@@ -325,13 +319,26 @@ impl Report {
                 }
                 line
             }
-            Report::Workflow {
-                workflow_id,
-                name,
-                schema_version,
-            } => format!(
-                "resolved declared workflow {workflow_id} ({name}), definition schema v{schema_version}"
-            ),
+            Report::Workflow(r) => {
+                // Matched EXHAUSTIVELY with no wildcard: a disposition added
+                // upstream must fail to compile here rather than render as
+                // whichever arm a catch-all happened to pick.
+                let status = match r.status {
+                    RunStatus::Completed => "completed",
+                    RunStatus::Failed => "failed",
+                    RunStatus::Cancelled => "cancelled",
+                };
+                let mut line = format!(
+                    "ran declared workflow {} ({}), definition schema v{}, as run {}: {status}",
+                    r.workflow_id, r.name, r.schema_version, r.run_id,
+                );
+                // A disposition whose reason is invisible is a silent cap: the
+                // failure detail reaches the human line, not only `--json`.
+                if let Some(err) = &r.error {
+                    line.push_str(&format!("; {err}"));
+                }
+                line
+            }
         }
     }
 }
@@ -441,30 +448,64 @@ mod tests {
         );
     }
 
-    /// `hylla workflow run --json`: exactly the resolved identity, one `kind`
-    /// envelope tag, and NO `capability`/`definition` key — a leak of either
-    /// would show as a failing assertion, not a silent field addition.
+    /// `hylla workflow run --json`: the resolved identity PLUS what the run did,
+    /// one `kind` envelope tag, and NO `capability`/`definition` key — a leak of
+    /// either would show as a failing assertion, not a silent field addition.
+    ///
+    /// The `run_id` is the JOIN KEY an operator reads the settings event log
+    /// with, so a report that dropped it would leave the durable rows
+    /// unreachable even though they exist.
     #[test]
-    fn workflow_report_json_shape_is_identity_only() {
-        let report = Report::Workflow {
+    fn workflow_report_json_carries_the_run_identity_and_disposition() {
+        let report = Report::Workflow(crate::cmd::workflow::WorkflowRunReport {
             workflow_id: "wf1".to_string(),
             name: "nightly review".to_string(),
             schema_version: 1,
-        };
+            run_id: "wf1".to_string(),
+            status: RunStatus::Completed,
+            error: None,
+        });
         let json = serde_json::to_string_pretty(&report).unwrap();
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["kind"], "Workflow");
         assert_eq!(v["workflow_id"], "wf1");
         assert_eq!(v["name"], "nightly review");
         assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["run_id"], "wf1");
+        assert_eq!(v["status"], "completed");
         assert_eq!(
             v.as_object().unwrap().len(),
-            4,
-            "identity + tag only, no extra fields: {json}"
+            7,
+            "identity + run + tag only, no extra fields: {json}"
         );
         assert_eq!(
             report.human(),
-            "resolved declared workflow wf1 (nightly review), definition schema v1"
+            "ran declared workflow wf1 (nightly review), definition schema v1, as run wf1: completed"
+        );
+    }
+
+    /// A FAILED disposition carries its reason onto both surfaces. A run that
+    /// failed for an invisible reason is a silent cap; the human line is the
+    /// surface that would otherwise drop it.
+    #[test]
+    fn workflow_report_failure_detail_reaches_json_and_the_human_line() {
+        let report = Report::Workflow(crate::cmd::workflow::WorkflowRunReport {
+            workflow_id: "wf1".to_string(),
+            name: "nightly review".to_string(),
+            schema_version: 1,
+            run_id: "wf1".to_string(),
+            status: RunStatus::Failed,
+            error: Some("step a failed: no route for enrichment".to_string()),
+        });
+        let v: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
+        assert_eq!(v["status"], "failed");
+        assert_eq!(v["error"], "step a failed: no route for enrichment");
+        let line = report.human();
+        assert!(line.contains(": failed;"), "{line}");
+        assert!(
+            line.contains("no route for enrichment"),
+            "the reason is on the human line: {line}"
         );
     }
 
