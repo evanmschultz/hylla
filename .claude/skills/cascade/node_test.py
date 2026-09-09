@@ -705,14 +705,22 @@ def deep_cycle_is_refused_and_a_deep_chain_is_not() -> bool:
 # field it would have graded has moved to the settable side — the mutation is the check's
 # own input. Opening create-only `kind` is what wedged four cascades, so growth is a
 # decision taken HERE, on a line that reddens until someone takes it.
+# `kind` was added deliberately (dev-ruled 2026-09-09) after a batch of twins minted through the
+# wrong tool landed as `build` with no sanctioned repair. It is guarded harder than any other
+# settable field — `_check_kind_repair` only lets a record move towards what its own id already
+# claims — so the pin widening here is paired with six refusal cases below, not merely allowed.
 SETTABLE_PIN = {"status", "title", "objective", "risky", "require_children_complete",
-                "parent"}
+                "parent", "kind"}
 NULLABLE_PIN = {"parent"}
 # One accepted value per settable field, so "refuse everything" cannot satisfy the range
 # below. A settable field absent from here FAILS: an ungraded settable field is the half of
 # the contract that lets a repair through.
 SETTABLE_VALUE = {"status": "in_progress", "title": "t2", "objective": "o2",
-                  "risky": "true", "require_children_complete": "true", "parent": "PC"}
+                  "risky": "true", "require_children_complete": "true", "parent": "PC",
+                  # `kind` accepts only a value the node's own id already licenses. The narrow
+                  # fixture does not name a lens, so `plan` is the control that must pass; every
+                  # lens value must refuse on it, which the cases below pin.
+                  "kind": "plan"}
 NARROW = "PC-NARROW"
 
 
@@ -2467,6 +2475,76 @@ R = [
          after=lambda d: node(d, "PC-B1")["sizing"]
          == {"prod_symbols": 5, "prod_loc": 150, "test_loc": 350, "prod_files": 1}
          and node(d, "PC-B1")["sizing_rederived"][-1]["by"] == "planner-astra"),
+
+    # --- `kind` REPAIR. Opened deliberately after a batch of twins was minted through the wrong
+    # tool and landed as `build`; `kind` is not otherwise settable because a wrong value corrupts
+    # the SHAPE of the tree. The verb is therefore narrower than the field: a record may only move
+    # TOWARDS what its own id already claims. ---
+    # The broken state is minted through `create`, NOT through `set` — the guard refuses to put a
+    # lens id into `build`, so the verb cannot even produce the fault it repairs. That is the
+    # correct asymmetry and it is why the real records came from a mis-chosen mint tool.
+    case("a lens id minted as `build` may be repaired to the kind its id names", "OK",
+         "set", "--id", "PC-X-plan-qa-proof", "--field", "kind", "--value", "qa-proof",
+         pre=[("create", "--id", "PC-X-plan-qa-proof", "--cascade", "fx", "--structural-type",
+               "droplet", "--kind", "build", "--title", "mis-minted twin",
+               "--objective", "minted through the wrong tool", "--acceptance", "placeholder")],
+         after=lambda d: node(d, "PC-X-plan-qa-proof")["kind"] == "qa-proof"),
+    # THE ID IS THE AUTHORITY. Repairing a proof id INTO a falsification kind would produce a twin
+    # every pairing rule reads one way and the id reads the other.
+    case("a proof id REFUSES the falsification kind", "REFUSE",
+         "set", "--id", "PC-plan-qa-proof", "--field", "kind", "--value", "qa-falsification",
+         out_has="id is the authority"),
+    case("a non-lens id REFUSES a lens kind", "REFUSE",
+         "set", "--id", "PC-B1", "--field", "kind", "--value", "qa-proof",
+         out_has="does not name a lens"),
+    # A GRADED node keeps the kind it was graded as: re-kinding would reinterpret a recorded
+    # verdict as a verdict about something else.
+    case("a node carrying a verdict REFUSES a kind repair", "REFUSE",
+         "set", "--id", "PC-B1", "--field", "kind", "--value", "probe",
+         pre=[("outcome", "--id", "PC-B1", "--verdict", "abandoned", "--status", "failed",
+               "--ts", "2026-09-09")],
+         out_has="keeps the kind it was graded as"),
+    # The seal is the barrier every builder is ordered behind; changing what it IS mid-flight is
+    # the one edit no reader could detect.
+    case("a seal REFUSES a kind repair in place", "REFUSE",
+         "set", "--id", "PC-SEAL", "--field", "kind", "--value", "plan",
+         out_has="not repairable in place"),
+    case("repairing kind to what it already is REFUSES", "REFUSE",
+         "set", "--id", "PC-B1", "--field", "kind", "--value", "build",
+         out_has="nothing to repair"),
+
+    # --- `retwin` fills a twin's DERIVED identity. It takes no values: target_id, qa_phase, lens
+    # and parent all follow from the id and the target, so there is nothing to supply wrongly. ---
+    case("retwin fills the derived identity a mis-minted twin lacks", "OK",
+         "retwin", "--id", "PC-Y-plan-qa-falsification",
+         pre=[("create", "--id", "PC-Y", "--cascade", "fx", "--parent", "PC",
+               "--structural-type", "segment", "--kind", "plan", "--title", "the target",
+               "--objective", "a target the twin can point at", "--acceptance", "placeholder"),
+              ("create", "--id", "PC-Y-plan-qa-falsification", "--cascade", "fx",
+               "--structural-type", "droplet", "--kind", "build", "--title", "mis-minted",
+               "--objective", "minted through the wrong tool", "--acceptance", "placeholder"),
+              ("set", "--id", "PC-Y-plan-qa-falsification", "--field", "kind",
+               "--value", "qa-falsification")],
+         after=lambda d: node(d, "PC-Y-plan-qa-falsification")["target_id"] == "PC-Y"
+         and node(d, "PC-Y-plan-qa-falsification")["qa_phase"] == "plan"
+         and node(d, "PC-Y-plan-qa-falsification")["lens"] == "falsification"),
+    # A twin pointing at nothing grades nothing, so a target with no record refuses.
+    case("retwin REFUSES when the derived target has no record", "REFUSE",
+         "retwin", "--id", "PC-NOSUCH-plan-qa-proof",
+         pre=[("create", "--id", "PC-NOSUCH-plan-qa-proof", "--cascade", "fx",
+               "--structural-type", "droplet", "--kind", "build", "--title", "orphan twin",
+               "--objective", "points at nothing", "--acceptance", "placeholder"),
+              ("set", "--id", "PC-NOSUCH-plan-qa-proof", "--field", "kind",
+               "--value", "qa-proof")],
+         out_has="grades nothing"),
+    # A STORED value that disagrees with the id is a different fault from a missing one, and
+    # silently overwriting it would erase whichever of the two was right.
+    case("retwin REFUSES a stored value that disagrees with the id", "REFUSE",
+         "retwin", "--id", "PC-plan-qa-proof",
+         pre=[("set", "--id", "PC-plan-qa-proof", "--field", "parent", "--value", "PC-B1")],
+         out_has="DISAGREE"),
+    case("retwin REFUSES a node that is not a lens", "REFUSE",
+         "retwin", "--id", "PC-B1", out_has="not a QA lens"),
 
     # --- a prose field reaches the record VERBATIM. A separator with no escape shreds any clause
     # that legitimately contains it, and the wreckage is valid JSON: bare fragments that read as

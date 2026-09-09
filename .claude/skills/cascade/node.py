@@ -48,7 +48,11 @@ LEGAL_NEXT = {
 # guards below. seams/unknowns/sizing stay create-only — nothing has shown the same
 # need, and sizing already has an append-beside verb.
 SETTABLE = {"status", "title", "objective", "risky", "require_children_complete",
-            "parent"}
+            # `kind` is repairable ONLY through `_check_kind_repair`, which lets a record
+            # move towards what its own id already claims and refuses everything else. A
+            # wrong kind corrupts the SHAPE of the tree, so the writer is deliberately
+            # narrower than the field.
+            "parent", "kind"}
 # Fields a repair may set to JSON null. A cascade root, and a twin whose target IS the
 # root, both legitimately carry none — so a repair path that cannot express ABSENCE
 # cannot fix the case that motivated making the field repairable at all. Spelled as its
@@ -378,9 +382,53 @@ def cmd_set(a):
                 die("a QA node may only be `complete` with a SEALING verdict — "
                     "a refuting lens is `failed` (DL-212). Use `outcome` first")
         n["status"] = a.value
+    elif a.field == "kind":
+        _check_kind_repair(n, a.value)
+        n["kind"] = a.value
     else:
         n[a.field] = {"true": True, "false": False}.get(str(a.value).lower(), a.value)
     save(f, n)
+
+
+def _check_kind_repair(n, new) -> None:
+    """`kind` is repairable, but ONLY where the id already fixes what it must be.
+
+    Kept create-only for a real reason: a wrong `kind` corrupts the SHAPE of the tree rather than
+    the contents of one node — a build droplet minted as a lens grades nothing, a lens minted as a
+    droplet dispatches a builder at a contract. Widening the writer is how a wrong kind gets
+    written in the first place, so this does not accept an arbitrary new value: for a node whose id
+    names a lens, the id DERIVES the only legal kind, and anything else is refused. The repair can
+    therefore only ever move a record TOWARDS what its id already claims.
+
+    A node that has been GRADED keeps the kind it was graded as. Re-kinding it would silently
+    re-interpret a recorded verdict as a verdict about something else.
+    """
+    if new not in KINDS:
+        die(f"kind {new!r} not in {sorted(KINDS)}")
+    cur = n.get("kind")
+    if cur == new:
+        die(f"{n['id']} is already kind {new!r} — nothing to repair")
+    if (n.get("outcome") or {}).get("verdict"):
+        die(f"{n['id']} carries a recorded verdict and keeps the kind it was graded as. "
+            f"Re-kinding it would reinterpret that verdict as being about something else; "
+            f"supersede the node instead")
+    if "seal" in (cur, new):
+        die("a seal's kind is not repairable in place — it is the barrier every builder is "
+            "ordered behind, and changing what it IS mid-flight is the one edit no reader could "
+            "detect. Mint a successor and `supersede` onto it")
+    # The id is the authority where it speaks. `-plan-qa-proof` / `-build-qa-falsification` and
+    # their round suffixes name exactly one legal kind.
+    m = LENS_ID.search(n["id"])
+    if m:
+        want = "qa-proof" if n["id"].rstrip("0123456789").rstrip("-r").endswith("qa-proof") \
+            else "qa-falsification"
+        if new != want:
+            die(f"{n['id']} names a {want!r} lens, so that is the only kind it may take, not "
+                f"{new!r}. The id is the authority here")
+    elif new.startswith("qa"):
+        die(f"{n['id']} does not name a lens — its id must end '-qa-proof' or "
+            f"'-qa-falsification', optionally '-rN'. A lens whose id does not say so is "
+            f"unreachable to every rule that pairs a twin with its target")
 
 
 def cmd_replace(a):
@@ -690,6 +738,58 @@ def cmd_sizing(a):
     for s in _size_smells(a):
         print(f"SIZE-SMELL {s} — not a refusal. NAME THE SINGLE ORACLE explicitly; "
               f"plan-QA attacks whether one falsifier covers every acceptance clause")
+
+
+def cmd_retwin(a):
+    """Fill a QA twin's DERIVED identity fields from its own id and its target's record.
+
+    `target_id`, `qa_phase`, `lens` and `parent` are not judgement calls — the id fixes the first
+    three and the target fixes the fourth (a twin is its target's SIBLING). A twin minted through
+    the wrong tool lands without them and every rule that pairs a twin to its target goes blind,
+    while the record still reads as a real lens.
+
+    TAKES NO VALUES ON PURPOSE. Every field is COMPUTED, so there is nothing here to supply
+    wrongly — which is the whole reason this is a separate verb rather than four more entries in
+    SETTABLE. It only ever writes a field that is MISSING or already correct; a twin whose stored
+    value DISAGREES with its id is a different fault and is refused rather than overwritten.
+    """
+    d = pathlib.Path(a.dir)
+    f, n = load(d, a.id)
+    if n.get("kind") not in ("qa-proof", "qa-falsification"):
+        die(f"{a.id} is kind {n.get('kind')!r}, not a QA lens — `retwin` repairs a twin's derived "
+            f"identity, and a non-lens has none. Repair `kind` first if the id names a lens")
+    m = LENS_ID.search(a.id)
+    if not m:
+        die(f"{a.id} does not name a lens — the id must end '-qa-proof' or '-qa-falsification', "
+            f"optionally '-rN'. Nothing here can be derived from an id that does not say what it is")
+    base = ROUND.sub("", a.id)
+    for suffix in ("-plan-qa-proof", "-plan-qa-falsification",
+                   "-build-qa-proof", "-build-qa-falsification"):
+        if base.endswith(suffix):
+            target, phase = base[: -len(suffix)], suffix.split("-")[1]
+            break
+    else:
+        die(f"{a.id} does not carry a '-plan-qa-*' or '-build-qa-*' suffix, so its target and "
+            f"phase are not derivable")
+    if not (d / f"{target}.json").exists() and not _is_root(d, target):
+        die(f"{a.id} derives target {target!r}, which has no record — a twin pointing at nothing "
+            f"grades nothing")
+    tgt = load(d, target)[1] if (d / f"{target}.json").exists() else {}
+    want = {"target_id": target, "qa_phase": phase,
+            "lens": "proof" if n["kind"] == "qa-proof" else "falsification",
+            "parent": tgt.get("parent")}
+    conflicts = {k: (n.get(k), v) for k, v in want.items()
+                 if n.get(k) not in (None, "", v)}
+    if conflicts:
+        die(f"{a.id} stores values that DISAGREE with what its id derives: "
+            + "; ".join(f"{k} is {have!r}, id says {vant!r}" for k, (have, vant) in conflicts.items())
+            + ". A disagreement is a different fault from a missing field and is not overwritten "
+              "here — decide which is right, then supersede or re-mint")
+    filled = [k for k, v in want.items() if n.get(k) in (None, "") and v is not None]
+    for k in filled:
+        n[k] = want[k]
+    save(f, n)
+    print(f"OK {a.id}: filled {filled or 'nothing — already complete'}")
 
 
 def cmd_block(a):
@@ -1056,6 +1156,9 @@ c.set_defaults(fn=cmd_create)
 # Anchors are DISCOVERED, not known up front: a planner learns a cited symbol moved while it is
 # still drafting, and a QA lens resolves anchors after the node exists. Create-only would push both
 # back to hand-editing JSON, which is how the field came to be empty everywhere.
+t = common(sub.add_parser("retwin"))
+t.set_defaults(fn=cmd_retwin)
+
 k = common(sub.add_parser("anchor"))
 k.add_argument("--context-block-file", dest="context_block_file", default=None,
                help="one file holding a JSON ARRAY of block objects. Use this when `anchor_text` carries real source: the spec grammar loses a line containing `=>`, and an anchor that does not match its bytes is worse than none")
