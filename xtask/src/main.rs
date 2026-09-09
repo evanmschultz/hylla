@@ -21,10 +21,13 @@
 //!   test-doubles-guard
 //!              deny any non-[dev-dependencies] edge enabling the `test-doubles` feature
 //!   doc-counts HYLLA.md §10's crate table must match the real workspace (DL-203)
+//!   owned-pins deny a git dep we own being pinned behind its newest upstream release tag.
+//!              NETWORK-BOUND, so it is deliberately not part of `ci`.
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims (DL-167)
 
 mod doc_counts;
 mod env_guard;
+mod owned_pins;
 mod reclaim;
 mod size;
 mod test_doubles_guard;
@@ -53,6 +56,7 @@ fn main() -> Result<()> {
         Some("env-guard") => env_guard::check(&workspace_root()),
         Some("test-doubles-guard") => test_doubles_guard::check(&workspace_root()),
         Some("doc-counts") => doc_counts::check(&workspace_root()),
+        Some("owned-pins") => owned_pins::check(&workspace_root()),
         // Report-only unless `--execute`; even then it deletes nothing (see reclaim docs).
         Some("reclaim") => reclaim::reclaim(
             &workspace_root(),
@@ -62,7 +66,7 @@ fn main() -> Result<()> {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
                  <ci|fmt|lint|test|coverage|doctests|size|env-guard|test-doubles-guard\
-                 |doc-counts|reclaim [--execute]>",
+                 |doc-counts|owned-pins|reclaim [--execute]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
