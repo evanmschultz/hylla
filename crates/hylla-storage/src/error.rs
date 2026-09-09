@@ -141,8 +141,10 @@ impl ClobberRemedy {
     /// hand-written list drifts the moment an arm is added.
     ///
     /// What the neighbouring `const` block locks at COMPILE time is POSITION
-    /// AGREEMENT against [`Self::slot`]: an entry whose slot does not address
-    /// its own index fails the build. That is the whole of the machine check.
+    /// AGREEMENT against the deliberately private `slot` mapping — a position
+    /// index is an implementation detail no caller may depend on, so it stays
+    /// unlinkable from public docs: an entry whose slot does not address its
+    /// own index fails the build. That is the whole of the machine check.
     /// Extending this list when a variant is added is a REVIEW obligation —
     /// stable Rust cannot see the omission, and an arm missing from here is
     /// reached by no test that ranges over it.
@@ -465,10 +467,11 @@ pub enum StorageError {
         bits: u32,
     },
 
-    /// A plain [`Storage::apply`] batch (the GENERAL write unit) carried TWO+
-    /// rows for ONE node/edge identity (DL-63 ruling 1). The adapter's ordered
-    /// `ON CONFLICT (… version_start) DO UPDATE` upsert would resolve them as a
-    /// silent in-place clobber, whose OUTCOME depends on batch order — a
+    /// A plain [`crate::traits::Storage::apply`] batch (the GENERAL write unit)
+    /// carried TWO+ rows for ONE node/edge identity (DL-63 ruling 1). The
+    /// adapter's ordered `ON CONFLICT (… version_start) DO UPDATE` upsert would
+    /// resolve them as a silent in-place clobber, whose OUTCOME depends on
+    /// batch order — a
     /// `[V@c2 open, V[c2,c3) closed]` pair lands the identity with NO open row
     /// yet slips the per-row eviction re-add filter, stranding a dangling open
     /// incident edge (runtime-proven PROBE-D). A duplicate identity in one batch
@@ -685,8 +688,8 @@ pub enum StorageError {
     /// advance now inherits a fail-loud "unsupported" rather than that silent
     /// race; the embedded libsql adapter, the in-process port double, and the
     /// forwarding wrappers all OVERRIDE it. Mirrors the
-    /// [`StorageError::WorkingAdvanceUnsupported`]/[`ExternalFactsUnsupported`]
-    /// fail-loud-default precedent.
+    /// [`StorageError::WorkingAdvanceUnsupported`] /
+    /// [`StorageError::ExternalFactsUnsupported`] fail-loud-default precedent.
     #[error("atomic advance_artifact_latest_version is not supported by this storage adapter")]
     ArtifactAdvanceUnsupported,
 
