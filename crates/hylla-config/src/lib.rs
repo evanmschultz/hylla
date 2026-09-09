@@ -31,6 +31,7 @@ pub mod provenance;
 pub mod providers;
 pub mod thresholds;
 pub mod weights;
+pub mod workflow_run;
 
 pub use batch_budget::{EMBED_BATCH_DEFAULTS_TOML, resolve_max_batch_tokens};
 pub use cascade::Cascade;
@@ -59,6 +60,11 @@ pub use providers::{
 };
 pub use thresholds::{ModelThresholds, ThresholdTable};
 pub use weights::{WEIGHTS_DEFAULTS_TOML, WeightsConfig, resolve_weights_config};
+pub use workflow_run::{
+    BASE_BACKOFF_MS_KEY, EMITTER_CAPACITY_KEY, MAX_BACKOFF_MS_KEY, MAX_RETRIES_KEY,
+    SPAWN_CONCURRENCY_KEY, STEP_CONCURRENCY_KEY, WORKFLOW_RUN_DEFAULTS_TOML, WorkflowRunBounds,
+    resolve_workflow_run_bounds,
+};
 
 use std::path::PathBuf;
 
@@ -146,13 +152,19 @@ pub enum ConfigError {
     )]
     MissingPolicyRoot { key: String },
 
-    /// A PDF-gate cap resolved to a non-positive integer. Caps are ALWAYS ON
-    /// (SPEC §1.1.22 NO SILENT CAPS): there is no `0 = unlimited` semantics,
-    /// so a zero/negative value is a loud typed error naming the exact cap
-    /// and the offending value rather than a silently-disabled ceiling.
+    /// A numeric bound resolved outside the range its own resolver declares.
+    ///
+    /// The message names the key and the offending value and stops there
+    /// because the RANGE is the resolver's, not this variant's: a PDF-gate cap
+    /// and a batch budget are always-on ceilings where zero is nonsense, while
+    /// a retry count of zero is a real no-retry policy. Asserting one of those
+    /// rules here would print a false reason beside the other.
+    ///
+    /// Never coerced to a working number and never read as "unlimited"
+    /// (SPEC §1.1.22 NO SILENT CAPS) — a nonsense declaration is refused, not
+    /// repaired.
     #[error(
-        "PDF-gate cap `{key}` must be a positive integer (caps are always on; \
-         got {value}, there is no `0 = unlimited`)"
+        "config bound `{key}` was declared out of range with value {value} (refused, never coerced)"
     )]
     InvalidCap { key: String, value: i64 },
 
