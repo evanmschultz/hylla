@@ -1832,7 +1832,21 @@ sweep(rule_acceptance_is_not_shredded, sort=True)
 # otherwise validated clean, because a comment is inert to every other check here.
 # Striking one appends APPLIED BY ORCHESTRATOR rather than deleting the text, so the record keeps
 # both what was owed and what was done — the advisory clears on that marker, never on a rerun.
+def _superseded(n) -> bool:
+    """True when a successor exists and has taken this node's duty.
+
+    Any rule that demands ACTION — apply this owed edit, route this escalation — must skip a
+    superseded node, because the action belongs to the successor and the predecessor is retained
+    only for audit. Without this, superseding a node (the sanctioned repair for a terminal record)
+    leaves its obligations demanding work on a record nobody may touch, and the tree can never go
+    green no matter how correctly the repair was performed.
+    """
+    return n.get("superseded_by") in nodes
+
+
 def rule_owed_field_edits_are_drained(nid, n):
+    if _superseded(n):
+        return
     owed = sum(1 for c in (n.get("comments") or [])
                if "OWED" in c.get("body", "") and "FIELD EDIT" in c.get("body", "")
                and "APPLIED BY ORCHESTRATOR" not in c.get("body", ""))
@@ -1869,6 +1883,8 @@ def rule_escalations_are_routed(nid, n):
     # *"the final comment merely says ROUTED TO HD-C; it supplies no ruling."* The obligation had
     # not moved anywhere, and the node still carried the unresolved design fork that raised it.
     # Accepting a self-route made the check dischargeable by restating the problem.
+    if _superseded(n):
+        return
     raised, discharged = [], False
     for c in n.get("comments") or []:
         body = c.get("body", "")

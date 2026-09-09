@@ -1933,6 +1933,26 @@ RESULTS = [
          comment("PC-B1.json", "M7 - UNOWNED. ROUTED TO PC-NOPE, which owns it."),
          needle="carries no discharge"),
 
+    # --- A SUPERSEDED NODE OWES NO ACTION. Superseding is the sanctioned repair for a terminal
+    # record, so a rule that keeps demanding work on the predecessor makes the correct repair
+    # unable to reach green. Control first: the same obligation on a LIVE node must still fire. ---
+    case("[SUP] an owed edit on a LIVE node is RED", "RED",
+         comment("PC-B1.json", "OWED FIELD EDIT: add crates/x.rs to paths."),
+         needle="OWED non-writable"),
+    case("[SUP] an owed edit on a SUPERSEDED node is not demanded", "GREEN",
+         lambda d: (comment("PC-B1.json", "OWED FIELD EDIT: add crates/x.rs to paths.")(d),
+                    edit(d, "PC-B1.json", lambda n: n.__setitem__("superseded_by", "PC-B2"))),
+         absent="OWED non-writable"),
+    case("[SUP] an escalation on a SUPERSEDED node is not demanded", "GREEN",
+         lambda d: (comment("PC-B1.json", "The transport fork is UNOWNED here.")(d),
+                    edit(d, "PC-B1.json", lambda n: n.__setitem__("superseded_by", "PC-B2"))),
+         absent="carries no discharge"),
+    # A stamp naming a node that does not exist is not a supersession, so the obligation stands.
+    case("[SUP] a stamp naming a nonexistent successor still owes the edit", "RED",
+         lambda d: (comment("PC-B1.json", "OWED FIELD EDIT: add crates/x.rs to paths.")(d),
+                    edit(d, "PC-B1.json", lambda n: n.__setitem__("superseded_by", "PC-GONE"))),
+         needle="OWED non-writable"),
+
     # --- SPLIT VERDICT vs a pair being RE-GRADED. The FIRING control comes first: without it, a
     # rule that never fires would pass the suppression case for the wrong reason. ---
     case("[SPLIT] a sealing proof beside a refuting falsification is RED", "RED",
