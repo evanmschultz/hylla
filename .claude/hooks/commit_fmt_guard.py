@@ -126,6 +126,33 @@ def _rustfmt_diffs(stdout: str) -> list[str]:
     })
 
 
+_GIT_C = re.compile(r"\bgit\s+-C\s+(?P<p>(?:'[^']*'|\"[^\"]*\"|[^\s;&|]+))")
+_CD = re.compile(r"(?:^|[;&|]|\bthen\b|\bdo\b)\s*cd\s+(?P<p>(?:'[^']*'|\"[^\"]*\"|[^\s;&|]+))")
+
+
+def _commit_repo(command: str) -> str | None:
+    """The repo this commit targets, when the command names one.
+
+    Worktree lanes made the session cwd the wrong answer: a commit into a lane, or into a sibling
+    repo, was being format-checked against the primary checkout, so one builder's in-flight file
+    blocked every unrelated commit everywhere. Reading the directory the command itself names fixes
+    the common shapes without guessing.
+
+    A directory is honoured only when it EXISTS — a mistyped or interpolated path falls back to the
+    old behaviour rather than silently checking nothing, because a guard that checks the wrong tree
+    is recoverable and a guard that checks no tree is a fail-open.
+    """
+    for pattern in (_GIT_C, _CD):
+        found = [m.group("p") for m in pattern.finditer(command)]
+        if not found:
+            continue
+        # Last wins: a later `cd` is the directory the commit actually runs in.
+        candidate = found[-1].strip("'\"")
+        if os.path.isdir(candidate):
+            return candidate
+    return None
+
+
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
@@ -140,7 +167,8 @@ def main() -> int:
     if not isinstance(command, str) or not _is_commit(command):
         return ALLOW
 
-    project = payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "."
+    project = _commit_repo(command) or payload.get("cwd") \
+        or os.environ.get("CLAUDE_PROJECT_DIR") or "."
     try:
         result = subprocess.run(
             ["cargo", "fmt", "--all", "--", "--check"],

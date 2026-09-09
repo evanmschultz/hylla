@@ -414,6 +414,12 @@ mkdir -p "$GATE_TARGET"; echo "GATE_TARGET=$GATE_TARGET CARGO_INCREMENTAL=$CARGO
 GATE_FAILURES=""
 step() { echo "=== $1 ==="; shift; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; }
 
+# FIRST, because it is seconds and it decides whether the rest is worth spending. NETWORK-BOUND
+# (`git ls-remote`), which is why it is a PRE-PUSH step and NOT in `cargo xtask ci` — offline there
+# would turn an infrastructure condition into a merge block. It FAILS CLOSED: an unreachable remote,
+# an unparseable tag, a `rev`/branch pin, or an empty owned set are all UNKNOWN, and unknown is not
+# a pass.
+step owned-pins env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask owned-pins
 step env-guard env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask env-guard
 step test-doubles-guard env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask test-doubles-guard
 step fmt       cargo fmt --all -- --check
