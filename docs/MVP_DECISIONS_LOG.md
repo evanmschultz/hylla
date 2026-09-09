@@ -12802,10 +12802,24 @@ through the 2026-09-08 round-accounting ruling: **the PLAN it refuted is superse
 carrying FRESH ROUND-1 twins**, because grading materially new bytes against the old plan's round
 budget is precisely what fires the two-round cap spuriously. Cascade 37 owes eight of these.
 
-*Falsifiable: a seal at `complete` over a blocker that is not; a builder dispatched into a cascade
-whose `check_nodes.py` is RED; a wave opened without `reconcile.py`; a seal reopened in place rather
-than superseded; a successor seal blocking on a `failed` twin; a third plan-QA round on an id that
-already holds two.*
+**THE DISPATCH GATE IS PER-DROPLET, NOT PER-CASCADE — amended 2026-09-09, same ruling.** The clause
+below originally read "a builder dispatched into a cascade whose `check_nodes.py` is RED". Taken
+literally that FREEZES ALL WORK INDEFINITELY, because a cascade retains the audit record of a closed
+breach and that record is RED by design — the history is the point. **A rule whose only stable state
+is "dispatch nothing" is not enforcing the barrier, it is replacing it.**
+**The gate is TWO conditions, both per-droplet, and both must hold:** the droplet's SEAL has passed
+(`ready.py` reports the barrier state, and it is the barrier that DL-212 actually protects), AND the
+droplet's own id appears in NO `FAIL` line. Unrelated record debt elsewhere in the cascade —
+drifted anchors, undrained escalations on other branches, sizing disagreements — does not gate a
+droplet it does not touch.
+**WHAT DOES NOT RELAX:** a droplet implicated in even one FAIL is not dispatchable, and a seal that
+has not passed blocks every droplet behind it however clean their own records look. The amendment
+narrows WHICH failures gate a given droplet; it does not lower the bar for that droplet.
+
+*Falsifiable: a seal at `complete` over a blocker that is not; a builder dispatched behind an
+unpassed seal, or dispatched to a droplet whose id appears in a `FAIL` line; a wave opened without
+`reconcile.py`; a seal reopened in place rather than superseded; a successor seal blocking on a
+`failed` twin; a third plan-QA round on an id that already holds two.*
 
 ## DL-314 · THE FULL-CLI SIZE GOAL MOVES TO 45 MiB, superseding DL-252's 40 (dev-ruled 2026-09-09)
 
