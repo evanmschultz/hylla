@@ -39,25 +39,64 @@ LIST_FIELDS = {"acceptance", "validation_plan", "paths", "crates"}
 SCALAR_FIELDS = {"objective", "title"}
 EDGE_FIELD = "blocked_by"
 SIZING_FIELD = "sizing"
+ANCHOR_FIELD = "context_blocks"
+
+# `node.py anchor` takes a comma-separated spec string, not JSON. The keys it accepts, in the order
+# it documents them.
+_ANCHOR_KEYS = ("ref", "anchor_state", "anchor_text", "importance", "kind", "label")
+
+
+def anchor_spec(block):
+    """One context_block object -> the `key=value,...` string node.py parses.
+
+    A comma or `=` inside a value would split the spec and silently produce a DIFFERENT anchor, so
+    a value carrying either is refused rather than escaped: an anchor that does not match the bytes
+    it claims to anchor is worse than a missing one, because every anchor rule then skips the
+    record while looking like it checked it.
+    """
+    if "ref" not in block:
+        sys.exit(f"context_block has no `ref`: {block!r}")
+    parts = []
+    for k in _ANCHOR_KEYS:
+        if k not in block or block[k] in (None, ""):
+            continue
+        v = str(block[k])
+        if "," in v or "=" in v:
+            sys.exit(f"context_block {block['ref']!r} has `{k}` containing a comma or `=`, which "
+                     f"the spec grammar cannot carry: {v!r}. Shorten it or drop the key — an "
+                     f"anchor split at the wrong place points at bytes it does not describe")
+        parts.append(f"{k}={v}")
+    return ",".join(parts)
 
 
 def parse(md_path):
     """Pair every fenced json block with the node id in the heading above it."""
     lines = pathlib.Path(md_path).read_text(encoding="utf-8").splitlines()
     out, pending, cur, inside = [], None, [], False
+    # A fence appearing BEFORE the first heading cannot belong to any node — there is no node yet —
+    # so it is preamble and is skipped with a notice. A fence after one is genuinely ambiguous: it
+    # might belong to the heading above or to nothing, and guessing lands a repair on the wrong
+    # record. Only the ambiguous case refuses.
+    seen_heading = False
     for ln in lines:
         m = _HEADING.match(ln.strip())
         if m:
             pending = m.group("id")
+            seen_heading = True
             continue
         if ln.strip().startswith("```json"):
             inside, cur = True, []
             continue
         if inside and ln.strip() == "```":
             inside = False
+            if pending is None and not seen_heading:
+                print("SKIP a preamble json block before the first heading — it names no node, so "
+                      "it is not a repair. `sizing` belongs here; apply it with `node.py sizing`")
+                continue
             if pending is None:
-                sys.exit("a ```json block has no `**<id> — replacement fields**` heading above it; "
-                         "refusing the whole run rather than guessing which node it repairs")
+                sys.exit("a ```json block has no `**<id> — replacement fields**` heading above it "
+                         "and follows one that is already used; refusing the whole run rather than "
+                         "guessing whether it repairs that node or none")
             try:
                 obj = json.loads("\n".join(cur))
             except json.JSONDecodeError as e:
@@ -83,9 +122,50 @@ def parse(md_path):
     return out
 
 
+# A full field set is what `mint_spec.py` needs to write a record nobody has to guess at. Anything
+# short of this is a PATCH, and patching a node that does not exist would create a hollow record —
+# which reads as owned work and is the failure mode `--mint-missing` must not introduce.
+MINTABLE = {"id", "title", "objective", "acceptance", "paths"}
+
+
+def cascade_name(d):
+    """The cascade a new record belongs to, read from a SIBLING rather than the directory name.
+
+    The directory name and the `cascade` field have drifted apart before, and a minted record
+    carrying the wrong one is invisible to every per-cascade sweep.
+    """
+    for f in sorted(d.glob("*.json")):
+        c = json.loads(f.read_text(encoding="utf-8")).get("cascade")
+        if c:
+            return c
+    return d.name
+
+
+def mint_missing(d, cascade, blocks, missing):
+    """Create the absent nodes from their FULL field sets, then drop them from the patch list."""
+    import tempfile
+    full = {nid: obj for nid, obj in blocks if nid in missing}
+    short = [nid for nid, obj in full.items() if not MINTABLE <= set(obj) | {"id"}]
+    if short:
+        sys.exit(f"--mint-missing refuses a PARTIAL block for an absent node: {short}. A patch "
+                 f"cannot create a record — the unstated fields would be defaults, and a hollow "
+                 f"record reads as owned work. Supply the full field set or mint it deliberately")
+    spec = [dict(obj, id=nid) for nid, obj in full.items()]
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as fh:
+        json.dump(spec, fh, ensure_ascii=False)
+        path = fh.name
+    r = subprocess.run(["python3", "-B", ".claude/skills/cascade/mint_spec.py",
+                        str(d), cascade, path], capture_output=True, text=True)
+    print((r.stdout + r.stderr).strip())
+    if r.returncode != 0:
+        sys.exit("mint refused; nothing further applied")
+    return [(nid, obj) for nid, obj in blocks if nid not in missing]
+
+
 def main():
-    args = [a for a in sys.argv[1:] if a != "--dry-run"]
+    args = [a for a in sys.argv[1:] if a not in ("--dry-run", "--mint-missing")]
     dry = "--dry-run" in sys.argv
+    mint = "--mint-missing" in sys.argv
     if len(args) != 2:
         sys.exit(__doc__.strip().splitlines()[-1])
     cdir, md = args
@@ -102,9 +182,13 @@ def main():
     # disagree, and applying the rest would leave the tree half-repaired against a verdict nobody
     # can now reconstruct.
     missing = [nid for nid, _ in blocks if not (d / f"{nid}.json").exists()]
-    if missing:
+    if missing and not mint:
         sys.exit(f"these ids have no record and would have to be CREATED, not amended: {missing}. "
-                 f"Mint them with mint_spec.py first, then re-run")
+                 f"Mint them with mint_spec.py, or re-run with --mint-missing")
+    if missing:
+        # A partial block cannot mint: the missing fields would be filled with whatever `create`
+        # defaults to, and a hollow record reads as owned work. Only a FULL field set may create.
+        blocks = mint_missing(d, cascade_name(d), blocks, missing)
 
     cmds = []
     for nid, obj in blocks:
@@ -123,6 +207,21 @@ def main():
                 for on in val:
                     cmds.append(["python3", "-B", ".claude/skills/cascade/node.py", "block",
                                  str(d), "--id", nid, "--on", on])
+            elif field == ANCHOR_FIELD:
+                # `replace` rewrites the whole list, which is what a repair means: the planner
+                # re-derived every anchor, and keeping a stale one beside a fresh one leaves two
+                # claims about the same bytes with nothing to say which is current.
+                # Through a JSON file, never the spec string: real `anchor_text` carries `=>`,
+                # which the spec grammar parses into an invented field, and an anchor that does
+                # not match the bytes it names is worse than a missing one.
+                import tempfile
+                with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                                 encoding="utf-8") as fh:
+                    json.dump(val, fh, ensure_ascii=False)
+                    blocks_path = fh.name
+                cmds.append(["python3", "-B", ".claude/skills/cascade/node.py", "replace", str(d),
+                             "--id", nid, "--field", "context_blocks",
+                             "--values-json", blocks_path])
             elif field == SIZING_FIELD:
                 print(f"SKIP {nid}.sizing — apply with `node.py sizing --canonical`, which records "
                       f"the basis and prints the drift this tool would discard")

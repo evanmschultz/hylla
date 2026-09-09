@@ -88,8 +88,19 @@ def exits(text):
     return "DID NOT EXIT"
 
 
-check("an unheaded block refuses instead of guessing",
-      exits('```json\n{"title": "orphan"}\n```\n')[:19], "a ```json block has")
+# A fence BEFORE any heading names no node — there is no node yet — so it is preamble and skipped.
+# This is where a planner's separate `sizing` array lands, and refusing it would block every headed
+# block behind it.
+check("a preamble block before the first heading is skipped, not refused",
+      parse_md('```json\n[{"id": "X", "prod_loc": 1}]\n```\n\n'
+               '**FR-A — replacement fields**\n\n```json\n{"title": "a"}\n```\n'),
+      [("FR-A", {"title": "a"})])
+
+# AFTER a heading has been consumed the same block is genuinely ambiguous — it could belong to that
+# heading or to nothing — and guessing would land a repair on the wrong record.
+check("an unheaded block AFTER a used heading refuses",
+      exits('**FR-A — replacement fields**\n\n```json\n{"title": "a"}\n```\n\n'
+            '```json\n{"title": "orphan"}\n```\n')[:19], "a ```json block has")
 
 check("an unparseable block refuses and names the node",
       exits('**FR-A — replacement fields**\n\n```json\n{not json}\n```\n')[:19], "block for FR-A does")
@@ -115,6 +126,57 @@ with tempfile.TemporaryDirectory() as td:
                        capture_output=True, text=True)
     check("an id with no record stops the whole run", r.returncode != 0, True)
     check("...and names the missing id", "FR-NOPE" in (r.stdout + r.stderr), True)
+
+# --- context_blocks are JSON in a verdict and a comma-separated spec string to node.py. The keys
+# come out in the documented order, and absent or empty keys are omitted rather than sent blank. ---
+check("an anchor renders in the documented key order",
+      ar.anchor_spec({"label": "L", "ref": "a.rs:1", "anchor_state": "existing",
+                      "anchor_text": "fn x()", "kind": "code", "importance": "critical"}),
+      "ref=a.rs:1,anchor_state=existing,anchor_text=fn x(),importance=critical,kind=code,label=L")
+
+check("empty and absent keys are omitted, not sent blank",
+      ar.anchor_spec({"ref": "a.rs:1", "anchor_state": "new", "anchor_text": "", "label": None}),
+      "ref=a.rs:1,anchor_state=new")
+
+# A comma or `=` inside a value splits the spec and produces a DIFFERENT anchor. Refusing beats
+# escaping: an anchor pointing at bytes it does not describe makes every anchor rule skip the
+# record while appearing to have checked it.
+def anchor_exits(block):
+    try:
+        ar.anchor_spec(block)
+    except SystemExit as e:
+        return str(e)
+    return "DID NOT EXIT"
+
+
+check("a value containing a comma refuses",
+      "cannot carry" in anchor_exits({"ref": "a.rs:1", "label": "one, two"}), True)
+check("a value containing an equals refuses",
+      "cannot carry" in anchor_exits({"ref": "a.rs:1", "label": "x = y"}), True)
+check("a block with no ref refuses",
+      "no `ref`" in anchor_exits({"anchor_state": "new"}), True)
+
+# --- --mint-missing may CREATE, but only from a full field set. A patch for an absent node would
+# fill the unstated fields with defaults, and a hollow record reads as owned work. ---
+with tempfile.TemporaryDirectory() as td:
+    md = pathlib.Path(td) / "v.md"
+    md.write_text('**New droplet FR-NEW — full field set**\n\n'
+                  '```json\n{"id": "FR-NEW", "paths": ["a.rs"]}\n```\n', encoding="utf-8")
+    r = subprocess.run([sys.executable, "-B", str(HERE / "apply_repair.py"), td, str(md),
+                        "--mint-missing"], capture_output=True, text=True)
+    out = r.stdout + r.stderr
+    check("--mint-missing refuses a PARTIAL block for an absent node", r.returncode != 0, True)
+    check("...and says why a patch cannot create", "hollow record" in out, True)
+
+with tempfile.TemporaryDirectory() as td:
+    md = pathlib.Path(td) / "v.md"
+    md.write_text('**FR-NOPE — replacement fields**\n\n```json\n{"title": "x"}\n```\n',
+                  encoding="utf-8")
+    r = subprocess.run([sys.executable, "-B", str(HERE / "apply_repair.py"), td, str(md)],
+                       capture_output=True, text=True)
+    check("without --mint-missing an absent node still stops the run", r.returncode != 0, True)
+    check("...and names the flag that would allow it",
+          "--mint-missing" in (r.stdout + r.stderr), True)
 
 print()
 if FAILURES:

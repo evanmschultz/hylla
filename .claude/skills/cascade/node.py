@@ -135,7 +135,47 @@ CB_HELP = (",".join(f"{k}={v}" for k, v in CB_GRAMMAR.items())
            + "; repeatable")
 
 
-def _parse_blocks(specs) -> list:
+def _blocks_from_file(path) -> list:
+    """context_blocks as a JSON array, because the spec grammar cannot carry real source text.
+
+    `anchor_text` is supposed to be the BYTE-VERIFIED literal line, and Rust lines contain both
+    commas and `=>`. The comma is survivable — a fragment with no `=` continues the previous value
+    — but `=>` is not: `inputs } => {` parses as a key named `inputs } ` with value `> {`, which
+    invents a field and loses the text. Refusing such an anchor would leave the record UNANCHORED,
+    and an unanchored record is one every anchor rule silently skips.
+    """
+    with open(path, encoding="utf-8") as fh:
+        raw = json.load(fh)
+    if not isinstance(raw, list):
+        die(f"--context-block-file {path!r} must hold a JSON ARRAY of block objects")
+    out = []
+    for block in raw:
+        if not isinstance(block, dict):
+            die(f"--context-block-file {path!r} has a non-object element: {block!r}")
+        block = {k: str(v).strip() for k, v in block.items() if v not in (None, "")}
+        _validate_block(block, path)
+        out.append(block)
+    return out
+
+
+def _validate_block(block, where) -> None:
+    """The same three checks both routes owe. One copy, so they cannot drift apart."""
+    unknown = set(block) - CB_KEYS
+    if unknown:
+        die(f"context_block has unknown key(s) {sorted(unknown)} in {where!r}")
+    if not block.get("ref"):
+        die(f"context_block needs a ref in {where!r}")
+    if block.get("anchor_state") not in ("existing", "new"):
+        die(f"context_block ref={block.get('ref')!r} needs anchor_state=existing|new, "
+            f"got {block.get('anchor_state')!r}. 'existing' MUST resolve against real bytes")
+
+
+def _parse_blocks(specs, path=None) -> list:
+    if path:
+        if specs:
+            die("pass --context-block OR --context-block-file, never both — two sources silently "
+                "disagree and nothing would say which one the record carries")
+        return _blocks_from_file(path)
     out = []
     for spec in specs or []:
         block, last = {}, None
@@ -152,14 +192,7 @@ def _parse_blocks(specs) -> list:
             last = k.strip()
             block[last] = v.strip()
         block = {k: v.strip() for k, v in block.items()}
-        unknown = set(block) - CB_KEYS
-        if unknown:
-            die(f"context_block has unknown key(s) {sorted(unknown)} in {spec!r}")
-        if not block.get("ref"):
-            die(f"context_block needs a ref in {spec!r}")
-        if block.get("anchor_state") not in ("existing", "new"):
-            die(f"context_block ref={block.get('ref')!r} needs anchor_state=existing|new, "
-                f"got {block.get('anchor_state')!r}. 'existing' MUST resolve against real bytes")
+        _validate_block(block, spec)
         out.append(block)
     return out
 
@@ -252,7 +285,8 @@ def cmd_create(a):
         # rewrites it is worse than one that cannot express a list — and repeated flags already
         # express the list exactly.
         "acceptance": _acceptance(a),
-        "context_blocks": _parse_blocks(getattr(a, "context_block", None)),
+        "context_blocks": _parse_blocks(getattr(a, "context_block", None),
+                                        getattr(a, "context_block_file", None)),
         "sizing": {"prod_symbols": a.prod_symbols, "prod_loc": a.prod_loc,
                    "test_loc": a.test_loc, "prod_files": a.prod_files},
         "validation_plan": a.validation_plan or [], "unknowns": [], "seams": [],
@@ -264,12 +298,19 @@ def cmd_create(a):
 
 
 def cmd_anchor(a):
+    # `--context-block` lost `required=True` when the file route landed, because argparse cannot
+    # express "exactly one of these two". With neither, this would write nothing and report
+    # success — leaving the record unanchored, which is the very state the file route exists to
+    # make reachable.
+    if not (a.context_block or getattr(a, "context_block_file", None)):
+        die("anchor needs --context-block or --context-block-file; with neither it writes nothing "
+            "and reports success, leaving the record unanchored")
     f, n = load(pathlib.Path(a.dir), a.id)
     blocks = n.setdefault("context_blocks", [])
     # Re-anchoring the same ref REPLACES it. Appending a second entry would leave the node asserting
     # two states for one symbol, and a reader has no way to tell which is current — the
     # correction-beside-the-claim defect that keeps recurring across this tree.
-    for block in _parse_blocks(a.context_block):
+    for block in _parse_blocks(a.context_block, getattr(a, "context_block_file", None)):
         blocks[:] = [b for b in blocks if b.get("ref") != block["ref"]] + [block]
     save(f, n)
 
@@ -390,10 +431,37 @@ def cmd_replace(a):
         die(f"`replace --field {a.field}` was handed {len(supplied)} element(s), "
             f"{len(vals)} usable — the rest are blank. Storing the usable ones would write "
             "a narrower scope than was typed; nothing was written. Re-issue the whole list")
+    # A JSON array is the only route that survives BOTH hazards at once: a clause quoting code
+    # carries backticks argv eats, and a context_block's `anchor_text` carries `=>` the spec
+    # grammar mis-parses into an invented field. Both are the exact content these fields exist to
+    # hold, so a writer that cannot carry them forces the record to state something weaker than
+    # what was authored.
+    if getattr(a, "values_json", None):
+        if supplied:
+            die("pass --value/--value-file OR --values-json, never both — two sources silently "
+                "disagree and nothing would say which one the record carries")
+        with open(a.values_json, encoding="utf-8") as fh:
+            raw = json.load(fh)
+        if not isinstance(raw, list):
+            die(f"--values-json {a.values_json!r} must hold a JSON ARRAY")
+        if a.field == "context_blocks":
+            vals = []
+            for block in raw:
+                if not isinstance(block, dict):
+                    die(f"context_blocks --values-json element is not an object: {block!r}")
+                block = {k: str(v).strip() for k, v in block.items() if v not in (None, "")}
+                _validate_block(block, a.values_json)
+                vals.append(block)
+        else:
+            vals = [v if isinstance(v, str) else json.dumps(v, ensure_ascii=False) for v in raw]
+            vals = [v for v in vals if v.strip()]
+            if len(vals) != len(raw):
+                die(f"--values-json held {len(raw)} element(s), {len(vals)} usable — the rest are "
+                    f"blank. Nothing was written; re-issue the whole list")
     pieces = []
-    if a.field in PATH_SHAPED:
+    if a.field in PATH_SHAPED and not getattr(a, "values_json", None):
         vals, pieces = _split(vals)
-    elif a.field == "context_blocks":
+    elif a.field == "context_blocks" and not getattr(a, "values_json", None):
         vals = _parse_blocks(vals)
     if not vals:
         die(f"`replace --field {a.field}` needs at least one non-empty value — "
@@ -965,13 +1033,17 @@ c.add_argument("--prod-files", dest="prod_files", type=int, default=0)
 c.add_argument("--require-children-complete", dest="require_children_complete",
                action="store_true")
 c.add_argument("--context-block", dest="context_block", action="append", help=CB_HELP)
+c.add_argument("--context-block-file", dest="context_block_file", default=None,
+               help="one file holding a JSON ARRAY of block objects. Use this when `anchor_text` carries real source: the spec grammar loses a line containing `=>`, and an anchor that does not match its bytes is worse than none")
 c.set_defaults(fn=cmd_create)
 
 # Anchors are DISCOVERED, not known up front: a planner learns a cited symbol moved while it is
 # still drafting, and a QA lens resolves anchors after the node exists. Create-only would push both
 # back to hand-editing JSON, which is how the field came to be empty everywhere.
 k = common(sub.add_parser("anchor"))
-k.add_argument("--context-block", dest="context_block", action="append", required=True,
+k.add_argument("--context-block-file", dest="context_block_file", default=None,
+               help="one file holding a JSON ARRAY of block objects. Use this when `anchor_text` carries real source: the spec grammar loses a line containing `=>`, and an anchor that does not match its bytes is worse than none")
+k.add_argument("--context-block", dest="context_block", action="append",
                help=CB_HELP)
 k.set_defaults(fn=cmd_anchor)
 
@@ -991,6 +1063,8 @@ r.add_argument("--value", action="append",
                help="ONE element; repeat the flag per element. Prose is stored verbatim; "
                     f"{sorted(PATH_SHAPED)} also comma-split, as `create` does; a "
                     "context_blocks element is one --context-block spec string")
+r.add_argument("--values-json", dest="values_json", default=None,
+               help="one file holding a JSON ARRAY that becomes the WHOLE list. The only route that carries a clause with backticks or a context_block whose anchor_text contains `=>`; mutually exclusive with --value/--value-file")
 r.add_argument("--value-file", dest="value_file", action="append",
                help="one file, no shell substitution; a PATH_SHAPED field still comma-splits it")
 r.set_defaults(fn=cmd_replace)

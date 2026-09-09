@@ -836,7 +836,10 @@ METACHAR_STEP = ("python3 -B .claude/skills/cascade/node_test.py; "
 # bytes. The range is a coordinate into a file that moves — anything inserted above shifts it —
 # so it is re-derived whenever node.py changes. anchor_text is what makes a stale range fail
 # LOUDLY here rather than resolve against whatever bytes drifted into the numbers.
-ANCHOR_REF = ".claude/skills/cascade/node.py:124-150"
+# This fixture anchors into node.py ITSELF, so editing node.py moves the cited range and this
+# constant must move with it — which is the anchor-drift the checker exists to catch, arriving on
+# the test's own fixture. Re-derive with `rg -n "def _parse_blocks"` rather than nudging it.
+ANCHOR_REF = ".claude/skills/cascade/node.py:170-200"
 ANCHOR_TEXT = "def _parse_blocks"
 
 # The set a refuted lens disowns, and the two blocks that replace it. Both replacement refs are
