@@ -12456,3 +12456,35 @@ was searched first, or it is unfalsifiable.
 unavailable; an Opus plan graded by an Opus falsification lens; an astra dispatch missing
 `network_access` or `--add-dir`; an empty capture recorded as a pass; a `cas_*_plan.md` whose `model:`
 line was changed away from opus, removing the fallback.*
+
+## DL-307 · A DEFECT IN AN OWNED PACKAGE IS FIXED IN THAT PACKAGE — never worked around in Hylla (dev-ruled 2026-09-08)
+
+**THE RULING: `lagom` and `bage` are OURS, and we are OPEN SOURCING THEM. A bug in either is fixed at
+the package — with its own tests and its own green CI there — released, and then Hylla bumps to it.**
+No local shim, no Hylla-side guard compensating for upstream, no papering over.
+
+**WHY, in the developer's own framing: a workaround here is a defect we ship to every other consumer
+while hiding it from ourselves.** An owned-package workaround also rots invisibly — the upstream bug
+stays, our compensation accretes, and the two drift until nobody can say which layer is authoritative.
+
+**THE 72h FRESHNESS RULE DOES NOT BIND `lagom` OR `bage`.** That rule exists to survive a
+supply-chain or fresh-regression window on code we did not write and cannot inspect at will. We
+control these releases and can read the diff, so it does not apply. It binds every THIRD-PARTY
+dependency exactly as §2 states.
+
+**THE PATTERN THIS REPEALS IS MEASURED.** Hylla's `lagom` pin sat at `v0.1.0` while `v0.1.1` — carrying
+fixes authored FROM this project — had been available for six weeks. The fix was made and the bump was
+never taken. Cost was bounded (the fixes were unreachable from Hylla's sealed policies, and the real
+loss was a duplicated `toml 0.8` parser tree), but the SHAPE is the hazard: fix upstream, forget to
+consume it, then later reason about behaviour from the wrong source.
+
+**⚠ AND A SEPARATE, LARGER CONSEQUENCE OF OWNING THEM AS GIT DEPS — verified 2026-09-08, accept-vs-control
+passed (`serde` → 200; `lagom-core`, `lagom-config`, `bage` → 404).** Both repos are PUBLIC, so anyone
+cloning Hylla can `cargo build` today — a git dependency over public HTTPS needs no auth. **But
+`cargo publish` REFUSES a crate carrying git dependencies, so Hylla can never be published to crates.io
+until `lagom` and `bage` are published there first.** That is a hard prerequisite of open-sourcing
+Hylla as a consumable crate, not a formality, and it is tracked as roadmap rather than assumed solved.
+
+*Falsifiable: a Hylla-side guard, shim or special case compensating for a `lagom` or `bage` defect
+instead of a fix upstream; an owned-package pin held back on 72h grounds; a claim that Hylla is
+crates.io-publishable while any git dependency remains in its manifest.*

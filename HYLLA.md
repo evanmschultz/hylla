@@ -338,6 +338,15 @@ cargo nextest run -p <crate>     # focused tests
 
 **Dependency policy:** latest STABLE of every dep **that is >72h old** = default (younger =
 supply-chain/fresh-regression window → take previous stable, note pending bump).
+**WE OWN `lagom` AND `bage`, SO A DEFECT IN EITHER IS FIXED AT THE PACKAGE, NEVER WORKED AROUND IN
+HYLLA (DL-307).** No papering over, no local shim, no Hylla-side guard compensating for a bug
+upstream — the fix lands in the package, gets its own tests and its own green CI there, is released,
+and Hylla then bumps to it. **These are packages we are OPEN SOURCING**, so a workaround here is a
+defect we ship to every other consumer while hiding it from ourselves. **The 72h freshness rule does
+NOT apply to `lagom` or `bage`** — we control those releases and can verify them directly; it binds
+every THIRD-PARTY dependency as written above. A Hylla-side workaround for an owned-package defect
+is a §2 violation of the same weight as a licence violation.
+
 **PREFER RUST, AND TWO LICENCE LIMITS ARE HARD (DL-252's sibling, DL-254):** no licence violation,
 and **NO COPYLEFT DEPENDENCY IN THE SHIPPED BINARY** — GPL-2.0/3.0 crates are rejected on that
 ground alone, and this has already rejected four real candidates. The Rust preference breaks ties and
