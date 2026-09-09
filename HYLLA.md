@@ -783,7 +783,17 @@ Use `graphify query "<question>"`,
 then read real bytes — graph augments, never replaces bytes. Next: live Rust via rust-analyzer
 LSP + `rg`/Read; external semantics via primary pinned-version docs; bage node contract =
 `HYLLA_NODE_CONTRACT.md` in the bage repo at the PINNED TAG `v0.8.6` (`Cargo.toml:44`) — read the
-contract at the tag we build against, never at `main`. Prefer `rg` (add `--no-ignore` for ignored targets).
+contract at the tag we build against, never at `main`.
+**⚠ THAT CONTRACT'S STORAGE SECTIONS ARE STALE GO-ERA TEXT — IGNORE THEM. Byte-verified at `v0.8.6`
+(blob `f091b0fa`, identical at HEAD):** `:147` names `internal/hashing.XXHasher`, `:163` and `:200`
+name an `internal/adapters/storage/dgraph/schema.dql`, `:196` names `internal/ports/storage.go`, and
+`:203` names `node.go buildNodeDoc`/`query.go jsonToNode`. **None of it exists. bage has NO storage
+layer at all** — `src/` holds no adapter and no schema — and **Hylla has never had a Dgraph adapter**:
+storage is ONE trait with ONE adapter, embedded libsql. The real referents are
+`bage::hashing::XxHasher` (`src/hashing.rs`, behind the `Hasher` trait) and `bage::parser::Node`
+(`src/parser.rs`). **Read the contract for the NODE SHAPE, which is current; take nothing from it
+about storage.** Fixing it is bage's, per DL-307.
+Prefer `rg` (add `--no-ignore` for ignored targets).
 
 **Freshness:** orch runs `graphify update .` (a) after EVERY commit, (b) **before dispatching any
 DROP — unconditionally, not only when tracked files look newer and not only per wave.** A droplet
