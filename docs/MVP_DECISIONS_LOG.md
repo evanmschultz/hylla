@@ -12847,3 +12847,45 @@ instead would have passed against a constant that never moved.
 *Falsifiable: `MAX_CLI_MIB` disagreeing with this entry or with `HYLLA.md` §3; a pin-test asserting a
 literal rather than driving `check_budget`; the 45 MiB goal cited as a hard limit, a merge veto or a
 reason to decline spec'd capability; the slim-sidecar goal changed by this ruling.*
+
+## DL-315 · A DROPLET THAT STRENGTHENS AN INPUT CONTRACT OWNS THE MIGRATION OF EVERY CALLER IT INVALIDATES (2026-09-09)
+
+**THE RULE:** a droplet that STRENGTHENS an input contract must land the migration of every existing
+caller that change invalidates, IN THE SAME UNIT. "Strengthens" covers a required struct field, a
+required flag, AND **a changed default that introduces a runtime prerequisite** — the last is why
+grepping for `required` cannot detect this class.
+
+**MEASURED THREE TIMES IN ONE DAY, each a different spelling of one shape.** `DG-7` added a field to
+a `pub` struct and hit `E0063` at the only exhaustive literal, in a test file outside its `paths`.
+`DG-2c` added a required `--hook-seed` and broke an inline test in `capability.rs`. `DG-3` changed
+the ingest mode DEFAULT to `full` and broke four integration callers. Every one implemented its
+record correctly and still could not land alone. **The planners were not careless — the record
+format had nowhere to state the obligation.**
+
+**WHAT A PLANNER OWES AT CUT TIME — a contract-change inventory, not a promise:**
+1. The changed type, command or configuration surface, with its OLD and NEW requirements, including
+   what omission now does.
+2. Existing constructors, invocations and fixtures across the repo, followed THROUGH shared helpers
+   and wrappers, recording the revision searched and the discovery method.
+3. Each caller classified `unchanged-and-valid` | `migrate` | `intentional-refusal`, with a source
+   location and a reason.
+4. Every `migrate` file in the droplet's `paths`, or migrated by an ancestor that lands FIRST and
+   stays valid under the OLD contract. If neither ordering works, the changes are ONE landing unit.
+   **A later repair droplet does not satisfy this rule** — that is the state we keep arriving at.
+5. Compilation for typed consumers AND EXECUTION for runtime callers. Compilation alone missed
+   `DG-2c` and `DG-3`, because a default change breaks nothing at compile time.
+
+**THERE IS NO RELIABLE STATIC DETECTOR AND WE ARE NOT PRETENDING OTHERWISE.** Dynamically
+constructed argv, deserialization and external consumers defeat any "every reference must be owned"
+check. `check_nodes.py`'s existing symbol advisory cannot reach this by construction: it stops as
+soon as the droplet owns ANY file holding the symbol (`:2304`), which is CORRECT — measured, advising
+every call site accused correct records and was half the volume — and it means owning the
+declaration is exactly what suppresses the caller question. **The enforceable form is
+CONTRACT-CHANGE CLOSURE WITH EVIDENCE: the checker grades whether the inventory EXISTS, whether its
+`migrate` files are in `paths`, and whether ancestor ordering holds — never whether the inventory is
+complete, which only compiler and command-invocation discovery can populate.** Unresolved discovery
+is UNRESOLVED SCOPE, not an empty row.
+
+*Falsifiable: a droplet strengthening a contract with no inventory; a `migrate` caller outside
+`paths` and outside a first-landing ancestor; a caller-migration deferred to a successor droplet; an
+inventory whose discovery method is unrecorded; a claim that a static check closes this class.*
