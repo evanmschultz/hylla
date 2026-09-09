@@ -12679,3 +12679,92 @@ twins, which is a new incarnation rather than a third round of the same clause s
 *Falsifiable: a `hylla-`prefixed detection crate; `app.hylla` surviving in any manifest; the bundle
 identifier changed without the data root moving with it; a plan-QA round 3 dispatched on CD or CD-3
 without a split or a build.*
+
+## DL-311 · WORKFLOW AUTONOMY — CAPABILITY is what Hylla owes; the BEHAVIOUR is our cascade's declaration (dev-ruled 2026-09-09)
+
+Two rulings the workflow-autonomy cascade was blocked on. **THE DEVELOPER'S ANSWERS DESCRIBE HOW OUR
+OWN CASCADE IS DECLARED, NOT A RULE COMPILED INTO HYLLA. Users decide what they want.** The split
+below is the whole point of the ruling, and collapsing it is a §1 first-rule violation: **the ENGINE
+owes the PRIMITIVE; the DEFINITION owes the BEHAVIOUR.** A cascade droplet that lands the behaviour
+as engine code is refuted on that ground alone, whatever its tests say.
+
+**R1 — WHAT THE ENGINE OWES: an event a declared rule can bind a transition to.**
+Publication of a typed run event, a subscriber the DEFINITION supplies matching against it, and an
+activation whose causing event id is recoverable — so a join from event to activation is
+OBSERVABLE. **The engine MUST NOT know what a "QA failure" is**, must not know that a planner is the
+thing to re-run, and must carry no compiled event→action table.
+**WHAT OUR CASCADE DEFINITION DECLARES:** that a QA-failure event re-runs the planner. That
+declaration is the thing under test, and its oracle is the causal join — a specific QA-failure event
+id to the replanner activation it produced.
+**WHY THE CAUSAL FORM AND NOT AN OUTPUT-DRIVEN LOOP:** a lens showed WA's children could ALL pass
+while nothing caused anything — WA-7 joined an event to a GENERIC action, WA-11 observed only
+planner/QA REPETITION, and a plain loop reading a verdict satisfies both. A loop has the reaction
+wired INTO the loop, so a user cannot redirect it by editing a declaration. That is compiled
+behaviour wearing a declaration's clothes. A user who WANTS the loop may declare one.
+
+**R2 — WHAT THE ENGINE OWES: suspend/resume as declarable primitives.**
+Durable continuation state a run resumes FROM, a resume surface, and a timeout whose value, recipient
+and expiry action all come from the DECLARATION. **None of the three exists today, and that is the
+real scope this ruling adds — accepted, not smuggled.** A compiled timeout would be the same
+violation as a compiled retry cap.
+**WHAT OUR CASCADE DEFINITION DECLARES:** that escalation SUSPENDS until a human answers. A user is
+free to declare deliver-and-continue, fail-fast, or auto-approve-on-timeout instead; the engine
+enforces whichever was declared and hard-fails when it cannot.
+**A SUSPENDED RUN IS DURABLE STATE WITH ITS OWN FAILURE MODES**, and these belong to the ENGINE
+because they are true of any declaration: a restart must not lose it, a resumed run must not
+re-execute completed steps, and a run pinned open on a human who never answers is a leak the declared
+timeout bounds.
+
+**SCOPE SETTLED, same ruling, after the capability/policy split was applied:**
+**(a) CAUSAL TRACEABILITY IS THE ENGINE'S, NOT THE DEFINITION'S.** Every activation DURABLY RECORDS
+THE EVENT ID THAT CAUSED IT, and that join is QUERYABLE. **ORDERING IS NOT CAUSALITY** — an
+output-driven loop reproduces "event preceded activation" exactly, which is why the weaker form was
+refuted. It is also the only form under which any user, not just us, can answer *why did this run*,
+and it is what makes the audit substrate able to answer it.
+**(b) MVP OWES SUSPEND/RESUME. All three pieces land before dogfood** — durable continuation state,
+a resume surface, and a timeout whose value, recipient and expiry action are DECLARED. **This is new
+scope and it is accepted deliberately: a human-in-the-loop engine that cannot WAIT is not one**, and
+dogfood is the run that would find that out. Deliver-and-continue was rejected because it would make
+"users decide" FALSE on this axis while implying otherwise; suspend-without-timeout was rejected
+because an unanswered escalation would hold a run open with no bound.
+
+*Falsifiable: an event→action mapping, a "QA failure" concept, a planner-is-the-retarget assumption,
+or a timeout/recipient/expiry constant compiled into the engine; a declared suspend the engine
+ignores; a resumed run that re-executes a completed step; a suspended run lost across a restart; an
+activation whose causing event id is unrecoverable.*
+
+## DL-312 · DL-10 OQ5 AND OQ6 ARE SUPERSEDED ON CLOSURE — their content becomes SEED DATA (2026-09-09)
+
+**THIS ENTRY EXISTS TO NAME WHAT IT SUPERSEDES**, because HYLLA.md's precedence rule requires exactly
+that and nothing had done it: *"reversal requires a new dated ruling naming what it supersedes."*
+**SUPERSEDED, BY NAME: `DL-10` OQ5 and `DL-10` OQ6, on the CLOSURE question only.**
+
+**WHY THIS IS THE ROOT AND NOT A CLEANUP.** DL-196 refuted the substance for judge/fusion/MAST and
+DL-311 restated the principle, but NEITHER NAMED DL-10 — so under our own precedence rule OQ5/OQ6
+stayed OPERATIVE, and four live docstrings cite them as standing authority
+(`crates/hylla-workflow/src/event.rs:34`, `board.rs:2`, `board.rs:21`, `audit_agent.rs:88`). A
+conformance sweep found the engine holding a compiled `QaFailedRepeated` event variant, a CLOSED
+20-name event enum locked by a golden test, eight compiled kanban columns including
+`WaitingOnHuman`, and MAST documented as a CLOSED 3×14 enum — every one of them AUTHORIZED by an
+entry nobody had repealed. **A defect that a live ruling permits is not a defect a builder can fix.**
+
+**WHAT IS SUPERSEDED:** that the event taxonomy, the kanban column set, and the MAST failure-mode set
+are CLOSED compiled enums. Closure is the violation. Fail-loud remains RIGHT and moves to where it
+belongs: **an event name, column or failure mode absent from the DECLARATION is refused loudly** —
+which is stronger than a compiled list, because it also refuses names a compiled list never
+anticipated.
+
+**WHAT SURVIVES INTACT — this is a repeal of CLOSURE, never of CONTENT.** The 20 event names, the
+eight columns, and the 14 MAST modes verified from arXiv 2503.13657v3 remain exactly as researched
+and become **the DEFAULT DEFINITION's seed data**, shipped as downloadable user-editable rows. OQ6's
+other resolutions — the MCP naming, the UUIDv7 event envelope, `step_key` instancing, the
+xxh64(JCS) cache key, the frozen definition snapshot, kanban-as-pure-fold, and the dropped tillsyn
+daemon/PTY/mobile/Store — are UNTOUCHED and still operative.
+
+**THE GOLDEN TESTS INVERT RATHER THAN DIE.** A test locking a compiled set becomes a test locking the
+SEED ROWS and proving an undeclared name is refused. Deleting them outright would lose the arXiv
+verification that is the reason the content is trustworthy.
+
+*Falsifiable: a compiled event, column or failure-mode enum surviving in the engine; a docstring
+citing DL-10 OQ5/OQ6 as authority for closure; seed content lost in the conversion; an undeclared
+name silently accepted; a golden test deleted rather than inverted.*

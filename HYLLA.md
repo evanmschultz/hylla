@@ -194,6 +194,24 @@ Decided, load-bearing every wave:
   (`docs/PLATFORM_VISION.md:202-204`). Per-agent contribution % logged (generic audit substrate,
   independent of whether anyone fuses). **The FE is a viewer/editor over definitions — never a
   second workflow engine.**
+  **AUTONOMY PRIMITIVES — THE ENGINE OWES THESE; THE DEFINITION OWES THE BEHAVIOUR (DL-311).** The
+  split is the whole rule: **a primitive no document assigns to the engine is a GAP, not a freedom**,
+  and a behaviour the engine knows is a §1 violation however right its value. **(1) EVENTS.** The
+  engine PUBLISHES typed run events whose NAMES come from the declaration, a definition-supplied
+  SUBSCRIBER matches them, and **every activation DURABLY RECORDS THE EVENT ID THAT CAUSED IT, with
+  that join QUERYABLE. ORDERING IS NOT CAUSALITY** — an output-driven loop reproduces "event preceded
+  activation" exactly, so only the recorded id can tell the two apart, and only it can answer *why did
+  this run* for anyone but us. The engine holds NO event→action table and knows no process concept:
+  not "QA failure", not "planner", not "replan". **(2) SUSPEND/RESUME, MVP not roadmap.** Durable
+  continuation state, a resume surface, and a timeout whose value, recipient AND expiry action are all
+  DECLARED. A restart MUST NOT lose a suspended run; a resumed run MUST NOT re-execute a completed
+  step; an unanswered escalation is bounded by the declared timeout. Those failure modes are the
+  ENGINE's because they hold for every declaration. **A human-in-the-loop engine that cannot WAIT is
+  not one.** **(3) Per-step retry is definition DATA, and exhaustion routes to a DECLARED target.**
+  **Event names, kanban columns and the audit failure taxonomy are OPEN REGISTRIES seeded by shipped
+  default definitions, never compiled enums (DL-312 supersedes DL-10 OQ5/OQ6 on closure only — the
+  researched content survives as seed rows).** An undeclared name is refused LOUDLY, which is stronger
+  than a closed list because it also refuses what a closed list never anticipated.
 - **Harness runner + universal agent isolation (SPEC §1.1.30, §14.1)**: EVERY agent Hylla launches —
   workflow, fusion, judge, AND hylla-internal enrichment/summary + concept-mapping — runs in its OWN
   short-lived isolated tmp dir w/ own settings.json + own lagom-gated MCP config — **the REQUIRED
