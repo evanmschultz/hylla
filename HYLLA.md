@@ -318,8 +318,8 @@ Decided, load-bearing every wave:
 
 Rust stable latest edition · tokio · cargo workspace (crate-per-bounded-domain, root glob
 members) · embedded libsql (FTS5 + native ANN) · `hylla-io/bage` tree-sitter parsing, **pinned
-`tag = "v0.8.6"` (`Cargo.toml:44`) — NOT `@main`; and §7's bage-contract
-pointer carries the same stale `@main`** ·
+to a RELEASE TAG, never `@main`** — `cargo xtask owned-pins` fails the pre-push gate when that pin
+lags its newest upstream release, so the tag itself is machine-checked and is not restated here ·
 pdfium-render + bundled pdfium · rmcp stdio MCP · clap CLI (`--json`) · **FE = Tauri v2 +
 React 19 + TS (terax v0.8.5 hard-fork in `app/`, Apache-2.0 attribution kept; xterm.js,
 CodeMirror 6, Tailwind v4, shadcn, Zustand)** · Playwright e2e · rquickjs workflow hooks ·
@@ -788,18 +788,8 @@ Use `graphify query "<question>"`,
 `graphify path`, or `graphify explain` to LOCATE,
 then read real bytes — graph augments, never replaces bytes. Next: live Rust via rust-analyzer
 LSP + `rg`/Read; external semantics via primary pinned-version docs; bage node contract =
-`HYLLA_NODE_CONTRACT.md` in the bage repo at the PINNED TAG `v0.8.6` (`Cargo.toml:44`) — read the
-contract at the tag we build against, never at `main`.
-**⚠ THAT CONTRACT'S STORAGE SECTIONS ARE STALE GO-ERA TEXT — IGNORE THEM. Byte-verified at `v0.8.6`
-(blob `f091b0fa`, identical at HEAD):** `:147` names `internal/hashing.XXHasher`, `:163` and `:200`
-name an `internal/adapters/storage/dgraph/schema.dql`, `:196` names `internal/ports/storage.go`, and
-`:203` names `node.go buildNodeDoc`/`query.go jsonToNode`. **None of it exists. bage has NO storage
-layer at all** — `src/` holds no adapter and no schema — and **Hylla has never had a Dgraph adapter**:
-storage is ONE trait with ONE adapter, embedded libsql. The real referents are
-`bage::hashing::XxHasher` (`src/hashing.rs`, behind the `Hasher` trait) and `bage::parser::Node`
-(`src/parser.rs`). **Read the contract for the NODE SHAPE, which is current; take nothing from it
-about storage.** Fixing it is bage's, per DL-307.
-Prefer `rg` (add `--no-ignore` for ignored targets).
+`HYLLA_NODE_CONTRACT.md` in the bage repo at the PINNED TAG (read it from `Cargo.toml`) — read the
+contract at the tag we build against, never at `main`. Prefer `rg` (add `--no-ignore` for ignored targets).
 
 **Freshness:** orch runs `graphify update .` (a) after EVERY commit, (b) **before dispatching any
 DROP — unconditionally, not only when tracked files look newer and not only per wave.** A droplet
@@ -1014,7 +1004,7 @@ Normative detail: `SPEC.md`. Process: `docs/CASCADE_METHODOLOGY.md`.
      because instrumented tests always execute.
   **What IS floor:** 185 test executables averaging ~19.9 MiB, each statically linking libsql-ffi,
   20 tree-sitter grammars, pdfium and rustls. **Steady state ~20-25 GB, NOT single digits.**
-  (bage `v0.8.6` ships **19** grammar crates — `tree-sitter-typescript` supplies two languages — so
+  (bage `v0.8.7` ships **19** grammar crates — `tree-sitter-typescript` supplies two languages — so
   20 grammars and `Lang::ALL` = 21 variants counting the grammar-free `Text` fallback.)
   **NO ECOSYSTEM ANSWER IS BEING MISSED:** ripgrep, rust-lang/cargo and tokio ship no local build
   tuning at all; rustc-dev-guide's own advice is to "check the size of the build directory from time
