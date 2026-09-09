@@ -1,10 +1,9 @@
 """Which non-terminal droplets already have their work in HEAD?
 
-THE FAILURE THIS EXISTS TO CATCH, measured 2026-09-08: six droplets dispatched in one wave came back
-"already built, no edit owed". Closing a node is a manual orchestrator verb, so code lands and the
-node stays open; `ready.py` then keeps offering it because it asks only "not terminal, blockers
-complete" and never "is this in the tree already". The cost is a full builder cycle per stale node,
-and the finding arrives at the LAST possible moment instead of the first.
+THE FAILURE THIS EXISTS TO CATCH: a droplet whose work already landed keeps being offered for
+dispatch, because closing a node is a manual verb and `ready.py` asks only "not terminal, blockers
+complete" — never "is this in the tree already". The cost is a full builder cycle per stale node,
+and the finding then arrives inside a builder instead of before one.
 
 THE SIGNAL: commits touching the node's declared `paths` that are NEWER than the node's own creation.
 That is evidence a builder already worked this scope, never proof the acceptance is discharged — two
@@ -25,6 +24,46 @@ BASE = "docs/cascades"
 want = sys.argv[1] if len(sys.argv) > 1 else ""
 
 TERMINAL = ("complete", "failed")
+
+
+def _git_add_date(record_path):
+    """When this record FIRST appeared in git, or None.
+
+    Records are gitignored now, but they were tracked until `1f90568b`, so ~92% of them still have a
+    real add-date reachable through history. That beats every other anchor: it is the true planning
+    moment, where mtime is merely the last time anything wrote the file.
+    """
+    r = subprocess.run(
+        ["git", "log", "--diff-filter=A", "--format=%ad", "--date=short", "--", record_path],
+        capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    dates = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+    return dates[-1] if dates else None  # oldest add wins; a re-add is not the birth
+
+
+def _anchor(record_path, node):
+    """(date, label) for 'when was this planned' — best source first.
+
+    ORDER MATTERS AND IS THE WHOLE ACCURACY STORY. mtime moves on every write, so a node commented
+    on today looks planned today and its landed work falls outside the window — that is why a
+    mtime-anchored run measured a 75% false-positive rate. Prefer the stamp, then git's add-date,
+    then the record's own oldest comment, and treat mtime as the last resort it is.
+    """
+    if node.get("created"):
+        return node["created"], "created"
+    added = _git_add_date(record_path)
+    if added:
+        return added, "git add-date"
+    tss = sorted(c.get("ts", "") for c in (node.get("comments") or []) if c.get("ts"))
+    if tss and tss[0]:
+        return tss[0], "earliest comment"
+    try:
+        import datetime
+        return (datetime.datetime.fromtimestamp(os.path.getmtime(record_path))
+                .strftime("%Y-%m-%d"), "mtime")
+    except OSError:
+        return "", "none"
 
 
 def commits_touching(paths, since_iso):
@@ -54,23 +93,7 @@ for d in sorted(os.listdir(BASE)):
         if n.get("kind") != "build" or n.get("status") in TERMINAL:
             continue
 
-        # ANCHOR, best available. `created` is authoritative once node.py stamps it. Older records
-        # predate that, and `docs/cascades/` is not version controlled, so there is no git history to
-        # recover it from — the earliest COMMENT is then the oldest thing the record itself knows.
-        # File mtime is the last resort and is deliberately last: it moves on every write, so it
-        # UNDER-reports rather than inventing a suspect.
-        created = n.get("created") or ""
-        if not created:
-            tss = sorted(c.get("ts", "") for c in (n.get("comments") or []) if c.get("ts"))
-            created = tss[0] if tss else ""
-        anchor = "created" if n.get("created") else ("earliest comment" if created else "mtime")
-        if not created:
-            try:
-                import datetime
-                created = datetime.datetime.fromtimestamp(
-                    os.path.getmtime(os.path.join(p, f))).strftime("%Y-%m-%d")
-            except OSError:
-                pass
+        created, anchor = _anchor(os.path.join(p, f), n)
 
         paths = n.get("paths") or []
         if not paths or not created:

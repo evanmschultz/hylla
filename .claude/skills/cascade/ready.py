@@ -32,7 +32,11 @@ for d in sorted(os.listdir(BASE)):
 
     ready = []
     for nid, n in sorted(recs.items()):
-        if n.get("kind") != "build" or n.get("status") in ("complete", "failed"):
+        # `blocked` belongs here beside the terminal states: it means a human decided this node
+        # cannot proceed as written, and offering it anyway sends a builder at work someone already
+        # ruled undispatchable. Only complete/failed were excluded before, so every blocked droplet
+        # kept advertising itself.
+        if n.get("kind") != "build" or n.get("status") in ("complete", "failed", "blocked"):
             continue
         if all(recs.get(b, {}).get("status") == "complete" for b in (n.get("blocked_by") or [])):
             ready.append(nid)

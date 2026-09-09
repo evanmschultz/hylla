@@ -852,6 +852,9 @@ KNOWN = set(REQUIRED) | set(PLANNER_FIELDS) | {
     # QA appends its measured size here rather than overwriting `sizing`;
     # the disagreement between the two is the drift signal.
     "sizing_rederived",
+    # When the node was planned. Without it nothing can ask whether a droplet's work already landed,
+    # and the answer arrives inside a builder instead of before one.
+    "created",
     "parent","lens","risky","multiplicity","require_children_complete",
     "target_id","qa_phase","comments","outcome","seams",
 }
