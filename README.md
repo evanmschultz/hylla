@@ -161,6 +161,22 @@ and an `xtask` build-automation crate.
   build and the rewrite decision, retained for provenance only. Not current
   state; do not cite.
 
+## Licensing
+
+Hylla is **Apache-2.0**, end to end. Our own packages — [`bage`](https://github.com/hylla-io/bage)
+(tree-sitter parsing and region-anchored edits) and [`lagom`](https://github.com/hylla-io/lagom)
+(the MCP authority gate) — are Apache-2.0 and developed in the open alongside it.
+
+A few dependencies are **MPL-2.0**, which is file-level copyleft: it obliges publishing changes to
+*those libraries' own files* and reaches no code of ours. We do not modify them. With thanks to their
+authors: [`nucleo-matcher`](https://github.com/helix-editor/nucleo) (fuzzy matching), and the Mozilla
+CSS crates [`cssparser`](https://github.com/servo/rust-cssparser) and
+[`selectors`](https://github.com/servo/stylo). The desktop app is a fork of
+**[terax](https://github.com/terax-editor/terax) v0.8.5**, Apache-2.0, whose attribution and LICENSE
+we retain in full.
+
+No GPL, LGPL-only, or AGPL code ships in any Hylla binary.
+
 ---
 
 Hylla is built **in the open**, and we want the community building with us.

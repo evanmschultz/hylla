@@ -1305,3 +1305,31 @@ forbidden.
 **Falsifiable:** any MVP droplet that marks an artifact deprecated, superseded or expired through a
 path an ordinary agent can reach; any evidence sweep that deletes a file on a citation heuristic
 rather than a proven byte-duplicate.
+
+## RM37 · PUBLISH `lagom` AND `bage` TO crates.io SO HYLLA ITSELF CAN BE PUBLISHED (dev-ruled 2026-09-08)
+
+**DEFERRED, and it is not a concern for MVP — building from source works today.** Both repos are
+PUBLIC, and a git dependency over public HTTPS needs no auth, so anyone who clones Hylla can
+`cargo build` right now. Nothing is blocked.
+
+**WHAT IT BLOCKS LATER, and the constraint is Cargo's, not ours: `cargo publish` REFUSES a crate that
+carries git dependencies.** So Hylla cannot be published to crates.io — and nobody can
+`cargo install hylla` or depend on a `hylla-*` crate from the registry — until `lagom-core`,
+`lagom-config` and `bage` are published there first.
+
+**RUST IS NOT GO, and the difference is the whole reason this entry exists.** Go resolves modules
+directly from a VCS URL, so a public repo IS the distribution and nothing further is needed. Cargo
+supports that shape only for source builds; the registry is a separate, required channel for
+publication. Anyone reasoning from Go intuition will conclude, wrongly, that public repos suffice.
+
+**MEASURED 2026-09-09, accept-vs-control passed** (`serde` → 200 with a User-Agent; the same call
+without one returns 403, which is NOT absence): `lagom-core`, `lagom-config` and `bage` all return
+**404** — genuinely unpublished, not merely unreachable.
+
+**WHAT THE WORK ACTUALLY IS**, when it is taken: crates.io requires `description`, `license`,
+`repository` and `readme` metadata on each crate; intra-workspace `path` dependencies must gain
+versions; publication order follows the dependency graph (`lagom-core` before `lagom-config`); and the
+names must still be available. `cargo publish --dry-run` reports all of it without publishing.
+
+**Falsifiable:** a claim that Hylla is crates.io-publishable while any git dependency remains in its
+manifest; a claim that public repos alone make a Rust crate installable from the registry.
