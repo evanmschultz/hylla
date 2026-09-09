@@ -12545,7 +12545,9 @@ must be re-argued on quality or on a hard constraint. **Determinism remains a ha
 preference, and a hard constraint may still reject a better-scoring method.**
 
 **RULED:**
-1. **Objective: the two-level map equation.** Not modularity.
+1. **Objective: the HIERARCHICAL (multi-level) map equation.** Not modularity, and not the two-level
+   form. *(This item was provisionally two-level; the corrected criterion overturned it — see the
+   two-level-versus-hierarchical note below, which is now RESOLVED.)*
 2. **Flow model: UNDIRECTED, mandatory.** Directed is rejected outright.
 3. **Optimizer: a Louvain-style local-move plus aggregation loop**, with the map-equation delta.
 4. **NO PRNG ANYWHERE.** Determinism is achieved by REMOVING randomness, not seeding it.
@@ -12581,14 +12583,41 @@ proof. The split-pass in (5) restores CONNECTEDNESS and does NOT restore local-o
 limit in the docs rather than claiming Leiden-equivalence.** Revisit if the split-pass fires often on
 real corpora — a measurable trigger, not a hunch.
 
-**⚠ TWO-LEVEL VERSUS HIERARCHICAL IS RE-OPENED BY THE CORRECTED CRITERION AND IS NOT SETTLED HERE.**
-Ruling (1) says two-level, which was chosen partly for implementation simplicity — a reason the
-criterion now demotes. Against it: Kawamoto & Rosvall state *"the hierarchical map equation
-effectively eliminates the resolution limit for networks with nested multi-level modular
-structures"*, and a book (book→chapter→section) or a paper corpus (field→topic→thread) is EXACTLY
-such a structure, which is the general-domain case this ruling exists to serve. **Treat (1) as
-PROVISIONAL pending a decision on the hierarchical form, taken on cross-domain quality and on whether
-the hierarchical objective can be made PRNG-free — never on implementation effort.**
+**TWO-LEVEL VERSUS HIERARCHICAL — RESOLVED IN FAVOUR OF HIERARCHICAL.** The two-level choice rested
+on implementation simplicity, which the corrected criterion demotes, and NO constraint-level objection
+survived scrutiny:
+* **The flat-graph downside is COST, never a worse partition.** Kawamoto & Rosvall: *"in the absence
+  of a nested multilevel modular structure for the hierarchical map equation to capitalize on, the
+  resolution limit of the two-level method remains."* Hierarchical degrades TO two-level, not below —
+  a free option once cost stops deciding.
+* **Determinism does not object.** The randomness lives entirely in the two-level core the
+  hierarchical form INHERITS UNCHANGED — *"in random sequential order, each node is moved to the
+  neighboring module that results in the largest decrease"* — which the same fixed-node-id ordering
+  de-randomizes. Submodule movement and single-node movement are fully specified deterministic
+  procedures. The depth search accepts on a STRICT description-length improvement: no tolerance, no
+  depth cap, and recursion terminates structurally because a single-node module cannot split.
+* **The constant-free undirected closed form survives at every depth**, since `p_α = k_α/K` is a
+  property of the graph, invariant to partition and depth.
+* **No new user-facing parameter** — *"the hierarchical map equation determines the number of levels
+  of each branch intrinsically based on the network structure rather than with an external
+  parameter."*
+* **The precondition is met by construction**: Hylla carries containment as an explicit edge kind, so
+  the nesting is IN THE DATA rather than latent.
+
+**⚠ DO NOT WRITE THAT HIERARCHICAL "ELIMINATES" OR IS "FREE OF" THE RESOLUTION LIMIT. The abstract
+overstates its own body.** Body, verbatim: *"it is not resolution limit-free."* The correct claim is
+that on pronounced nested structure it resolves modules at the finest level, reducing typical
+detectable block size from ~N to ~ln N, and absent such structure the two-level limit remains.
+
+**EMPIRICAL VALIDATION ON PROSE IS ABSENT FROM THE LITERATURE AND WOULD BE OURS TO PRODUCE.** The
+published empirical networks are infrastructure, biological, citation and social; the resolution-limit
+paper is analytical plus synthetic. We are NOT extrapolating from air traffic to books — we verified a
+stated PRECONDITION against our own data model. Say it that way, and never claim text-corpus
+validation.
+
+**AN OPEN FORK, NOT DECIDED HERE:** whether to SEED the hierarchy from containment edges or let the
+recursion discover depth unaided. The papers support only the unseeded search; seeding is unpublished
+territory and needs its own falsification. This ruling endorses the PUBLISHED, UNSEEDED form.
 
 **WHY NOT LABEL PROPAGATION**, despite being cheapest to write: it has no objective function, so
 there is no quality number to report; *"there is no unique solution and more than one distinct
