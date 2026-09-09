@@ -91,6 +91,16 @@ for nid, n in sorted(records.items()):
     # to plan twins turned three GREEN cascades RED.
     pf = f"{nid}-{phase}-qa-proof"
     fa = f"{nid}-{phase}-qa-falsification"
+    # A BUILD TWIN WAITS FOR ITS TARGET. Without this the proof twin has an empty `blocked_by` and
+    # can grade before the droplet finishes — it would be reading a tree the builder is still
+    # writing, and a verdict over half-written bytes is worse than no verdict. A PLAN twin must NOT
+    # take this edge: the seal blocks on every plan twin, so ordering one behind its target closes
+    # a cycle through the barrier.
+    if phase == "build":
+        for t in (pf, fa):
+            if (d / f"{t}.json").exists():
+                subprocess.run(["python3", "-B", NODE, "block", str(d), "--id", t, "--on", nid],
+                               capture_output=True, text=True)
     if phase == "build" and (d / f"{pf}.json").exists() and (d / f"{fa}.json").exists():
         subprocess.run(["python3", "-B", NODE, "block", str(d), "--id", fa, "--on", pf],
                        capture_output=True, text=True)
