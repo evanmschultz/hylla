@@ -831,9 +831,15 @@ def cmd_rerun(a):
         die(f"no node {a.id!r} in {d}")
     _, old = recs[a.id]
 
-    if old.get("status") != "failed":
-        die(f"{a.id} is {old.get('status')!r}, not 'failed' — a rerun supersedes a REFUTED "
-            f"round. A live twin is amended in place, never replaced")
+    # `complete` is admitted BECAUSE IT IS TERMINAL. The old refusal sent the caller to "amend in
+    # place", which `complete` forbids — `set --field status` answers "Legal: none — terminal" — so
+    # it named a repair nobody could perform. The case that reaches here is a SPLIT VERDICT: one
+    # lens refuted while its twin stands sealing, and the standing half graded a contract the
+    # repair has since replaced. Its verdict is about bytes that no longer exist, and leaving it
+    # sealing lets the repaired plan inherit a pass nobody gave it.
+    if old.get("status") not in ("failed", "complete"):
+        die(f"{a.id} is {old.get('status')!r} — a rerun supersedes a TERMINAL round. A twin that "
+            f"is still pending or in_progress is amended in place, never replaced")
     if old.get("kind") not in QA_KINDS:
         die(f"{a.id} is kind {old.get('kind')!r}, not a QA lens {sorted(QA_KINDS)} — only a "
             f"lens has rounds. A failed droplet is re-planned, never re-suffixed")

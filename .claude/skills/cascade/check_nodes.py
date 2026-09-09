@@ -1594,12 +1594,15 @@ def check_split_verdicts():
     problems = []
     by_target = {}
 
+    # An UNGRADED round is collected too, carrying an empty verdict. It is not a refutation and
+    # not a pass — it is a round IN FLIGHT, and its existence is what says the rounds below it are
+    # superseded. Skipping it made a pending rerun invisible, so a repaired plan kept being
+    # reported as a split verdict by the very pair its reruns replaced, with no move that could
+    # clear it.
     def collect(nid, n):
         if not str(n.get("kind", "")).startswith("qa"):
             return
         verdict = str(((n.get("outcome") or {}).get("verdict") or "")).strip().lower()
-        if not verdict:
-            return
         by_target.setdefault((n.get("target_id"), n.get("qa_phase")), []).append(
             (nid, verdict, n.get("status")))
     sweep(collect, sink=problems)
@@ -1617,7 +1620,10 @@ def check_split_verdicts():
             rnum = int(m.group(1)) if (m := re.search(r"-r(\d+)$", nid)) else 1
             if rnum >= latest.get(base, (0, None, None))[0]:
                 latest[base] = (rnum, v, st)
-        current = [(b, v, st) for b, (_, v, st) in latest.items()]
+        # A base whose LATEST round carries no verdict is being re-graded RIGHT NOW. It speaks for
+        # neither side: counting it as a refuter would pin a target red for having a lens queued,
+        # and counting it as a sealer would pass a contract nobody graded.
+        current = [(b, v, st) for b, (_, v, st) in latest.items() if v]
         refuters = sorted(b for b, v, _ in current if v not in SEALING_VERDICTS)
         sealers = sorted(b for b, v, st in current
                          if v in SEALING_VERDICTS and st != "failed")

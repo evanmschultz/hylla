@@ -174,6 +174,25 @@ def complete(name):
     return lambda d: edit(d, name, lambda n: n.__setitem__("status", "complete"))
 
 
+def rerun_stub(dst, base):
+    """Mint an ungraded `-r2` beside a lens and re-point the seal, as `node.py rerun` does.
+
+    Copies the lens rather than inventing one, so the successor carries the same target_id and
+    qa_phase — the pair the split rule groups on. A stub that drifted on either would be filed
+    under a different target and would silence nothing.
+    """
+    src = json.loads((dst / f"{base}.json").read_text())
+    nxt = dict(src, id=f"{base}-r2", status="pending")
+    nxt.pop("outcome", None)
+    (dst / f"{base}-r2.json").write_text(json.dumps(nxt, indent=2))
+    seal = [f for f in dst.glob("*.json")
+            if json.loads(f.read_text()).get("kind") == "seal"]
+    for f in seal:
+        n = json.loads(f.read_text())
+        n["blocked_by"] = [f"{base}-r2" if b == base else b for b in n.get("blocked_by") or []]
+        f.write_text(json.dumps(n, indent=2))
+
+
 _SEALING = {"verdict": "supported", "ts": "2026-08-28", "evidence": "fixture: lens ran"}
 
 
@@ -1822,6 +1841,29 @@ RESULTS = [
          lambda d: (scoped([MODEL_FILE], f"The reader threads {MODEL_SYM} through it.")(d),
                     complete("PC-B2.json")(d)),
          absent=f"names '{MODEL_SYM}'"),
+
+    # --- SPLIT VERDICT vs a pair being RE-GRADED. The FIRING control comes first: without it, a
+    # rule that never fires would pass the suppression case for the wrong reason. ---
+    case("[SPLIT] a sealing proof beside a refuting falsification is RED", "RED",
+         lambda d: (passed("PC-plan-qa-proof.json")(d),
+                    edit(d, "PC-plan-qa-falsification.json", lambda n: (
+                        n.__setitem__("status", "failed"),
+                        n.__setitem__("outcome", {"verdict": "refuted", "ts": "2026-09-09",
+                                                  "evidence": "fixture: lens refuted"})))),
+         needle="SPLIT VERDICT"),
+    # A rerun of BOTH halves supersedes the round that disagreed. The pending successors carry no
+    # verdict, and an ungraded latest round speaks for neither side — so the stale pair must fall
+    # silent. Skipping verdict-less rounds made the successors invisible, which left a repaired
+    # plan reported as split by the very pair its reruns replaced, with no move that could clear it.
+    case("[SPLIT] a pair whose latest round is ungraded is NOT a split", "GREEN",
+         lambda d: (passed("PC-plan-qa-proof.json")(d),
+                    edit(d, "PC-plan-qa-falsification.json", lambda n: (
+                        n.__setitem__("status", "failed"),
+                        n.__setitem__("outcome", {"verdict": "refuted", "ts": "2026-09-09",
+                                                  "evidence": "fixture: lens refuted"}))),
+                    rerun_stub(d, "PC-plan-qa-proof"),
+                    rerun_stub(d, "PC-plan-qa-falsification")),
+         absent="SPLIT VERDICT"),
 ]
 
 print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")

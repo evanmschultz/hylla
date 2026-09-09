@@ -2192,9 +2192,22 @@ R = [
          "rerun", "--id", "PC-plan-qa-falsification", unchanged=True,
          pre=[mint_round(R2), REFUTE],
          out_has="-r3"),
-    case("rerun of a node that is not failed is REFUSED", "REFUSE",
+    # A NON-TERMINAL twin is still refused: it can be amended in place, so replacing it would
+    # discard a round nobody has finished grading.
+    case("rerun of a twin that is still pending is REFUSED", "REFUSE",
          "rerun", "--id", "PC-plan-qa-falsification",
-         out_has="not 'failed'"),
+         out_has="amended in place"),
+    # A `complete` twin is admitted BECAUSE it is terminal. This is the SPLIT VERDICT case: its
+    # sibling refuted, the plan was repaired, and its pass is over bytes that no longer exist —
+    # while `set --field status` cannot touch it, so "amend in place" is not a repair anyone can
+    # perform. Refusing here left the cascade wedged with no sanctioned move.
+    case("rerun of a COMPLETE twin is allowed — terminal cannot be amended in place", "OK",
+         "rerun", "--id", "PC-plan-qa-proof",
+         pre=[("set", "--id", "PC-plan-qa-proof", "--field", "status", "--value", "in_progress"),
+              ("outcome", "--id", "PC-plan-qa-proof", "--verdict", "supported",
+               "--status", "complete", "--ts", "2026-09-09")],
+         after=lambda d: node(d, "PC-plan-qa-proof")["status"] == "complete"
+         and (d / "PC-plan-qa-proof-r2.json").exists()),
     case("rerun of a failed BUILD droplet is REFUSED — only a lens has rounds", "REFUSE",
          "rerun", "--id", "PC-B1",
          pre=[("outcome", "--id", "PC-B1", "--verdict", "abandoned", "--status", "failed",

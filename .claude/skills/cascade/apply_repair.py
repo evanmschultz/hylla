@@ -32,6 +32,12 @@ _HEADING = re.compile(
     r"^\*\*(?:New droplet\s+)?(?P<id>[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)\s+[—-]\s+"
     r"(?:replacement fields|full field set)\*\*\s*$")
 
+# An EXPLICIT marker for a fence that repairs no node. `sizing` is landed by `node.py sizing`,
+# which records the basis and prints the drift, so this tool must skip it — but skipping an
+# UNMARKED fence would mean guessing, and guessing is what the heading rule exists to stop. A
+# planner says so out loud instead.
+_NOT_A_NODE = re.compile(r"^\*\*SIZING\b.*\*\*\s*$")
+
 # Fields node.py rewrites as whole lists, vs. as a single scalar. Anything outside both sets is
 # REPORTED AND SKIPPED rather than guessed at: silently dropping a field the planner authored is
 # the failure mode this tool exists to remove.
@@ -77,18 +83,26 @@ def parse(md_path):
     # so it is preamble and is skipped with a notice. A fence after one is genuinely ambiguous: it
     # might belong to the heading above or to nothing, and guessing lands a repair on the wrong
     # record. Only the ambiguous case refuses.
-    seen_heading = False
+    seen_heading, skip_next = False, False
     for ln in lines:
         m = _HEADING.match(ln.strip())
         if m:
             pending = m.group("id")
             seen_heading = True
             continue
+        if _NOT_A_NODE.match(ln.strip()):
+            pending, skip_next = None, True
+            continue
         if ln.strip().startswith("```json"):
             inside, cur = True, []
             continue
         if inside and ln.strip() == "```":
             inside = False
+            if skip_next:
+                print("SKIP a fence marked SIZING — landed by `node.py sizing`, which records the "
+                      "basis and prints the drift this tool would discard")
+                skip_next = False
+                continue
             if pending is None and not seen_heading:
                 print("SKIP a preamble json block before the first heading — it names no node, so "
                       "it is not a repair. `sizing` belongs here; apply it with `node.py sizing`")

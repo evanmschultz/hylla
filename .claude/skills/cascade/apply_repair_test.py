@@ -96,6 +96,18 @@ check("a preamble block before the first heading is skipped, not refused",
                '**FR-A — replacement fields**\n\n```json\n{"title": "a"}\n```\n'),
       [("FR-A", {"title": "a"})])
 
+# A planner's `sizing` array lands LAST, after headings, so the preamble rule cannot reach it. An
+# explicit marker says "this repairs no node" out loud instead of the tool guessing.
+check("a SIZING-marked fence is skipped even after headings",
+      parse_md('**FR-A — replacement fields**\n\n```json\n{"title": "a"}\n```\n\n'
+               '**SIZING — all droplets**\n\n```json\n[{"id": "FR-A", "prod_loc": 9}]\n```\n'),
+      [("FR-A", {"title": "a"})])
+
+check("the marker resets a pending heading rather than shadowing it",
+      parse_md('**SIZING**\n\n```json\n[{"id": "X"}]\n```\n\n'
+               '**FR-B — replacement fields**\n\n```json\n{"title": "b"}\n```\n'),
+      [("FR-B", {"title": "b"})])
+
 # AFTER a heading has been consumed the same block is genuinely ambiguous — it could belong to that
 # heading or to nothing — and guessing would land a repair on the wrong record.
 check("an unheaded block AFTER a used heading refuses",
