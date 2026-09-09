@@ -29,6 +29,14 @@ doesn't fit the roadmap.
   and `Cargo.lock`; why a pin departs from latest stable — observed failure, rejected
   alternatives, advisory/yank status, re-evaluation trigger — goes in
   `docs/MVP_DECISIONS_LOG.md` beside a `WHY` comment at the pin itself.
+  **Latest stable means latest stable that is MORE than 72 hours old** — anything younger sits in a
+  supply-chain and fresh-regression window, so take the previous stable and note the pending bump.
+- **`lagom` and `bage` are ours, and a defect in either is fixed THERE, never worked around here.**
+  Both are open-source packages Hylla consumes as git dependencies. A fix lands in the package with
+  its own tests and its own green CI, is released, and Hylla then bumps to it. A Hylla-side shim
+  compensating for an upstream bug ships that bug to every other consumer while hiding it from us, so
+  it is rejected on the same footing as a licence violation. The 72h rule does not bind these two —
+  we control their releases and can read the diff.
 - **AI-generated code is welcome if you have demonstrably read and understood it.** Low-effort
   generated PRs that weren't read by their author will be closed.
 - **No grand claims — paper posture.** Docs, benchmarks, and outward comms state only what has

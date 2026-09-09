@@ -203,8 +203,15 @@ def cmd_create(a):
     crates, crate_pieces = _split(a.crates)
     _eaten("create --paths", paths, path_pieces)
     _eaten("create --crates", crates, crate_pieces)
+    # WITHOUT A CREATION STAMP A RECORD CANNOT BE RECONCILED AGAINST THE TREE. Records left version
+    # control, so there is no history to recover the date from, and every other timestamp here only
+    # appears once something HAPPENS to the node — a freshly planned droplet had no time anchor at
+    # all. `reconcile.py` needs one to ask whether the work already landed; six droplets were
+    # dispatched at finished code in a single wave for want of it.
+    import datetime as _dt
     n = {
         "id": a.id, "cascade": a.cascade, "parent": a.parent,
+        "created": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "structural_type": a.structural_type, "kind": a.kind, "lens": a.lens,
         "title": a.title, "objective": a.objective, "status": "pending",
         "risky": a.risky, "blocked_by": a.blocked_by or [],
