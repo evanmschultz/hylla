@@ -174,6 +174,29 @@ def complete(name):
     return lambda d: edit(d, name, lambda n: n.__setitem__("status", "complete"))
 
 
+def second_seal():
+    """Add a successor seal beside the fixture's, as DL-313's repair necessarily does.
+
+    Copied from the existing seal so it carries the same structural_type/kind the counting rule
+    keys on — a stub differing on either would not be counted and would test nothing.
+    """
+    def go(d):
+        old = json.loads((d / "PC-SEAL.json").read_text())
+        new = dict(old, id="PC-SEAL2", status="pending")
+        new.pop("outcome", None)
+        (d / "PC-SEAL2.json").write_text(json.dumps(new, indent=2))
+        # REPOINT every dependent, exactly as `node.py supersede` does. A stub that skipped this
+        # left the droplets ordered behind the RETIRED seal, which the transitive-barrier rule
+        # correctly called out — the fixture was wrong, not the rule.
+        for f in d.glob("*.json"):
+            n = json.loads(f.read_text())
+            b = n.get("blocked_by") or []
+            if "PC-SEAL" in b and n["id"] != "PC-SEAL2":
+                n["blocked_by"] = ["PC-SEAL2" if x == "PC-SEAL" else x for x in b]
+                f.write_text(json.dumps(n, indent=2))
+    return go
+
+
 def comment(name, body):
     """Append one comment, as `node.py comment` writes it."""
     return lambda d: edit(d, name, lambda n: n.setdefault("comments", []).append(
@@ -1847,6 +1870,24 @@ RESULTS = [
          lambda d: (scoped([MODEL_FILE], f"The reader threads {MODEL_SYM} through it.")(d),
                     complete("PC-B2.json")(d)),
          absent=f"names '{MODEL_SYM}'"),
+
+    # --- A SUPERSEDED SEAL IS HISTORY, NOT A SECOND BARRIER. DL-313 makes supersede the only exit
+    # from a seal that lifted over unmet blockers, and `complete` is terminal, so the repair
+    # necessarily leaves two seal RECORDS on disk. Counting both made the repair produce the very
+    # error it was performing. Control first: two seals with NO stamp must still be RED. ---
+    case("[SEAL2] two seals with no supersession stamp is RED", "RED",
+         second_seal(),
+         needle="2 seal nodes"),
+    case("[SEAL2] a seal stamped superseded_by an EXISTING node is not counted", "GREEN",
+         lambda d: (second_seal()(d),
+                    edit(d, "PC-SEAL.json", lambda n: n.__setitem__("superseded_by", "PC-SEAL2"))),
+         absent="2 seal nodes"),
+    # The successor must EXIST. A stamp naming nothing would retire the barrier and leave the
+    # cascade with NO seal — worse than two, and silently so.
+    case("[SEAL2] a stamp naming a nonexistent node does NOT retire the seal", "RED",
+         lambda d: (second_seal()(d),
+                    edit(d, "PC-SEAL.json", lambda n: n.__setitem__("superseded_by", "PC-NOPE"))),
+         needle="2 seal nodes"),
 
     # --- AN ESCALATION IS NOT CLOSED UNTIL IT IS A NODE. The measured loop: a planner correctly
     # refuses to mint into another planner's scope and writes the gap down; nobody routes it; the

@@ -993,13 +993,23 @@ def cmd_supersede(a) -> None:
     if not moves:
         print(f"NOTE no node was blocked_by {a.id} — nothing to re-point")
 
-    if cur not in ("failed", "complete"):
-        f, n = recs[a.id]
+    # `superseded_by` IS STAMPED UNCONDITIONALLY, and that is the point of this block.
+    # A `complete` predecessor cannot move to `failed` — complete is terminal — so the old code
+    # printed a note and wrote NOTHING, leaving the supersession invisible on the record. Every
+    # rule that counts nodes then still counted it: superseding a SEAL produced two live seals and
+    # a cascade the validator called unorderable, with no sanctioned way back.
+    # Status and supersession are DIFFERENT FACTS. Status says how this node ended; `superseded_by`
+    # says a successor took its duty. Only the first is a transition, so only the first is gated.
+    f, n = recs[a.id]
+    n["superseded_by"] = a.onto
+    moved = cur not in ("failed", "complete")
+    if moved:
         n["status"] = "failed"
-        f.write_text(json.dumps(n, indent=2) + "\n")
-        print(f"OK {a.id} -> failed, superseded by {a.onto} (left in place for audit)")
+    f.write_text(json.dumps(n, indent=2) + "\n")
+    if moved:
+        print(f"OK {a.id} -> failed, superseded_by {a.onto} (left in place for audit)")
     else:
-        print(f"NOTE {a.id} was already {cur!r} — left as is")
+        print(f"OK {a.id} stays {cur!r} — terminal, so only superseded_by {a.onto} was stamped")
 
 
 p = argparse.ArgumentParser(prog="node.py", description=__doc__)

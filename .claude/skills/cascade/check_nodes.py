@@ -471,6 +471,13 @@ seals = []
 def rule_seal_blocks_every_plan_twin(nid, n):
     if n.get("structural_type") != "confluence" or n.get("kind") != "seal":
         return
+    # A SUPERSEDED seal is history, not a second barrier. DL-313 makes supersede the only exit from
+    # a seal that lifted wrongly — `complete` is terminal, so it cannot be reopened — and that
+    # necessarily puts two seal RECORDS on disk. Counting both made the repair produce the error it
+    # was performing, with no sanctioned way back. The successor must EXIST: a stamp naming nothing
+    # would retire the barrier and leave the cascade with none.
+    if n.get("superseded_by") in nodes:
+        return
     # Counted HERE, before any edge check can `continue` past it. Counting at the bottom meant a
     # seal with a missing-twin problem was ALSO reported as not existing — one cause, two errors,
     # and the second one flatly false. A node's identity as the barrier does not depend on whether
@@ -855,6 +862,11 @@ KNOWN = set(REQUIRED) | set(PLANNER_FIELDS) | {
     # When the node was planned. Without it nothing can ask whether a droplet's work already landed,
     # and the answer arrives inside a builder instead of before one.
     "created",
+    # The successor that took this node's duty. DISTINCT FROM `status`: status says how the node
+    # ended, this says who carries on. A `complete` node cannot move to `failed`, so without a
+    # separate field a supersession leaves no trace and every counting rule still counts the
+    # predecessor — which is how superseding a seal produced two live seals.
+    "superseded_by",
     "parent","lens","risky","multiplicity","require_children_complete",
     "target_id","qa_phase","comments","outcome","seams",
 }
