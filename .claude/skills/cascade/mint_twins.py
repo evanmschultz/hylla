@@ -56,9 +56,10 @@ for nid, n in sorted(records.items()):
             skipped += 1
             continue
         obj, acc = twin_contract(kind, n)
-        # Shape matched to the twins already in the tree: structural_type `droplet`, no parent,
-        # no blocked_by. A twin is not a child of what it grades — giving it one would make the
-        # target's completion wait on its own lens through the parent-children invariant.
+        # A twin is its target's SIBLING, so it carries the TARGET'S parent — not the target, which
+        # would make the target's completion wait on its own lens, and not None, which the validator
+        # refuses by name (FORMAT.md:133-135). Minting with no parent produced 22 failures in one
+        # cascade alone.
         argv = ["python3", "-B", NODE, "create", str(d),
                 "--cascade", cascade,
                 "--id", tid,
@@ -69,6 +70,8 @@ for nid, n in sorted(records.items()):
                 "--qa-phase", phase,
                 "--title", f"{phase}-QA {kind.split('-')[1]} for {nid}",
                 "--objective", obj]
+        if n.get("parent"):
+            argv += ["--parent", n["parent"]]
         for c in acc:
             argv += ["--acceptance", c]
         if n.get("risky"):
@@ -79,6 +82,18 @@ for nid, n in sorted(records.items()):
             print(f"FAIL {tid}: {(r.stderr or r.stdout).strip()[:300]}")
         else:
             made += 1
+    # SERIALIZE THE PAIR — BUILD PHASE ONLY. Both twins of one target read the same tree and the
+    # falsification lens EXECUTES mutations against it, so running them together lets one twin's
+    # mutation reach the other's observation; that nearly produced a false BLOCKING once already.
+    # The proof twin goes first because it observes an unmutated tree.
+    # A PLAN-QA twin MUST carry no blocked_by: the seal blocks on every plan twin, so ordering the
+    # pair makes the seal's own pair a 2-cycle and the cascade unorderable (DL-236). Applying this
+    # to plan twins turned three GREEN cascades RED.
+    pf = f"{nid}-{phase}-qa-proof"
+    fa = f"{nid}-{phase}-qa-falsification"
+    if phase == "build" and (d / f"{pf}.json").exists() and (d / f"{fa}.json").exists():
+        subprocess.run(["python3", "-B", NODE, "block", str(d), "--id", fa, "--on", pf],
+                       capture_output=True, text=True)
 
 print(f"\nminted {made}, already present {skipped}, failed {failed}")
 sys.exit(1 if failed else 0)

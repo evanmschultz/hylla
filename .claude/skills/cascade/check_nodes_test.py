@@ -174,6 +174,12 @@ def complete(name):
     return lambda d: edit(d, name, lambda n: n.__setitem__("status", "complete"))
 
 
+def comment(name, body):
+    """Append one comment, as `node.py comment` writes it."""
+    return lambda d: edit(d, name, lambda n: n.setdefault("comments", []).append(
+        {"author": "planner", "ts": "2026-09-09", "body": body}))
+
+
 def rerun_stub(dst, base):
     """Mint an ungraded `-r2` beside a lens and re-point the seal, as `node.py rerun` does.
 
@@ -1841,6 +1847,27 @@ RESULTS = [
          lambda d: (scoped([MODEL_FILE], f"The reader threads {MODEL_SYM} through it.")(d),
                     complete("PC-B2.json")(d)),
          absent=f"names '{MODEL_SYM}'"),
+
+    # --- AN ESCALATION IS NOT CLOSED UNTIL IT IS A NODE. The measured loop: a planner correctly
+    # refuses to mint into another planner's scope and writes the gap down; nobody routes it; the
+    # next round refutes on the same gap. Fourteen branches hit the two-round cap this way. ---
+    case("[ESC] an ESCALATED comment with no routed node is RED", "RED",
+         comment("PC-B1.json", "M7 - VERIFIED, UNOWNED, ESCALATED - I did NOT mint into another "
+                               "planner's crates. Recommend routing the MCP leg elsewhere."),
+         needle="with no routed node"),
+    case("[ESC] DECISION REQUIRED counts as an escalation", "RED",
+         comment("PC-B1.json", "DECISION REQUIRED: which layer owns the translation."),
+         needle="with no routed node"),
+    # DISCHARGE. Naming a node that EXISTS closes it — the planner's refusal stays cheap and the
+    # orchestrator's inaction is what costs.
+    case("[ESC] ROUTED TO an existing node discharges it", "GREEN",
+         comment("PC-B1.json", "M7 - UNOWNED here. ROUTED TO PC-B2, which now owns the MCP leg."),
+         absent="with no routed node"),
+    # A node id that does not exist is not a routing — it is a sentence. Without this the rule is
+    # discharged by typing anything after the phrase.
+    case("[ESC] ROUTED TO a nonexistent node does NOT discharge it", "RED",
+         comment("PC-B1.json", "M7 - UNOWNED. ROUTED TO PC-NOPE, which owns it."),
+         needle="with no routed node"),
 
     # --- SPLIT VERDICT vs a pair being RE-GRADED. The FIRING control comes first: without it, a
     # rule that never fires would pass the suppression case for the wrong reason. ---

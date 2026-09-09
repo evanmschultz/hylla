@@ -1825,11 +1825,42 @@ def rule_owed_field_edits_are_drained(nid, n):
                if "OWED" in c.get("body", "") and "FIELD EDIT" in c.get("body", "")
                and "APPLIED BY ORCHESTRATOR" not in c.get("body", ""))
     if owed:
-        advisories.append(
+        problems.append(
             f"{nid}: {owed} comment(s) record an OWED non-writable FIELD EDIT. These name a field "
             f"node.py cannot write, so only the orchestrator can apply them and nothing else here "
             f"will notice if it does not. Apply and strike the comment, or say why it is dropped")
 sweep(rule_owed_field_edits_are_drained)
+
+
+# AN ESCALATION IS NOT CLOSED UNTIL IT IS A NODE. Measured across fourteen double-refuted branches:
+# round 1 names a gap, the repairing planner CORRECTLY refuses to mint into another planner's scope
+# and writes the gap down as ESCALATED or UNOWNED, the orchestrator does not route it, and round 2
+# refutes on the same gap — often on text the round-1 repair itself created. The cap then fires on a
+# loop that was structurally incapable of converging, and the missing step was never the planner's.
+#
+# A comment DISCHARGES itself by naming the node that took the work: "ROUTED TO <id>" where the id
+# exists. That keeps the planner's correct refusal cheap while making the orchestrator's inaction
+# expensive, which is the way round the incentive belongs.
+_ESCALATION = ("ESCALATED", "UNOWNED", "DECISION REQUIRED")
+_ROUTED = re.compile(r"ROUTED TO ([A-Za-z0-9][A-Za-z0-9-]*)")
+
+
+def rule_escalations_are_routed(nid, n):
+    open_rows = []
+    for c in n.get("comments") or []:
+        body = c.get("body", "")
+        if not any(w in body for w in _ESCALATION):
+            continue
+        routed = [m for m in _ROUTED.findall(body) if m in nodes]
+        if not routed:
+            open_rows.append(next(w for w in _ESCALATION if w in body))
+    if open_rows:
+        problems.append(
+            f"{nid}: {len(open_rows)} comment(s) carry {sorted(set(open_rows))} with no routed "
+            f"node — an obligation a planner correctly refused to mint into another scope, which "
+            f"nothing else here will notice going unrouted. Mint the node and write 'ROUTED TO "
+            f"<id>' into the comment, or record why the obligation is dropped")
+sweep(rule_escalations_are_routed, sort=True)
 
 # A WITHDRAWAL THAT REACHED ONLY THE FIELD A LENS CITED. A repair's scope is the union of the
 # fields a lens NAMED, so a tier or design retracted in `acceptance` survives affirmatively in
