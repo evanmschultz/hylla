@@ -12534,8 +12534,15 @@ generalized as Hylla is meant for so much more than code."*
 **THE STANDING THAT MATTERS, and it reorders the priorities: CONCEPT MAPPING IS THE SUBSTANCE;
 TOPOLOGICAL COMMUNITIES ARE PARITY.** Hylla's semantics rest on LLM-evaluated concept nodes over
 enforced bottom-up summaries, with embeddings prefilter, pairwise verdict and user input. Community
-detection exists so graphify parity can be claimed and graphify retired. So the bar is SIMPLE and
-GENERAL, never state-of-the-art.
+detection exists so graphify parity can be claimed and graphify retired.
+
+**THE SELECTION CRITERION IS "BEST ACROSS ALL DOMAINS", NOT "SIMPLEST" — dev-corrected 2026-09-09,
+and the distinction is load-bearing.** The developer's words: *"best thing that works in most domains
+(generalizes), not code of course, all domains. Not necessarily the 'simplest' — the best for all
+topics!"* So implementation cost NEVER outweighs cross-domain quality; it breaks ties only. A
+rejection reading "not worth the complexity for a parity feature" is INVALID under this criterion and
+must be re-argued on quality or on a hard constraint. **Determinism remains a hard constraint, not a
+preference, and a hard constraint may still reject a better-scoring method.**
 
 **RULED:**
 1. **Objective: the two-level map equation.** Not modularity.
@@ -12564,14 +12571,24 @@ a property our corpora do not have. **This also DISSOLVES the orientation fork C
 unresolved**: the arms were measured at Rand 0.9976, so the choice was empirically near-free, and it
 is now settled on principle instead of on a margin.
 
-**WHY NOT LEIDEN, whose defect is real.** Traag et al. prove Louvain *"may yield arbitrarily badly
-connected communities"*, up to 16% disconnected — but *"especially when running the algorithm
-iteratively"*, and we run once. Leiden's guarantee is DEFINED in terms of randomized merging and
-random visit order, so a de-randomized Leiden is no longer the algorithm whose theorem is being
-cited. The symptom is cheaply detectable and repairable by the split-pass in (5) — which restores
-CONNECTEDNESS and does NOT restore Leiden's local-optimality property. **Say that limit in the docs
-rather than claiming Leiden-equivalence.** Revisit if the split-pass fires often on real corpora —
-a measurable trigger, not a hunch.
+**WHY NOT LEIDEN — RE-ARGUED ON THE CORRECTED CRITERION, because the original rejection leaned on
+cost and cost no longer decides.** Traag et al. prove Louvain *"may yield arbitrarily badly connected
+communities"*, up to 16% disconnected — but *"especially when running the algorithm iteratively"*,
+and we run once. **The surviving reason is the HARD CONSTRAINT, not the complexity:** Leiden's
+guarantee is DEFINED in terms of randomized merging and random visit order, so a de-randomized Leiden
+is no longer the algorithm whose theorem is being cited — we would inherit the cost and lose the
+proof. The split-pass in (5) restores CONNECTEDNESS and does NOT restore local-optimality. **Say that
+limit in the docs rather than claiming Leiden-equivalence.** Revisit if the split-pass fires often on
+real corpora — a measurable trigger, not a hunch.
+
+**⚠ TWO-LEVEL VERSUS HIERARCHICAL IS RE-OPENED BY THE CORRECTED CRITERION AND IS NOT SETTLED HERE.**
+Ruling (1) says two-level, which was chosen partly for implementation simplicity — a reason the
+criterion now demotes. Against it: Kawamoto & Rosvall state *"the hierarchical map equation
+effectively eliminates the resolution limit for networks with nested multi-level modular
+structures"*, and a book (book→chapter→section) or a paper corpus (field→topic→thread) is EXACTLY
+such a structure, which is the general-domain case this ruling exists to serve. **Treat (1) as
+PROVISIONAL pending a decision on the hierarchical form, taken on cross-domain quality and on whether
+the hierarchical objective can be made PRNG-free — never on implementation effort.**
 
 **WHY NOT LABEL PROPAGATION**, despite being cheapest to write: it has no objective function, so
 there is no quality number to report; *"there is no unique solution and more than one distinct
@@ -12598,3 +12615,38 @@ it. Infomap's default markov-time of 1 could not be retrieved from a primary sou
 *Falsifiable: a directed flow model shipped; a PRNG in the detection path; a compiled τ, tolerance or
 iteration cap a user cannot override; a modularity objective; a claim that the split-pass restores
 Leiden's local-optimality; code ported from the GPL implementation.*
+
+## DL-310 · THREE SMALL RULINGS TAKEN ON BEST PRACTICE (dev-delegated 2026-09-09)
+
+Developer instruction: *"go with best practices!"* Each is recorded with its reasoning so a later
+reader can overturn it on evidence rather than re-deriving it.
+
+**1. THE DETECTION CRATE IS NAMED `mapeq`.** It implements a published algorithm and may be extracted
+and published separately, so it is named for WHAT IT IS, not for its consumer. A `hylla-` prefix
+would invite the reaching-back DL-254 forbids and would need renaming at extraction. The name appears
+in CD-9-R and CD-10 through CD-15 paths; it is now settled, not a proposal.
+
+**2. THE APP IDENTIFIER IS `io.hylla.app` EVERYWHERE. `app.hylla` IS THE DEFECT.** Two identities
+exist today: `app/src-tauri/tauri.conf.json:5` declares `"identifier": "app.hylla"`, while
+`crates/hylla-config/src/data_dir.rs` uses `io.hylla.app` for the platform data directory. **Best
+practice is reverse-DNS of the domain actually owned**, and `Cargo.toml:13` records `hylla.io` — so
+`io.hylla.app` is correct and `app.hylla` is reverse-DNS for a `hylla.app` we do not own. Align the
+bundle identifier to the data layer, not the reverse.
+**DO IT INSIDE FR-DI/FR-DD, WHERE DATA-ROOT HANDLING IS ALREADY IN SCOPE, AND DO IT NOW RATHER THAN
+LATER.** A bundle identifier is where the OS puts application data, so changing it orphans an
+installed app's directory. There is no installed base yet, which makes this cheap today and a
+migration later. FR-DD's trap applies directly: startup calls `build_state_with(None)`, so changing
+the identifier ALONE does not move the Hylla database root — the two must be changed together or the
+app reads one root and the OS uses another.
+
+**3. CASCADE 16's PAST-CAP PLAN NODES ARE TRIAGED AND BUILT, NOT ROUNDED AGAIN.** `CD` reached
+round 5 and `CD-3` round 4; DL-237 authorizes neither, and its own evidence is that nine-round and
+eight-round cascades were resolved by SPLITTING, never by another round. So: keep only findings that
+are BOTH `BLOCKING` and inside plan-QA's five permitted questions; route every MAJOR and MINOR into
+the droplet records to be fixed during BUILD against real code; then build. `CD-9` is already handled
+differently and correctly — it was materially repaired, so it became `CD-9-R` with FRESH ROUND-1
+twins, which is a new incarnation rather than a third round of the same clause set.
+
+*Falsifiable: a `hylla-`prefixed detection crate; `app.hylla` surviving in any manifest; the bundle
+identifier changed without the data root moving with it; a plan-QA round 3 dispatched on CD or CD-3
+without a split or a build.*
