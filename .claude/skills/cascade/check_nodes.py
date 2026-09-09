@@ -772,6 +772,17 @@ for _path, _owners in sorted(_shares.items()):
                 continue
             if _b in downstream_of(_a) or _a in downstream_of(_b) or _kin(_a, _b):
                 continue
+            # THE SEAL ALREADY SEPARATES A PLANNER FROM A BUILDER IN TIME (DL-212): planning
+            # COMPLETES tree-wide before any builder dispatches. So a `plan`/`build` pair cannot
+            # contend for bytes however their `paths` overlap, and demanding an edge between them
+            # is unsatisfiable in the only direction that would help — ordering the PLANNER behind
+            # the BUILDER puts it behind the seal, where it can never run. That is the defect a
+            # lens found on AP-M in cascade 40, and this rule was pushing every caller toward it.
+            # Two planners still collide, through the subtrees they will emit; two builders
+            # obviously do.
+            _kinds = {nodes.get(_a, {}).get("kind"), nodes.get(_b, {}).get("kind")}
+            if _kinds == {"plan", "build"}:
+                continue
             problems.append(
                 f"{_a} and {_b}: both build {_path!r} with NO blocker between them — "
                 f"they may dispatch concurrently onto the same bytes. Order them, or split "
