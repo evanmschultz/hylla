@@ -1,0 +1,13 @@
+VERDICT: REFUTED
+
+- BLOCKING — Parent clause 1 is not fully observable. It requires distinct bodies across all 26 enum values, but tests compare only 66 code↔code pairs and 20 paper↔book pairs—86 of 325 possible pairs. For example, making `Paper::Section` identical to `Paper::Chunk` remains invisible to both instruments at [prompts/mod.rs:1030](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-llm/src/prompts/mod.rs:1030) and [prompts/mod.rs:1081](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-llm/src/prompts/mod.rs:1081), while violating [PG-B clause 1](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-B.json:20). Add one pairwise distinctness oracle over all `PromptKind::all()` values.
+
+- MAJOR — PG-B6b admits its no-wildcard falsifier is “UNRESOLVED, SEE UNKNOWNS,” yet `unknowns` is empty and validation runs only nextest ([PG-B6b:70](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-B6b.json:70)). The proposed Clippy lint exists but is allow-by-default; without an explicit deny and Clippy validation, a wildcard can classify future variants as `None`, and PG-B6c will filter them out and stay green.
+
+- MINOR — PG-B’s scope metadata declares only `hylla-config/src/prompts.rs` while naming only crate `hylla-llm`; the actual plan spans `hylla-llm`, `hylla-config`, `hylla-ingest`, and `hylla-concept`.
+
+Measured: 26 enum values and 26 lookup arms; taxonomy has 23 raw entries, 22 non-empty requirements, 21 unique required keys, including all 7 package/project/book additions. The domain guard ranges over all 26 bodies using 18 finite markers. Current validation is green: 23/23 prompt-filter tests, 2 normal doctests, and 3 compile-fail doctests.
+
+All cited production symbols resolved. Current pending same-file writers are serialized `PG-B4c → PG-B6b → PG-B5a3 → PG-B7`; no live unblocked overlap found.
+
+No repository mutation was made. Final `git status --short` shows only `?? docs/evidence/HD_FEB_SOL_FALSIFICATION.txt`, a concurrent unrelated file not created by this audit.

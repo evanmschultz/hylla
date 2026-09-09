@@ -1,0 +1,13 @@
+VERDICT: REFUTED
+
+- BLOCKING — Group management and artifact-kind scoping are not decomposed. The objective requires independently created/manageable artifact-kind-scoped groups ([PG-E.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-E.json:9)), but no PG-E child acceptance mentions `group_create/get/list/delete` or artifact kind. PG-E6 only verifies prompt rows carrying a group string ([PG-E6.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-E6.json:27)). Thus every PG-E test can pass without touching the independent registry that distinguishes an empty group from an unknown one ([prompt_group.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-settings/src/prompt_group.rs:4)). PG-A4b2 independently records the same gap: “Eight drops were planned and none created a group” ([PG-A4b2.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-A4b2.json:9)). Add ordered HTTP, IPC, client, and UI group-CRUD droplets, with backend reads of the registry itself and explicit artifact-kind observables.
+
+- MAJOR — PG-E8’s prescribed falsifier cannot reach its assertion. FALSIFIER 2 writes the refused group only into client-local state, then claims the out-of-band backend read will find it ([PG-E8.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-E8.json:79)). Local state is invisible to `page.request.fetch`, so clause 2 remains green. Use a backend partial-write-then-error mutation, or separately assert the erroneous local listing.
+
+- MAJOR — The Playwright lane is not dispatch-safe. Current `check_nodes.py` reports PG-E6–PG-E9 unordered against five executing droplets: `PG-D9`, `PG-F10`, `PG-H6`, `PG-H7`, and `PG-NUL-6`. The shared Cargo build and port can therefore time out independently of product correctness. Refresh `PG-XCARGO` immediately before dispatch and recheck for cycles.
+
+- MINOR — PG-E2’s context falsely locates granularity persistence in `crates/hylla-settings/src/prompt.rs`; that file has zero `granularity_set/get/list` or `NodeTypeGranularity` hits. Those symbols resolve in `granularity.rs:50,74,113,148`.
+
+Counts re-derived from PG-E1–PG-E9: 9 droplets, 31 declared production symbols, 700 production LOC, 1,080 test LOC, 14 production-file claims across 6 distinct production files, plus 4 distinct test files. All repeated files within PG-E are transitively ordered; the defect is the cross-lane resource ordering above.
+
+No files were modified. Scoped `git diff --exit-code` returned 0. `git status --short` contains only the unrelated `?? docs/evidence/HD_FEB_SOL_FALSIFICATION.txt`, which I did not touch.

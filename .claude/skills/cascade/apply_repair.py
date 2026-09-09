@@ -62,7 +62,20 @@ def parse(md_path):
                 obj = json.loads("\n".join(cur))
             except json.JSONDecodeError as e:
                 sys.exit(f"block for {pending} does not parse: {e}")
-            out.append((pending, obj))
+            # A planner emits either ONE object under its heading, or an ARRAY of objects each
+            # carrying its own `id`. Both are natural to write and both have arrived, so accepting
+            # only the first shape rejects a correct repair. In the array form the element's own
+            # `id` WINS over the heading: it is the more specific statement, and disagreeing with
+            # the heading is a real signal rather than something to average away.
+            if isinstance(obj, list):
+                for el in obj:
+                    if not isinstance(el, dict) or "id" not in el:
+                        sys.exit(f"array block under {pending} has an element with no `id`; "
+                                 f"refusing rather than assigning it to the heading")
+                    fields = {k: v for k, v in el.items() if k != "id"}
+                    out.append((el["id"], fields))
+            else:
+                out.append((pending, obj))
             pending = None
             continue
         if inside:

@@ -1,0 +1,21 @@
+VERDICT: REFUTED
+
+- BLOCKING — No single observable proves the required production join. `run_admitted` and `resolve_spawner` currently have zero production callers. The ceded replacements split the proof: DG-1b directly exercises runtime assembly, DG-2c drives a route-free real CLI command, and DG-2d only tests spawn-input production. None observes a shipped command resolving a persisted route, spawning its agent, and driving the engine end to end.
+
+- BLOCKING — The no-mode full-enrichment clause was split into non-composing tests. DG-3 tests a bare ingest only when the route is missing; DG-4 tests an unspecified “full-mode” ingest with a route. An implementation can make omitted-mode-with-route run embeddings-only while explicit full enriches and omitted-mode-without-route refuses; every receiving assertion remains green. PG-G7 had the necessary default-with-route summary observable, but it was ceded and left blocked.
+
+- BLOCKING — Exact narrow-mode behavior was lost during cession. [PG-G6.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-G6.json:84) explicitly records two owed DG-3 amendments: row-level negative assertions and exhaustive matching. Neither appears in [DG-3.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/38-2026-09-08-dogfood-assembly/DG-3.json:23). DG-3 only requires both modes to succeed, so structural mode may also embed and embeddings mode may also summarize without failing its tests.
+
+- BLOCKING — PG-G8b cannot consume the ruled shared mode type within its scope. The only current `IngestMode` is at `crates/hylla-mcp/src/tools/ingest.rs:332`; `hylla-fe-api` has no `hylla-mcp` dependency, and PG-G8b does not own its manifest or `hylla-ingest`. Its prose-only cross-cascade dependency is not represented by `blocked_by`, so the droplet cannot build cleanly alone as specified.
+
+- MAJOR — The editable-asset oracle accepts the forbidden compiled-shipment implementation. PG-G4 would pass if packaged TOML bytes were embedded with `include_bytes!`, written on first use, and subsequently read from the installed file. Its falsifier only detects ignoring later user edits; it cannot distinguish a separately shipped asset from compiled installer bytes. Its paths also omit packaging/build-manifest ownership, and the prescribed mutation cites absent `crates/hylla-runtime/src/run.rs`.
+
+Measured: 9 leaf droplets plus nested plan PG-G8; current leaf statuses are 1 `in_progress` and 8 `blocked`. The superseding comments classify 2 survivors, 4 ceded, and leave PG-G1/G4/G5 unverified. Exact intra-subtree shared-file conflicts without transitive ordering: 0.
+
+The assigned record’s `comments` array is empty; all 7 target-record comments were considered. No mutations made. `git status --short` shows only existing untracked files:
+
+```text
+?? .claude/skills/cascade/apply_repair.py
+?? .claude/skills/cascade/apply_repair_test.py
+?? docs/evidence/HD_FEB_SOL_FALSIFICATION.txt
+```

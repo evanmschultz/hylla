@@ -64,6 +64,20 @@ check("an id in prose does not become a heading",
                '```json\n{"title": "a"}\n```\n'),
       [("FR-A", {"title": "a"})])
 
+# --- THE ARRAY SHAPE. A planner writes either one object under its heading or an array of objects
+# each carrying `id`; both have actually arrived, so rejecting either loses a correct repair. ---
+check("an array block splits into one entry per element id",
+      parse_md('**FR-RN — replacement fields**\n\n'
+               '```json\n[{"id": "FR-RN", "paths": ["a.ts"]}, {"id": "FR-DT", "paths": ["b.ts"]}]\n```\n'),
+      [("FR-RN", {"paths": ["a.ts"]}), ("FR-DT", {"paths": ["b.ts"]})])
+
+# The element's own id is the more specific statement, so it wins. Silently preferring the heading
+# would apply a block to a node the planner did not name.
+check("an element id overrides a disagreeing heading",
+      parse_md('**FR-WRONG — replacement fields**\n\n'
+               '```json\n[{"id": "FR-RN", "paths": ["a.ts"]}]\n```\n'),
+      [("FR-RN", {"paths": ["a.ts"]})])
+
 # --- FAIL CLOSED. An unpaired or unparseable block must stop the run, because a partially applied
 # repair reads as a repaired record. Both exit rather than returning. ---
 def exits(text):
@@ -79,6 +93,12 @@ check("an unheaded block refuses instead of guessing",
 
 check("an unparseable block refuses and names the node",
       exits('**FR-A — replacement fields**\n\n```json\n{not json}\n```\n')[:19], "block for FR-A does")
+
+# An array element without `id` has nothing to pair to but the heading, and using the heading would
+# apply it to a node the planner never named for it.
+check("an array element with no id refuses rather than falling back to the heading",
+      exits('**FR-RN — replacement fields**\n\n```json\n[{"paths": ["a.ts"]}]\n```\n')[:23],
+      "array block under FR-RN")
 
 # --- a fenced block that is not json is ignored: a verdict quotes shell and rust constantly ---
 check("a non-json fence is not treated as a block",
