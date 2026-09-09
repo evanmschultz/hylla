@@ -11,6 +11,8 @@ import { collectBrowserErrors } from "./console-collectors";
  *       across a full page RELOAD; delete removes the row.
  *   (2) an invalid form (empty required field) surfaces an inline
  *       `[role="alert"]` + `[data-tone="error"]` and fires ZERO `/harness` POST.
+ *       Covered TWICE, because the two refusals are different branches: an
+ *       empty form stops at the NAME predicate and never reaches the seed.
  *   (3) 0 console errors, per viewport.
  *   (4) EMBEDDED SPACE: an `argv` element containing a space round-trips as
  *       THREE elements, never four — the textarea is newline-delimited exactly
@@ -18,7 +20,10 @@ import { collectBrowserErrors } from "./console-collectors";
  *
  * SCHEMA v11 (D2β): the profile is `name` + `argv[]`; the pre-v11
  * `prefix`/`cmd`/`headless_cmd`/`args` split is a CLEAN BREAK, no alias — so
- * the fields here are `harness-field-{name,config_dir,argv}`.
+ * the REQUIRED fields here are
+ * `harness-field-{name,config_dir,argv,mcp_seed}`. The seed is declared, never
+ * defaulted: a compiled-in default would be isolation policy Hylla may not own,
+ * so a create form that omits it is refused CLIENT-side and fires no request.
  *
  * SHELL MOCK: the settings window is a Tauri webview — `main.tsx` /
  * ThemeProvider / preferences store call `window.__TAURI_INTERNALS__`
@@ -42,6 +47,15 @@ import { collectBrowserErrors } from "./console-collectors";
 
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 const SETTINGS_URL = "/settings.html?tab=harness";
+
+/**
+ * A seed the WHOLE path accepts, not merely one that clears the client guard:
+ * a JSON object whose `mcpServers` is an object (`HarnessSection.tsx`
+ * `isSeedObject`), carrying NO `env` table anywhere — `hylla-settings`
+ * `reject_env_values` walks the whole tree and refuses the write by NAME if one
+ * appears, which would make the persistence assertions below unreachable.
+ */
+const SEED = { mcpServers: {} };
 
 /**
  * Seeds the minimal Tauri IPC mock BEFORE any page script runs, proxying the
@@ -224,6 +238,7 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
     await page.getByTestId("harness-field-name").fill(name);
     await page.getByTestId("harness-field-config_dir").fill("cfg");
     await page.getByTestId("harness-field-argv").fill(ARGV.join("\n"));
+    await page.getByTestId("harness-field-mcp_seed").fill(JSON.stringify(SEED));
     await page.getByTestId("harness-save").click();
 
     // Row appears (list refetched from the live backend after the write).
@@ -238,10 +253,17 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
 
     // EMBEDDED SPACE (acceptance 4) — at the BACKEND: exactly 3 elements, never
     // 4. A 4th ("two"/"words") would mean something shell-split the argument.
-    const listed: Array<{ name: string; argv: string[] }> = await (
-      await page.request.fetch(`http://${BACKEND}/harness`)
-    ).json();
-    expect(listed.find((p) => p.name === name)?.argv).toEqual(ARGV);
+    const listed: Array<{
+      name: string;
+      argv: string[];
+      mcp_seed: unknown;
+    }> = await (await page.request.fetch(`http://${BACKEND}/harness`)).json();
+    const stored = listed.find((p) => p.name === name);
+    expect(stored?.argv).toEqual(ARGV);
+    // The seed is a REQUIRED declaration, so a row that came back seedless
+    // would mean the write dropped it — a durability failure the row's mere
+    // presence cannot see.
+    expect(stored?.mcp_seed).toEqual(SEED);
 
     // …and at the UI: the newline-delimited textarea re-renders 3 LINES.
     await page.getByTestId(`harness-edit-${name}`).click();
@@ -307,6 +329,54 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
 
     await page.screenshot({
       path: `.playwright-mcp/fe4b-invalid-${testInfo.project.name}.png`,
+      fullPage: true,
+    });
+    expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+  });
+
+  // Acceptance (2), the SEED branch: an otherwise-complete form with NO seed is
+  // refused client-side. Distinct from the empty-form case above, which stops at
+  // the name predicate and never reaches the seed — so only this test can go red
+  // if the seed requirement is dropped, and it does so by observing the RENDERED
+  // refusal rather than a console line.
+  test("a form missing only the MCP seed is refused and fires no request", async ({
+    page,
+  }, testInfo) => {
+    const consoleErrors = collectBrowserErrors(page);
+    let upsertPosts = 0;
+    page.on("request", (r) => {
+      if (r.method() === "POST" && r.url().includes("/harness")) upsertPosts += 1;
+    });
+
+    await openHarness(page);
+
+    const name = freshName(testInfo);
+    // Registered for teardown: if the guard ever regresses the POST lands, and
+    // the row must not outlive the run that proved the regression.
+    createdNames.add(name);
+
+    await page.getByTestId("harness-new").click();
+    await expect(page.getByTestId("harness-form")).toBeVisible();
+    await page.getByTestId("harness-field-name").fill(name);
+    await page.getByTestId("harness-field-config_dir").fill("cfg");
+    await page.getByTestId("harness-field-argv").fill("claude\n-p");
+    // mcp_seed deliberately untouched — the ONE unmet predicate.
+    await page.getByTestId("harness-save").click();
+
+    const alert = page.getByTestId("harness-error");
+    await expect(alert).toBeVisible();
+    await expect(alert).toHaveAttribute("role", "alert");
+    await expect(alert).toHaveAttribute("data-tone", "error");
+    // The SEED refusal specifically, not whichever predicate happened to fire.
+    await expect(alert).toContainText("MCP seed is required");
+    expect(upsertPosts, "a seedless submit must issue zero /harness POST").toBe(
+      0,
+    );
+    // The form is still open on the unsaved draft, so no row was created.
+    await expect(page.getByTestId(`harness-row-${name}`)).toHaveCount(0);
+
+    await page.screenshot({
+      path: `.playwright-mcp/fe4b-seedless-${testInfo.project.name}.png`,
       fullPage: true,
     });
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
