@@ -870,6 +870,91 @@ mod tests {
         assert_eq!(tabbed.matches("fn ").count(), 0, "counts must agree on it");
     }
 
+    /// The message a parse exit stops with. A panic is the ONLY channel those
+    /// exits have, so absent `catch_unwind` nothing reaches them and their
+    /// diagnostic can be emptied without a single test noticing — measured, not
+    /// supposed.
+    fn parse_exit_message(code: &'static str) -> String {
+        let stopped = std::panic::catch_unwind(|| scan_signatures(code)).expect_err(
+            "malformed region did not stop the walk — this input reaches no parse exit",
+        );
+        stopped
+            .downcast_ref::<String>()
+            .unwrap_or_else(|| panic!("a parse exit carried no formatted message"))
+            .clone()
+    }
+
+    /// Line and byte read back out of a parse-exit message BY KEY. Keyed
+    /// extraction grades the POSITION rather than a rendering: a whole-message
+    /// literal reddens on any rewording, and "it panicked" cannot see a byte
+    /// offset go missing at all.
+    fn parse_exit_position(message: &str) -> (usize, usize) {
+        let number_after = |key: &str| -> usize {
+            let tail = message
+                .split_once(key)
+                .unwrap_or_else(|| panic!("parse exit names no {key:?}: {message}"))
+                .1;
+            let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+            digits
+                .parse()
+                .unwrap_or_else(|_| panic!("parse exit gives no number after {key:?}: {message}"))
+        };
+        (number_after("line "), number_after("byte "))
+    }
+
+    #[test]
+    fn an_unbalanced_generic_bound_names_where_the_walk_stopped() {
+        // Its OWN exit, driven by input only IT can consume: the `->` closes
+        // nothing, so the angle span never balances. The pad lines make line and
+        // byte DIFFER and differ from the other two exits' pair, so neither a
+        // constant nor a value copied from a sibling test can satisfy this.
+        let malformed = "// pad\n// pad\nfn f<F: Fn(&str) -> String {}";
+        let message = parse_exit_message(malformed);
+        assert!(
+            message.contains("generic bound"),
+            "this input no longer reaches the unbalanced-bound exit: {message}"
+        );
+        assert_eq!(
+            parse_exit_position(&message),
+            (3, 17),
+            "the unbalanced-bound exit does not name where it stopped: {message}"
+        );
+    }
+
+    #[test]
+    fn a_fn_token_with_no_parameter_list_names_where_the_walk_stopped() {
+        // A `fn ` token whose name runs to end of region: no `(` follows, so the
+        // parameter-list exit is the only one reachable.
+        let malformed = "// p\n// p\n// p\n// p\nfn alpha";
+        let message = parse_exit_message(malformed);
+        assert!(
+            message.contains("no parameter list"),
+            "this input no longer reaches the missing-parameter-list exit: {message}"
+        );
+        assert_eq!(
+            parse_exit_position(&message),
+            (5, 23),
+            "the missing-parameter-list exit does not name where it stopped: {message}"
+        );
+    }
+
+    #[test]
+    fn an_unbalanced_parameter_list_names_where_the_walk_stopped() {
+        // The list opens and never closes, so the walk passes both earlier exits
+        // and stops only at the balanced-`)` one.
+        let malformed = "// pad line\nfn g(kind: PromptKind";
+        let message = parse_exit_message(malformed);
+        assert!(
+            message.contains("balanced `)`"),
+            "this input no longer reaches the unbalanced-parameter-list exit: {message}"
+        );
+        assert_eq!(
+            parse_exit_position(&message),
+            (2, 15),
+            "the unbalanced-parameter-list exit does not name where it stopped: {message}"
+        );
+    }
+
     #[test]
     fn guard_no_production_signature_here_takes_a_topic_parameter() {
         // GUARD, tier-2 SYNTAX RECOGNISER (CASCADE_METHODOLOGY 2.9). TWO STATED
