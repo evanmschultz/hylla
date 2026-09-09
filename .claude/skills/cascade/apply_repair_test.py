@@ -119,6 +119,14 @@ check("an unparseable block refuses and names the node",
 
 # An array element without `id` has nothing to pair to but the heading, and using the heading would
 # apply it to a node the planner never named for it.
+# A BARE VALUE ARRAY names no field, so which field it replaces is unrecoverable — refusing the
+# whole run over it would discard every well-formed block beside it while preventing no
+# misidentification, because there is nothing to misidentify.
+check("a bare value array is skipped, and its siblings still apply",
+      parse_md('**FR-A — replacement fields**\n\n```json\n["one", "two"]\n```\n\n'
+               '**FR-B — replacement fields**\n\n```json\n{"title": "b"}\n```\n'),
+      [("FR-B", {"title": "b"})])
+
 check("an array element with no id refuses rather than falling back to the heading",
       exits('**FR-RN — replacement fields**\n\n```json\n[{"paths": ["a.ts"]}]\n```\n')[:23],
       "array block under FR-RN")

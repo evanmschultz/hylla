@@ -121,7 +121,19 @@ def parse(md_path):
             # `id` WINS over the heading: it is the more specific statement, and disagreeing with
             # the heading is a real signal rather than something to average away.
             if isinstance(obj, list):
+                # An array of NON-objects cannot be a record list under any reading — it is one
+                # field's VALUE with no field named, and no amount of care recovers which field.
+                # Refusing the whole run over it protects nothing (there is no misidentification to
+                # prevent) while discarding every well-formed block beside it, so this one is
+                # skipped LOUDLY and the rest apply.
+                if obj and not any(isinstance(el, dict) for el in obj):
+                    print(f"SKIP a bare value array under {pending} — it names no field, so which "
+                          f"field it replaces is unrecoverable. Apply that one by hand")
+                    pending = None
+                    continue
                 for el in obj:
+                    # An OBJECT without `id` is different: it could be a record the planner forgot
+                    # to key, or a field map. That is a real ambiguity, so it still refuses.
                     if not isinstance(el, dict) or "id" not in el:
                         sys.exit(f"array block under {pending} has an element with no `id`; "
                                  f"refusing rather than assigning it to the heading")
