@@ -619,8 +619,9 @@ every report/verdict/closing comment. No filler, no restating, no hedging.
   not in a runtime file.**
 
 ```toon
-roles[7]{role,model,notes}:
-  planning,"opus HIGH thinking AND sol HIGH — BOTH, always","FABLE IS RETIRED (DL-148, 2026-08-05). Every plan gets an Opus decomposition AND an independent Sol HIGH review before any builder is dispatched; two lenses, not alternatives. Plan-proof QA byte-verifies every cited path/symbol/line — a dispatch shipped two fabricated paths on 2026-07-29"
+roles[8]{role,model,notes}:
+  planning,"gpt-6-astra via codex exec — LOW routine, MEDIUM on RISKY — AND sol HIGH; BOTH, always","ASTRA IS THE PRIMARY PLANNER (DL-306). Fable retired (DL-148). Every plan still gets a decomposition AND an independent Sol HIGH review before any builder is dispatched; two lenses, not alternatives, and the second lens must stay a DIFFERENT family from the first. Plan-proof QA byte-verifies every cited path/symbol/line — a dispatch shipped two fabricated paths on 2026-07-29"
+  planning-FALLBACK,"opus HIGH thinking","The DECLARED fallback, and `.claude/agents/cas_*_plan.md` keep `model: opus` precisely so it stays reachable. Use it when codex exec is unavailable (exit 143 / CODEX_EXHAUSTED) or when astra returns an empty capture. Opus planning is NOT a violation — it is the documented second choice — but pairing an Opus PLAN with an Opus falsification lens is, because same-family review has a measured blind spot"
   qa-falsification,"sol — HIGH on RISKY, MEDIUM routine","SOL OWNS FALSIFICATION, via headless codex exec. Never run falsification on the same family as the builder"
   qa-falsification-FALLBACK,"opus","ONLY when codex exec is unavailable (exit 143 / CODEX_EXHAUSTED). Fallback is the BUILT-IN Agent tool = subscription billing; NEVER claude -p or ANTHROPIC_API_KEY. Using opus as the primary falsification lens on a RISKY unit violates this policy and MUST be declared in the verdict's first line"
   qa-proof,opus,"proof/verification QA stays Opus"

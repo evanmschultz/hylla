@@ -12416,3 +12416,43 @@ where it cannot drift from the version it explains.
 *Falsifiable: a re-created `docs/DEPENDENCIES.md` or any successor prose file listing current
 versions; a dependency deviation landed with no dated entry here; a reader citing a version number
 from an `.md` rather than from `Cargo.lock`.*
+
+## DL-306 · `gpt-6-astra` IS THE PRIMARY PLANNER; opus becomes the DECLARED fallback (dev-ruled 2026-09-08)
+
+**THE RULING:** planning runs on **`gpt-6-astra` via headless `codex exec`** — **LOW** reasoning effort
+for routine decomposition, **MEDIUM** on RISKY. Opus HIGH is retained as the **declared fallback**, not
+as a deprecated path. `HYLLA.md` §5's role table is amended and is still the ONLY model policy.
+
+**WHAT DOES NOT CHANGE, and it is the load-bearing half.** Every plan still gets TWO lenses before any
+builder is dispatched, and they must be DIFFERENT FAMILIES. Sol HIGH still owns falsification. The
+reason is measured and unchanged: two consecutive Opus QA passes over one handoff produced a round 2
+that refuted round 1 AND found a false root cause round 1 passed over, which would have sent a session
+on a 2,800-line refactor that fixed nothing. Same-family review is not an independent lens. Swapping
+the PLANNER family makes the pairing better, never optional.
+
+**WHY OPUS STAYS REACHABLE RATHER THAN BANNED.** `.claude/agents/cas_*_plan.md` keep `model: opus`
+deliberately, so the fallback is a live route rather than a paragraph. `codex exec` fails in ways that
+are silent — exit 143 / `CODEX_EXHAUSTED`, a provider cybersecurity refusal that writes
+`turn.failed` into the JSONL while `stderr` says only *"Reading additional input from stdin..."*, and a
+0-exit EMPTY capture. **A run that produced no verdict must never become a silent PASS**, so the
+fallback exists to be taken, and taking it is not a violation. What IS a violation is pairing an Opus
+PLAN with an Opus falsification lens.
+
+**THE FLAGS ARE PART OF THE RULING, because a mis-flagged astra dispatch fails in ways that read as
+model failure.** `--ignore-user-config --ephemeral --strict-config --skip-git-repo-check`
+`-c project_doc_max_bytes=0` `-c sandbox_workspace_write.network_access=true` `-s workspace-write`
+`--add-dir <target dir>`, with `CARGO_TARGET_DIR` pinned. Omitting `network_access` denies local port
+binding and turns every fixture-server suite into a FALSE RED. Omitting `-s workspace-write`
+plus `--add-dir` means cargo cannot run AT ALL, dying on `EPERM` opening `.cargo-build-lock` in a way
+that reads as contention. Passing `-c mcp_servers.*.enabled=false` alongside `--ignore-user-config`
+MINTS an invalid partial table and `--strict-config` rejects it — zero output, exit 0.
+
+**BEFORE WRITING OFF ANY MODEL, EXHAUST FLAGS, SETTINGS AND PROMPT STRUCTURE (dev-ruled 2026-08-07).**
+DL-152 is the cautionary case: it bundled a process fix with a model swap, and the process fix alone
+may have sufficed. Any claim that astra underperforms at planning MUST show the configuration space
+was searched first, or it is unfalsifiable.
+
+*Falsifiable: a routine planner dispatched at anything other than astra LOW without codex exec being
+unavailable; an Opus plan graded by an Opus falsification lens; an astra dispatch missing
+`network_access` or `--add-dir`; an empty capture recorded as a pass; a `cas_*_plan.md` whose `model:`
+line was changed away from opus, removing the fallback.*
