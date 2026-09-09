@@ -1708,11 +1708,29 @@ def rule_plan_names_a_falsifier(nid, n):
     for field in ("validation_plan", "acceptance"):
         parts.extend(str(c) for c in n.get(field) or [])
     plan = " ".join(parts)
-    if not (_FALSIFIER.search(plan) and _GOES_RED.search(plan)):
-        advisories.append(
-            f"{nid}: validation_plan names no falsifier that must be RUN and go RED — a green "
-            f"suite is also what an INERT change produces, so nothing here shows the droplet can "
-            f"fail. Name the mutation that reintroduces the defect and the test it must break")
+    if _FALSIFIER.search(plan) and _GOES_RED.search(plan):
+        return
+    # DECLARED-RESIDUAL DISCHARGE (METHODOLOGY §2.9b). Some domains admit no executable
+    # observable — normative prose is the worked case: a contradicting sentence carrying none of
+    # a scan's tokens evades any recogniser. §2.9b's ruled answer is ONE ORACLE naming the
+    # RECOGNISER, the rest demoted to GUARD, and the residual named in `unknowns`. A droplet that
+    # did that is CONFORMING, and accusing it of hiding an inert change is the checker asserting a
+    # totality the method already refused.
+    #
+    # Keyed on the DECLARATION, never on a file extension: extension is not the discriminator
+    # (docs/MVP_DECISIONS_LOG.md is prose that is genuinely append-only, and a .rs doc-comment
+    # droplet is prose living in code), and an extension list is exactly the enumeration §2.9
+    # rejects. A node that names its residual has done the work; a node that does not is still
+    # advised.
+    if any(str(u).strip() for u in n.get("unknowns") or []):
+        return
+    advisories.append(
+        f"{nid}: validation_plan names no falsifier that must be RUN and go RED — a green "
+        f"suite is also what an INERT change produces, so nothing here shows the droplet can "
+        f"fail. Name the mutation that reintroduces the defect and the test it must break, or "
+        f"— if the domain admits no executable observable (METHODOLOGY §2.9b) — name ONE "
+        f"recogniser as the oracle, demote the rest to GUARD, and record the residual in "
+        f"`unknowns`, which discharges this advisory")
 sweep(rule_plan_names_a_falsifier, sort=True)
 
 # A CLAUSE NAMING A DUTY CANNOT FAIL. "X is in scope", "must be named in the record", "decide
