@@ -1392,9 +1392,11 @@ mod tests {
     ///
     /// WHY a real overlay and not a raw sub-SCALE mint: `Snapshot::is_working` is
     /// true for a legacy raw value too, so a `Snapshot::new` "working" edge tests
-    /// the LEGACY class while claiming to test the working band. Only
-    /// `advance_working_set` produces the row storage's committed-pin guard
-    /// actually excludes.
+    /// the LEGACY class while claiming to test the working band. Plain `apply`
+    /// and the `VeracityWrite` CAS arm reject a scaled working row outright, so
+    /// the row storage's committed-pin guard excludes reaches the store only
+    /// through `advance_working_set` or the `Structural` CAS arm; this fixture
+    /// takes the `advance_working_set` leg.
     ///
     /// WHY band 2 exists: at a `committed(1)` pin the overlay at `working(1,1)`
     /// is already excluded by the window's `version_start <= pin` arm, so that
@@ -1451,13 +1453,28 @@ mod tests {
             .await
             .expect("advance working set");
 
+        // Band 2 lands AFTER the overlay opened: `advance_working_set` binds a
+        // session to the CURRENT committed band, so within this two-band fixture
+        // that is the ordering that leaves the overlay BELOW a committed pin.
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![later.clone()],
+                edges: vec![imports_edge_at(artifact, &a, &later, 2)],
+            })
+            .await
+            .expect("apply committed band 2");
+
         // The doc argument above holds while the STORED overlay start sits below
         // the band-2 pin, so pin the stored row rather than the value handed to
         // the write: a fixture that mints the overlay at the later band would let
         // the negative arm pass on the window bound instead of the band clause.
-        // This unpinned `get_node` is also the head control the argument needs —
-        // it resolves an OPEN row in this scope, artifact and branch, so those
-        // are not what excludes the overlay at the band-2 pin either.
+        // Read BELOW the last fixture write so this unpinned `get_node` is also a
+        // head control over the state the tests actually receive — it resolves an
+        // OPEN row in this scope, artifact and branch AFTER every write, so
+        // neither a closed window nor a scope, artifact or branch mismatch is what
+        // excludes the overlay at the band-2 pin.
         let stored = storage
             .get_node(&scope, &w.core.id)
             .await
@@ -1468,19 +1485,6 @@ mod tests {
             stored.version.version_start
         );
 
-        // Band 2 lands AFTER the overlay opened: `advance_working_set` binds a
-        // session to the CURRENT committed band, so this is the only order that
-        // leaves an overlay BELOW a committed pin.
-        storage
-            .apply(ChangeSet {
-                scope,
-                evict_file_paths: Vec::new(),
-                nodes: vec![later.clone()],
-                edges: vec![imports_edge_at(artifact, &a, &later, 2)],
-            })
-            .await
-            .expect("apply committed band 2");
-
         (storage, a, b, legacy, later, w, working)
     }
 
@@ -1490,7 +1494,9 @@ mod tests {
     /// rule: a band-0 raw edge IS visible at a committed pin, so the traversal
     /// must yield its endpoint. WHICH storage clause does the excluding is not
     /// decided here (at this pin the window ordering alone suffices) — the
-    /// band-2 arm of the equality test below isolates it.
+    /// band-2 arm of
+    /// [`storage_source_answers_exactly_what_the_storage_read_yields_at_each_pin`]
+    /// isolates it.
     #[tokio::test]
     async fn hylla_skill_run_working_band_edge_never_surfaces() {
         let artifact = artifact();

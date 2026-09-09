@@ -442,9 +442,12 @@ mod tests {
     ///
     /// WHY a real overlay and not a raw sub-SCALE mint: `Snapshot::is_working` is
     /// true for a legacy raw value too, so a `Snapshot::new` "working" row would
-    /// exercise the LEGACY class while claiming to be the working band. Only
-    /// `advance_working_set` produces the row storage's committed-pin guard
-    /// actually excludes.
+    /// exercise the LEGACY class while claiming to be the working band. Plain
+    /// `apply` and the `VeracityWrite` CAS arm reject a scaled working row
+    /// outright, so the row storage's committed-pin guard excludes reaches the
+    /// store only through `advance_working_set` or the `Structural` CAS arm —
+    /// which admits working-band NODES as the legitimate GDD edit path. This
+    /// fixture takes the `advance_working_set` leg.
     ///
     /// WHY band 2 exists: at a `committed(1)` pin the overlay at `working(1,1)` is
     /// already excluded by the window's `version_start <= pin` arm, so that pin
@@ -501,11 +504,12 @@ mod tests {
         // would let the negative arm below pass on the window bound instead of
         // the band clause.
         //
-        // Sole exclusion is this assertion PLUS the HEAD positive control in the
-        // test below: a start under the pin rules out the window-start
-        // explanation, while the HEAD read finding the same id in the same scope
-        // rules out a closed window, a mismatched scope, and a mismatched
-        // artifact or branch.
+        // Sole exclusion is this assertion PLUS this read itself: the start under
+        // the pin rules out the window-start explanation, and the unpinned
+        // `get_node` below already forces the rest — resolving the same id in the
+        // same scope rules out a closed window and a mismatched scope, artifact or
+        // branch. It reads the pre-band-2 state, so the test's own HEAD control is
+        // what carries that reading past the last fixture write.
         let stored = storage
             .get_node(&scope, &w.core.id)
             .await
@@ -517,8 +521,8 @@ mod tests {
         );
 
         // Band 2 lands AFTER the overlay opened: `advance_working_set` binds a
-        // session to the CURRENT committed band, so this is the only order that
-        // leaves an overlay BELOW a committed pin.
+        // session to the CURRENT committed band, so within this two-band fixture
+        // that is the ordering that leaves the overlay BELOW a committed pin.
         let later = make_node(
             artifact,
             "later.rs",
