@@ -12806,3 +12806,30 @@ budget is precisely what fires the two-round cap spuriously. Cascade 37 owes eig
 whose `check_nodes.py` is RED; a wave opened without `reconcile.py`; a seal reopened in place rather
 than superseded; a successor seal blocking on a `failed` twin; a third plan-QA round on an id that
 already holds two.*
+
+## DL-314 · THE FULL-CLI SIZE GOAL MOVES TO 45 MiB, superseding DL-252's 40 (dev-ruled 2026-09-09)
+
+**THE RULING:** `MAX_CLI_MIB` in `xtask/src/size.rs` moves from **40 to 45**. DL-252's 40 MiB figure
+is superseded; everything else in DL-252 stands, and the slim-sidecar goal is untouched at 22 MiB,
+still reported as a SKIP pending the Q4 feature matrix.
+
+**WHY NOW, measured rather than anticipated.** The gate reported `full CLI: PASS 39.78 MiB / current
+goal 40 MiB (0.22 MiB headroom)`. A tripwire with 0.22 MiB of room is one that fires on the next
+dependency regardless of whether that dependency is justified, and a tripwire that fires on
+everything stops being read. **A goal is set with HEADROOM over the measured binary precisely so
+ordinary growth reports long before it could veto spec'd capability**, and 40 no longer did that.
+
+**WHAT THIS IS NOT.** It is not a licence to grow. The honest floor stays ~20 MiB — libsql-ffi,
+rustls, the tree-sitter grammars and pdfium are statically linked BY DESIGN — and the binary is
+39.78 MiB today, so 45 is a bloat detector, not a budget to spend. Per DL-111 the number was never a
+merge veto or a capability cap; it may hold a checkpoint red pending review, and this ruling is that
+review resolving in favour of a rebaseline rather than a removal.
+
+**THE PIN-TEST MOVES WITH THE CONSTANT.** `goal_admits_forty_five_mib_and_rejects_one_byte_more`
+exercises the goal THROUGH the real comparator — 45 MiB fits, 45 MiB + 1 does not — so it stays green
+only while `MAX_CLI_MIB == 45` and still catches an inverted comparison. A test restating the literal
+instead would have passed against a constant that never moved.
+
+*Falsifiable: `MAX_CLI_MIB` disagreeing with this entry or with `HYLLA.md` §3; a pin-test asserting a
+literal rather than driving `check_budget`; the 45 MiB goal cited as a hard limit, a merge veto or a
+reason to decline spec'd capability; the slim-sidecar goal changed by this ruling.*

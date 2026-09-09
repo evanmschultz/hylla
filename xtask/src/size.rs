@@ -33,7 +33,7 @@ const MIB: u64 = 1024 * 1024;
 /// is ~20 MiB — libsql-ffi, rustls, the tree-sitter grammars and pdfium are
 /// statically linked by design. Adjustable by honest measured rebaseline when a
 /// spec'd capability needs it (HYLLA.md §3).
-const MAX_CLI_MIB: u64 = 40;
+const MAX_CLI_MIB: u64 = 45;
 
 /// Slim-sidecar measured size goal in MiB, reported as SKIP until the Q4 feature
 /// matrix exists to build a slim variant. Named here purely so the SKIP line
@@ -184,16 +184,16 @@ mod budget {
             assert_eq!(over.overage_bytes, 1);
         }
 
-        /// The goal constant is pinned to 40 MiB THROUGH the real comparator, not by
-        /// restating a literal: 40 MiB fits and 40 MiB + 1 does not. Green iff
-        /// `MAX_CLI_MIB == 40`, so it also catches an inverted comparison direction in
+        /// The goal constant is pinned to 45 MiB THROUGH the real comparator, not by
+        /// restating a literal: 45 MiB fits and 45 MiB + 1 does not. Green iff
+        /// `MAX_CLI_MIB == 45`, so it also catches an inverted comparison direction in
         /// [`check_budget`]. Operand PAIRING is out of reach of any test here — a swapped
         /// call is a compile error, never a red run.
         #[test]
-        fn goal_admits_forty_mib_and_rejects_one_byte_more() {
-            check_budget(MeasuredBytes(40 * MIB), goal()).expect("40 MiB is within the goal");
-            check_budget(MeasuredBytes(40 * MIB + 1), goal())
-                .expect_err("40 MiB + 1 exceeds the goal");
+        fn goal_admits_forty_five_mib_and_rejects_one_byte_more() {
+            check_budget(MeasuredBytes(45 * MIB), goal()).expect("45 MiB is within the goal");
+            check_budget(MeasuredBytes(45 * MIB + 1), goal())
+                .expect_err("45 MiB + 1 exceeds the goal");
         }
     }
 }
