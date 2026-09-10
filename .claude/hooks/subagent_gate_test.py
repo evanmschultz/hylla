@@ -634,6 +634,17 @@ CASES = [
     ("validator by absolute path",
      f"python3 -B {ROOT}/.claude/skills/cascade/check_nodes.py docs/cascades/00-2026-08-09-pdfcaps",
      PLAN, "ALLOW"),
+    # The brief renderer. A persona denied this cannot read the dispatch it was sent with, so the
+    # orchestrator's typed prose silently becomes the brief — the ungraded layer the rendered-brief
+    # rule exists to prevent. Read-and-print, same authority class as the validator.
+    ("QA renders its own brief",
+     "python3 -B .claude/skills/cascade/brief.py docs/cascades/00-2026-08-09-pdfcaps --id PC",
+     QAF, "ALLOW"),
+    ("planner renders a brief",
+     "python3 -B .claude/skills/cascade/brief.py docs/cascades/00-2026-08-09-pdfcaps --id PC",
+     PLAN, "ALLOW"),
+    ("a planted brief.py under a writable dir is still denied",
+     "python3 -B docs/cascades/z/.claude/skills/cascade/brief.py x", PLAN, "DENY"),
     ("python3 -c is STILL denied (code, not a path)",
      "python3 -c 'open(\"/tmp/x\",\"w\")'", PLAN, "DENY"),
     ("a DIFFERENT script is still denied",

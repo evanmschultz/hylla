@@ -1127,6 +1127,11 @@ VALIDATOR = ".claude/skills/cascade/check_nodes.py"
 # its subcommands do not expose is unreachable, not merely forbidden. Stands in for
 # the Hylla MCP + kanban surface; delete with its tool once Hylla writes nodes (RM25).
 NODE_WRITER = ".claude/skills/cascade/node.py"
+# Read-and-print, like the validator: renders a dispatch from a record's own bytes to stdout.
+# Without it a persona cannot obtain the brief it was dispatched with, and the methodology's
+# rendered-brief rule inverts — the orchestrator's typed prose becomes the only brief, which is
+# the ungraded layer that rule exists to prevent.
+RENDERER = ".claude/skills/cascade/brief.py"
 # The suites of those two scripts, plus this gate's own. A QA lens whose
 # `validation_plan` IS a suite cannot execute its own node without them.
 #
@@ -1141,7 +1146,7 @@ EXEMPT_SUITES = (
     ".claude/hooks/subagent_gate_test.py",
     ".claude/hooks/agent_audit_test.py",
 )
-EXEMPT_SCRIPTS = (VALIDATOR, NODE_WRITER) + EXEMPT_SUITES
+EXEMPT_SCRIPTS = (VALIDATOR, NODE_WRITER, RENDERER) + EXEMPT_SUITES
 # The command's own directory, from the hook payload. Set in main(). Resolves
 # the CANDIDATE only — it is where the shell will look — never the pinned set,
 # which answers to REPO_ROOT.
