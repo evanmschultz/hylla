@@ -76,6 +76,13 @@ check("an id-keyed sizing block does not sink the run either",
                '```json\n{"id": "AP-P2-P0", "sizing": {"prod_loc": 0}}\n```\n'),
       [("AP-P2-P0", {"title": "a"})])
 
+# A run of blocks under ONE section heading, each naming itself. The id is the more specific
+# statement, so no heading is needed to place it.
+check("a self-identifying block needs no heading of its own",
+      parse_md('## DISPOSITION\n\n```json\n{"id": "HD-B1", "title": "a"}\n```\n\n'
+               '```json\n{"id": "HD-B2", "title": "b"}\n```\n'),
+      [("HD-B1", {"id": "HD-B1", "title": "a"}), ("HD-B2", {"id": "HD-B2", "title": "b"})])
+
 check("a block with sizing AND another field is still a repair",
       parse_md('## GI-B2-2\n\n```json\n{"sizing": {"prod_loc": 70}, "title": "b"}\n```\n'),
       [("GI-B2-2", {"sizing": {"prod_loc": 70}, "title": "b"})])
@@ -131,6 +138,13 @@ def exits(text):
 # A fence BEFORE any heading names no node — there is no node yet — so it is preamble and skipped.
 # This is where a planner's separate `sizing` array lands, and refusing it would block every headed
 # block behind it.
+# The guard on accepting a self-identifying block: one with NO id after a consumed heading stays
+# ambiguous and must still refuse. Widening the id case must not turn that into a silent landing on
+# whichever node happened to come before it.
+check("a block with no id after a used heading still refuses",
+      exits('## HD-B1\n\n```json\n{"title": "a"}\n```\n\n```json\n{"title": "b"}\n```\n'),
+      "a ```json block has no `**<id> — replace")
+
 check("a preamble block before the first heading is skipped, not refused",
       parse_md('```json\n[{"id": "X", "prod_loc": 1}]\n```\n\n'
                '**FR-A — replacement fields**\n\n```json\n{"title": "a"}\n```\n'),

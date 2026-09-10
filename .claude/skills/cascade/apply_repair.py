@@ -131,6 +131,11 @@ def parse(md_path):
                       "basis and prints the drift this tool would discard")
                 pending = None
                 continue
+            # A dict carrying its own `id` names its node outright, so no heading is needed to place
+            # it — the same rule the array form already applies, and not a guess. Planners emit long
+            # runs of blocks under one section heading.
+            if pending is None and isinstance(obj, dict) and "id" in obj:
+                pending = obj["id"]
             if pending is None:
                 sys.exit("a ```json block has no `**<id> — replacement fields**` heading above it "
                          "and follows one that is already used; refusing the whole run rather than "
@@ -160,7 +165,10 @@ def parse(md_path):
                     fields = {k: v for k, v in el.items() if k != "id"}
                     out.append((el["id"], fields))
             else:
-                out.append((pending, obj))
+                # `id` WINS over the heading here for the same reason it does in the array form: it
+                # is the more specific statement, and a disagreement is signal rather than noise to
+                # average away. It also carries a block that sits under a SECTION heading.
+                out.append((obj.get("id", pending), obj))
             pending = None
             continue
         if inside:
@@ -240,11 +248,26 @@ def main():
     for nid, obj in blocks:
         for field, val in obj.items():
             if field in LIST_FIELDS:
+                els = [el if isinstance(el, str) else json.dumps(el, ensure_ascii=False)
+                       for el in val]
+                # `node.py` refuses a `--value` carrying a backtick, because a SHELL may already
+                # have eaten its contents. Nothing here goes through a shell, but the writer cannot
+                # see that, and an acceptance clause naming a symbol in backticks is ordinary — so
+                # the whole list travels as JSON rather than losing the clause.
+                if any("`" in el for el in els):
+                    import tempfile
+                    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                                     encoding="utf-8") as fh:
+                        json.dump(els, fh, ensure_ascii=False)
+                        vals_path = fh.name
+                    cmds.append(["python3", "-B", ".claude/skills/cascade/node.py", "replace",
+                                 str(d), "--id", nid, "--field", field,
+                                 "--values-json", vals_path])
+                    continue
                 c = ["python3", "-B", ".claude/skills/cascade/node.py", "replace", str(d),
                      "--id", nid, "--field", field]
-                for el in val:
-                    c += ["--value", el if isinstance(el, str)
-                          else json.dumps(el, ensure_ascii=False)]
+                for el in els:
+                    c += ["--value", el]
                 cmds.append(c)
             elif field in SCALAR_FIELDS:
                 cmds.append(["python3", "-B", ".claude/skills/cascade/node.py", "set", str(d),
