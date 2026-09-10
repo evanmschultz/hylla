@@ -50,6 +50,13 @@ for nid, n in sorted(records.items()):
         continue
     if only and nid not in only:
         continue
+    # A twin bound to a terminal-FAILED target with no replacement can never start, so minting one
+    # manufactures a permanent validator failure out of nothing. An abandoned branch is retired by
+    # superseding it, and the successor is what earns the lens.
+    if n.get("status") == "failed" and n.get("superseded_by") not in records:
+        print(f"SKIP {nid} — failed and terminal with no replacement; supersede it, then its "
+              f"successor takes the lens")
+        continue
     for kind in sorted(LENS_PREAMBLE):
         tid = f"{nid}-{phase}-qa-{'proof' if kind == 'qa-proof' else 'falsification'}"
         if tid in records:
