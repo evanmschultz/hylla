@@ -665,15 +665,17 @@ async fn promote_sweep_bounds_each_embedding_by_its_own_scope_node() {
 /// The post-sweep verification must decide whether an embedding has a live node
 /// in the EMBEDDING'S OWN scope, not in any scope carrying the same identity.
 ///
-/// ONE identity `V` exists in TWO scopes: its node and embedding are CLOSED in
-/// the promoted scope, while a relocated twin node is OPEN in another artifact.
+/// ONE identity `V` exists in FOUR scopes: its node and embedding are CLOSED in
+/// the promoted scope, while three relocated twin nodes are OPEN in scopes that
+/// differ from it on exactly one of `artifact_id`, `branch`, and `scope_kind`.
 /// An update trigger reopens `V`'s embedding only after the candidate query has
 /// materialised, so the candidate cannot classify it and the independent
 /// verification read is the sole observer. Correct correlation finds no open
-/// node in `V`'s own scope and refuses the promotion. Losing `artifact_id` from
-/// that correlation binds the reopened embedding to the WRONG scope's open twin
-/// and lets the promotion commit. A distinct-id bystander could not discriminate:
-/// the widened correlation would still find no node for it.
+/// node in `V`'s own scope and refuses the promotion. Losing ANY scope column
+/// from that correlation binds the reopened embedding to the matching WRONG
+/// scope's open twin and lets the promotion commit. A distinct-id bystander
+/// could not discriminate: the widened correlation would still find no node for
+/// it.
 #[tokio::test]
 async fn promote_sweep_verification_uses_the_embeddings_own_scope_node() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -720,6 +722,39 @@ async fn promote_sweep_verification_uses_the_embeddings_own_scope_node() {
         .await
         .expect("apply verification twin source");
 
+    let s3 =
+        ArtifactRef::new("github.com/hylla-io/sweep-verify-a", "draft").expect("artifact a@draft");
+    let s3_cols = artifact_cols(&s3);
+    let branch_twin_source =
+        located_node(&s3, "verification-branch-probe-source", committed2.value());
+    storage
+        .apply(changeset(
+            Scope::Artifact(s3.clone()),
+            vec![branch_twin_source.clone()],
+        ))
+        .await
+        .expect("apply verification branch twin source");
+
+    let scope_kind_twin_source =
+        corpus_node("verification-scope-kind-probe-source", committed2.value());
+    storage
+        .apply(changeset(
+            Scope::Corpus,
+            vec![scope_kind_twin_source.clone()],
+        ))
+        .await
+        .expect("apply verification scope_kind twin source");
+    let s4_cols = ScopeCols {
+        kind: CORPUS_KIND,
+        artifact_id: s1.artifact_id.as_str(),
+        branch: s1.branch.as_str(),
+    };
+    let s4_born = ScopeCols {
+        kind: CORPUS_KIND,
+        artifact_id: "",
+        branch: "",
+    };
+
     {
         let conn = second_conn(&path).await;
         relocate_node(
@@ -727,6 +762,22 @@ async fn promote_sweep_verification_uses_the_embeddings_own_scope_node() {
             s2_cols,
             &twin_source.core.id,
             s2_cols,
+            &verification_probe.core.id,
+        )
+        .await;
+        relocate_node(
+            &conn,
+            s3_cols,
+            &branch_twin_source.core.id,
+            s3_cols,
+            &verification_probe.core.id,
+        )
+        .await;
+        relocate_node(
+            &conn,
+            s4_born,
+            &scope_kind_twin_source.core.id,
+            s4_cols,
             &verification_probe.core.id,
         )
         .await;
@@ -758,11 +809,17 @@ async fn promote_sweep_verification_uses_the_embeddings_own_scope_node() {
         0,
         "verification probe must have NO open node in the embedding's own scope"
     );
-    assert_eq!(
-        open_node_rows(&path, s2_cols, &verification_probe.core.id).await,
-        1,
-        "the SAME node_id must have ONE open node in the wrong scope"
-    );
+    for (cols, label) in [
+        (s2_cols, "artifact-axis twin"),
+        (s3_cols, "branch-axis twin"),
+        (s4_cols, "scope_kind-axis twin"),
+    ] {
+        assert_eq!(
+            open_node_rows(&path, cols, &verification_probe.core.id).await,
+            1,
+            "{label} must hold ONE open node row for the shared identity"
+        );
+    }
     assert_eq!(
         embedding_rows(&path, s1_cols, &verification_probe.core.id).await,
         (1, 0),
