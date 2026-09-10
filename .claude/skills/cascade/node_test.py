@@ -2569,6 +2569,21 @@ R = [
          out_has="DROPPED PC-B2",
          out_lacks="REPOINTED PC-B2"),
 
+    # A TWIN'S EDGE TO ITS OWN TARGET IS THE BINDING THAT MAKES IT GRADE THAT NODE, not an ordering
+    # edge. Repointing it leaves the twin waiting on a record it does not grade, its target ungraded,
+    # and — measured on a real supersede — a three-node cycle that took 39 nodes out of the order.
+    # The target is CREATED here rather than taken from the fixture, because `create` is what mints
+    # the twins whose binding this case is about.
+    case("supersede leaves a QA twin bound to the target it grades", "OK",
+         "supersede", "--id", "PC-SUP", "--onto", "PC-B2",
+         pre=[("create", "--id", "PC-SUP", "--cascade", "fx", "--parent", "PC",
+               "--structural-type", "droplet", "--kind", "build", "--title", "supersede target",
+               "--objective", "a droplet whose twins must stay bound when it is superseded",
+               "--acceptance", "placeholder")],
+         after=lambda d: node(d, "PC-SUP-build-qa-proof")["blocked_by"] == ["PC-SUP"]
+         and node(d, "PC-SUP-build-qa-falsification")["blocked_by"]
+         == ["PC-SUP", "PC-SUP-build-qa-proof"]),
+
     # The successor must not adopt ITSELF if it happened to be a child of the predecessor.
     case("supersede does not make the successor its own parent", "OK",
          "supersede", "--id", "PC-B1", "--onto", "PC-B2",

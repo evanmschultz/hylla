@@ -1308,6 +1308,14 @@ def cmd_supersede(a) -> None:
         # record it replaces, so repointing that edge blindly writes `X blocked_by X` — a node that
         # can never start and a cycle no reader spots. Measured: one supersede sequence left twenty
         # self-edges and only 6 of 132 nodes topologically ordered.
+        # A QA TWIN'S EDGE TO ITS OWN TARGET IS NOT AN ORDERING EDGE TO REPOINT — it is the binding
+        # that makes the twin grade that node. `target_id` names what it grades, and the checker
+        # enforces "must be blocked_by <target>", so moving this edge leaves the twin waiting on a
+        # record it does not grade while its own target sits ungraded. Measured: superseding one
+        # COMPLETE droplet moved both its twins onto the successor and closed a three-node CYCLE
+        # through them, taking 39 nodes out of the topological order.
+        if n.get("target_id") == a.id:
+            continue
         repointed = [a.onto if b == a.id else b for b in blockers]
         if nid == a.onto:
             repointed = [b for b in repointed if b != a.onto]
