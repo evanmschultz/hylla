@@ -1330,7 +1330,13 @@ def cmd_supersede(a) -> None:
     for nid, f, n, blockers in moves:
         n["blocked_by"] = blockers
         f.write_text(json.dumps(n, indent=2) + "\n")
-        print(f"REPOINTED {nid}: blocked_by {a.id} -> {a.onto}")
+        # THE MESSAGE MUST MATCH THE BYTES. On the successor itself the edge is DROPPED rather than
+        # repointed, and announcing a repoint there tells an auditor reading this output that an edge
+        # exists which does not — the same class of defect as a silent write, inverted.
+        if nid == a.onto:
+            print(f"DROPPED {nid}: blocked_by {a.id} — a successor does not wait on what it replaces")
+        else:
+            print(f"REPOINTED {nid}: blocked_by {a.id} -> {a.onto}")
     if not moves:
         print(f"NOTE no node was blocked_by {a.id} — nothing to re-point")
     for nid, f, n in adopted:

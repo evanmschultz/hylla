@@ -2560,6 +2560,14 @@ R = [
          "supersede", "--id", "PC-B1", "--onto", "PC-B2",
          pre=[("block", "--id", "PC-B2", "--on", "PC-B1")],
          after=lambda d: "PC-B2" not in (node(d, "PC-B2").get("blocked_by") or [])),
+    # AND IT MUST SAY SO. The suppression was correct while the message still announced a REPOINT,
+    # so an auditor reading the output recorded an edge the bytes do not carry — a silent write
+    # inverted, and just as wrong.
+    case("supersede reports the successor's edge as DROPPED, not repointed", "OK",
+         "supersede", "--id", "PC-B1", "--onto", "PC-B2",
+         pre=[("block", "--id", "PC-B2", "--on", "PC-B1")],
+         out_has="DROPPED PC-B2",
+         out_lacks="REPOINTED PC-B2"),
 
     # The successor must not adopt ITSELF if it happened to be a child of the predecessor.
     case("supersede does not make the successor its own parent", "OK",
