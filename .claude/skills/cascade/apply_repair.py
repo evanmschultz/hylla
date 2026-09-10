@@ -48,6 +48,10 @@ _NOT_A_NODE = re.compile(r"^\*\*SIZING\b.*\*\*\s*$")
 # spelled — wrapped under `sizing`, or bare — and none of them is a writable node field, so reading
 # one as a repair could only ever fail.
 _SIZING_KEYS = {"prod_symbols", "prod_loc", "test_loc", "prod_files"}
+# `basis` is the sizing `--why`, so it rides in the same fence. Leaving it out of the family cost a
+# whole planner output: the sizing fence read as a REPAIR for the same id, and because the mint list
+# is a dict keyed by id, it SILENTLY REPLACED the full record beside it — which then failed the
+# full-field-set check as "partial" while naming a node whose full block was right there.
 
 # Fields node.py rewrites as whole lists, vs. as a single scalar. Anything outside both sets is
 # REPORTED AND SKIPPED rather than guessed at: silently dropping a field the planner authored is
@@ -130,7 +134,8 @@ def parse(md_path):
             # `sizing*` keys plus the bare counts is a sizing artifact under any spelling a planner
             # invents — `sizing_call`, `sizing_rederived`, the next one. Matching the family beats
             # chasing each name, and cannot swallow a real field.
-            if _rest and all(k.startswith("sizing") or k in _SIZING_KEYS for k in _rest):
+            if _rest and all(k.startswith("sizing") or k in _SIZING_KEYS or k == "basis"
+                             for k in _rest):
                 print("SKIP a sizing-only fence — landed by `node.py sizing`, which records the "
                       "basis and prints the drift this tool would discard")
                 pending = None

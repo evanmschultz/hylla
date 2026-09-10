@@ -96,6 +96,13 @@ check("an unforeseen sizing_* spelling is still skipped",
                '```json\n{"sizing": {"prod_loc": 1}, "sizing_rederived": true}\n```\n'),
       [("SB-A-R3", {"title": "a"})])
 
+# `basis` is the sizing `--why` and rides in the same fence. Without it in the family the fence read
+# as a repair for the same id and SILENTLY REPLACED the full record beside it in the mint dict.
+check("a sizing fence carrying its basis does not displace the record",
+      parse_md('## WA-R3-6E\n\n```json\n{"id": "WA-R3-6E", "title": "a", "paths": ["x.rs"]}\n```\n\n'
+               '```json\n{"id": "WA-R3-6E", "sizing": {"test_loc": 260}, "basis": "estimate"}\n```\n'),
+      [("WA-R3-6E", {"id": "WA-R3-6E", "title": "a", "paths": ["x.rs"]})]),
+
 check("a block with sizing AND another field is still a repair",
       parse_md('## GI-B2-2\n\n```json\n{"sizing": {"prod_loc": 70}, "title": "b"}\n```\n'),
       [("GI-B2-2", {"sizing": {"prod_loc": 70}, "title": "b"})])
