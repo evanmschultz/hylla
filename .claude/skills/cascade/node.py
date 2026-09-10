@@ -987,6 +987,44 @@ def _records(d: pathlib.Path) -> dict:
     return out
 
 
+def cmd_discharge(a):
+    """Record that a TERMINAL refuted lens's finding has been repaired, so a seal may count it.
+
+    THE DEAD END THIS EXISTS FOR. A lens refutes at round two, the DL-237 cap fires, and the
+    finding is then FIXED. `rerun` refuses — no third round. `supersede` refuses — QA lenses are
+    superseded by rerun, not onto a successor. Re-cutting the target is what DL-292 offers, but a
+    re-cut whose acceptance differs only by the repaired clause is the rename-through-the-back-door
+    DL-292 itself forbids. So a repaired refutation stayed permanently terminal and its seal could
+    never open honestly. Measured three times before this verb existed; the orchestrator lifted one
+    seal over an unmet blocker instead, which is the DL-313 breach.
+
+    WHAT IT IS NOT. Not a way to disagree with a lens, and not available before the cap: while a
+    round remains, `rerun` is the answer, because a fresh grade beats an assertion that the fix
+    worked. The refutation stays on disk at `failed` — the record of what was found is why the
+    repair exists.
+
+    THE RESIDUAL IS MANDATORY because it is the honest part: nothing has re-graded the tree since
+    the repair, and a discharge that does not say so is a false clearance.
+    """
+    f, n = load(pathlib.Path(a.dir), a.id)
+    if str(n.get("kind", "")) not in QA_KINDS:
+        die(f"{a.id} is kind {n.get('kind')!r} — discharge is for a QA lens only. A build or plan "
+            f"node with a repaired defect is re-opened or superseded, never discharged")
+    if n.get("status") != "failed":
+        die(f"{a.id} is {n.get('status')!r}, not 'failed' — discharge answers a REFUTED terminal "
+            f"lens. A live lens is graded, not discharged")
+    if n.get("discharged"):
+        die(f"{a.id} is already discharged — like an outcome, this is written once")
+    base = re.sub(r"-r\d+$", "", a.id)
+    if not (pathlib.Path(a.dir) / f"{base}-r2.json").exists() and a.id == base:
+        die(f"{a.id} has a round left: `rerun` it. Discharge is the answer only once DL-237's cap "
+            f"has fired, because a fresh grade beats an assertion that the repair worked")
+    n["discharged"] = {"by": a.by, "ts": a.ts, "repaired": a.repaired, "residual": a.residual}
+    save(f, n)
+    print(f"OK {a.id} discharged — the seal may now count it satisfied. RESIDUAL ON RECORD: "
+          f"{a.residual}")
+
+
 def cmd_rerun(a):
     """Supersede a REFUTED twin with its next round and move every dependent onto it.
 
@@ -1324,6 +1362,15 @@ u.add_argument("--on", required=True)
 u.set_defaults(fn=cmd_unblock)
 
 common(sub.add_parser("rerun")).set_defaults(fn=cmd_rerun)
+dc = common(sub.add_parser("discharge"))
+dc.add_argument("--by", required=True, help="who verified the repair")
+dc.add_argument("--ts", required=True)
+dc.add_argument("--repaired", required=True,
+                help="WHAT was fixed, in bytes a reader can check — not 'addressed'")
+dc.add_argument("--residual", required=True,
+                help="what is STILL unverified. Mandatory: nothing has re-graded the tree since "
+                     "the repair, and a discharge that omits that is a false clearance")
+dc.set_defaults(fn=cmd_discharge)
 sp = common(sub.add_parser("supersede"))
 sp.add_argument("--onto", required=True,
                 help="the successor id, which must already EXIST and be non-terminal. Every "

@@ -2035,6 +2035,38 @@ RESULTS = [
                                                   "evidence": "fixture: lens refuted"}))),
                     edit(d, "cascade.json", lambda n: n.__setitem__("status", "failed"))),
          needle="SPLIT VERDICT"),
+
+    # DISCHARGE. A lens refuted past DL-237's cap and its finding was then repaired at bytes; no
+    # rerun exists to grade the repair, so without this the seal blocks on a node that can never
+    # start and the orchestrator lifts the seal by hand — the DL-313 breach.
+    # The POSITIVE CONTROL comes first: the rule must still fire on an UNdischarged refutation, or
+    # the pass below is the rule being off rather than the field being read.
+    case("[DISCHARGE] an undischarged terminal lens still strands its seal", "RED",
+         lambda d: edit(d, "PC-plan-qa-falsification.json", lambda n: (
+             n.__setitem__("status", "failed"),
+             n.__setitem__("outcome", {"verdict": "refuted", "ts": "2026-09-09",
+                                       "evidence": "fixture: lens refuted"}))),
+         needle="is FAILED and therefore terminal"),
+    case("[DISCHARGE] a discharged terminal lens no longer strands its seal", "GREEN",
+         lambda d: edit(d, "PC-plan-qa-falsification.json", lambda n: (
+             n.__setitem__("status", "failed"),
+             n.__setitem__("outcome", {"verdict": "refuted", "ts": "2026-09-09",
+                                       "evidence": "fixture: lens refuted"}),
+             n.__setitem__("discharged", {"by": "orchestrator", "ts": "2026-09-10",
+                                          "repaired": "the second conjunct is deleted",
+                                          "residual": "no lens has re-graded the tree"}))),
+         absent="is FAILED and therefore terminal"),
+    # And it must not become a blanket clearance: a COMPLETE seal over a live blocker is still red.
+    case("[DISCHARGE] a discharged lens does not clear a seal's OTHER open blocker", "RED",
+         lambda d: (edit(d, "PC-plan-qa-falsification.json", lambda n: (
+             n.__setitem__("status", "failed"),
+             n.__setitem__("outcome", {"verdict": "refuted", "ts": "2026-09-09",
+                                       "evidence": "fixture: lens refuted"}),
+             n.__setitem__("discharged", {"by": "orchestrator", "ts": "2026-09-10",
+                                          "repaired": "the second conjunct is deleted",
+                                          "residual": "no lens has re-graded the tree"}))),
+                    complete("PC-SEAL.json")(d)),
+         needle="seal is COMPLETE while"),
 ]
 
 print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")

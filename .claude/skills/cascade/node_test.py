@@ -255,6 +255,7 @@ VERB_FILL = {"cascade": "fx", "structural_type": "droplet", "kind": "build", "ti
              "status": "failed", "author": "orchestrator", "by": "build-qa",
              "on": "PC-B2", "why": "re-derived from the diff",
              "prod_symbols": "1", "prod_loc": "1", "test_loc": "1", "prod_files": "1",
+             "repaired": "deleted the second conjunct", "residual": "no lens has re-graded",
              "context_block": "ref=x.rs:1,anchor_state=new"}
 
 

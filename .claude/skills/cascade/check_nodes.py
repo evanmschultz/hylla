@@ -538,7 +538,8 @@ def rule_seal_blocks_every_plan_twin(nid, n):
     # released over lenses that never ran. Measured: six such twins under a `complete` seal.
     if n.get("status") == "complete":
         still_open = sorted(b for b in (n.get("blocked_by") or [])
-                            if nodes.get(b, {}).get("status") not in ("complete", None))
+                            if nodes.get(b, {}).get("status") not in ("complete", None)
+                            and not nodes.get(b, {}).get("discharged"))
         if still_open:
             problems.append(
                 f"{nid}: seal is COMPLETE while {len(still_open)} blocker(s) are not — "
@@ -607,9 +608,13 @@ sweep(rule_complete_never_precedes_its_blocker)
 def rule_blocker_is_not_terminal(nid, n):
     # A node that is ITSELF terminal was never going to start, so a dead blocker under it strands
     # nothing. Firing here demands a replacement rerun for work that was correctly abandoned.
+    # A DISCHARGED refutation is terminal but SATISFIED: the finding was repaired at bytes past
+    # DL-237's cap, where no rerun is available, so blocking on it strands nothing.
     if n.get("status") == "failed":
         return
     for dep in n.get("blocked_by", []):
+        if dep in nodes and nodes[dep].get("discharged"):
+            continue
         if dep in nodes and nodes[dep].get("status") == "failed":
             problems.append(
                 f"{nid}: blocked_by {dep!r}, which is FAILED and therefore terminal — this node "
@@ -892,6 +897,9 @@ KNOWN = set(REQUIRED) | set(PLANNER_FIELDS) | {
     # separate field a supersession leaves no trace and every counting rule still counts the
     # predecessor — which is how superseding a seal produced two live seals.
     "superseded_by",
+    # A terminal refutation whose finding was repaired past DL-237's cap, where no rerun exists.
+    # Carries the residual, because nothing has re-graded the tree since the repair.
+    "discharged",
     "parent","lens","risky","multiplicity","require_children_complete",
     "target_id","qa_phase","comments","outcome","seams",
 }
