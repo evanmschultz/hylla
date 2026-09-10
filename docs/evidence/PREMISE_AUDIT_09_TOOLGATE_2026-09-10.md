@@ -81,7 +81,7 @@ Current routing for any later work: DL-317 keeps astra planning/plan falsificati
 | TG-F32-build-qa-proof | ESCALATE | TG-F32 scope unresolved (DL-238/DL-288); inherited contract cannot be silently chosen. |
 | TG-F33 | ESCALATE | DL-288: full real-shell fidelity is not an authorized replacement for the best-effort hook. |
 | TG-F34 | ESCALATE | DL-238/DL-288: record integrity is wanted, but the hard-link/rename guarantee needs a bounded mechanism. |
-| TG-F35 | ESCALATE | DL-288: decide bounded leading-redirection hardening versus another queued grammar exhibit. |
+| TG-F35 | ESCALATE | 9e41c2b8/DL-288: leading-redirection handling partly shipped; residual scope is unresolved. |
 | TG-F36 | ESCALATE | DL-238/DL-288: choose the exemption's cwd contract before adding another pin rule. |
 | TG-F37 | ESCALATE | DL-288: decide whether this surviving separator asymmetry should be repaired now. |
 | TG-M1-build-qa-falsification-r2 | ESCALATE | DL-213/DL-288: review the shipped mechanism without restoring an obsolete no-caller baseline. |
@@ -116,7 +116,7 @@ DL-238 retains node authorship and pinned-script hardening. Decide the intended 
 
 Nodes: `TG-F35`, `TG-F37`.
 
-The leading-redirection command-position gap and escaped-ampersand state/raw-text asymmetry survive in the bytes. DL-288 queues a closely related grammar exhibit instead of authorizing endless parser closure. Decide bounded immediate repairs versus exhibits; the record's required execution pair was not run in this comment-only audit.
+The escaped-ampersand state/raw-text asymmetry survives. Leading-redirection handling, however, already shipped for the recognized forms in 9e41c2b8; its remaining syntax breadth is unresolved. DL-288 queues a closely related grammar exhibit instead of authorizing endless parser closure. Decide bounded residual work versus exhibits, without rebuilding the shipped command-position skip. No required execution pair was run in this comment-only audit.
 
 ### 5. Recut current QA/probe/closeout obligations around current behaviour
 
@@ -535,8 +535,8 @@ The same shared audit is attached as a comment to each live record; use that rec
 ### TG-F35 — ESCALATE
 
 1. Premise: Read-only git is still required, but DL-288 specifically makes grammar bypass work best effort and queues a related exhibit. No DL found specifically authorizing this new parser repair.
-2. Already moot in code: command_word_indices():1911-1947 skips assignments/wrappers but yields a leading redirection as the command word. _redirection_span exists for carrier operands (:463), not as a generic skip in that command-position loop. The required correction is not present there.
-3. Acceptance coherence: The contract is plausibly localizable, but its execution-first hypothesis and dispatch priority are unratified against DL-288. Human must decide to build the bounded parser fix or retain an exhibit; no malicious payload was executed here.
+2. Already moot in code: git log -S 'span = _redirection_span(tokens, i)' identifies 9e41c2b8d9927f876020d654a54b321c2e65c923 (2026-09-05). command_word_indices calls _effective_cmd_index, which now skips recognized leading redirects at :1991-1997. _REDIR_OPS/:463 models several forms, but not the &>-prefixed token; no execution claim for that residual is made here.
+3. Acceptance coherence: The original 'tracker skips only assignments and wrappers' premise is byte-false. Generic leading-redirection handling is already built, while the acceptance quantifies over all such syntax. Human must decide the wanted residual grammar under DL-288 instead of sending a builder to add the existing skip again. This is partial shipment, not proof that the whole universal contract is satisfied.
 
 ### TG-F36 — ESCALATE
 
@@ -595,4 +595,3 @@ The same shared audit is attached as a comment to each live record; use that rec
 ## Instruction provenance
 
 ABSENT: no instruction in this audit session told this auditor to prefer shell reads and heredoc writes over dedicated tools. Historical reports describe earlier agents receiving and refusing such a directive; that is not a directive issued to this auditor. Reads used the user's permitted sed/head/rg route; the only evidence-file write used apply_patch, and all node writes use the absolute-path node.py comment verb with --body-file. No git mutation or change to node status, outcome, objective, acceptance, paths, ordering or other fields is authorized or performed by this audit.
-
