@@ -2002,6 +2002,30 @@ RESULTS = [
                     rerun_stub(d, "PC-plan-qa-proof"),
                     rerun_stub(d, "PC-plan-qa-falsification")),
          absent="SPLIT VERDICT"),
+    # A target already RETIRED onto a successor has answered the split — the refutation is what
+    # caused the supersession. Reporting it again pins a node red for doing the very repair the
+    # rule demands, and the successor carries its own lenses.
+    # Expected RED, not GREEN: retiring the fixture root also strands the seal on a failed twin,
+    # which is a DIFFERENT rule firing. The assertion is the absent needle — that this rule stops.
+    case("[SPLIT] a superseded target does not report its split", "RED",
+         lambda d: (passed("PC-plan-qa-proof.json")(d),
+                    edit(d, "PC-plan-qa-falsification.json", lambda n: (
+                        n.__setitem__("status", "failed"),
+                        n.__setitem__("outcome", {"verdict": "refuted", "ts": "2026-09-09",
+                                                  "evidence": "fixture: lens refuted"}))),
+                    edit(d, "cascade.json", lambda n: (n.__setitem__("status", "failed"),
+                                                       n.__setitem__("superseded_by", "PC-B1")))),
+         absent="SPLIT VERDICT"),
+    # The guard is SUPERSESSION, not merely being failed: a failed target with nowhere for the work
+    # to have gone is exactly the state the rule must still report.
+    case("[SPLIT] a FAILED target with no successor still reports its split", "RED",
+         lambda d: (passed("PC-plan-qa-proof.json")(d),
+                    edit(d, "PC-plan-qa-falsification.json", lambda n: (
+                        n.__setitem__("status", "failed"),
+                        n.__setitem__("outcome", {"verdict": "refuted", "ts": "2026-09-09",
+                                                  "evidence": "fixture: lens refuted"}))),
+                    edit(d, "cascade.json", lambda n: n.__setitem__("status", "failed"))),
+         needle="SPLIT VERDICT"),
 ]
 
 print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")

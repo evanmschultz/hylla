@@ -1639,7 +1639,12 @@ def check_split_verdicts():
         refuters = sorted(b for b, v, _ in current if v not in SEALING_VERDICTS)
         sealers = sorted(b for b, v, st in current
                          if v in SEALING_VERDICTS and st != "failed")
-        if refuters and sealers:
+        # A TARGET ALREADY RETIRED ONTO A SUCCESSOR HAS ANSWERED THIS. The split is what CAUSED the
+        # supersession — the refutation was acted on, not ignored — so reporting it again pins a
+        # node red for the very repair the rule exists to demand. The successor carries its own
+        # lenses and is graded on its own terms.
+        _t = nodes.get(tgt) or {}
+        if refuters and sealers and not (_t.get("superseded_by") in nodes):
             problems.append(
                 f"{tgt}: SPLIT VERDICT at {phase}-QA — {', '.join(sealers)} stands sealing while "
                 f"{', '.join(refuters)} refuted the same contract. One lens refuting IS the "
