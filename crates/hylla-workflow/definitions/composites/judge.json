@@ -1,0 +1,17 @@
+{
+  "name": "judge",
+  "schema_version": 2,
+  "body": {
+    "nodes": [
+      {
+        "kind": "agent",
+        "id": "score",
+        "agent_type": "judge",
+        "inputs": {
+          "candidates": { "step": "candidates", "field": null }
+        }
+      }
+    ],
+    "edges": []
+  }
+}

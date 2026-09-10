@@ -1,0 +1,17 @@
+{
+  "name": "fusion",
+  "schema_version": 2,
+  "body": {
+    "nodes": [
+      {
+        "kind": "agent",
+        "id": "compose",
+        "agent_type": "fusion",
+        "inputs": {
+          "verdicts": { "step": "verdicts", "field": null }
+        }
+      }
+    ],
+    "edges": []
+  }
+}

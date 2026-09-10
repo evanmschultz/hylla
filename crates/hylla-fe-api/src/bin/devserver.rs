@@ -1609,9 +1609,11 @@ fn workflow_http_error(err: WorkflowPersistError) -> SettingsHttpError {
         WorkflowPersistError::Invalid(violations) => {
             SettingsHttpError::Bad(render_violations(&violations))
         }
-        e @ WorkflowPersistError::SchemaVersionMismatch { .. } => {
-            SettingsHttpError::Bad(e.to_string())
-        }
+        // A composite the declaration named but no library declares is the
+        // AUTHOR's error, exactly like a validation violation — a 400 naming the
+        // composite, never a 500 blaming storage.
+        e @ (WorkflowPersistError::SchemaVersionMismatch { .. }
+        | WorkflowPersistError::Composite(_)) => SettingsHttpError::Bad(e.to_string()),
         WorkflowPersistError::Settings(e) => SettingsHttpError::Settings(e),
         e @ (WorkflowPersistError::Json(_) | WorkflowPersistError::EnvelopeMismatch { .. }) => {
             SettingsHttpError::Settings(SettingsError::CorruptRow(e.to_string()))

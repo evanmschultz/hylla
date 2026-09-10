@@ -64,8 +64,9 @@ pub use audit_agent::{
 };
 pub use board::{Board, Column};
 pub use def::{
-    Arm, DEFINITION_SCHEMA_VERSION, Edge, Graph, Inputs, Node, WorkflowDefinition, canonical_json,
-    conditional_input_hash, definition_json_schema, input_hash,
+    Arm, COMPOSITE_KIND, CompositeDef, CompositeError, CompositeLibrary, DEFINITION_SCHEMA_VERSION,
+    Edge, Graph, Inputs, Node, SchemaShapeError, WorkflowDefinition, canonical_json,
+    conditional_input_hash, definition_json_schema, executable_node_kinds, input_hash,
 };
 pub use engine::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Engine,
@@ -134,6 +135,11 @@ pub enum WorkflowPersistError {
         /// The value inside the serialized definition body.
         definition: String,
     },
+    /// A stored DECLARATION referenced a composite that could not be resolved
+    /// into the five executable primitives (unknown name, unbound parameter,
+    /// malformed reference). Nothing runs — the refusal names the composite.
+    #[error("workflow declaration composite resolution failed: {0}")]
+    Composite(#[from] CompositeError),
 }
 
 impl WorkflowDefinition {
@@ -191,6 +197,40 @@ impl WorkflowDefinition {
         let env_id = row.id;
         let env_schema = row.schema_version;
         let def: Self = serde_json::from_value(row.definition)?;
+        Self::gate(env_id, env_schema, def).map(Some)
+    }
+
+    /// Loads a stored DECLARATION and resolves its composite references against
+    /// `lib` BEFORE the typed gates — the production read path for a definition a
+    /// user wrote in terms of composites (`judge`, `fusion`, their own).
+    ///
+    /// Resolution is the ONLY difference from [`Self::load`]: the same envelope /
+    /// schema-version / [`validate`] gates then run over the LOWERED graph, so a
+    /// composite cannot smuggle past a check the executable form must pass. An
+    /// unresolvable reference is [`WorkflowPersistError::Composite`] — nothing is
+    /// returned, so nothing spawns.
+    ///
+    /// # Errors
+    /// [`WorkflowPersistError`] on storage failure, composite resolution failure,
+    /// or a stored declaration that no longer agrees/validates.
+    pub async fn load_declared(
+        db: &SettingsDb,
+        id: &str,
+        lib: &CompositeLibrary,
+    ) -> Result<Option<Self>, WorkflowPersistError> {
+        let Some(row) = db.workflow_get(id).await? else {
+            return Ok(None);
+        };
+        let env_id = row.id;
+        let env_schema = row.schema_version;
+        let def = lib.resolve(&row.definition)?;
+        Self::gate(env_id, env_schema, def).map(Some)
+    }
+
+    /// The shared read gates: envelope-vs-body agreement → schema version →
+    /// static [`validate`]. Single-sourced so the declaration path cannot drift
+    /// into a weaker check than the executable path.
+    fn gate(env_id: String, env_schema: i64, def: Self) -> Result<Self, WorkflowPersistError> {
         if env_id != def.id {
             return Err(WorkflowPersistError::EnvelopeMismatch {
                 field: "id",
@@ -212,7 +252,7 @@ impl WorkflowDefinition {
             });
         }
         validate(&def).map_err(WorkflowPersistError::Invalid)?;
-        Ok(Some(def))
+        Ok(def)
     }
 }
 

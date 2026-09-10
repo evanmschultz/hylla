@@ -12,7 +12,7 @@
 //! Downstream (run-cache keys, def snapshots) depends on that stability, hence
 //! the canonical-JSON hashing below is separate from wire serialization.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -92,12 +92,16 @@ pub struct Arm {
     pub body: Graph,
 }
 
-/// The seven node kinds, internally tagged by `kind` — INV-209 admits FIVE
-/// primitives, so `judge`/`fusion` owe a move to definition assets. Leaf kinds
-/// (`agent`/`judge`/`fusion`) carry `inputs` [`Selector`]s; container kinds carry
+/// The FIVE executable node primitives, internally tagged by `kind` (INV-209).
+/// The leaf kind (`agent`) carries `inputs` [`Selector`]s; container kinds carry
 /// a nested [`Graph`] (or [`Arm`]s). `loop.max_iterations` is `Option` at the
 /// serde layer *only* so the validator can reject its absence as a typed error
 /// rather than serde silently defaulting an unbounded loop.
+///
+/// A COMPOSITE (`judge`, `fusion`, anything a user names) is NOT a variant here:
+/// it is a [`CompositeDef`] resolved away by [`CompositeLibrary::resolve`] before
+/// the engine sees the graph, so a new composite needs an edit, never a recompile
+/// (HYLLA.md §1; DL-196).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Node {
@@ -107,22 +111,6 @@ pub enum Node {
         id: String,
         /// Typed agent kind (e.g. `enrichment`, `concept_map`, a workflow role).
         agent_type: String,
-        /// Named inputs resolved from upstream steps.
-        #[serde(default)]
-        inputs: Inputs,
-    },
-    /// A judge step (panel scoring; naive-fusion reducer, W7).
-    Judge {
-        /// Node id.
-        id: String,
-        /// Named inputs resolved from upstream steps.
-        #[serde(default)]
-        inputs: Inputs,
-    },
-    /// A fusion step (compose panel candidates; W7).
-    Fusion {
-        /// Node id.
-        id: String,
         /// Named inputs resolved from upstream steps.
         #[serde(default)]
         inputs: Inputs,
@@ -174,8 +162,6 @@ impl Node {
     pub fn id(&self) -> &str {
         match self {
             Node::Agent { id, .. }
-            | Node::Judge { id, .. }
-            | Node::Fusion { id, .. }
             | Node::Parallel { id, .. }
             | Node::Pipeline { id, .. }
             | Node::Conditional { id, .. }
@@ -189,10 +175,16 @@ impl Node {
     /// edge-backed selector validation leaves get (W9-D AC2).
     pub fn inputs(&self) -> Option<&Inputs> {
         match self {
-            Node::Agent { inputs, .. }
-            | Node::Judge { inputs, .. }
-            | Node::Fusion { inputs, .. }
-            | Node::Conditional { inputs, .. } => Some(inputs),
+            Node::Agent { inputs, .. } | Node::Conditional { inputs, .. } => Some(inputs),
+            _ => None,
+        }
+    }
+
+    /// Mutable twin of [`Self::inputs`] — the parameter-binding hook composite
+    /// lowering rewrites through, so binding cannot drift from the read side.
+    pub fn inputs_mut(&mut self) -> Option<&mut Inputs> {
+        match self {
+            Node::Agent { inputs, .. } | Node::Conditional { inputs, .. } => Some(inputs),
             _ => None,
         }
     }
@@ -226,8 +218,8 @@ pub fn input_hash(resolved_inputs: &Value, step_def_hash: u64) -> u64 {
 /// replay `hook_seed` is folded into the preimage (W9-D AC6). A conditional's
 /// cached branch result is ONLY reusable under the SAME seed — a re-seeded run
 /// can pick a DIFFERENT arm, so its prior branch output must never be reused
-/// (cache MISS by construction). Agent/judge/fusion leaves run NO hook and use
-/// [`input_hash`] (seed-independent).
+/// (cache MISS by construction). Agent leaves run NO hook and use [`input_hash`]
+/// (seed-independent).
 pub fn conditional_input_hash(resolved_inputs: &Value, step_def_hash: u64, hook_seed: u64) -> u64 {
     let mut buf = canonical_json(resolved_inputs).into_bytes();
     buf.extend_from_slice(&step_def_hash.to_le_bytes());
@@ -247,6 +239,350 @@ pub fn conditional_input_hash(resolved_inputs: &Value, step_def_hash: u64, hook_
 /// walks the derives, so adding a `Node` variant / field auto-extends the schema.
 pub fn definition_json_schema() -> schemars::Schema {
     schemars::schema_for!(WorkflowDefinition)
+}
+
+/// The generated schema no longer carries the shape the executable vocabulary is
+/// projected out of — a derive/serde change, surfaced rather than fail-open.
+#[derive(Debug, thiserror::Error)]
+#[error("generated WorkflowDefinition schema shape unexpected at {0}")]
+pub struct SchemaShapeError(
+    /// `/`-joined location in the generated schema.
+    pub String,
+);
+
+/// The EXECUTABLE node vocabulary, READ AT RUN TIME out of
+/// [`definition_json_schema`] rather than written down: the `kind` const of every
+/// arm of `Node`'s `oneOf`.
+///
+/// A variant added to [`Node`] enters this set by construction, so a caller can
+/// assert the vocabulary is exactly the five primitives and have that assertion
+/// survive a rename or a macro — which a source-text scan cannot.
+///
+/// # Errors
+/// [`SchemaShapeError`] if `$defs/Node/oneOf` or an arm's `kind` const is absent.
+pub fn executable_node_kinds() -> Result<BTreeSet<String>, SchemaShapeError> {
+    let schema = to_value(&definition_json_schema());
+    let arms = schema["$defs"]["Node"]["oneOf"]
+        .as_array()
+        .ok_or_else(|| SchemaShapeError("$defs/Node/oneOf".into()))?;
+    arms.iter()
+        .enumerate()
+        .map(|(i, arm)| {
+            arm["properties"]["kind"]["const"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    SchemaShapeError(format!("$defs/Node/oneOf/{i}/properties/kind/const"))
+                })
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Composites: the declaration layer above the five executable primitives.
+// ---------------------------------------------------------------------------
+
+/// Wire `kind` a DECLARATION node uses to reference a [`CompositeDef`]. A
+/// declaration-layer word only — [`CompositeLibrary::resolve`] lowers it away, so
+/// it never reaches [`Node`] and the executable vocabulary stays the five.
+pub const COMPOSITE_KIND: &str = "composite";
+
+/// A named, user-editable composition — the definition asset `judge`/`fusion`
+/// ship as instead of compiled `Node` variants (DL-196).
+///
+/// `body` is typed [`Graph`], so a composite is expressed in the five primitives
+/// BY CONSTRUCTION: there is no variant for it to smuggle a sixth kind through.
+/// A body selector naming a body-local node id is intra-body wiring; every OTHER
+/// body selector names a PARAMETER the reference site must bind, and an unbound
+/// one is a typed refusal rather than a lexical reach into the caller's scope.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CompositeDef {
+    /// The name declarations reference via `{"kind":"composite","composite":…}`.
+    pub name: String,
+    /// Definition-format version; must equal [`DEFINITION_SCHEMA_VERSION`].
+    pub schema_version: i64,
+    /// The composition body.
+    pub body: Graph,
+}
+
+/// Fail-loud resolution failures. Typed per class so callers branch on the
+/// variant, never a message substring (HYLLA.md §8).
+#[derive(Debug, thiserror::Error)]
+pub enum CompositeError {
+    /// The declaration references a composite no library entry declares. Carries
+    /// the declared names so the refusal names what WAS available.
+    #[error(
+        "composite node {reference:?} references undeclared composite {composite:?} (declared: {declared:?})"
+    )]
+    UnknownComposite {
+        /// The referencing node's id.
+        reference: String,
+        /// The requested composite name.
+        composite: String,
+        /// Every name the library declares.
+        declared: Vec<String>,
+    },
+    /// A composite body selector names a parameter the reference site did not
+    /// bind. Never defaulted — an unbound input would silently resolve against
+    /// whatever the caller's scope happens to expose.
+    #[error(
+        "composite reference {reference:?} does not bind input {param:?} required by composite {composite:?}"
+    )]
+    UnboundParameter {
+        /// The referencing node's id.
+        reference: String,
+        /// The composite name.
+        composite: String,
+        /// The unbound parameter.
+        param: String,
+    },
+    /// The composite reference node, or a composite body, is structurally wrong
+    /// (missing/misnamed field, a parameter selector narrowing a field).
+    #[error("malformed composite at {path}: {detail}")]
+    Malformed {
+        /// `/`-joined location within the declaration or composite.
+        path: String,
+        /// What was wrong.
+        detail: String,
+    },
+    /// A composite asset's `schema_version` ≠ [`DEFINITION_SCHEMA_VERSION`].
+    #[error("composite {name:?} schema_version {stored} ≠ expected {expected}")]
+    SchemaVersionMismatch {
+        /// The composite's name.
+        name: String,
+        /// The version the asset declares.
+        stored: i64,
+        /// The only accepted version.
+        expected: i64,
+    },
+    /// The composite asset, or the lowered declaration, failed typed serde.
+    #[error("composite JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+/// The composite vocabulary a declaration resolves against. Empty by default —
+/// nothing is compiled in; [`Self::shipped`] loads OUR defaults as data, exactly
+/// as a user's own assets load.
+#[derive(Debug, Clone, Default)]
+pub struct CompositeLibrary {
+    defs: BTreeMap<String, CompositeDef>,
+}
+
+/// Our shipped default compositions, as editable JSON assets rather than code.
+const SHIPPED_COMPOSITES: [&str; 2] = [
+    include_str!("../definitions/composites/judge.json"),
+    include_str!("../definitions/composites/fusion.json"),
+];
+
+impl CompositeLibrary {
+    /// An empty library — a declaration referencing any composite refuses.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Parses and admits one composite asset, keyed by its own `name`.
+    ///
+    /// # Errors
+    /// [`CompositeError::Json`] on a malformed asset, [`CompositeError::SchemaVersionMismatch`]
+    /// on a stale one.
+    pub fn insert_json(&mut self, source: &str) -> Result<(), CompositeError> {
+        let def: CompositeDef = serde_json::from_str(source)?;
+        if def.schema_version != DEFINITION_SCHEMA_VERSION {
+            return Err(CompositeError::SchemaVersionMismatch {
+                name: def.name,
+                stored: def.schema_version,
+                expected: DEFINITION_SCHEMA_VERSION,
+            });
+        }
+        self.defs.insert(def.name.clone(), def);
+        Ok(())
+    }
+
+    /// The library seeded with the shipped `judge`/`fusion` assets.
+    ///
+    /// # Errors
+    /// [`CompositeError`] if a shipped asset stops parsing/validating.
+    pub fn shipped() -> Result<Self, CompositeError> {
+        let mut lib = Self::new();
+        for src in SHIPPED_COMPOSITES {
+            lib.insert_json(src)?;
+        }
+        Ok(lib)
+    }
+
+    /// Every declared composite name, sorted.
+    pub fn declared(&self) -> Vec<&str> {
+        self.defs.keys().map(String::as_str).collect()
+    }
+
+    /// Lowers every `{"kind":"composite",…}` node in a raw DECLARATION into the
+    /// five primitives, then parses the result as an executable definition.
+    ///
+    /// A reference becomes a [`Node::Parallel`] scope wrapping the composite's
+    /// body: readiness over the body's OWN declared edges, so lowering imposes no
+    /// order the composite did not declare. Substitution is single-pass — a
+    /// composite body is typed [`Graph`] and therefore cannot itself contain a
+    /// composite reference, so there is no expansion depth to bound.
+    ///
+    /// # Errors
+    /// [`CompositeError`] on an unknown composite, an unbound parameter, a
+    /// malformed reference, or a lowered declaration that is not a valid
+    /// [`WorkflowDefinition`].
+    pub fn resolve(&self, declaration: &Value) -> Result<WorkflowDefinition, CompositeError> {
+        let mut lowered = declaration.clone();
+        self.lower(&mut lowered, "")?;
+        Ok(serde_json::from_value(lowered)?)
+    }
+
+    /// Depth-first substitution over the raw declaration. Only a `Node` object
+    /// carries `kind`, so keying on it cannot collide with a selector or an arm.
+    fn lower(&self, v: &mut Value, path: &str) -> Result<(), CompositeError> {
+        match v {
+            Value::Array(items) => {
+                for (i, item) in items.iter_mut().enumerate() {
+                    self.lower(item, &format!("{path}/{i}"))?;
+                }
+            }
+            Value::Object(map) => {
+                if map.get("kind").and_then(Value::as_str) == Some(COMPOSITE_KIND) {
+                    *v = self.lower_reference(map, path)?;
+                    return Ok(());
+                }
+                for (k, child) in map.iter_mut() {
+                    self.lower(child, &format!("{path}/{k}"))?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Substitutes ONE composite reference for its parameter-bound body.
+    fn lower_reference(
+        &self,
+        map: &serde_json::Map<String, Value>,
+        path: &str,
+    ) -> Result<Value, CompositeError> {
+        for k in map.keys() {
+            if !matches!(k.as_str(), "kind" | "id" | "composite" | "inputs") {
+                return Err(CompositeError::Malformed {
+                    path: path.to_string(),
+                    detail: format!("unknown field {k:?} on a composite reference"),
+                });
+            }
+        }
+        let reference = str_field(map, "id", path)?;
+        let composite = str_field(map, "composite", path)?;
+        let bound: Inputs = match map.get("inputs") {
+            None => Inputs::new(),
+            Some(v) => serde_json::from_value(v.clone())?,
+        };
+        let def = self
+            .defs
+            .get(&composite)
+            .ok_or_else(|| CompositeError::UnknownComposite {
+                reference: reference.clone(),
+                composite: composite.clone(),
+                declared: self.declared().into_iter().map(str::to_string).collect(),
+            })?;
+
+        let mut body = def.body.clone();
+        let mut locals = BTreeSet::new();
+        collect_ids(&body, &mut locals);
+        for n in &mut body.nodes {
+            bind_node(n, &locals, &bound, &reference, &composite)?;
+        }
+        Ok(to_value(&Node::Parallel {
+            id: reference,
+            body,
+        }))
+    }
+}
+
+/// Reads a required string field off a composite reference object.
+fn str_field(
+    map: &serde_json::Map<String, Value>,
+    key: &str,
+    path: &str,
+) -> Result<String, CompositeError> {
+    map.get(key)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| CompositeError::Malformed {
+            path: path.to_string(),
+            detail: format!("composite reference is missing string field {key:?}"),
+        })
+}
+
+/// Every node id anywhere inside `g` (all nesting levels) — the body-local set a
+/// selector must miss to count as a parameter. Collected recursively so a
+/// selector into a nested sibling is wiring, never a spurious parameter.
+fn collect_ids(g: &Graph, out: &mut BTreeSet<String>) {
+    for n in &g.nodes {
+        out.insert(n.id().to_string());
+        match n {
+            Node::Parallel { body, .. } | Node::Pipeline { body, .. } | Node::Loop { body, .. } => {
+                collect_ids(body, out)
+            }
+            Node::Conditional { arms, .. } => {
+                for a in arms {
+                    collect_ids(&a.body, out);
+                }
+            }
+            Node::Agent { .. } => {}
+        }
+    }
+}
+
+/// Rewrites one lowered node's parameter selectors to the reference site's
+/// bindings. Substitution is WHOLE-selector: a parameter selector may not also
+/// narrow a field, because merging the two sides would be exactly the silent
+/// precedence HYLLA.md §3 forbids — narrow at the reference site instead.
+fn bind_node(
+    n: &mut Node,
+    locals: &BTreeSet<String>,
+    bound: &Inputs,
+    reference: &str,
+    composite: &str,
+) -> Result<(), CompositeError> {
+    if let Some(inputs) = n.inputs_mut() {
+        for sel in inputs.values_mut() {
+            if locals.contains(&sel.step) {
+                continue;
+            }
+            if sel.field.is_some() {
+                return Err(CompositeError::Malformed {
+                    path: format!("{composite}/{}", sel.step),
+                    detail: "a parameter selector must not narrow a field".into(),
+                });
+            }
+            *sel = bound
+                .get(&sel.step)
+                .ok_or_else(|| CompositeError::UnboundParameter {
+                    reference: reference.to_string(),
+                    composite: composite.to_string(),
+                    param: sel.step.clone(),
+                })?
+                .clone();
+        }
+    }
+    match n {
+        Node::Parallel { body, .. } | Node::Pipeline { body, .. } | Node::Loop { body, .. } => {
+            for c in &mut body.nodes {
+                bind_node(c, locals, bound, reference, composite)?;
+            }
+        }
+        Node::Conditional { arms, .. } => {
+            for a in arms {
+                for c in &mut a.body.nodes {
+                    bind_node(c, locals, bound, reference, composite)?;
+                }
+            }
+        }
+        Node::Agent { .. } => {}
+    }
+    Ok(())
 }
 
 /// xxHash64 over the canonical-JSON encoding of `v` (seed 0).
@@ -329,8 +665,9 @@ mod tests {
                     Node::Loop {
                         id: "l".into(),
                         body: Graph {
-                            nodes: vec![Node::Judge {
+                            nodes: vec![Node::Agent {
                                 id: "j".into(),
+                                agent_type: "judge".into(),
                                 inputs: BTreeMap::from([(
                                     "src".into(),
                                     Selector {
@@ -531,37 +868,15 @@ mod tests {
 
     /// W1b-2 AC2: the internally-tagged `Node` (`tag = "kind"`, snake_case) expands
     /// to a `oneOf` whose `kind` const on each subschema enumerates EXACTLY the
-    /// seven node kinds — no drift from the serde variant set.
+    /// five primitives — no drift from the serde variant set.
     #[test]
-    fn schema_node_kind_enumerates_seven_variants() {
-        let schema = serde_json::to_value(definition_json_schema()).expect("schema→value");
-        let variants = schema["$defs"]["Node"]["oneOf"]
-            .as_array()
-            .expect("Node.oneOf array");
-        let mut kinds: Vec<String> = variants
-            .iter()
-            .map(|v| {
-                v["properties"]["kind"]["const"]
-                    .as_str()
-                    .expect("kind const string")
-                    .to_string()
-            })
+    fn schema_node_kind_enumerates_five_primitives() {
+        let kinds = executable_node_kinds().expect("schema shape");
+        let expected: BTreeSet<String> = ["agent", "parallel", "pipeline", "conditional", "loop"]
+            .into_iter()
+            .map(str::to_string)
             .collect();
-        kinds.sort();
-        let mut expected = vec![
-            "agent",
-            "judge",
-            "fusion",
-            "parallel",
-            "pipeline",
-            "conditional",
-            "loop",
-        ];
-        expected.sort();
-        assert_eq!(
-            kinds, expected,
-            "Node kind consts must be exactly the seven"
-        );
+        assert_eq!(kinds, expected, "Node kind consts must be exactly the five");
     }
 
     /// W1b-2 AC3: the top-level definition object requires `id/name/schema_version/

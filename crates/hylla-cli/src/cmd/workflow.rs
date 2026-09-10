@@ -34,7 +34,9 @@ use hylla_runtime::admission::admit;
 use hylla_runtime::run::{
     RunComposition, SpawnerComposition, admit_run, resolve_spawner, run_admitted,
 };
-use hylla_workflow::{CancelToken, EventEmitter, RetryPolicy, RunStatus, WorkflowDefinition};
+use hylla_workflow::{
+    CancelToken, CompositeLibrary, EventEmitter, RetryPolicy, RunStatus, WorkflowDefinition,
+};
 use serde::Serialize;
 
 use crate::cmd::common;
@@ -130,10 +132,13 @@ pub struct WorkflowRunReport {
 /// EVERY resource bound, the policy-asset root, the run tree and the step-cache
 /// root are RESOLVED from the cascade; this module picks none of them.
 ///
-/// Resolution goes through [`WorkflowDefinition::load`], never the raw
+/// Resolution goes through [`WorkflowDefinition::load_declared`], never the raw
 /// `workflow_defs` row: the row's indexed `id`/`schema_version` columns are
 /// UNVERIFIED against the serialized body, so a naive read would hand the caller
-/// a declaration whose envelope and content disagree. The typed
+/// a declaration whose envelope and content disagree. Composite references
+/// (`judge`, `fusion`, a user's own) lower to the five primitives there, so a
+/// stored declaration naming an undeclared composite fails loud with nothing
+/// spawned. The typed
 /// [`hylla_workflow::WorkflowPersistError`] survives the `anyhow` context, so a
 /// caller can branch on WHY rather than string-match.
 ///
@@ -190,7 +195,8 @@ pub async fn run(
     })?;
 
     let db = common::open_settings_db(config_path).await?;
-    let definition = WorkflowDefinition::load(&db, &id)
+    let composites = CompositeLibrary::shipped().context("load the shipped composite assets")?;
+    let definition = WorkflowDefinition::load_declared(&db, &id, &composites)
         .await
         .with_context(|| format!("read declared workflow {id} from settings.db"))?
         .with_context(|| {

@@ -1,8 +1,8 @@
 //! Engine-level GOLDEN DAG + resume-replay determinism (UNIT W9-F).
 //!
 //! One stable golden covers EVERY node variant in the current typed schema
-//! (DF-3: `agent`/`parallel`/`pipeline`/`conditional`/`loop`/`judge`/`fusion` —
-//! no loop-until, no dynamic fan-out) driven end-to-end through the PUBLIC
+//! (`agent`/`parallel`/`pipeline`/`conditional`/`loop` — no loop-until, no
+//! dynamic fan-out) plus both shipped composites, driven end-to-end through the PUBLIC
 //! [`Engine`] API against REAL infrastructure: a `sh -c` scripted subprocess
 //! [`AgentSpawner`], a real on-disk [`StepCache`], and a real in-memory
 //! `settings.db` event log. No behavioral mocks (HYLLA.md §3): the fake harness
@@ -27,8 +27,9 @@ use hylla_settings::SettingsDb;
 use hylla_workflow::engine::RunAdmission;
 use hylla_workflow::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, Arm, Board, CancelToken,
-    DEFINITION_SCHEMA_VERSION, Edge, Engine, EventEmitter, EventName, Graph, Inputs, Node,
-    RetryPolicy, RunSpec, RunStatus, Selector, StepCache, WorkflowDefinition,
+    CompositeError, CompositeLibrary, DEFINITION_SCHEMA_VERSION, Edge, Engine, EventEmitter,
+    EventName, Graph, Inputs, Node, RetryPolicy, RunSpec, RunStatus, Selector, StepCache,
+    WorkflowDefinition, WorkflowPersistError, executable_node_kinds,
 };
 use serde_json::{Value, json};
 
@@ -52,6 +53,9 @@ enum Beh {
 struct ShSpawner {
     spawns: Arc<AtomicUsize>,
     received: Arc<Mutex<Vec<String>>>,
+    /// The COMPLETE requests, in spawn order — the composite-lowering oracle's
+    /// instrument (agent type + resolved inputs, not just the step key).
+    requests: Arc<Mutex<Vec<AgentSpawnRequest>>>,
     decide: Arc<dyn Fn(&AgentSpawnRequest) -> Beh + Send + Sync>,
 }
 
@@ -60,6 +64,7 @@ impl ShSpawner {
         Self {
             spawns: Arc::new(AtomicUsize::new(0)),
             received: Arc::new(Mutex::new(Vec::new())),
+            requests: Arc::new(Mutex::new(Vec::new())),
             decide: Arc::new(decide),
         }
     }
@@ -90,12 +95,14 @@ impl AgentSpawner for ShSpawner {
         let beh = (self.decide)(&req);
         let spawns = self.spawns.clone();
         let received = self.received.clone();
+        let requests = self.requests.clone();
         async move {
             spawns.fetch_add(1, Ordering::SeqCst);
             received
                 .lock()
                 .expect("received")
                 .push(req.step_key.clone());
+            requests.lock().expect("requests").push(req.clone());
             let audit_run_id = Some(format!("audit-{}", req.step_key));
             match beh {
                 // Parks forever; arm type unifies to the async block's Result.
@@ -183,11 +190,43 @@ fn chained_pair(a: &str, b: &str) -> Graph {
     }
 }
 
-/// The GOLDEN definition: a fully-sequential root chain exercising all seven
-/// node variants. `prep -> pipe -> par -> cond -> loop -> judge -> fuse`; the
-/// conditional reads `prep` (predicate steers on its `step` field), the loop
-/// runs twice, judge reads the conditional, fusion reads judge.
+/// The GOLDEN definition: a fully-sequential root chain exercising all five
+/// primitives PLUS both shipped composites.
+/// `prep -> pipe -> par -> cond -> loop -> judge -> fuse`; the conditional reads
+/// `prep` (predicate steers on its `step` field), the loop runs twice, the
+/// `judge` COMPOSITE reads the conditional and the `fusion` COMPOSITE reads
+/// judge. The judge/fusion stages survive the DL-196 migration as declaration
+/// assets resolved through [`CompositeLibrary`], so their dependency edges and
+/// observable outputs stay golden while the compiled variants are gone.
 fn golden_def() -> WorkflowDefinition {
+    let declaration = golden_declaration();
+    CompositeLibrary::shipped()
+        .expect("shipped composites parse")
+        .resolve(&declaration)
+        .expect("golden declaration resolves")
+}
+
+/// The golden as a RAW DECLARATION: the five-primitive prefix serialized from the
+/// typed builder, plus the two composite reference nodes an editor would write.
+fn golden_declaration() -> Value {
+    let mut declaration = serde_json::to_value(golden_prefix()).expect("prefix→value");
+    let nodes = declaration["graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes array");
+    nodes.push(json!({
+        "kind": "composite", "id": "judge", "composite": "judge",
+        "inputs": { "candidates": { "step": "cond", "field": null } }
+    }));
+    nodes.push(json!({
+        "kind": "composite", "id": "fuse", "composite": "fusion",
+        "inputs": { "verdicts": { "step": "judge", "field": null } }
+    }));
+    declaration
+}
+
+/// The golden's five-primitive prefix + the FULL root chain edges (including the
+/// two edges into the composite references appended by [`golden_declaration`]).
+fn golden_prefix() -> WorkflowDefinition {
     let cond = Node::Conditional {
         id: "cond".into(),
         inputs: Inputs::from([("p".to_string(), sel("prep"))]),
@@ -226,14 +265,6 @@ fn golden_def() -> WorkflowDefinition {
                 edges: vec![],
             },
             max_iterations: Some(2),
-        },
-        Node::Judge {
-            id: "judge".into(),
-            inputs: Inputs::from([("c".to_string(), sel("cond"))]),
-        },
-        Node::Fusion {
-            id: "fuse".into(),
-            inputs: Inputs::from([("j".to_string(), sel("judge"))]),
         },
     ];
     let chain = ["prep", "pipe", "par", "cond", "loop", "judge", "fuse"];
@@ -451,12 +482,23 @@ async fn golden_dag_event_log() {
     let (log, keys, bases, output, _board) = run_golden_once("run-golden").await;
 
     // AC1: every variant's leaves executed (agent/pipeline/parallel/conditional
-    // arm/loop×2/judge/fusion), in the deterministic sequential order.
+    // arm/loop×2) plus both COMPOSITE scopes' leaves, in the deterministic
+    // sequential order. `judge`/`fuse` are now composite scopes, so their leaves
+    // key one level deeper — the stages, edges and outputs survive, the compiled
+    // variants do not.
     assert_eq!(
         keys,
         vec![
-            "prep", "pipe/p0", "pipe/p1", "par/q0", "par/q1", "cond/hit", "loop#0/w", "loop#1/w",
-            "judge", "fuse",
+            "prep",
+            "pipe/p0",
+            "pipe/p1",
+            "par/q0",
+            "par/q1",
+            "cond/hit",
+            "loop#0/w",
+            "loop#1/w",
+            "judge/score",
+            "fuse/compose",
         ],
     );
     // AC3: the COMPLETE normalized event log is golden.
@@ -466,6 +508,228 @@ async fn golden_dag_event_log() {
     assert_golden("golden_dag_cache_basenames.txt", &bases_str);
     // Output shape is golden (fusion leaf = an ordinary agent spawn, W9-F note).
     assert_golden("golden_dag_output.json", &(output + "\n"));
+}
+
+// ---------------------------------------------------------------------------
+// HC-1: composites are DECLARATION assets, not compiled `Node` variants.
+// ---------------------------------------------------------------------------
+
+/// One critic composite asset, written to `dir` as the file a user would edit.
+/// `body` is spliced verbatim so the two variants differ ONLY in that JSON.
+fn write_critic(dir: &Path, body: Value) -> PathBuf {
+    let path = dir.join("critic.json");
+    let asset =
+        json!({ "name": "critic", "schema_version": DEFINITION_SCHEMA_VERSION, "body": body });
+    std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(&asset).expect("asset json"),
+    )
+    .expect("write composite asset");
+    path
+}
+
+/// The ONE declaration both critic variants run under: `prep -> critic`, with the
+/// composite's `draft` parameter bound to `prep`'s output at the reference site.
+fn critic_declaration(id: &str, composite: &str) -> Value {
+    json!({
+        "id": id,
+        "name": "critic",
+        "schema_version": DEFINITION_SCHEMA_VERSION,
+        "graph": {
+            "nodes": [
+                { "kind": "agent", "id": "prep", "agent_type": "enrichment", "inputs": {} },
+                { "kind": "composite", "id": "critic", "composite": composite,
+                  "inputs": { "draft": { "step": "prep", "field": null } } }
+            ],
+            "edges": [ { "from": "prep", "to": "critic" } ]
+        }
+    })
+}
+
+/// Store `declaration` VERBATIM in a real `settings.db`, read it back through the
+/// production [`WorkflowDefinition::load_declared`] path under `lib`, run it, and
+/// return the complete spawn trace `(step_key, agent_type, resolved_inputs)`.
+async fn declared_spawn_trace(
+    run_id: &str,
+    declaration: &Value,
+    lib: &CompositeLibrary,
+) -> Result<Vec<(String, String, Value)>, WorkflowPersistError> {
+    let id = declaration["id"]
+        .as_str()
+        .expect("declaration id")
+        .to_string();
+    let db = SettingsDb::open_in_memory().await.expect("settings db");
+    db.workflow_upsert(&id, "critic", DEFINITION_SCHEMA_VERSION, declaration)
+        .await
+        .expect("store the declaration verbatim");
+    let def = WorkflowDefinition::load_declared(&db, &id, lib)
+        .await?
+        .expect("declaration present");
+
+    let tmp = TmpDir::new();
+    let spawner = golden_spawner();
+    let requests = spawner.requests.clone();
+    let engine = Engine::new(
+        spawner,
+        StepCache::new(tmp.0.clone()),
+        emitter().await,
+        4,
+        RetryPolicy::none(),
+    );
+    let report = engine
+        .run(spec(run_id, def, 0xC0FFEE), CancelToken::new())
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Completed);
+    let trace = requests
+        .lock()
+        .expect("requests")
+        .iter()
+        .map(|r| (r.step_key.clone(), r.agent_type.clone(), r.inputs.clone()))
+        .collect();
+    Ok(trace)
+}
+
+/// HC-1 oracle. A composite is a word of the DECLARATION layer: an uncompiled
+/// `critic` asset drives exactly the agent types, dependency order and resolved
+/// inputs it declares; EDITING that asset changes the trace with no Rust change;
+/// an unresolvable reference refuses by type and reaches no engine at all.
+///
+/// GUARD (may only say NO): the executable vocabulary is READ from the generated
+/// schema, so `judge`/`fusion` — or any future compiled composite — cannot
+/// survive as `Node` variants.
+#[tokio::test]
+async fn hc1_declared_composite_spawn_trace() {
+    // GUARD. `executable_node_kinds` projects the `kind` const off every arm of
+    // the derived `Node` oneOf, so a variant added tomorrow joins this set by
+    // construction — never a hand-listed vocabulary, never a source-text scan a
+    // rename or a macro would evade.
+    let kinds = executable_node_kinds().expect("generated schema shape");
+    let five: BTreeSet<String> = ["agent", "parallel", "pipeline", "conditional", "loop"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        kinds, five,
+        "the executable Node vocabulary must be exactly the five primitives"
+    );
+
+    let dir = TmpDir::new();
+
+    // Declaration v1: the composite is ONE reviewer reading the bound parameter.
+    write_critic(
+        &dir.0,
+        json!({
+            "nodes": [ { "kind": "agent", "id": "review", "agent_type": "critic",
+                         "inputs": { "draft": { "step": "draft", "field": null } } } ],
+            "edges": []
+        }),
+    );
+    let mut lib = CompositeLibrary::new();
+    lib.insert_json(&std::fs::read_to_string(dir.0.join("critic.json")).expect("read v1"))
+        .expect("admit critic v1");
+    let trace_v1 = declared_spawn_trace(
+        "run-hc1-a",
+        &critic_declaration("wf-critic-a", "critic"),
+        &lib,
+    )
+    .await
+    .expect("v1 resolves and runs");
+
+    // Independently written expectation — the DECLARED types, order and inputs.
+    assert_eq!(
+        trace_v1,
+        vec![
+            ("prep".to_string(), "enrichment".to_string(), json!({})),
+            (
+                "critic/review".to_string(),
+                "critic".to_string(),
+                json!({ "draft": { "step": "prep" } })
+            ),
+        ]
+    );
+
+    // Declaration v2: the SAME reference site, the composite ASSET edited to add a
+    // second stage. No Rust below this line differs from the v1 path.
+    write_critic(
+        &dir.0,
+        json!({
+            "nodes": [
+                { "kind": "agent", "id": "review", "agent_type": "critic",
+                  "inputs": { "draft": { "step": "draft", "field": null } } },
+                { "kind": "agent", "id": "revise", "agent_type": "editor",
+                  "inputs": { "src": { "step": "review", "field": null } } }
+            ],
+            "edges": [ { "from": "review", "to": "revise" } ]
+        }),
+    );
+    let mut lib_v2 = CompositeLibrary::new();
+    lib_v2
+        .insert_json(&std::fs::read_to_string(dir.0.join("critic.json")).expect("read v2"))
+        .expect("admit critic v2");
+    let trace_v2 = declared_spawn_trace(
+        "run-hc1-b",
+        &critic_declaration("wf-critic-b", "critic"),
+        &lib_v2,
+    )
+    .await
+    .expect("v2 resolves and runs");
+
+    assert_eq!(
+        trace_v2,
+        vec![
+            ("prep".to_string(), "enrichment".to_string(), json!({})),
+            (
+                "critic/review".to_string(),
+                "critic".to_string(),
+                json!({ "draft": { "step": "prep" } })
+            ),
+            (
+                "critic/revise".to_string(),
+                "editor".to_string(),
+                json!({ "src": { "step": "critic/review" } })
+            ),
+        ]
+    );
+    assert_ne!(trace_v1, trace_v2, "editing the asset must move the trace");
+
+    // An ABSENT composite refuses by type. The v1 run above is the accept control
+    // for the same declaration shape, so the zero-spawn claim is a contrast, not a
+    // vacuous one: `load_declared` is the ONLY route from a stored declaration to
+    // a `RunSpec`, and it returns no definition here, so no engine is constructed.
+    let err = declared_spawn_trace(
+        "run-hc1-missing",
+        &critic_declaration("wf-critic-missing", "nope"),
+        &lib,
+    )
+    .await
+    .expect_err("an undeclared composite must refuse");
+    let WorkflowPersistError::Composite(CompositeError::UnknownComposite {
+        reference,
+        composite,
+        declared,
+    }) = err
+    else {
+        panic!("expected Composite(UnknownComposite), got {err:?}");
+    };
+    assert_eq!(reference, "critic");
+    assert_eq!(composite, "nope");
+    assert_eq!(
+        declared,
+        vec!["critic".to_string()],
+        "refusal names what WAS declared"
+    );
+}
+
+/// Both SHIPPED composites resolve through the same mechanism a user's asset
+/// does — they are data, not a compiled special case.
+#[tokio::test]
+async fn shipped_composites_resolve_like_any_other() {
+    let lib = CompositeLibrary::shipped().expect("shipped composites parse");
+    assert_eq!(lib.declared(), vec!["fusion", "judge"]);
+    // The golden declaration references BOTH and lowers to a valid definition.
+    let def = golden_def();
+    hylla_workflow::validate(&def).expect("lowered golden validates");
 }
 
 // ---------------------------------------------------------------------------

@@ -323,8 +323,8 @@ pub struct AgentSpawnRequest {
     pub run_id: String,
     /// This step's `/`-joined instance path.
     pub step_key: String,
-    /// Typed agent kind (`enrichment`/`concept_map`/a role; `judge`/`fusion` for
-    /// those leaf kinds).
+    /// Typed agent kind (`enrichment`/`concept_map`/a role) — always a
+    /// DECLARED string, never a kind the engine names for itself.
     pub agent_type: String,
     /// Pinned branch — lagom policy bound.
     pub branch: String,
@@ -1059,14 +1059,6 @@ async fn run_node<S: AgentSpawner + 'static>(
         } => {
             let key = base_key.push(StepSeg::Step(id));
             run_leaf(ctx, key, agent_type, inputs, step_def_hash, scopes).await
-        }
-        Node::Judge { id, inputs } => {
-            let key = base_key.push(StepSeg::Step(id));
-            run_leaf(ctx, key, "judge".into(), inputs, step_def_hash, scopes).await
-        }
-        Node::Fusion { id, inputs } => {
-            let key = base_key.push(StepSeg::Step(id));
-            run_leaf(ctx, key, "fusion".into(), inputs, step_def_hash, scopes).await
         }
         Node::Parallel { id, body } => {
             let key = base_key.push(StepSeg::Step(id));

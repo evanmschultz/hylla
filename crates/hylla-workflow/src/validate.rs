@@ -610,8 +610,9 @@ mod tests {
     #[test]
     fn rejects_unresolved_selector() {
         let d = def(Graph {
-            nodes: vec![Node::Judge {
+            nodes: vec![Node::Agent {
                 id: "j".into(),
+                agent_type: "judge".into(),
                 inputs: BTreeMap::from([(
                     "src".into(),
                     Selector {
@@ -707,8 +708,9 @@ mod tests {
     #[test]
     fn rejects_self_referential_selector() {
         let d = def(Graph {
-            nodes: vec![Node::Judge {
+            nodes: vec![Node::Agent {
                 id: "j".into(),
+                agent_type: "judge".into(),
                 inputs: BTreeMap::from([(
                     "src".into(),
                     Selector {
@@ -774,8 +776,9 @@ mod tests {
                 Node::Parallel {
                     id: "p".into(),
                     body: Graph {
-                        nodes: vec![Node::Judge {
+                        nodes: vec![Node::Agent {
                             id: "b".into(),
+                            agent_type: "judge".into(),
                             inputs: BTreeMap::from([(
                                 "src".into(),
                                 Selector {
@@ -813,8 +816,9 @@ mod tests {
                 Node::Parallel {
                     id: "p".into(),
                     body: Graph {
-                        nodes: vec![Node::Judge {
+                        nodes: vec![Node::Agent {
                             id: "b".into(),
+                            agent_type: "judge".into(),
                             inputs: BTreeMap::from([(
                                 "src".into(),
                                 Selector {
@@ -846,8 +850,9 @@ mod tests {
         let d = def(Graph {
             nodes: vec![
                 agent("a"),
-                Node::Judge {
+                Node::Agent {
                     id: "b".into(),
+                    agent_type: "judge".into(),
                     inputs: BTreeMap::from([(
                         "src".into(),
                         Selector {
@@ -862,10 +867,11 @@ mod tests {
         assert!(codes(&validate(&d).unwrap_err()).contains(&ValidationCode::SelectorMissingEdge));
     }
 
-    /// Judge `id` reading `src <- from.field`. Small helper for pipeline tests.
+    /// Agent `id` reading `src <- from.field`. Small helper for pipeline tests.
     fn reads(id: &str, from: &str) -> Node {
-        Node::Judge {
+        Node::Agent {
             id: id.into(),
+            agent_type: "judge".into(),
             inputs: BTreeMap::from([(
                 "src".into(),
                 Selector {

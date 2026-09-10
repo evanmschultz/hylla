@@ -91,8 +91,9 @@ mod tests {
         Graph {
             nodes: ids
                 .iter()
-                .map(|id| Node::Judge {
+                .map(|id| Node::Agent {
                     id: (*id).into(),
+                    agent_type: "enrichment".into(),
                     inputs: Default::default(),
                 })
                 .collect(),
