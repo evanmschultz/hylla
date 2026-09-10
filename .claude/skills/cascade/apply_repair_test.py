@@ -57,6 +57,29 @@ check("an ATX heading whose entire text is an id pairs its block",
 
 # The guard on that widening: an ATX heading is a label only when the id is ALL of it. A section
 # title captures the next block otherwise, which is the wrong-node defect this tool exists to stop.
+# A sizing fence following a record fence under the same heading. Unmarked, this sank four whole
+# planner outputs at once; it is unambiguous because no node repair consists of `sizing` alone.
+check("a sizing-only fence beside a record does not sink the run",
+      parse_md('## GI-B2-1\n\n```json\n{"title": "a"}\n```\n\n'
+               '```json\n{"sizing": {"prod_loc": 70}}\n```\n'),
+      [("GI-B2-1", {"title": "a"})])
+
+# The guard: `sizing` alongside real fields is a REPAIR carrying sizing, not a sizing block, and
+# skipping it would silently drop the fields beside it.
+check("a BARE sizing tuple beside a record does not sink the run either",
+      parse_md('## CP-A1\n\n```json\n{"title": "a"}\n```\n\n'
+               '```json\n{"prod_symbols": 0, "prod_loc": 0, "test_loc": 80, "prod_files": 2}\n```\n'),
+      [("CP-A1", {"title": "a"})])
+
+check("an id-keyed sizing block does not sink the run either",
+      parse_md('## AP-P2-P0\n\n```json\n{"title": "a"}\n```\n\n'
+               '```json\n{"id": "AP-P2-P0", "sizing": {"prod_loc": 0}}\n```\n'),
+      [("AP-P2-P0", {"title": "a"})])
+
+check("a block with sizing AND another field is still a repair",
+      parse_md('## GI-B2-2\n\n```json\n{"sizing": {"prod_loc": 70}, "title": "b"}\n```\n'),
+      [("GI-B2-2", {"sizing": {"prod_loc": 70}, "title": "b"})])
+
 check("a prose ATX heading captures nothing",
       parse_md('## VERDICT ON THE HOT FILE\n\n```json\n{"title": "q"}\n```\n'),
       [])

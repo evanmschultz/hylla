@@ -44,6 +44,11 @@ _HEADING = re.compile(
 # planner says so out loud instead.
 _NOT_A_NODE = re.compile(r"^\*\*SIZING\b.*\*\*\s*$")
 
+# The counts `node.py sizing` takes. A block built only from these is a sizing tuple however it is
+# spelled — wrapped under `sizing`, or bare — and none of them is a writable node field, so reading
+# one as a repair could only ever fail.
+_SIZING_KEYS = {"prod_symbols", "prod_loc", "test_loc", "prod_files"}
+
 # Fields node.py rewrites as whole lists, vs. as a single scalar. Anything outside both sets is
 # REPORTED AND SKIPPED rather than guessed at: silently dropping a field the planner authored is
 # the failure mode this tool exists to remove.
@@ -113,14 +118,23 @@ def parse(md_path):
                 print("SKIP a preamble json block before the first heading — it names no node, so "
                       "it is not a repair. `sizing` belongs here; apply it with `node.py sizing`")
                 continue
+            try:
+                obj = json.loads("\n".join(cur))
+            except json.JSONDecodeError as e:
+                sys.exit(f"block for {pending or 'an unlabelled heading'} does not parse: {e}")
+            # A block whose ONLY key is `sizing` cannot be a node repair under any reading, so the
+            # marker is not needed to tell them apart. Planners emit this shape unprompted and the
+            # unmarked spelling otherwise sinks the whole run beside it.
+            _rest = {k for k in obj if k != "id"} if isinstance(obj, dict) else None
+            if _rest and (_rest == {"sizing"} or _rest <= _SIZING_KEYS):
+                print("SKIP a sizing-only fence — landed by `node.py sizing`, which records the "
+                      "basis and prints the drift this tool would discard")
+                pending = None
+                continue
             if pending is None:
                 sys.exit("a ```json block has no `**<id> — replacement fields**` heading above it "
                          "and follows one that is already used; refusing the whole run rather than "
                          "guessing whether it repairs that node or none")
-            try:
-                obj = json.loads("\n".join(cur))
-            except json.JSONDecodeError as e:
-                sys.exit(f"block for {pending} does not parse: {e}")
             # A planner emits either ONE object under its heading, or an ARRAY of objects each
             # carrying its own `id`. Both are natural to write and both have arrived, so accepting
             # only the first shape rejects a correct repair. In the array form the element's own
