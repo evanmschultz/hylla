@@ -104,9 +104,23 @@ for nid, n in sorted(records.items()):
     # take this edge: the seal blocks on every plan twin, so ordering one behind its target closes
     # a cycle through the barrier.
     if phase == "build":
+        # Bind to the SURVIVOR, not to `nid`. `supersede` repoints existing dependents, but this
+        # sweep re-adds the edge from scratch — so binding blindly re-creates an edge onto a record
+        # that supersede just retired, and the twin becomes unstartable again on the next run.
+        live = nid
+        seen = {live}
+        while (nxt := records.get(live, {}).get("superseded_by")) and nxt not in seen:
+            seen.add(nxt)
+            live = nxt
         for t in (pf, fa):
-            if (d / f"{t}.json").exists():
-                subprocess.run(["python3", "-B", NODE, "block", str(d), "--id", t, "--on", nid],
+            if not (d / f"{t}.json").exists():
+                continue
+            subprocess.run(["python3", "-B", NODE, "block", str(d), "--id", t, "--on", live],
+                           capture_output=True, text=True)
+            # Adding the survivor edge does not remove the retired one, and a twin left blocked on
+            # a terminal record can never start however correct its new edge is.
+            if live != nid:
+                subprocess.run(["python3", "-B", NODE, "unblock", str(d), "--id", t, "--on", nid],
                                capture_output=True, text=True)
     if phase == "build" and (d / f"{pf}.json").exists() and (d / f"{fa}.json").exists():
         subprocess.run(["python3", "-B", NODE, "block", str(d), "--id", fa, "--on", pf],

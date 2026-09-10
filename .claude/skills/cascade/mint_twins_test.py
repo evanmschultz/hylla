@@ -71,6 +71,22 @@ with tempfile.TemporaryDirectory() as td:
 
 with tempfile.TemporaryDirectory() as td:
     d = pathlib.Path(td)
+    # `supersede` repoints existing dependents, but this sweep re-adds the target edge from
+    # scratch. Binding to `nid` therefore RE-CREATES an edge onto a record supersede just retired,
+    # and the twin is unstartable again — measured on twelve superseded droplets whose twins all
+    # came back blocked on a failed target after a later mint run.
+    write(d, record("OLD", status="failed", superseded_by="NEW"))
+    write(d, record("NEW"))
+    # Starts already blocked on the retired target, which is the state a real tree is in after a
+    # supersession followed by a mint run.
+    write(d, record("OLD-build-qa-proof", kind="qa-proof", target_id="OLD", parent=None,
+                    qa_phase="build", lens="proof", blocked_by=["OLD"]))
+    run(d)
+    got = json.loads((d / "OLD-build-qa-proof.json").read_text(encoding="utf-8"))["blocked_by"]
+    check("a build twin binds to the SURVIVOR and drops the retired edge", got, ["NEW"])
+
+with tempfile.TemporaryDirectory() as td:
+    d = pathlib.Path(td)
     # A target legitimately AT the cascade root has no parent to inherit. Writing "null" through
     # this path would need --null, not a value, so the sweep must leave the twin alone rather than
     # invent a parent for it.
