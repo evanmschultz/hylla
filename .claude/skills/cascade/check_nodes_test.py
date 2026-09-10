@@ -1339,6 +1339,15 @@ RESULTS = [
                     edit(d, "PC-B2.json",
                          lambda n: n.__setitem__("blocked_by", ["PC-SEAL", "PC-B1"]))),
          needle=("CYCLE: only", "problems=1  advisories=")),
+    # A COUNT IS NOT A DIAGNOSIS. "only N of M ordered" says a loop exists and nothing about where,
+    # and a cycle is repaired by cutting ONE edge — so the reader hunts a graph of hundreds. This
+    # asserts the loop is NAMED, which is the whole value of the rule.
+    case("a cycle NAMES the loop, not just the count", "RED",
+         lambda d: (edit(d, "PC-B1.json",
+                         lambda n: n.__setitem__("blocked_by", ["PC-SEAL", "PC-B2"])),
+                    edit(d, "PC-B2.json",
+                         lambda n: n.__setitem__("blocked_by", ["PC-SEAL", "PC-B1"]))),
+         needle=("PC-B1 -> PC-B2", "cut ONE edge")),
     # Bulk `node.py block` calls make the same id arriving twice a realistic input, and an
     # in-degree counted per occurrence against a drain testing membership reports the acyclic
     # tree as a CYCLE. GREEN is asserted alongside the absent needle: the seal edge survives the

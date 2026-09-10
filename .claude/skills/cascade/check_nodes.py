@@ -226,7 +226,32 @@ while q:
             indeg[nid] -= 1
             if indeg[nid] == 0: q.append(nid)
 if seen != len(nodes):
-    problems.append(f"CYCLE: only {seen} of {len(nodes)} nodes topologically ordered")
+    # NAME THE LOOP. "only N of M ordered" says a cycle exists and nothing about WHERE, and a cycle
+    # is repaired by removing ONE edge — so the count alone sends the reader hunting a graph of
+    # hundreds. A depth-first walk over the unordered remainder reports the first back-edge it
+    # closes, which is an edge someone can actually cut.
+    _stuck = {n for n in nodes if indeg[n] > 0}
+    _colour, _stack, _loops = {}, [], []
+
+    def _walk(n):
+        _colour[n] = 1
+        _stack.append(n)
+        for b in sorted(blockers[n] & _stuck):
+            if _colour.get(b) == 1:
+                _loops.append(_stack[_stack.index(b):] + [b])
+            elif not _colour.get(b):
+                _walk(b)
+        _stack.pop()
+        _colour[n] = 2
+
+    sys.setrecursionlimit(max(10000, len(nodes) * 8))
+    for _n in sorted(_stuck):
+        if not _colour.get(_n):
+            _walk(_n)
+    _named = " · ".join(" -> ".join(c) for c in _loops[:3]) or "none isolated"
+    problems.append(
+        f"CYCLE: only {seen} of {len(nodes)} nodes topologically ordered. Loops found: {_named}"
+        f" — cut ONE edge in the loop with `node.py unblock`")
 
 _TWIN_LENS = re.compile(r"-qa-(proof|falsification)(?:-r\d+)?$")
 # Ids whose kind a caller below has already reported on. The sweep at the bottom of this
