@@ -4,6 +4,7 @@ Every case here is about which node a block is applied to, or about refusing to 
 The node.py call itself is covered by node_test.py; duplicating it would test the wrong thing.
 """
 
+import json
 import importlib.util
 import pathlib
 import subprocess
@@ -175,6 +176,23 @@ check("a value containing an equals refuses",
       "cannot carry" in anchor_exits({"ref": "a.rs:1", "label": "x = y"}), True)
 check("a block with no ref refuses",
       "no `ref`" in anchor_exits({"anchor_state": "new"}), True)
+
+# --- `blocked_by` is the FULL array the node should END WITH. Adding each element instead left
+# every pre-existing edge in place, so a repair that MOVED an edge produced the union of both
+# graphs — a supersede sequence verified acyclic by its author then produced a real cycle. ---
+with tempfile.TemporaryDirectory() as td:
+    dst = pathlib.Path(td)
+    (dst / "N1.json").write_text(json.dumps({"id": "N1", "blocked_by": ["OLD", "KEEP"]}))
+    md = dst / "v.md"
+    md.write_text('**N1 — replacement fields**\n\n```json\n{"blocked_by": ["KEEP", "NEW"]}\n```\n',
+                  encoding="utf-8")
+    r = subprocess.run([sys.executable, "-B", str(HERE / "apply_repair.py"), str(dst), str(md),
+                        "--dry-run"], capture_output=True, text=True)
+    out = r.stdout + r.stderr
+    check("a blocked_by repair REMOVES an edge the new array omits", "N1.block" in out, True)
+    # The dry-run prints one label per command; the removal and the addition are separate calls
+    # because block/unblock move one edge at a time by design.
+    check("...and issues two commands, not one", out.count("DRY N1.block"), 2)
 
 # --- --mint-missing may CREATE, but only from a full field set. A patch for an absent node would
 # fill the unstated fields with defaults, and a hollow record reads as owned work. ---

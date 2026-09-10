@@ -2510,6 +2510,14 @@ R = [
                "--acceptance", "placeholder")],
          out_has="ADOPTED PC-CHILD",
          after=lambda d: node(d, "PC-CHILD")["parent"] == "PC-B2"),
+    # A REVISION USUALLY DEPENDS ON WHAT IT REPLACES, so repointing that edge blindly writes
+    # `X blocked_by X` — a node that can never start, inside a cycle no reader spots. One sequence
+    # left twenty such self-edges and stalled the topological order at a handful of nodes.
+    case("supersede does not leave the successor blocked by itself", "OK",
+         "supersede", "--id", "PC-B1", "--onto", "PC-B2",
+         pre=[("block", "--id", "PC-B2", "--on", "PC-B1")],
+         after=lambda d: "PC-B2" not in (node(d, "PC-B2").get("blocked_by") or [])),
+
     # The successor must not adopt ITSELF if it happened to be a child of the predecessor.
     case("supersede does not make the successor its own parent", "OK",
          "supersede", "--id", "PC-B1", "--onto", "PC-B2",

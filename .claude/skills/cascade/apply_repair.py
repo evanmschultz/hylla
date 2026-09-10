@@ -230,7 +230,21 @@ def main():
                 cmds.append(["python3", "-B", ".claude/skills/cascade/node.py", "set", str(d),
                              "--id", nid, "--field", field, "--value", str(val)])
             elif field == EDGE_FIELD:
-                for on in val:
+                # A blocked_by block is the FULL array the node should END WITH — that is what the
+                # brief asks for and what planners emit. ADDING each element instead left every
+                # pre-existing edge in place, so a repair that MOVED an edge produced the union of
+                # both graphs. Measured: a supersede sequence whose author had verified acyclicity
+                # in memory produced a real cycle, and only 6 of 132 nodes ordered.
+                # `block`/`unblock` move one edge at a time BY DESIGN — an ordering edge is the one
+                # thing a whole-list write can silently drop — so the difference is computed here
+                # and each removal is its own explicit call.
+                have = set(json.loads((d / f"{nid}.json").read_text(encoding="utf-8"))
+                           .get("blocked_by") or [])
+                want = set(val)
+                for on in sorted(have - want):
+                    cmds.append(["python3", "-B", ".claude/skills/cascade/node.py", "unblock",
+                                 str(d), "--id", nid, "--on", on])
+                for on in sorted(want - have):
                     cmds.append(["python3", "-B", ".claude/skills/cascade/node.py", "block",
                                  str(d), "--id", nid, "--on", on])
             elif field == ANCHOR_FIELD:

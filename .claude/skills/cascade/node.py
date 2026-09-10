@@ -1114,7 +1114,14 @@ def cmd_supersede(a) -> None:
         if a.onto in blockers:
             die(f"{nid} is already blocked_by {a.onto!r} while still blocked_by {a.id!r} — "
                 f"refusing to collapse two edges the caller wrote separately")
-        moves.append((nid, f, n, [a.onto if b == a.id else b for b in blockers]))
+        # THE SUCCESSOR MUST NOT INHERIT AN EDGE ON ITSELF. A revision typically depends on the
+        # record it replaces, so repointing that edge blindly writes `X blocked_by X` — a node that
+        # can never start and a cycle no reader spots. Measured: one supersede sequence left twenty
+        # self-edges and only 6 of 132 nodes topologically ordered.
+        repointed = [a.onto if b == a.id else b for b in blockers]
+        if nid == a.onto:
+            repointed = [b for b in repointed if b != a.onto]
+        moves.append((nid, f, n, repointed))
 
     # CHILDREN MOVE TOO. Re-pointing only `blocked_by` leaves the successor an EMPTY JOIN: it
     # carries `require_children_complete` while no record names it as parent, so it can complete

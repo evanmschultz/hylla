@@ -66,6 +66,14 @@ for n in spec:
     # work composes into nothing. The flag stays as the fallback for a spec that omits it.
     if n.get("parent") or parent:
         argv += ["--parent", n.get("parent") or parent]
+    # A QA NODE'S IDENTITY FIELDS. `node.py create` REFUSES a lens with no `--target-id`, so a spec
+    # carrying one and a minter that drops it fails at the last step with a message about a flag the
+    # planner never saw. Same class as `parent`, `kind` and `structural_type`: the record states it,
+    # so the minter passes it rather than flattening it.
+    for field, flag in (("target_id", "--target-id"), ("qa_phase", "--qa-phase"),
+                        ("lens", "--lens")):
+        if n.get(field):
+            argv += [flag, n[field]]
     if n.get("risky"):
         argv.append("--risky")
     for p in n.get("paths", []):
