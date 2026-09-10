@@ -30,7 +30,7 @@ from node import LENS_PREAMBLE  # noqa: E402
 # a builder graded itself complete before its twins ran and the state is terminal; a lens wrote
 # its own refutation as `complete` and structurally unblocked what it existed to hold shut; a
 # `sed` edit fails silently where Edit fails loud.
-STANDING = """DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER `docs/` — INCLUDING VIA `node.py`. Report your result as TEXT. You do not record your own outcome and you do not set your own status: a node that grades itself has no independent lens, and `complete` is terminal and cannot be repaired. The orchestrator lands your outcome.
+STANDING = """{write}
 
 {io}
 
@@ -39,6 +39,25 @@ STANDING = """DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER `docs/` — INCLUDIN
 **DO NOT BIND A LISTENING SOCKET.** No HTTP server, no capture endpoint, no proxy — not even on loopback. macOS raises a Local Network privacy prompt on ANY bind, which interrupts the developer with a security decision they did not ask for and cannot evaluate out of context. Measured: a research agent stood up a loopback capture server and the prompt reached the developer as an apparent network scan. If a task seems to need one, STOP and report what you needed it for; the orchestrator either authorizes it explicitly or finds another instrument. Running a test suite that binds its own port is different and is fine — this is about servers YOU write.
 
 Line numbers in this brief are HINTS to RE-DERIVE, never facts."""
+
+# THE WRITE CLAUSE IS PERSONA-SCOPED, and collapsing it into one sentence broke planning outright.
+# A LENS may not write: a node that grades itself has no independent lens, and `complete` is
+# terminal. A BUILDER may not write RECORDS for the same reason, while `Edit` on code is its job.
+# A PLANNER'S ENTIRE OUTPUT IS RECORDS — its persona already says to emit children THROUGH
+# `node.py`, and the record IS the graded artifact. Handing it the lens clause told it not to plan,
+# so it returned prose the orchestrator then retyped, which is the ungraded transcription layer this
+# renderer exists to remove.
+WRITE_LENS = """DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER `docs/` — INCLUDING VIA `node.py`. Report your result as TEXT. You do not record your own outcome and you do not set your own status: a node that grades itself has no independent lens, and `complete` is terminal and cannot be repaired. The orchestrator lands your outcome."""
+
+WRITE_BUILDER = """DO NOT WRITE, CREATE OR MODIFY ANY CASCADE RECORD, and do not run `node.py`. You do not record your own outcome and you do not set your own status: a node that grades itself has no independent lens, and `complete` is terminal and cannot be repaired. The orchestrator lands your outcome. Your writes are CODE, inside the `paths` this record declares."""
+
+WRITE_PLANNER = """YOUR OUTPUT IS RECORDS, NOT PROSE. Create every child you decompose to by RUNNING `python3 -B .claude/skills/cascade/node.py create <dir> ...` — one call per child, with its full field set. A record you only describe in your report does not exist, and nobody will transcribe it for you.
+
+Their QA twins are minted AUTOMATICALLY when the child is created; you never author, mint or run a QA node, and you never grade anything — not your own work and not a sibling's.
+
+You do not set your own status and you do not record your own outcome; the orchestrator lands those. Write NOTHING under `docs/` by any route other than `node.py` — a direct `.json` write is refused, because a shell that can rewrite a whole record can set any field in it.
+
+Your report is a SUMMARY of what you created plus your design argument. The graded artifact is the records."""
 
 # The I/O clause is PERSONA-SCOPED because the tools differ, and a brief naming a tool the
 # persona does not hold is unexecutable. Measured 2026-09-08: an astra planner reached through
@@ -164,8 +183,11 @@ def render(rec, persona, note, cascade_dir, codex=False):
            f"`{cascade_dir}/{rec['id']}.json` — read it in full, INCLUDING its `comments` array, "
            f"where corrections and superseding rulings live."]
     shell_only = codex or persona == "codex"
+    write = (WRITE_PLANNER if persona == "planner"
+             else WRITE_BUILDER if persona == "builder"
+             else WRITE_LENS)
     out.append(para("STANDING RULES",
-                    STANDING.format(io=IO_SHELL if shell_only else IO_CLAUDE)))
+                    STANDING.format(io=IO_SHELL if shell_only else IO_CLAUDE, write=write)))
     if persona == "builder":
         out.append(para("YOUR ROLE", BUILDER))
     elif persona == "planner":

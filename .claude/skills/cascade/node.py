@@ -303,6 +303,63 @@ def cmd_create(a):
         "comments": [], "outcome": None,
     }
     save(f, n)
+    _mint_twins_for(pathlib.Path(a.dir), n)
+
+
+def _mint_twins_for(d: pathlib.Path, n: dict) -> None:
+    """Mint a `plan` or `build` node's two QA twins the moment the node exists.
+
+    A TWIN THAT ARRIVES LATER IS A TWIN THAT CAN BE FORGOTTEN, and it was: the sweeper had to be
+    invoked by hand, so a planner's children sat lensless until someone remembered, and a seal
+    minted before the sweep does not block on twins that did not exist yet. Deriving them HERE makes
+    the obligation structural — a node and its lenses are created by one call or by none.
+
+    The AUTHOR is never the twin's author in any meaningful sense: `twin_contract` derives the
+    objective and acceptance from the target's OWN record, so nothing a planner writes can define
+    the test it is graded by.
+
+    Twins get no twins — the recursion is cut on `kind`, which is also why `qa-*`, `probe`, `audit`
+    and `seal` produce nothing here.
+    """
+    phase = {"plan": "plan", "build": "build"}.get(str(n.get("kind")))
+    if phase is None:
+        return
+    for kind in sorted(LENS_PREAMBLE):
+        lens = "proof" if kind == "qa-proof" else "falsification"
+        tid = f"{n['id']}-{phase}-qa-{lens}"
+        if (d / f"{tid}.json").exists():
+            continue
+        obj, acc = twin_contract(kind, n)
+        twin = {
+            "id": tid, "cascade": n.get("cascade"),
+            # A twin is its target's SIBLING, so it carries the TARGET'S parent — not the target,
+            # which would make the target's completion wait on its own lens.
+            "parent": n.get("parent"),
+            "created": n.get("created"),
+            "structural_type": "droplet", "kind": kind, "lens": lens,
+            "title": f"{phase}-QA {lens} for {n['id']}",
+            "objective": obj, "status": "pending", "risky": n.get("risky", False),
+            # A BUILD twin waits for its target; a PLAN twin must NOT, because the seal blocks on
+            # every plan twin and ordering one behind its target closes a cycle through the barrier.
+            "blocked_by": [n["id"]] if phase == "build" else [],
+            "paths": [], "crates": [], "acceptance": acc, "context_blocks": [],
+            "sizing": {"prod_symbols": 0, "prod_loc": 0, "test_loc": 0, "prod_files": 0},
+            "validation_plan": [], "unknowns": [], "seams": [],
+            "require_children_complete": False,
+            "target_id": n["id"], "qa_phase": phase,
+            "comments": [], "outcome": None,
+        }
+        save(d / f"{tid}.json", twin)
+    # SERIALIZE THE BUILD PAIR. Both twins read the same tree and the falsification lens EXECUTES
+    # mutations against it, so running them together lets one twin's mutation reach the other's
+    # observation. The proof twin goes first because it observes an unmutated tree.
+    if phase == "build":
+        fa = d / f"{n['id']}-build-qa-falsification.json"
+        rec = json.loads(fa.read_text())
+        pf = f"{n['id']}-build-qa-proof"
+        if pf not in rec["blocked_by"]:
+            rec["blocked_by"].append(pf)
+            save(fa, rec)
 
 
 def cmd_anchor(a):

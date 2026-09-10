@@ -2607,8 +2607,11 @@ R = [
     # and parent all follow from the id and the target, so there is nothing to supply wrongly. ---
     case("retwin fills the derived identity a mis-minted twin lacks", "OK",
          "retwin", "--id", "PC-Y-plan-qa-falsification",
+         # The target is a `probe` SO THAT NO TWIN IS AUTO-MINTED FOR IT: `create` on a `plan` or
+         # `build` node now mints both lenses itself, and the mis-minted twin this case exists to
+         # repair could not then be created at all — `create` refuses a duplicate id.
          pre=[("create", "--id", "PC-Y", "--cascade", "fx", "--parent", "PC",
-               "--structural-type", "segment", "--kind", "plan", "--title", "the target",
+               "--structural-type", "droplet", "--kind", "probe", "--title", "the target",
                "--objective", "a target the twin can point at", "--acceptance", "placeholder"),
               ("create", "--id", "PC-Y-plan-qa-falsification", "--cascade", "fx",
                "--structural-type", "droplet", "--kind", "build", "--title", "mis-minted",
@@ -2618,6 +2621,42 @@ R = [
          after=lambda d: node(d, "PC-Y-plan-qa-falsification")["target_id"] == "PC-Y"
          and node(d, "PC-Y-plan-qa-falsification")["qa_phase"] == "plan"
          and node(d, "PC-Y-plan-qa-falsification")["lens"] == "falsification"),
+    # --- AUTO-MINT. A node and its lenses are created by one call or by none. The obligation used
+    # to depend on someone remembering to run the sweeper, so a planner's children sat lensless and
+    # a seal minted before the sweep did not block on twins that did not yet exist. ---
+    case("create mints both lenses for a plan node, with derived identity", "OK",
+         "create", "--id", "PC-AM", "--cascade", "fx", "--parent", "PC",
+         "--structural-type", "segment", "--kind", "plan", "--title", "auto-mint target",
+         "--objective", "a planner node whose lenses must exist the moment it does",
+         "--acceptance", "placeholder",
+         after=lambda d: all(
+             node(d, f"PC-AM-plan-qa-{lens}")["target_id"] == "PC-AM"
+             and node(d, f"PC-AM-plan-qa-{lens}")["qa_phase"] == "plan"
+             and node(d, f"PC-AM-plan-qa-{lens}")["lens"] == lens
+             # A twin is its target's SIBLING, so it carries the TARGET'S parent.
+             and node(d, f"PC-AM-plan-qa-{lens}")["parent"] == "PC"
+             # A PLAN twin takes NO edge to its target: the seal blocks on every plan twin, so
+             # ordering one behind its target closes a cycle through the barrier.
+             and node(d, f"PC-AM-plan-qa-{lens}")["blocked_by"] == []
+             for lens in ("proof", "falsification"))),
+    # The BUILD phase orders the pair, because the falsification lens executes mutations against the
+    # same tree the proof lens observes.
+    case("create orders a build node's pair behind the target and the proof twin", "OK",
+         "create", "--id", "PC-AB", "--cascade", "fx", "--parent", "PC",
+         "--structural-type", "droplet", "--kind", "build", "--title", "auto-mint build target",
+         "--objective", "a build droplet whose lenses must exist the moment it does",
+         "--acceptance", "placeholder",
+         after=lambda d: node(d, "PC-AB-build-qa-proof")["blocked_by"] == ["PC-AB"]
+         and node(d, "PC-AB-build-qa-falsification")["blocked_by"]
+         == ["PC-AB", "PC-AB-build-qa-proof"]),
+    # A LENS GETS NO LENS. Without the kind cut this recurses until the ids stop being legal.
+    case("create mints no twin for a QA node", "OK",
+         "create", "--id", "PC-B2-build-qa-proof", "--cascade", "fx",
+         "--structural-type", "droplet", "--kind", "qa-proof", "--target-id", "PC-B2",
+         "--qa-phase", "build", "--title", "a lens", "--objective", "grades PC-B2",
+         "--acceptance", "placeholder",
+         after=lambda d: not (d / "PC-B2-build-qa-proof-build-qa-proof.json").exists()),
+
     # A twin pointing at nothing grades nothing, so a target with no record refuses.
     case("retwin REFUSES when the derived target has no record", "REFUSE",
          "retwin", "--id", "PC-NOSUCH-plan-qa-proof",
