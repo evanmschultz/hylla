@@ -27,6 +27,7 @@
 //!   at all: it is stored exactly as declared, so a literal typed there is
 //!   persisted in plaintext (HYLLA.md §12).
 
+mod composite;
 mod error;
 mod event_log;
 mod granularity;
@@ -45,6 +46,7 @@ mod trust;
 mod util;
 mod workflow;
 
+pub use composite::CompositeRow;
 pub use error::SettingsError;
 pub use event_log::EventRow;
 pub use granularity::{GranularityError, NodeTypeGranularity};
@@ -162,7 +164,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 16);
+        assert_eq!(v, 17);
 
         for table in [
             "settings",
@@ -177,6 +179,7 @@ mod tests {
             "agent_routes",
             "summary_granularity",
             "prompt_groups",
+            "workflow_composites",
         ] {
             let mut rows = db
                 .conn()

@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! SIXTEEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! SEVENTEEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -25,7 +25,10 @@
 //! declares, v15 `prompt_groups`, the registry of the group names themselves,
 //! so a group a user created is resolvable without any template row, v16
 //! `agent_routes.deny_set_ref`, the nullable per-route builtin-tool deny-set
-//! reference that ends the compiled deny constant). Each
+//! reference that ends the compiled deny constant, v17
+//! `workflow_composites`, the store for a user's OWN composite node
+//! definitions, so the shipped composites become overridable defaults rather
+//! than the only ones that can exist). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -40,7 +43,7 @@ use serde_json::Value as JsonValue;
 use crate::{SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -587,6 +590,40 @@ CREATE TABLE IF NOT EXISTS prompt_groups (
 /// its `user_version` stamp re-runs the step cleanly. FROZEN once shipped.
 const DDL_V16: &str = r#"
 ALTER TABLE agent_routes ADD COLUMN deny_set_ref TEXT;
+"#;
+
+/// The v17 DDL: `workflow_composites`, the durable home for a composite node
+/// definition a USER wrote. The composites Hylla ships are packaging assets, so
+/// without this table a developer cannot add one without a recompile — the
+/// compiled-policy shape HYLLA.md §1 forbids. With it the resolvable library is
+/// `shipped ∪ stored` and STORED WINS ON NAME, which is what demotes the shipped
+/// set from a constant to an overridable DEFAULT.
+///
+/// Its OWN table rather than a row in `workflow_defs`: that key is a workflow
+/// `id` and its columns are a workflow ENVELOPE, so a composite filed there
+/// would collide its name against an unrelated id space.
+///
+/// `name` is an OPAQUE user-declared string. NO `CHECK` enumerating names and
+/// NO SQL `DEFAULT`, on the same argument [`DDL_V15`] gives for `prompt_groups`:
+/// a compiled vocabulary of legal composite names would be Hylla deciding which
+/// composites may exist — the exact decision this table exists to hand back —
+/// and a default would mint a composite nobody declared.
+///
+/// `body` is `CHECK(json_valid(...))`-gated like [`DDL_V1`]'s workflow
+/// `definition`: this layer guarantees well-formed bytes only. Whether the body
+/// expands to the five primitives is a semantic gate one layer up, where the DAG
+/// shape is visible.
+///
+/// Additive `CREATE TABLE IF NOT EXISTS` — self-idempotent, so unlike v5/v6/v8
+/// (`ALTER ADD COLUMN`) and v10 (`DROP COLUMN`) it needs no [`column_exists`]
+/// guard: a rolled-back step re-enters cleanly. FROZEN once shipped.
+const DDL_V17: &str = r#"
+CREATE TABLE IF NOT EXISTS workflow_composites (
+    name       TEXT PRIMARY KEY NOT NULL,
+    body       TEXT NOT NULL CHECK(json_valid(body)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 "#;
 
 /// True iff `table` already has a column named `column`, via `PRAGMA
@@ -1145,7 +1182,11 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                 tx.execute_batch(DDL_V16).await?;
             }
         }
-        // Unreachable while SCHEMA_VERSION == 16: every gap has a step above.
+        16 => {
+            // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
+            tx.execute_batch(DDL_V17).await?;
+        }
+        // Unreachable while SCHEMA_VERSION == 17: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
