@@ -1,12 +1,12 @@
 //! Grades the SCOPE TRIPLE `promote_working` hands the orphan-embedding sweep.
 //!
-//! TWO fixtures, each on its own real on-disk database. The first grades the
-//! three CALLER-SCOPE gates — the triple the caller hands the sweep. The second
-//! grades the candidate query's embedding-to-node CORRELATION, the comparison
-//! deciding WHICH node window bounds an embedding, which no bystander carrying a
-//! distinct `node_id` can observe: a broken correlation binds such a bystander to
-//! no node either way. Its construction is therefore ONE `node_id` present in
-//! FOUR scopes at once.
+//! THREE fixtures, each on its own real on-disk database. The first grades the
+//! three CALLER-SCOPE gates — the triple the caller hands the sweep. The other
+//! two grade the candidate and verification queries' embedding-to-node
+//! CORRELATIONS: the comparisons deciding WHICH scope's node window bounds an
+//! embedding. No bystander carrying a distinct `node_id` can observe a broken
+//! correlation because it binds to no node either way. Both constructions
+//! therefore put ONE `node_id` in more than one scope at once.
 //!
 //! The first fixture: FOUR scopes on ONE database. S1 runs the GDD close
 //! plus `promote_working`; S2, S3 and S4 each hold an ORPHAN — an open
@@ -269,6 +269,36 @@ async fn seed_orphan_close(
         .await
         .expect("seed the orphan by direct SQL");
     assert_eq!(closed, 1, "an orphan seed must close exactly one node row");
+}
+
+/// Closes an embedding before a sweep so a trigger can reopen it only AFTER the
+/// candidate read has materialised. This creates a survivor that only the
+/// verification read can observe.
+async fn seed_embedding_close(
+    conn: &libsql::Connection,
+    cols: ScopeCols<'_>,
+    id: &NodeId,
+    close_at: i64,
+) {
+    let closed = conn
+        .execute(
+            "UPDATE node_embeddings SET version_end = ?5 \
+             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 \
+               AND node_id = ?4 AND version_end IS NULL",
+            libsql::params![
+                cols.kind,
+                cols.artifact_id,
+                cols.branch,
+                id.as_str(),
+                close_at
+            ],
+        )
+        .await
+        .expect("seed a closed embedding by direct SQL");
+    assert_eq!(
+        closed, 1,
+        "a closed-embedding seed must close exactly one row"
+    );
 }
 
 /// Asserts a bystander really is an orphan BEFORE the promotion: open embedding,
@@ -630,4 +660,154 @@ async fn promote_sweep_bounds_each_embedding_by_its_own_scope_node() {
         );
     }
     promote.expect("promote_working");
+}
+
+/// The post-sweep verification must decide whether an embedding has a live node
+/// in the EMBEDDING'S OWN scope, not in any scope carrying the same identity.
+///
+/// ONE identity `V` exists in TWO scopes: its node and embedding are CLOSED in
+/// the promoted scope, while a relocated twin node is OPEN in another artifact.
+/// An update trigger reopens `V`'s embedding only after the candidate query has
+/// materialised, so the candidate cannot classify it and the independent
+/// verification read is the sole observer. Correct correlation finds no open
+/// node in `V`'s own scope and refuses the promotion. Losing `artifact_id` from
+/// that correlation binds the reopened embedding to the WRONG scope's open twin
+/// and lets the promotion commit. A distinct-id bystander could not discriminate:
+/// the widened correlation would still find no node for it.
+#[tokio::test]
+async fn promote_sweep_verification_uses_the_embeddings_own_scope_node() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir
+        .path()
+        .join("promote-sweep-verification-correlation.sqlite3");
+    let storage = LibsqlStorage::open_local(&path).await.expect("open_local");
+    storage
+        .configure_embedding_dim(NonZeroU32::new(DIM as u32).expect("dim"))
+        .expect("configure dim");
+    storage.ensure_schema().await.expect("ensure_schema");
+
+    let committed2 = Snapshot::committed(2).expect("committed(2)");
+    let working_close = committed2.value() + 1;
+
+    let s1 = ArtifactRef::new("github.com/hylla-io/sweep-verify-a", "main").expect("artifact a");
+    let s1_scope = Scope::Artifact(s1.clone());
+    let s1_cols = artifact_cols(&s1);
+    let target = located_node(&s1, "retirement-trigger", committed2.value());
+    let verification_probe = located_node(&s1, "verification-probe", committed2.value());
+    storage
+        .apply(changeset(
+            s1_scope.clone(),
+            vec![target.clone(), verification_probe.clone()],
+        ))
+        .await
+        .expect("apply promoted-scope nodes");
+    storage
+        .apply_embedding_outcomes(
+            &s1_scope,
+            vec![embedded_write(&target), embedded_write(&verification_probe)],
+        )
+        .await
+        .expect("apply promoted-scope embeddings");
+
+    let s2 = ArtifactRef::new("github.com/hylla-io/sweep-verify-b", "main").expect("artifact b");
+    let s2_cols = artifact_cols(&s2);
+    let twin_source = located_node(&s2, "verification-probe-source", committed2.value());
+    storage
+        .apply(changeset(
+            Scope::Artifact(s2.clone()),
+            vec![twin_source.clone()],
+        ))
+        .await
+        .expect("apply verification twin source");
+
+    {
+        let conn = second_conn(&path).await;
+        relocate_node(
+            &conn,
+            s2_cols,
+            &twin_source.core.id,
+            s2_cols,
+            &verification_probe.core.id,
+        )
+        .await;
+        seed_orphan_close(&conn, s1_cols, &verification_probe.core.id, working_close).await;
+        seed_embedding_close(&conn, s1_cols, &verification_probe.core.id, working_close).await;
+
+        // The candidate read is fully consumed before its retirement UPDATEs.
+        // Reopening a different closed embedding from that UPDATE therefore
+        // injects a post-candidate survivor for the verification read alone.
+        conn.execute_batch(
+            "CREATE TRIGGER reopen_closed_bystander_after_embedding_retirement
+             AFTER UPDATE OF version_end ON node_embeddings
+             WHEN OLD.version_end IS NULL AND NEW.version_end IS NOT NULL
+             BEGIN
+               UPDATE node_embeddings SET version_end = NULL
+                WHERE scope_kind = OLD.scope_kind
+                  AND artifact_id = OLD.artifact_id
+                  AND branch = OLD.branch
+                  AND node_id != OLD.node_id
+                  AND version_end IS NOT NULL;
+             END",
+        )
+        .await
+        .expect("install post-candidate survivor trigger");
+    }
+
+    assert_eq!(
+        open_node_rows(&path, s1_cols, &verification_probe.core.id).await,
+        0,
+        "verification probe must have NO open node in the embedding's own scope"
+    );
+    assert_eq!(
+        open_node_rows(&path, s2_cols, &verification_probe.core.id).await,
+        1,
+        "the SAME node_id must have ONE open node in the wrong scope"
+    );
+    assert_eq!(
+        embedding_rows(&path, s1_cols, &verification_probe.core.id).await,
+        (1, 0),
+        "verification probe must be closed until the retirement trigger fires"
+    );
+
+    storage
+        .advance_working_set(vec![WorkingSetOp::Close(WorkingClose {
+            scope: s1_scope.clone(),
+            id: target.core.id.clone(),
+            expected_snapshot: committed2,
+            expected_region_hash: HashHex::parse(REGION_A).expect("region hash"),
+        })])
+        .await
+        .expect("working close");
+    let promote = storage
+        .promote_working(PromoteWorking {
+            artifact: s1.clone(),
+            band: 2,
+            version: None,
+            label: None,
+            git_hash: Some("deadbeef".into()),
+        })
+        .await;
+
+    let target_embeddings = embedding_rows(&path, s1_cols, &target.core.id).await;
+    let verification_embeddings = embedding_rows(&path, s1_cols, &verification_probe.core.id).await;
+    eprintln!(
+        "promote={promote:?} target_embeddings={target_embeddings:?} \
+         verification_embeddings={verification_embeddings:?}"
+    );
+
+    assert!(
+        promote.is_err(),
+        "VERIFICATION CORRELATION: an embedding reopened after candidate classification must be \
+         refused even when the same node_id has an open node in another scope"
+    );
+    assert_eq!(
+        target_embeddings,
+        (1, 1),
+        "verification refusal must roll back the target retirement"
+    );
+    assert_eq!(
+        verification_embeddings,
+        (1, 0),
+        "verification refusal must roll back the trigger's embedding reopen"
+    );
 }
