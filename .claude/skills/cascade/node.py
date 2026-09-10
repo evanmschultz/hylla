@@ -917,7 +917,10 @@ PROOF = ("Re-derive the target's claims against real bytes. Every cited path, sy
          "must resolve; every acceptance clause must be traceable to something that actually "
          "runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never "
          "rg -r — the latter consumes the next token as a REPLACEMENT string and has produced "
-         "three false findings.")
+         "three false findings. DL-241 (dev-ruled): `sizing` counts are TELEMETRY, recorded and "
+         "audited for honesty, NEVER A VETO — report a wrong or absent count, but a count may "
+         "NEVER be a BLOCKING finding. The falsification lens has carried this clause since the "
+         "ruling; this lens did not, and blocked a seal on all-zero sizing.")
 FALS = ("Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape "
         "(declared-value readback, substring containment, or an expectation derived from the "
         "value under test); a prescribed mutation that never reaches the assertion it grades; a "
