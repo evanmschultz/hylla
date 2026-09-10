@@ -1,6 +1,7 @@
 {
   "env": {
-    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "40"
+    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "40",
+    "CLAUDE_CODE_THRIFTY_SONIC": "0"
   },
   "permissions": {
     "allow": [
