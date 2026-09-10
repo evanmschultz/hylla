@@ -913,14 +913,20 @@ MAX_ROUND = 2
 # a different plan from one minted by `rerun` with nothing reporting the split. Importing a
 # constant is not a write, so regen_twins.py still reaches the RECORD only through this
 # module's verbs.
+# DL-316's bar is spelled out in BOTH preambles rather than shared through a name, because a guard
+# test requires each to be a plain constant — and because the defect it closes was exactly a
+# constraint that reached one lens of a pair and not the other.
 PROOF = ("Re-derive the target's claims against real bytes. Every cited path, symbol and line "
          "must resolve; every acceptance clause must be traceable to something that actually "
          "runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never "
          "rg -r — the latter consumes the next token as a REPLACEMENT string and has produced "
-         "three false findings. DL-241 (dev-ruled): `sizing` counts are TELEMETRY, recorded and "
-         "audited for honesty, NEVER A VETO — report a wrong or absent count, but a count may "
-         "NEVER be a BLOCKING finding. The falsification lens has carried this clause since the "
-         "ruling; this lens did not, and blocked a seal on all-zero sizing.")
+         "three false findings. DL-316 — ONLY SUBSTANCE BLOCKS. A BLOCKING must name a defect that "
+         "would make the CODE wrong, an acceptance no test can fail, a falsifier that cannot "
+         "discriminate, or a claim the codebase does not support. A gap in the RECORD'S OWN SHAPE "
+         "— absent or wrong sizing, empty unknowns, a wrong flag, a missing anchor — is MAJOR: "
+         "report it, it is owed, but it does NOT hold the seal. Ask: if this were left exactly as "
+         "it is and a builder ran, would the resulting code be wrong, or would the test grading it "
+         "be unable to fail? Yes is BLOCKING; no is MAJOR.")
 FALS = ("Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape "
         "(declared-value readback, substring containment, or an expectation derived from the "
         "value under test); a prescribed mutation that never reaches the assertion it grades; a "
@@ -928,7 +934,13 @@ FALS = ("Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuou
         "acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; "
         "acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; "
         "a crate whose acceptance names an unreachable surface. Re-derive the measured counts and "
-        "REPORT them, but never refute on a count alone.")
+        "REPORT them, but never refute on a count alone. DL-316 — ONLY SUBSTANCE BLOCKS. A "
+        "BLOCKING must name a defect that would make the CODE wrong, an acceptance no test can "
+        "fail, a falsifier that cannot discriminate, or a claim the codebase does not support. A "
+        "gap in the RECORD'S OWN SHAPE — absent or wrong sizing, empty unknowns, a wrong flag, a "
+        "missing anchor — is MAJOR: report it, it is owed, but it does NOT hold the seal. Ask: if "
+        "this were left exactly as it is and a builder ran, would the resulting code be wrong, or "
+        "would the test grading it be unable to fail? Yes is BLOCKING; no is MAJOR.")
 LENS_PREAMBLE = {"qa-proof": PROOF, "qa-falsification": FALS}
 # DERIVED, never listed twice: a kind this writer accepts as a lens but cannot build a contract
 # for would mint a twin with no brief.

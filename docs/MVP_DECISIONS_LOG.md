@@ -12889,3 +12889,37 @@ is UNRESOLVED SCOPE, not an empty row.
 *Falsifiable: a droplet strengthening a contract with no inventory; a `migrate` caller outside
 `paths` and outside a first-landing ancestor; a caller-migration deferred to a successor droplet; an
 inventory whose discovery method is unrecorded; a claim that a static check closes this class.*
+
+## DL-316 · ONLY SUBSTANCE BLOCKS A SEAL — a record-shape gap is MAJOR, never BLOCKING (dev-ruled 2026-09-10)
+
+**The ruling.** A `BLOCKING` verdict MUST name a defect of SUBSTANCE: something that would produce
+wrong code, an acceptance no test can fail, a falsifier that cannot discriminate, or a statement
+about the codebase that the codebase does not support. **A gap in the RECORD'S OWN SHAPE — an absent
+or wrong `sizing`, an empty `unknowns`, a wrong `require_children_complete`, a missing anchor — is
+MAJOR: recorded, owed, and repaired, but it does NOT hold the seal and does NOT stop a builder.**
+
+**What forced it.** A plan-QA PROOF lens returned `BLOCKING` on all-zero `sizing` and held
+`HG-SEAL`, which under DL-212 holds every builder in that cascade. **That verdict contradicted
+DL-241**, which is explicit that the counts "move from GATE to TELEMETRY — recorded, audited for
+honesty, never a veto." The orchestrator served the finding instead of overturning it and spent an
+agent authoring 22 sizing records to satisfy a bar no ruling imposes.
+
+**The mechanism that let it through, and it is not a lens failing.** DL-241's clause reached only the
+FALSIFICATION preamble — *"Re-derive the measured counts and REPORT them, but never refute on a count
+alone."* The PROOF preamble never carried it. So the constraint existed, was correct, and was
+invisible to half the instruments that needed it. **A rule delivered to one lens of a pair is a rule
+the pair does not have.**
+
+**What is NOT repealed.** The measurement stands exactly as DL-152 and DL-241 leave it: planners
+declare the four counts, plan-QA and build-QA RE-DERIVE them, and the builder never authors its own
+authoritative size. Drift remains the DL-241 signal and an all-zero baseline still makes drift
+uncomputable — that is a real cost, it is REPORTED as MAJOR, and it is owed. It is simply not a
+barrier.
+
+**The bar, stated so a lens can apply it.** Ask: *if this were left exactly as it is and a builder
+ran, would the resulting CODE be wrong, or would the test that grades it be unable to fail?* Yes →
+BLOCKING. No → MAJOR. A finding about what a record SAYS rather than what the code WOULD DO is
+MAJOR.
+
+*Falsifiable: a BLOCKING verdict whose finding names only a record field; a seal held with no
+finding meeting the bar above; a lens preamble carrying a grading constraint its pair does not.*
