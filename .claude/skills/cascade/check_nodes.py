@@ -1847,9 +1847,16 @@ def _superseded(n) -> bool:
 def rule_owed_field_edits_are_drained(nid, n):
     if _superseded(n):
         return
-    owed = sum(1 for c in (n.get("comments") or [])
-               if "OWED" in c.get("body", "") and "FIELD EDIT" in c.get("body", "")
-               and "APPLIED BY ORCHESTRATOR" not in c.get("body", ""))
+    # DISCHARGE IS NODE-LEVEL, for the same reason the escalation rule's is: `comments` is
+    # APPEND-ONLY, so the marker can NEVER be written into the comment that recorded the obligation.
+    # Requiring it there made the rule undischargeable — a correctly applied edit went on firing.
+    # The coarseness is deliberate: one marker clears every owed edit on that node, because finer
+    # grain needs a comment id the format does not carry, and an undischargeable rule trains readers
+    # to ignore it.
+    bodies = [c.get("body", "") for c in (n.get("comments") or [])]
+    if any("APPLIED BY ORCHESTRATOR" in b for b in bodies):
+        return
+    owed = sum(1 for b in bodies if "OWED" in b and "FIELD EDIT" in b)
     if owed:
         problems.append(
             f"{nid}: {owed} comment(s) record an OWED non-writable FIELD EDIT. These name a field "

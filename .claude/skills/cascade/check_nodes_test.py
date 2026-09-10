@@ -1933,6 +1933,17 @@ RESULTS = [
          comment("PC-B1.json", "M7 - UNOWNED. ROUTED TO PC-NOPE, which owns it."),
          needle="carries no discharge"),
 
+    # --- THE OWED-EDIT DISCHARGE IS NODE-LEVEL, because `comments` is APPEND-ONLY and the marker
+    # can never be written into the comment that recorded the obligation. Requiring it there made
+    # the rule undischargeable: a correctly applied edit went on firing. ---
+    case("[OWED] an owed edit with no marker anywhere is RED", "RED",
+         comment("PC-B1.json", "OWED FIELD EDIT: block PC-B1 on PC-B2."),
+         needle="OWED non-writable"),
+    case("[OWED] a LATER APPLIED BY ORCHESTRATOR comment discharges it", "GREEN",
+         lambda d: (comment("PC-B1.json", "OWED FIELD EDIT: block PC-B1 on PC-B2.")(d),
+                    comment("PC-B1.json", "APPLIED BY ORCHESTRATOR. The edge is in place.")(d)),
+         absent="OWED non-writable"),
+
     # --- A SUPERSEDED NODE OWES NO ACTION. Superseding is the sanctioned repair for a terminal
     # record, so a rule that keeps demanding work on the predecessor makes the correct repair
     # unable to reach green. Control first: the same obligation on a LIVE node must still fire. ---
