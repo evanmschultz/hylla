@@ -2131,6 +2131,17 @@ R = [
                           # derived, never a rewrite of the record that was refuted.
                           and node(d, "PC-plan-qa-falsification")["acceptance"]
                           == FIXTURE["PC-plan-qa-falsification"]["acceptance"])),
+    # A lens refutes a record by naming a residual its `unknowns` does not carry, or a seam its
+    # `seams` names wrongly. While these were create-only that obligation could be recorded and
+    # never discharged — thirty-four stood open across one cascade against exactly these fields.
+    case("unknowns is REPLACEABLE, so a refuted residual can be discharged", "OK",
+         "replace", "--id", "PC-B1", "--field", "unknowns",
+         "--value", "the pdfium page-count ceiling is unmeasured above 10k pages",
+         after=lambda d: node(d, "PC-B1")["unknowns"]
+         == ["the pdfium page-count ceiling is unmeasured above 10k pages"]),
+    case("seams is REPLACEABLE for the same reason", "OK",
+         "replace", "--id", "PC-B1", "--field", "seams", "--value", "hylla-doc/pdfium",
+         after=lambda d: node(d, "PC-B1")["seams"] == ["hylla-doc/pdfium"]),
     # A twin whose target is not in the directory cannot have a brief DERIVED, and carrying the
     # superseded one forward is the defect this seam exists to close — so the refusal is the
     # only remaining answer, and it writes nothing on its way out.

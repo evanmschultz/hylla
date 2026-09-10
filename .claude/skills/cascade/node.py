@@ -45,8 +45,7 @@ LEGAL_NEXT = {
 # SIBLING, and a twin minted pointing at its target is REDded by the validator with
 # no sanctioned way back. It is the only settable field whose bad value corrupts the
 # SHAPE of the tree rather than the contents of one node, so it alone carries the
-# guards below. seams/unknowns/sizing stay create-only — nothing has shown the same
-# need, and sizing already has an append-beside verb.
+# guards below. sizing stays create-only — it already has an append-beside verb.
 SETTABLE = {"status", "title", "objective", "risky", "require_children_complete",
             # `kind` is repairable ONLY through `_check_kind_repair`, which lets a record
             # move towards what its own id already claims and refuses everything else. A
@@ -72,7 +71,12 @@ PATH_SHAPED = {"paths", "crates"}
 # one: a context set a lens refutes would otherwise stay in the record beside its own correction.
 # Its elements reach the record through `_parse_blocks`, the one place a block's shape is defined,
 # so a repair cannot spell a block the other write paths would refuse.
-AMENDABLE = {"acceptance", "validation_plan", "context_blocks"} | PATH_SHAPED
+# `unknowns` and `seams` are here for the same reason as `acceptance`: a lens refutes a record by
+# naming a residual its `unknowns` does not carry, or a seam its `seams` names wrongly, and an
+# obligation nothing can write is an obligation nothing discharges. Thirty-four owed edits stood
+# open across one cascade against exactly these two fields.
+AMENDABLE = {"acceptance", "validation_plan", "context_blocks",
+             "unknowns", "seams"} | PATH_SHAPED
 SEALING = {"supported", "sealed", "sealed-pre-fork", "supported-pre-fork"}
 
 
