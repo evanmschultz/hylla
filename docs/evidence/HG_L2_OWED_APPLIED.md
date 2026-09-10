@@ -1,4 +1,4 @@
-OWED NON-WRITABLE FIELD EDITS FROM `HG2-plan-qa-proof-r2` — ALL THREE APPLIED, byte-verified after each write.
+APPLIED BY ORCHESTRATOR — the owed non-writable field edits from `HG2-plan-qa-proof-r2`, all three, byte-verified after each write.
 
 1. `HG-L2`'s two build-QA twins already existed, so nothing was minted. The wiring the lens asked for is now in place: `HG-PROBES` is `blocked_by HG-L2`, and `HG-CALL-AUDIT` is `blocked_by` both `HG-L2-build-qa-proof` and `HG-L2-build-qa-falsification`. `HG-L2.risky` is `true`, which is what makes `HG-PROBES`'s own derivation reach it rather than skip it.
 

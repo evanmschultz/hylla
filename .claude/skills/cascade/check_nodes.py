@@ -527,6 +527,15 @@ def rule_seal_blocks_every_plan_twin(nid, n):
     # and the seal cannot wait on it. Demanding the edge forces the seal to block on an unstartable
     # node, which the dead-blocker rule then refuses — together they make the tree unsatisfiable.
     dead = {t for t in plan_twins if nodes.get(t, {}).get("status") == "failed"}
+    # A TWIN WHOSE TARGET WAS SUPERSEDED IS ANSWERED BY THE SUCCESSOR'S OWN TWINS, and holding the
+    # seal on it demands a barrier wait on a contract that no longer exists. This is the same
+    # principle the split-verdict rule already applies to the target itself: a supported half on a
+    # retired target establishes nothing about its successor. Without it, a DL-292 re-cut leaves the
+    # seal permanently unable to satisfy "blocked_by EVERY plan-QA twin" — the old twin cannot be
+    # dropped and cannot be honoured.
+    dead |= {t for t in plan_twins
+             if (nodes.get((nodes.get(t) or {}).get("target_id") or "") or {}).get("superseded_by")
+             in nodes}
     missing = plan_twins - superseded - dead - set(n.get("blocked_by") or [])
     if missing:
         problems.append(f"{nid}: seal must be blocked_by EVERY plan-QA twin in its cascade — "

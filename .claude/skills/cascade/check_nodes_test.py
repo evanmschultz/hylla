@@ -2058,6 +2058,22 @@ RESULTS = [
                                                   "evidence": "fixture: lens refuted"})))),
          needle="SPLIT VERDICT"),
 
+    # A DL-292 RE-CUT retires a planner onto a successor, and the old planner's twins go with it.
+    # Holding the seal on them makes the barrier unsatisfiable: the edge cannot be dropped (the
+    # "EVERY plan-QA twin" rule) and cannot be honoured (the contract no longer exists).
+    # RED overall is expected and is not what this case grades: superseding a cascade ROOT trips
+    # other rules by design. The verdict here is the ABSENCE of the seal complaint.
+    case("[RE-CUT] a twin whose TARGET was superseded no longer holds the seal", "RED",
+         lambda d: (edit(d, "cascade.json", lambda n: n.__setitem__("superseded_by", "PC-B2")),
+                    edit(d, "PC-SEAL.json", lambda n: n.__setitem__(
+                        "blocked_by", ["PC-B1"]))),
+         absent="must be blocked_by EVERY plan-QA twin"),
+    # POSITIVE CONTROL: with the target NOT superseded, dropping its twins from the seal must still
+    # be reported, or the case above proves the rule is off rather than the field being read.
+    case("[RE-CUT] dropping a live target's twins from the seal still reports", "RED",
+         lambda d: edit(d, "PC-SEAL.json", lambda n: n.__setitem__("blocked_by", ["PC-B1"])),
+         needle="must be blocked_by EVERY plan-QA twin"),
+
     # DISCHARGE. A lens refuted past DL-237's cap and its finding was then repaired at bytes; no
     # rerun exists to grade the repair, so without this the seal blocks on a node that can never
     # start and the orchestrator lifts the seal by hand — the DL-313 breach.
