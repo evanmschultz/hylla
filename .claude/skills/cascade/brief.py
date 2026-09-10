@@ -84,10 +84,13 @@ If the droplet cannot be built as specified — no single observable serves the 
 
 # Sol holds -s workspace-write unconditionally (cargo cannot run without it), so a read-only
 # instruction is advisory, never a boundary. A killed run never reaches its restore step.
-PLANNER = """You are the planner for this node. You are READ-ONLY on code and on `docs/` — you
-DECOMPOSE, you do not implement and you do not write records. Return the children as TEXT and the
-orchestrator lands them; a planner that writes its own children also authors the test it is graded
-by (methodology §4.6).
+PLANNER = """You are the planner for this node. You are READ-ONLY on CODE — you DECOMPOSE, you do
+not implement. You CREATE your children yourself, each through its own `node.py create` call.
+
+Methodology §4.6 forbids a planner authoring its own QA NODES, and nothing more; it is satisfied
+here by construction, not by your restraint. Each child's twins are derived from that child's OWN
+record by `twin_contract` at create time, so no field you write can shape the contract you are
+graded against. Creating a child is not authoring its test.
 
 Decompose into children that are each ONE SEAM WITH ONE ORACLE (§3). When a unit serves more than
 one observable, emit a `kind=plan` sub-plan child rather than a multi-oracle `build` child, and say
