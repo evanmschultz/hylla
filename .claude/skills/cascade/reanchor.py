@@ -155,12 +155,32 @@ def main():
             continue
         seen[k] = ref
 
+        hits = [i for i, ln in enumerate(lines, 1) if text in ln] if (text and lines) else []
+
+        # A block declared `new` carrying anchor_text is never compared: the checker skips it
+        # because a not-yet-written symbol has no bytes to match, so the text guarantees nothing
+        # while reading as a citation. Two honest resolutions, and the BYTES decide which: if the
+        # text is already in the file the block was mislabelled and becomes `existing` pinned to it;
+        # otherwise the text is dropped and the block stays the forward reference it claims to be.
+        # CHECKED BEFORE the missing-file skip below, because the commonest shape is exactly a
+        # `new` block naming a file that does not exist yet.
+        if text and b.get("anchor_state") == "new":
+            if len(hits) == 1:
+                moved += 1
+                print(f"  RELABELLED new -> existing {path}:{hits[0]}   ({text!r})")
+                b["anchor_state"] = "existing"
+                b["ref"] = f"{path}:{hits[0]}"
+            else:
+                fixed += 1
+                print(f"  ANCHOR_TEXT DROPPED (new block, {len(hits)} match(es)) {ref}: {text!r}")
+                b.pop("anchor_text", None)
+            out.append(b)
+            continue
+
         if not (text and lines):
             fine += 1
             out.append(b)
             continue
-
-        hits = [i for i, ln in enumerate(lines, 1) if text in ln]
 
         if not lineno:
             # A whole-file ref carrying anchor_text is never compared by the checker — there is
