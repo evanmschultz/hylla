@@ -112,5 +112,26 @@ for nid, n in sorted(records.items()):
         subprocess.run(["python3", "-B", NODE, "block", str(d), "--id", fa, "--on", pf],
                        capture_output=True, text=True)
 
-print(f"\nminted {made}, already present {skipped}, failed {failed}")
+# A twin carries its TARGET'S parent, so repairing a target's parent silently orphans both its
+# twins — and the validator then fires on the twins, not on the edit that caused it. Re-aligning by
+# hand has been needed after every such repair, thirty-four failures in one cascade alone.
+realigned = 0
+for nid, n in sorted(records.items()):
+    tgt = records.get(n.get("target_id") or "")
+    if tgt is None or n.get("kind") not in LENS_PREAMBLE:
+        continue
+    want = tgt.get("parent")
+    # A target legitimately at the cascade root has no parent to inherit; leaving the twin alone is
+    # correct there, and writing "null" through this path would need the --null flag, not a value.
+    if want and n.get("parent") != want:
+        r = subprocess.run(["python3", "-B", NODE, "set", str(d), "--id", nid,
+                            "--field", "parent", "--value", want],
+                           capture_output=True, text=True)
+        if r.returncode == 0:
+            realigned += 1
+        else:
+            print(f"REALIGN FAIL {nid}: {(r.stderr or r.stdout).strip()[:160]}")
+
+print(f"\nminted {made}, already present {skipped}, failed {failed}, "
+      f"twin parents realigned {realigned}")
 sys.exit(1 if failed else 0)
