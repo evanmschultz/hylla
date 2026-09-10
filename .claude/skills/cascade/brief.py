@@ -113,9 +113,16 @@ exactly one of these, verbatim:
     **New droplet <node-id> — full field set**
 
 A replacement block carries ONLY the fields that CHANGE, from: objective, title, acceptance,
-validation_plan, paths, crates, blocked_by. A new droplet carries the full set. One heading per
-fence — fourteen small fences beat one big one. An array of objects each carrying its own `id`
-also lands, and there the element's `id` wins over the heading.
+validation_plan, paths, crates, blocked_by. One heading per fence — fourteen small fences beat one
+big one. An array of objects each carrying its own `id` also lands, and there the element's `id`
+wins over the heading.
+
+**A NEW DROPLET CARRIES `parent`, AND OMITTING IT IS NOT COSMETIC.** The full set is: id, `parent`,
+title, objective, acceptance, paths, crates, validation_plan, blocked_by, structural_type, kind,
+risky, sizing, context_blocks, unknowns. A droplet minted with no parent is INVISIBLE to its
+segment's `require_children_complete` join — the segment then completes while every leaf is still
+pending, and its acceptance composes into nothing. Measured: twenty droplets landed parentless in
+one pass because the field was left off a brief, and a lens refuted the whole tree for it.
 
 **`sizing` GOES IN ITS OWN FINAL FENCE**, as an array of `{id, prod_symbols, prod_loc, test_loc,
 prod_files, why}`. It is landed by a different verb that records the BASIS and prints the drift
