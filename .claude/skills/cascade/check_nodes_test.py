@@ -2036,6 +2036,28 @@ RESULTS = [
                     edit(d, "cascade.json", lambda n: n.__setitem__("status", "failed"))),
          needle="SPLIT VERDICT"),
 
+    # The SPLIT-VERDICT rule reads the same field, and must, or a discharged refutation still pins
+    # its target red — which would make the verb clear the blocker edge and nothing else.
+    case("[DISCHARGE] a discharged refutation no longer splits its target's verdict", "GREEN",
+         lambda d: (passed("PC-plan-qa-proof.json")(d),
+                    edit(d, "PC-plan-qa-falsification.json", lambda n: (
+                        n.__setitem__("status", "failed"),
+                        n.__setitem__("outcome", {"verdict": "refuted", "ts": "2026-09-09",
+                                                  "evidence": "fixture: lens refuted"}),
+                        n.__setitem__("discharged", {"by": "orchestrator", "ts": "2026-09-10",
+                                                     "repaired": "the clause is deleted",
+                                                     "residual": "no lens has re-graded"})))),
+         absent="SPLIT VERDICT"),
+    # POSITIVE CONTROL on that same rule: without the discharge the split MUST still fire, or the
+    # case above proves only that the rule is off.
+    case("[DISCHARGE] an undischarged refutation still splits its target's verdict", "RED",
+         lambda d: (passed("PC-plan-qa-proof.json")(d),
+                    edit(d, "PC-plan-qa-falsification.json", lambda n: (
+                        n.__setitem__("status", "failed"),
+                        n.__setitem__("outcome", {"verdict": "refuted", "ts": "2026-09-09",
+                                                  "evidence": "fixture: lens refuted"})))),
+         needle="SPLIT VERDICT"),
+
     # DISCHARGE. A lens refuted past DL-237's cap and its finding was then repaired at bytes; no
     # rerun exists to grade the repair, so without this the seal blocks on a node that can never
     # start and the orchestrator lifts the seal by hand — the DL-313 breach.

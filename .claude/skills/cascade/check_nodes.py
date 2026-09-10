@@ -1664,13 +1664,17 @@ def check_split_verdicts():
             base = re.sub(r"-r\d+$", "", nid)
             rnum = int(m.group(1)) if (m := re.search(r"-r(\d+)$", nid)) else 1
             if rnum >= latest.get(base, (0, None, None))[0]:
-                latest[base] = (rnum, v, st)
+                latest[base] = (rnum, v, st, bool((nodes.get(nid) or {}).get("discharged")))
         # A base whose LATEST round carries no verdict is being re-graded RIGHT NOW. It speaks for
         # neither side: counting it as a refuter would pin a target red for having a lens queued,
         # and counting it as a sealer would pass a contract nobody graded.
-        current = [(b, v, st) for b, (_, v, st) in latest.items() if v]
-        refuters = sorted(b for b, v, _ in current if v not in SEALING_VERDICTS)
-        sealers = sorted(b for b, v, st in current
+        current = [(b, v, st, dis) for b, (_, v, st, dis) in latest.items() if v]
+        # A DISCHARGED refutation is ANSWERED, by the only route left once DL-237's cap has fired:
+        # the finding was repaired at bytes and no third round exists to re-grade it. Counting it as
+        # a live refuter pins the target red for work that was DONE — and the discharge carries its
+        # own residual saying nothing has re-graded the tree since, so the honesty is not lost.
+        refuters = sorted(b for b, v, _, dis in current if v not in SEALING_VERDICTS and not dis)
+        sealers = sorted(b for b, v, st, _ in current
                          if v in SEALING_VERDICTS and st != "failed")
         # A TARGET ALREADY RETIRED ONTO A SUCCESSOR HAS ANSWERED THIS. The split is what CAUSED the
         # supersession — the refutation was acted on, not ignored — so reporting it again pins a
