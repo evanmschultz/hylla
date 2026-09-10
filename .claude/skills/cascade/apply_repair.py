@@ -29,8 +29,14 @@ import sys
 # A node id is upper-case alnum with dashes. Anchoring to the heading's own delimiters keeps a
 # prose id mentioned mid-sentence from being mistaken for a label.
 _HEADING = re.compile(
-    r"^\*\*(?:New droplet\s+)?(?P<id>[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)\s+[—-]\s+"
-    r"(?:replacement fields|full field set)\*\*\s*$")
+    r"^(?:"
+    r"\*\*(?:New droplet\s+)?(?P<id>[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)\s+[—-]\s+"
+    r"(?:replacement fields|full field set)\*\*"
+    # An ATX heading whose ENTIRE text is a node id. Unambiguous for the same reason as the bold
+    # form: the delimiters bound it, so a prose mention cannot reach. A heading carrying anything
+    # else — spaces, punctuation, a verdict word — is not a label and falls through to prose.
+    r"|#{1,6}\s+(?P<atx>[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)"
+    r")\s*$")
 
 # An EXPLICIT marker for a fence that repairs no node. `sizing` is landed by `node.py sizing`,
 # which records the basis and prints the drift, so this tool must skip it — but skipping an
@@ -87,7 +93,7 @@ def parse(md_path):
     for ln in lines:
         m = _HEADING.match(ln.strip())
         if m:
-            pending = m.group("id")
+            pending = m.group("id") or m.group("atx")
             seen_heading = True
             continue
         if _NOT_A_NODE.match(ln.strip()):

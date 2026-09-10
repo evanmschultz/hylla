@@ -49,6 +49,22 @@ check("a plain hyphen heading pairs too",
       parse_md('**FR-GW - replacement fields**\n\n```json\n{"title": "y"}\n```\n'),
       [("FR-GW", {"title": "y"})])
 
+# An ATX heading whose whole text is an id. Planners emit this shape unprompted, and every block in
+# a 14 KB ordering decision was silently skipped as preamble before it was accepted.
+check("an ATX heading whose entire text is an id pairs its block",
+      parse_md('## DG-2c-SEED\n\n```json\n{"title": "z"}\n```\n'),
+      [("DG-2c-SEED", {"title": "z"})])
+
+# The guard on that widening: an ATX heading is a label only when the id is ALL of it. A section
+# title captures the next block otherwise, which is the wrong-node defect this tool exists to stop.
+check("a prose ATX heading captures nothing",
+      parse_md('## VERDICT ON THE HOT FILE\n\n```json\n{"title": "q"}\n```\n'),
+      [])
+
+check("an ATX heading with a trailing clause captures nothing",
+      parse_md('## CYCLE - the real one\n\n```json\n{"title": "q"}\n```\n'),
+      [])
+
 # --- THE DEFECT THIS TOOL EXISTS TO PREVENT: a block landing on the wrong node. Two headings,
 # two blocks, prose between them — each block must take the heading ABOVE it, not the first one. ---
 check("consecutive blocks each take their OWN heading",
