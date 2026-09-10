@@ -256,6 +256,7 @@ VERB_FILL = {"cascade": "fx", "structural_type": "droplet", "kind": "build", "ti
              "on": "PC-B2", "why": "re-derived from the diff",
              "prod_symbols": "1", "prod_loc": "1", "test_loc": "1", "prod_files": "1",
              "repaired": "deleted the second conjunct", "residual": "no lens has re-graded",
+             "frm": "synthesized", "to": "SYNTHESIZED", "field": "objective",
              "context_block": "ref=x.rs:1,anchor_state=new"}
 
 
@@ -2656,6 +2657,33 @@ R = [
          "--qa-phase", "build", "--title", "a lens", "--objective", "grades PC-B2",
          "--acceptance", "placeholder",
          after=lambda d: not (d / "PC-B2-build-qa-proof-build-qa-proof.json").exists()),
+
+    # --- `amend` swaps an EXACT substring, so a citation is corrected without retyping the field.
+    # Retyping is where a restatement silently replaces a correct rule. ---
+    case("amend swaps an exact substring in a scalar field", "OK",
+         "amend", "--id", "PC-B1", "--field", "objective",
+         "--from", "synthesized", "--to", "SYNTHESIZED",
+         after=lambda d: "SYNTHESIZED" in node(d, "PC-B1")["objective"]),
+    # ABSENT `--from` means the repair was written against a reading the record does not carry.
+    # Forcing it through would write text nobody derived.
+    case("amend REFUSES text the record does not carry", "REFUSE",
+         "amend", "--id", "PC-B1", "--field", "objective",
+         "--from", "a string this fixture never contains", "--to", "x",
+         out_has="does not contain the --from text"),
+    # ALREADY PRESENT means the repair landed; re-applying could corrupt an overlapping span.
+    case("amend REFUSES a repair that already landed", "REFUSE",
+         "amend", "--id", "PC-B1", "--field", "objective",
+         "--from", "synthesized", "--to", "suite",
+         out_has="already carries the replacement"),
+    # A LIST WITHOUT --index would swap across every element at once, which is a repair nobody
+    # inspected — the exact carelessness this verb exists to replace.
+    case("amend REFUSES a list field with no --index", "REFUSE",
+         "amend", "--id", "PC-B1", "--field", "acceptance", "--from", "e", "--to", "E",
+         out_has="name the element with --index"),
+    # A field outside the text set is refused rather than silently coerced.
+    case("amend REFUSES a field it does not govern", "REFUSE",
+         "amend", "--id", "PC-B1", "--field", "status", "--from", "pending", "--to", "complete",
+         out_has="not amendable as text"),
 
     # A twin pointing at nothing grades nothing, so a target with no record refuses.
     case("retwin REFUSES when the derived target has no record", "REFUSE",

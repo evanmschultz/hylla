@@ -78,6 +78,10 @@ PATH_SHAPED = {"paths", "crates"}
 AMENDABLE = {"acceptance", "validation_plan", "context_blocks",
              "unknowns", "seams"} | PATH_SHAPED
 SEALING = {"supported", "sealed", "sealed-pre-fork", "supported-pre-fork"}
+# Fields `amend` may swap text inside. `objective` and `title` are here and NOT in AMENDABLE on
+# purpose: the whole-value verbs must not rewrite a planner's prose, while an exact substring swap
+# carries no judgement and is the only way to correct a citation without retyping the field.
+AMEND_TEXT = {"objective", "title", "acceptance", "validation_plan", "unknowns"}
 
 
 def _split(vals) -> tuple:
@@ -525,6 +529,57 @@ def _check_kind_repair(n, new) -> None:
         die(f"{n['id']} does not name a lens — its id must end '-qa-proof' or "
             f"'-qa-falsification', optionally '-rN'. A lens whose id does not say so is "
             f"unreachable to every rule that pairs a twin with its target")
+
+
+def cmd_amend(a):
+    """Swap an EXACT substring inside a text field, changing nothing else.
+
+    THE REPAIR THIS EXISTS FOR IS A CORRECTION THAT CARRIES NO JUDGEMENT: a bare `Cargo.toml:11`
+    that must be qualified, a validation-plan sentence a lens quoted verbatim and corrected
+    verbatim, a symbol renamed under a citation. The whole-value verbs make an orchestrator RETYPE
+    two thousand characters of a planner's prose to change twenty, and a retyped field is where a
+    restatement silently replaces a correct rule — the defect this toolchain keeps re-finding.
+
+    EXACT, NEVER A PATTERN. A regex would let one repair reach text nobody inspected, and the point
+    of this verb is that the reader can see precisely what changed.
+
+    REFUSES when `--from` is absent (the repair names bytes the record does not carry, so it was
+    written against a stale reading) and when `--to` is already present (the repair already landed,
+    and applying it twice would corrupt an overlapping span). Reports the occurrence count, because
+    a swap that hit three places when the author meant one is a finding.
+    """
+    f, n = load(pathlib.Path(a.dir), a.id)
+    if a.field not in AMEND_TEXT:
+        die(f"--field {a.field!r} is not amendable as text; one of {sorted(AMEND_TEXT)}")
+    cur = n.get(a.field)
+    if a.index is not None:
+        if not isinstance(cur, list):
+            die(f"{a.field} is not a list, so --index means nothing here")
+        if not 0 <= a.index < len(cur):
+            die(f"--index {a.index} is outside {a.field}, which holds {len(cur)} element(s)")
+        target = cur[a.index]
+    else:
+        if isinstance(cur, list):
+            die(f"{a.field} is a list — name the element with --index, because a swap applied "
+                f"across every element is a repair nobody inspected")
+        target = cur
+    if not isinstance(target, str):
+        die(f"{a.field} does not hold text")
+    if a.to in target:
+        die(f"{a.id}.{a.field} already carries the replacement — this repair has landed, and "
+            f"applying it twice would corrupt an overlapping span")
+    hits = target.count(a.frm)
+    if not hits:
+        die(f"{a.id}.{a.field} does not contain the --from text. The repair was written against a "
+            f"reading this record does not carry; re-derive it rather than forcing the write")
+    new = target.replace(a.frm, a.to)
+    if a.index is not None:
+        cur[a.index] = new
+    else:
+        n[a.field] = new
+    save(f, n)
+    print(f"OK {a.id}.{a.field} — {hits} occurrence(s) swapped, "
+          f"{len(target)} -> {len(new)} chars")
 
 
 def cmd_replace(a):
@@ -1366,6 +1421,19 @@ s.add_argument("--null", action="store_true",
                     "and not a sentinel value, because every sentinel string is also a "
                     "legal node id")
 s.set_defaults(fn=cmd_set)
+
+am = common(sub.add_parser("amend"))
+am.add_argument("--field", required=True, help=f"one of {sorted(AMEND_TEXT)}")
+am.add_argument("--index", type=int, default=None,
+                help="which element, when the field is a list. REQUIRED there: a swap applied "
+                     "across every element is a repair nobody inspected")
+am.add_argument("--from", dest="frm", required=True,
+                help="the EXACT text to replace. Never a pattern — the reader must be able to see "
+                     "precisely what changed. Refused when the record does not carry it")
+am.add_argument("--to", required=True,
+                help="the exact replacement. Refused when the field already carries it, because "
+                     "the repair has landed and re-applying would corrupt an overlapping span")
+am.set_defaults(fn=cmd_amend)
 
 r = common(sub.add_parser("replace"))
 r.add_argument("--field", required=True,
