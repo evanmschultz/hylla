@@ -986,9 +986,22 @@ def _contained(p: pathlib.Path) -> bool:
             return True
     return False
 
+# VENDORED AND GENERATED TREES ARE NOT CANDIDATES, and excluding them is a CORRECTNESS fix before it
+# is a speed one: a bare `FR.json` was reported AMBIGUOUS against two copies inside `app/node_modules`
+# that no record could ever be citing, so the finding named the wrong problem. It is also what made
+# the checker unrunnable — `rglob` over `node_modules` for a name as common as `lib.rs` pushed one
+# cascade past a 120s timeout, and a checker that does not finish is a SILENT SKIP at a pre-dispatch
+# gate. Genuine ambiguity survives: `lib.rs` still matches every crate we own.
+_PRUNED = {".git", "target", "node_modules", "graphify-out", "test-results",
+           "dist", ".venv", "__pycache__", ".pnpm-store"}
+
+
 @functools.lru_cache(maxsize=None)
 def _resolve(name: str) -> tuple[str, object]:
     """-> ('ok', nlines) | ('ambiguous', [cands]) | ('escapes', None) | ('missing', None).
+
+    MEMOIZED on `name`, which is its only input: the same basename is cited by many records, and
+    each miss walked the whole tree again.
 
     A bare basename resolves only by UNIQUE repo match. Ambiguity is a FINDING, not a pass:
     this repo has two `apply.rs` and two `contract.rs`, and t0-eviction is *about* one of them.
@@ -1005,7 +1018,7 @@ def _resolve(name: str) -> tuple[str, object]:
     if "/" in name:
         return "missing", None
     cands = [c for c in REPO.rglob(name)
-             if c.is_file() and ".git" not in c.parts and "target" not in c.parts]
+             if c.is_file() and not (_PRUNED & set(c.parts))]
     inside = [c for c in cands if _contained(c)]
     if cands and not inside:
         return "escapes", None
@@ -1136,6 +1149,27 @@ def _shown(s: str) -> str:
             else f"{s[:_REF_SHOWN]!r}+{len(s) - _REF_SHOWN} more chars")
 
 
+@functools.lru_cache(maxsize=None)
+def _basename_hit(name: str):
+    """First contained file matching a BARE basename, or None.
+
+    MEMOIZED AND PRUNED, and both halves are load-bearing rather than tuning. Measured on one
+    cascade: the un-memoized `rglob` under this call made **716,044 `scandir` syscalls** and cost
+    **97 of the run's 130 seconds**, pushing the checker past the 120s ceiling a lens gave it — and a
+    checker that does not finish is a SILENT SKIP at a pre-dispatch gate, which is the one failure
+    mode worse than a red one. The bare-name path is also the ONLY caller that walks the tree, so
+    every citation qualified with a directory pays nothing here.
+
+    Returns None rather than raising: `next()` on an empty generator raised `StopIteration` out of a
+    rule, which aborts the whole verdict over one unresolvable citation that another rule already
+    reports by name.
+    """
+    for c in REPO.rglob(name):
+        if c.is_file() and not (_PRUNED & set(c.parts)) and _contained(c):
+            return c
+    return None
+
+
 def _anchor_miss(name: str, start: int, last: int, want: str) -> str | None:
     """-> what lines <start>-<last> of <name> ACTUALLY say | None when <want> is in them.
 
@@ -1146,9 +1180,9 @@ def _anchor_miss(name: str, start: int, last: int, want: str) -> str | None:
     """
     p = REPO / name
     if not p.is_file():
-        p = next(c for c in REPO.rglob(name)
-                 if c.is_file() and ".git" not in c.parts and "target" not in c.parts
-                 and _contained(c))
+        p = _basename_hit(name)
+        if p is None:
+            return None
     seg = p.read_text(errors="replace").splitlines()[start - 1:last]
     return None if want in "\n".join(seg) else " | ".join(s.strip() for s in seg)[:160]
 
