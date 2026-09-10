@@ -1876,6 +1876,15 @@ sweep(rule_owed_field_edits_are_drained)
 # expensive, which is the way round the incentive belongs.
 _ESCALATION = ("ESCALATED", "UNOWNED", "DECISION REQUIRED")
 _ROUTED = re.compile(r"ROUTED TO ([A-Za-z0-9][A-Za-z0-9-]*)")
+# The message has always offered "or record why the obligation is dropped" while the code accepted
+# only a route to an existing node — so the advertised escape did not exist, and the one obligation
+# that NEEDS it is the one no node can carry: a CROSS-CASCADE ordering constraint, which `node.py`
+# refuses to express because a blocker outside the cascade directory is not a blocker. Minting a
+# node for it would assert an ordering nothing enforces, which is the worse answer.
+# The marker is shouted and unpunctuated so it cannot be written by accident, and the reason sits in
+# the same comment for a human. This check cannot grade a reason; making the decision EXPLICIT and
+# auditable is the whole of what it can honestly do.
+_DROPPED = "ESCALATION DROPPED"
 
 
 def rule_escalations_are_routed(nid, n):
@@ -1897,6 +1906,8 @@ def rule_escalations_are_routed(nid, n):
         body = c.get("body", "")
         if [m for m in _ROUTED.findall(body) if m in nodes and m != nid]:
             discharged = True
+        if _DROPPED in body:
+            discharged = True
         if any(w in body for w in _ESCALATION):
             raised.append(next(w for w in _ESCALATION if w in body))
     if raised and not discharged:
@@ -1904,7 +1915,8 @@ def rule_escalations_are_routed(nid, n):
             f"{nid}: {len(raised)} comment(s) carry {sorted(set(raised))} and this node carries no "
             f"discharge — an obligation a planner correctly refused to mint into another scope, "
             f"which nothing else here will notice going unrouted. Mint the node and add a comment "
-            f"saying 'ROUTED TO <id>', or record why the obligation is dropped")
+            f"saying 'ROUTED TO <id>', or — when no node can carry it, as with a cross-cascade "
+            f"ordering constraint — write 'ESCALATION DROPPED' with the reason in the same comment")
 sweep(rule_escalations_are_routed, sort=True)
 
 # A WITHDRAWAL THAT REACHED ONLY THE FIELD A LENS CITED. A repair's scope is the union of the

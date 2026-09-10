@@ -1911,6 +1911,22 @@ RESULTS = [
          lambda d: (comment("PC-B1.json", "M7 - VERIFIED, UNOWNED, ESCALATED.")(d),
                     comment("PC-B1.json", "ESCALATION DISCHARGED. ROUTED TO PC-B2.")(d)),
          absent="carries no discharge"),
+    # The message always offered "or record why the obligation is dropped" while the code accepted
+    # only a route to an existing node, so the advertised escape did not exist — and the obligation
+    # that NEEDS it is the one no node can carry: a cross-cascade ordering constraint, which node.py
+    # refuses to express because a blocker outside the cascade directory is not a blocker.
+    case("[ESC] ESCALATION DROPPED discharges when no node can carry it", "GREEN",
+         lambda d: (comment("PC-B1.json", "Cross-cascade ordering, UNOWNED here.")(d),
+                    comment("PC-B1.json", "ESCALATION DROPPED - node.py refuses a blocker outside "
+                                          "this cascade, so a node would assert an ordering "
+                                          "nothing enforces. Honoured at the dispatch gate.")(d)),
+         absent="carries no discharge"),
+    # The marker is the WHOLE shouted phrase. Prose merely discussing a dropped escalation must not
+    # discharge one, or the rule is dischargeable by talking about it.
+    case("[ESC] prose about dropping does NOT discharge", "RED",
+         lambda d: (comment("PC-B1.json", "M7 is UNOWNED.")(d),
+                    comment("PC-B1.json", "We could drop this escalation later if it stays quiet.")(d)),
+         needle="carries no discharge"),
     # A ROUTE TO SELF IS NOT A ROUTE. A cross-family lens caught this the day the rule shipped:
     # a discharge reading "ROUTED TO HD-C" was written onto HD-C, and the lens observed that it
     # "supplies no ruling" — the obligation had not moved, and the node still carried the fork that
