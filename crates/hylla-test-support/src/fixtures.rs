@@ -177,8 +177,14 @@ pub fn make_changeset(scope: Scope, nodes: Vec<Node>) -> ChangeSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{collections::BTreeMap, path::Path};
 
     const BASE_URL: &str = "http://127.0.0.1:1/v1";
+    const PLAYWRIGHT_BASE_URL: &str = "http://127.0.0.1:4953/v1";
+    const PLAYWRIGHT_DECLARATION_PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../app/tests/e2e/fixtures/embedding-declaration.json"
+    );
 
     /// SYNTAX is the assertable half here. RESOLUTION is NOT asserted: this
     /// crate depends on neither `hylla-config` nor `hylla-ingest`, and a
@@ -189,6 +195,71 @@ mod tests {
         emitted
             .parse::<toml::Table>()
             .unwrap_or_else(|e| panic!("emitted declaration is not TOML: {e}\n{emitted}"))
+    }
+
+    fn collect_declaration_env(
+        prefix: &str,
+        value: &toml::Value,
+        declaration: &mut BTreeMap<String, String>,
+    ) {
+        match value {
+            toml::Value::Table(table) => {
+                for (key, value) in table {
+                    let prefix = if prefix.is_empty() {
+                        format!("HYLLA_{}", key.to_ascii_uppercase())
+                    } else {
+                        format!("{prefix}__{}", key.to_ascii_uppercase())
+                    };
+                    collect_declaration_env(&prefix, value, declaration);
+                }
+            }
+            toml::Value::Array(_) => panic!("embedding declaration env cannot encode arrays"),
+            toml::Value::String(value) => {
+                assert!(declaration.insert(prefix.into(), value.clone()).is_none());
+            }
+            value => {
+                assert!(
+                    declaration
+                        .insert(prefix.into(), value.to_string())
+                        .is_none(),
+                    "duplicate declaration env leaf {prefix}"
+                );
+            }
+        }
+    }
+
+    fn playwright_declaration_json() -> String {
+        let mut declaration = BTreeMap::new();
+        collect_declaration_env(
+            "",
+            &toml::Value::Table(parsed(PLAYWRIGHT_BASE_URL)),
+            &mut declaration,
+        );
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&declaration)
+                .expect("embedding declaration env is JSON-serializable")
+        )
+    }
+
+    #[test]
+    fn playwright_embedding_declaration_matches_emitter() {
+        let expected = playwright_declaration_json();
+        let path = Path::new(PLAYWRIGHT_DECLARATION_PATH);
+        if std::env::var("HYLLA_UPDATE_EMBEDDING_DECLARATION").as_deref() == Ok("1") {
+            std::fs::write(path, &expected).unwrap_or_else(|error| {
+                panic!("failed to write {}: {error}", path.display());
+            });
+        }
+        let committed = std::fs::read_to_string(path).unwrap_or_else(|error| {
+            panic!("failed to read committed {}: {error}", path.display());
+        });
+        assert_eq!(
+            committed,
+            expected,
+            "{} drifted; regenerate with HYLLA_UPDATE_EMBEDDING_DECLARATION=1",
+            path.display()
+        );
     }
 
     /// Keyed, never substring: `connect_timeout_ms = 5000` CONTAINS

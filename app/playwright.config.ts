@@ -2,11 +2,18 @@ import { mkdirSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 
 import { defineConfig, devices } from "@playwright/test";
+import embeddingsDeclarationEnv from "./tests/e2e/fixtures/embedding-declaration.json" with {
+  type: "json",
+};
 
 const isFe3bCanonicalRun = process.env.HYLLA_FE3B_CANONICAL_RUN === "1";
 
-/** Loopback port the embeddings fixture answers on. */
-const EMBEDDINGS_PORT = 4953;
+const embeddingsBaseUrl = new URL(embeddingsDeclarationEnv.HYLLA_PROVIDERS__FIXTURE__BASE_URL);
+
+/** Loopback address the embeddings fixture answers on. */
+const EMBEDDINGS_HOST = embeddingsBaseUrl.hostname;
+const EMBEDDINGS_PORT = Number(embeddingsBaseUrl.port);
+const EMBEDDINGS_ROUTE = `${embeddingsBaseUrl.pathname.replace(/\/$/, "")}/embeddings`;
 
 /** Loopback port the Rust devserver binds (SPEC.md DES-154). */
 const DEVSERVER_PORT = 4952;
@@ -34,12 +41,12 @@ if (reuseExistingServer) {
 }
 
 /**
- * The arity the fixture answers at, and the corpus vector index width the
- * declaration below opens. Mirrors `hylla_test_support::FIXTURE_EMBEDDING_DIM`
- * across a language boundary that cannot share a constant; a divergence opens
- * the index at one width and answers at another, which fails loud at ingest.
+ * The fixture arity comes from the declaration artifact so the endpoint and
+ * corpus vector index cannot open at different widths.
  */
-const EMBEDDINGS_DIM = 8;
+const EMBEDDINGS_DIM = Number(
+  embeddingsDeclarationEnv.HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM,
+);
 
 /**
  * A loopback openai-compat `/v1/embeddings` route, so the tier needs no key and
@@ -65,8 +72,10 @@ http.createServer((req, res) => {
   const chunks = [];
   req.on("data", (chunk) => chunks.push(chunk));
   req.on("end", () => {
-    if (req.method !== "POST" || req.url !== "/v1/embeddings") {
-      json(res, 404, { error: { message: "fixture serves POST /v1/embeddings only" } });
+    if (req.method !== "POST" || req.url !== ${JSON.stringify(EMBEDDINGS_ROUTE)}) {
+      json(res, 404, { error: { message: ${JSON.stringify(
+        `fixture serves POST ${EMBEDDINGS_ROUTE} only`,
+      )} } });
       return;
     }
     let count = null;
@@ -89,32 +98,8 @@ http.createServer((req, res) => {
       })),
     });
   });
-}).listen(${EMBEDDINGS_PORT}, "127.0.0.1");
+}).listen(${EMBEDDINGS_PORT}, ${JSON.stringify(EMBEDDINGS_HOST)});
 `;
-
-/**
- * The COMPLETE `models.embed_content` entry plus the provider route it names.
- * Hylla declares no default embedding route, so the devserver refuses to start
- * on any absent leaf — each one is its own typed reject, never a chosen value.
- *
- * `max_input_tokens` clears the largest node in `crates/hylla-model/src`
- * (13884 cl100k tokens, re-derived by bisecting this leaf against the
- * production pre-flight guard). `fallback_policy = "split"` defers rather than
- * splits, so one over-cap node aborts the whole seeding ingest — outgrowing the
- * cap fails loud instead of publishing a vector-less node.
- */
-const embeddingsDeclarationEnv = {
-  HYLLA_MODELS__EMBED_CONTENT__MODEL: "fixture/text-embedding-fixture",
-  HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM: String(EMBEDDINGS_DIM),
-  HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS: "32768",
-  HYLLA_MODELS__EMBED_CONTENT__MARGIN: "0",
-  HYLLA_MODELS__EMBED_CONTENT__TOKENIZER: "cl100k_base",
-  HYLLA_MODELS__EMBED_CONTENT__FALLBACK_POLICY: "split",
-  HYLLA_PROVIDERS__FIXTURE__BASE_URL: `http://127.0.0.1:${EMBEDDINGS_PORT}/v1`,
-  HYLLA_PROVIDERS__FIXTURE__AUTH_MODE: "none",
-  HYLLA_PROVIDERS__FIXTURE__TIMEOUT_MS: "30000",
-  HYLLA_PROVIDERS__FIXTURE__CONNECT_TIMEOUT_MS: "5000",
-};
 
 /**
  * How many prior run directories survive. A trace is only useful while the
