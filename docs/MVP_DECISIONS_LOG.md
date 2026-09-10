@@ -12950,3 +12950,32 @@ declared on the verdict's first line, exactly as DL-140 requires.
 *Falsifiable: a plan-QA falsification verdict from the same family as the planner that produced the
 plan; a build-QA falsification routed to astra while codex is live; a fallback verdict that does not
 declare the fallback on line 1.*
+
+## DL-318 · BUILDERS MOVE TO SOL, EFFORT SCALED BY RISK (dev-ruled 2026-09-10)
+
+DL-152 put builders on Opus LOW. From this ruling the builder is **`gpt-5.6-sol` via headless
+`codex exec`**, at **MEDIUM routine and HIGH on a RISKY or complex droplet** — the same effort axis
+DL-148 already applies elsewhere, chosen per droplet rather than fixed.
+
+**A CODEX BUILDER WRITES THROUGH `apply_patch` AND NOTHING ELSE.** It holds no `Read`/`Edit`/`Write`,
+so §12's tool mandate cannot bind it — but §12's REASON does, and `apply_patch` satisfies it: it
+matches context and FAILS LOUD when the context is absent, exactly as `Edit` does. `sed -i`, `tee`, a
+heredoc and a repository-landing redirect all SUCCEED SILENTLY having matched nothing, which is the
+failure §12 exists to prevent. `brief.py` renders this clause for `--persona builder --codex`.
+
+**WHAT THE TRIALS PROVED, AND WHAT THEY DID NOT.** Two trials at HIGH, both audited from the event
+stream rather than the self-report. PROVEN: writes confined to `apply_patch` (12 `file_change` events,
+zero shell writes); falsifier mutations applied to real production code and RESTORED, tree clean
+afterwards; verbatim reds pasted with correct selection counts stated; a stale test-count baseline in
+its own brief caught and reported; and *"No new bytes were required"* said plainly instead of a change
+manufactured to look busy. **NOT PROVEN: net-new construction.** Both droplets were already built —
+one since 2026-09-08, one already landed at `promote_sweep_scope.rs:328`. The developer ruled to adopt
+and keep watching, with the next genuinely-unbuilt droplet as the construction proof.
+
+**THE TRIALS ALSO MEASURED SOMETHING ELSE, and it is the larger finding:** seven droplets dispatched
+this session were already in HEAD. That is a RECORD-STALENESS defect, not a builder defect, and no
+choice of builder model touches it. `reconcile.py` plus a byte-check on the ready set runs BEFORE any
+builder wave (dev-ruled the same day).
+
+*Falsifiable: a codex builder writing through a shell vector; a builder dispatch at LOW; a RISKY
+droplet built at MEDIUM; a builder wave dispatched with no reconcile pass ahead of it.*
