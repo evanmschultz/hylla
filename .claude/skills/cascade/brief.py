@@ -76,6 +76,16 @@ IO_SHELL = """You have NO `Read`/`Edit`/`Write` tool — shell is your only file
 
 A read may be TRUNCATED by output limits, so a span you quote can be silently short. Re-read a narrow range before quoting it as an anchor, and never build an absence claim on one read."""
 
+# A BUILDER REACHED THROUGH `codex exec` MUST WRITE, so the read-only shell clause above cannot bind
+# it — but §12's REASON does, and `apply_patch` satisfies it: it matches context and FAILS LOUD when
+# the context is not there, exactly as `Edit` does. `sed -i` and a heredoc do not; they succeed
+# silently having matched nothing, which is the failure §12 exists to prevent.
+IO_SHELL_BUILDER = """You have NO `Read`/`Edit`/`Write` tool — shell is your only file access. READ with `sed -n`, `head` or `rg`, and search with `rg`. That is expected here and is not the shell-I/O practice this project refuses elsewhere.
+
+**WRITE WITH `apply_patch`, AND WITH NOTHING ELSE.** It matches context and FAILS LOUD when the context is absent, which is the whole reason this project mandates `Edit` for agents that hold it. `sed -i`, `tee`, a heredoc, or a redirect that lands in the repository all SUCCEED SILENTLY having matched nothing, and nothing in your session would catch it. Never `python3 -c` or `python3 -B -c` in ANY form; a payload goes in a file run as `python3 -B <file>`.
+
+A read may be TRUNCATED by output limits, so a span you quote can be silently short. Re-read a narrow range before quoting it as an anchor, and never build an absence claim on one read."""
+
 BUILDER = """You hold `Edit`. Implement exactly this droplet and nothing adjacent.
 
 You must RUN the falsifier named in the validation plan and OBSERVE it RED, then revert it. Paste the verbatim red output — a path to a results file is not evidence, because those directories are gitignored.
@@ -189,8 +199,13 @@ def render(rec, persona, note, cascade_dir, codex=False):
     write = (WRITE_PLANNER if persona == "planner"
              else WRITE_BUILDER if persona == "builder"
              else WRITE_LENS)
-    out.append(para("STANDING RULES",
-                    STANDING.format(io=IO_SHELL if shell_only else IO_CLAUDE, write=write)))
+    if not shell_only:
+        io = IO_CLAUDE
+    elif persona == "builder":
+        io = IO_SHELL_BUILDER
+    else:
+        io = IO_SHELL
+    out.append(para("STANDING RULES", STANDING.format(io=io, write=write)))
     if persona == "builder":
         out.append(para("YOUR ROLE", BUILDER))
     elif persona == "planner":
