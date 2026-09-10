@@ -1,0 +1,13 @@
+VERDICT: REFUTED
+
+- BLOCKING — `PG-C-v2` is structurally disconnected. It has zero children, paths, crates, and validation commands despite `require_children_complete: true` ([record](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-C-v2.json:14)). Seven named leaves remain parented to terminal-failed `PG-C`; `PG-C2d`, `PG-C2e`, and `PG-C3n` have `parent: null`. Thus the join is vacuous and can complete without any named implementation leaf.
+
+- BLOCKING — PG-C3’s expected import set applies the production `is_import_edge` predicate under test ([PG-C3](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-C3.json:22)). Broadening that predicate to admit every `DependsOn` edge changes both implementation and expectation, so the prescribed non-import fixture stays green while violating “pinned imports edge set.” The expected set must independently require `DependsOn + relation_kind == "imports"`.
+
+- MAJOR — Parent clause 4 requires dependencies “alongside containment children,” but PG-C3b compares only the dependency array ([PG-C3b](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-C3b.json:23)). Returning correct dependencies with `children=[]` passes PG-C3/PG-C3n/PG-C3b while violating the parent. Compare the complete `(children, dependencies)` projection from one response.
+
+- MAJOR — PG-C3n changes two `hylla-enrich` files but declares no crate, zero sizing, and runs nextest plus `cargo check`, never clippy ([PG-C3n](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-C3n.json:16)). Its predecessor’s clippy runs before the change; PG-C3b’s later clippy targets `hylla-mcp`, not `hylla-enrich`. This leaf cannot establish lint-clean completion alone.
+
+- MINOR — Re-derived inventory: 10 named leaves, 12 leaf acceptance clauses, 16 path entries over 10 distinct files and 4 crates. Canonical sizing totals 18 production symbols / 525 production LOC / 1,270 test LOC / 10 production files, but three leaves (`PG-C2d`, `PG-C2e`, `PG-C3n`) are recorded entirely as zero-sized. Current source has 26 `PromptKind` values and 23 taxonomy rows: 22 required rows, 21 unique keys (12 code, 4 paper, 5 book).
+
+All 54 existing anchors resolve; the sole missing path is correctly marked `new`. Same-file build overlaps are transitively ordered. No mutation was made; `git status --short` is clean.

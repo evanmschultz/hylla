@@ -1,0 +1,13 @@
+VERDICT: REFUTED
+
+- BLOCKING — Empty successor join. [DC-A-v2.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/35-2026-09-06-dogfood-cockpit/DC-A-v2.json:33) requires children complete but has zero children. The 42 intended implementation/human/QA records remain parented to failed `DC-A`; `DC-A17` and all five A probes have `parent: null`. Thus clauses 1–4 are prose-only references: an inert successor can satisfy the structural join without DC-A3/A14/A15 or any probe completing.
+
+- BLOCKING — `DC-SCHEDULE` cannot serve its claimed gate. [DC-SEAL.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/35-2026-09-06-dogfood-cockpit/DC-SEAL.json:12) waits on it, but [DC-SCHEDULE.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/35-2026-09-06-dogfood-cockpit/DC-SCHEDULE.json:6) is a blockerless `build` droplet. `check_nodes.py` therefore rejects it for not being downstream of the seal; placing it downstream would cycle with the seal that awaits it. It needs a non-build verification shape or revised barrier semantics.
+
+- MAJOR — Risky-target/probe coverage is false. [DC-A17.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/35-2026-09-06-dogfood-cockpit/DC-A17.json:12) is an independent risky build target, yet `DC-A17-probe.json` does not exist and it is not named by clause 4. The current directory actually contains 12 risky build droplets; even the narrow original-target population is eight after adding A17, not seven.
+
+- MAJOR — DC-A8’s prescribed falsifier is inert. Its sole field-fidelity fixture contains “one working row,” while falsifier B changes `row_count` to count open rows ([DC-A8.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/35-2026-09-06-dogfood-cockpit/DC-A8.json:29), [validation](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/35-2026-09-06-dogfood-cockpit/DC-A8.json:96)). That mutation still returns `1`. The real contract differs only when closed mid-session residue exists ([traits.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-storage/src/traits.rs:1158)); the planned fixture creates none.
+
+- MINOR — Re-derived sizing is `26 / 775 / 1525 / 33` on both current canonical fields and latest-per-node values. The claimed canonical `1480` is historical, not current. Literal children of `DC-A-v2` total zero. This telemetry discrepancy is not the basis of refutation.
+
+No additional unordered same-file A-node pair was found after blocker reachability. The falsification record and target both have empty `comments` arrays. Current checker result: `214` nodes, `142` QA nodes, `4` problems, `RESULT: RED`. No files were modified; `git status --short` was empty.

@@ -1,0 +1,13 @@
+VERDICT: REFUTED
+
+- **BLOCKING — the replacement plan owns no children.** [PG-H-v2.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-H-v2.json:13) has empty paths/validation and `require_children_complete: true`, but zero records have `parent: "PG-H-v2"`. Seven pending leaves still parent the failed/superseded `PG-H`; eight have `parent: null`; `PG-C1` belongs to `PG-C`. The completion join therefore observes zero implementation leaves, so an inert replacement plan can close while every carrier remains pending.
+
+- **MAJOR — parent clauses 2, 4, and 5 each combine independent observables.** Judge requests versus embedder requests; live-process handshakes versus reopened audit metadata; and graph-mutation refusal versus two compile-fail API locks cannot each be graded by one observable. The leaf records correctly separate them, but [PG-H-v2’s acceptance](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-H-v2.json:16) recombines them. Split these into distinct parent clauses.
+
+- **MAJOR — PG-H6r does not falsify “before graph mutation.”** Its prescribed mutant only replaces an absent declaration with a valid route. An implementation that mutates graph state and then returns the expected typed refusal can still satisfy that oracle. [PG-H6r](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-H6r.json:21) needs an independently seeded before/after graph-state assertion and a mutant moving preflight below the first write.
+
+- **MAJOR — several production leaves do not establish standalone lint cleanliness.** PG-H2w, PG-H3d, PG-H4a, PG-H5s, and PG-H6r mutate Rust production files but specify no `cargo clippy ... -- -D warnings`. PG-H0 edits `hylla-config` production code while only linting `hylla-ingest`.
+
+Re-derived topology: 15 pending PG-H build leaves plus PG-C1; 22 leaf acceptance clauses; 20 unique declared paths; 35 exact-file overlap pairs, all transitively ordered; pending build graph acyclic. Of the 20 paths, 17 exist and three are credible planned-new files. Leaf sizing sums to 22 production symbols, 440 production LOC, 930 test LOC, and 26 file touches, versus the replacement record’s zeros. No cited production symbol was fabricated.
+
+`git status --short` is clean; no mutations were made.

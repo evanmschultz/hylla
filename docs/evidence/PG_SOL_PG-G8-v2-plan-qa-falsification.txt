@@ -1,0 +1,15 @@
+VERDICT: REFUTED
+
+- BLOCKING — `PG-G8-v2` has zero direct children despite `require_children_complete: true`. `PG-G8b` and both build-QA twins still have `parent: PG-G8`, the failed predecessor. Therefore the replacement’s join is vacuous and an inert plan can close without any named observable. See [PG-G8-v2.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-G8-v2.json:17) and [PG-G8b.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-G8b.json:4).
+
+- BLOCKING — the actual in-process Axum-router oracle is outside `PG-G8b`’s buildable scope. The existing test module explicitly records that router round-trips require `tower::ServiceExt`, but `hylla-fe-api` has no `tower` dev-dependency and the droplet does not own `Cargo.toml`. A direct handler test would not satisfy the actual-router clause. See [devserver.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-fe-api/src/bin/devserver.rs:1791), [Cargo.toml](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-fe-api/Cargo.toml:56), and [PG-G8b.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-G8b.json:15).
+
+- BLOCKING — the browser handoff observes a failure nobody can repair. Making omitted mode refuse turns three existing raw `/ingest` requests—each asserting success—red in [graph-data.spec.ts](/Users/evanschultz/Developer/hylla/hylla/main/app/tests/e2e/graph-data.spec.ts:133), [graph.spec.ts](/Users/evanschultz/Developer/hylla/hylla/main/app/tests/e2e/graph.spec.ts:262), and [artifacts.spec.ts](/Users/evanschultz/Developer/hylla/hylla/main/app/tests/e2e/artifacts.spec.ts:57); [GraphPage.tsx](/Users/evanschultz/Developer/hylla/hylla/main/app/src/features/graph/GraphPage.tsx:59) is a fourth omitted-mode caller. None is in `PG-G8b.paths` or `PG-E9.paths`. PG-E9 runs the full suite but owns only `settings-prompts.spec.ts` and `client.ts`, so correct PG-G8b behavior cannot produce a green browser result within declared ownership.
+
+- MAJOR — the planning barrier is already invalid. `check_nodes.py` reports the complete seal over 22 open blockers, including both `PG-G8-v2` plan-QA twins. Builders were therefore released without this lens.
+
+Counts re-derived: assigned-record comments `0`; replacement children `0`; leaf scope `4` files; current Rust `IngestRequest` literals `24` (`22 + 1 + 1`); affected browser callers `4`. Canonical leaf sizing is `4 symbols / 100 production LOC / 180 test LOC / 4 files`, but those LOC figures remain estimates because no build diff exists. No target-specific unordered shared-file pair was found; PG-E9 is correctly ordered after PG-G8b through `PG-XCARGO`.
+
+All cited paths and core symbols resolve, and the Tauri manifest is genuinely workspace-excluded. No files were modified; final `git status --short` was clean.
+
+Skill used: `graphify` to query the existing repository graph before byte-level verification.

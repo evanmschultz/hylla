@@ -1,0 +1,13 @@
+VERDICT: REFUTED
+
+- BLOCKING — `PG-G-v2` has zero direct children. All five named owners remain parented under legacy `PG-G`/`PG-G8`, so `require_children_complete` cannot enforce them. The completed seal also still blocks on both pending v2 lenses. Thus the parent can close while G4/G5 remain unmet. [PG-G-v2.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-G-v2.json:17) [PG-SEAL.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-SEAL.json:10)
+
+- BLOCKING — PG-G4’s oracle accepts forbidden compiled shipment. `include_bytes!` can compile the packaged TOML into the binary, write it on first use, then honor later edits—passing clauses 1–4. Clause 5 has no add-a-projection falsifier, and genuine build-time directory enumeration needs an unowned `build.rs` or manifest/dependency change. [PG-G4.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-G4.json:30)
+
+- BLOCKING — PG-G5 clause 4 cannot pass as written: `crates/hylla-runtime/src` already contains five `hylla_` tool-name literals in unowned `routes.rs`, while G5’s paths omit that file and its validation plan contains no source-scan command. A production-only recognizer is neither specified nor tested. [PG-G5.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-G5.json:27) [routes.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-runtime/src/routes.rs:480)
+
+- MAJOR — PG-G1’s failure test covers only a refusal on the first ready call. It never supplies a malformed response or fails after one successful submission, making “having submitted nothing further” vacuous; an agent mishandling a mid-drain failure can pass. [PG-G1.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/37-2026-09-07-prompt-groups/PG-G1.json:27) [scripted_agent_drain.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-cli/tests/scripted_agent_drain.rs:191)
+
+Measured: 0 direct v2 children; 5 named build owners currently 1 in-progress/4 blocked; legacy subtree 9 leaves at 1 in-progress/8 blocked; 3 packaged TOMLs; 5 conflicting tool literals; 0 unordered shared-file pairs among the five named owners. DG-3 remains in-progress and DG-4 pending, so the cession clause correctly does not claim completion.
+
+No mutations made; final `git status --short` is clean.

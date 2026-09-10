@@ -1,0 +1,11 @@
+VERDICT: REFUTED
+
+- BLOCKING — PG-B8 and PG-C1 are mutually unsatisfiable. PG-B8 requires every `PromptKind::all()` value to resolve through `lookup` before pairwise comparison ([PG-B8.json:21](docs/cascades/37-2026-09-07-prompt-groups/PG-B8.json:21)). PG-C1 requires that same `lookup` return an RM32 error for all three `ConceptPhase` values ([PG-C1.json:27](docs/cascades/37-2026-09-07-prompt-groups/PG-C1.json:27)). Once PG-C1 lands, PG-B8 fails before comparing those bodies. Introduce a total internal shipped-body accessor for PG-B8 and the domain guard while retaining refusal in public resolution.
+
+- BLOCKING — PG-B-v2 is a vacuous zero-child join. It declares `require_children_complete: true` but has exactly 0 direct children, 0 paths, and 0 crates ([PG-B-v2.json:14](docs/cascades/37-2026-09-07-prompt-groups/PG-B-v2.json:14), [PG-B-v2.json:36](docs/cascades/37-2026-09-07-prompt-groups/PG-B-v2.json:36)). Its 13 named owners remain parented under `PG-B`, `PG-C`, or `null`; therefore their completion does not compose structurally into the replacement plan. An inert implementation satisfies its child-completion condition.
+
+- MAJOR — PG-C1 contains two independent droplets: full-string rendering equality and typed deferred-kind refusal. They have different tests, result types, and falsifiers ([PG-C1.json:26](docs/cascades/37-2026-09-07-prompt-groups/PG-C1.json:26), [PG-C1.json:84](docs/cascades/37-2026-09-07-prompt-groups/PG-C1.json:84), [PG-C1.json:90](docs/cascades/37-2026-09-07-prompt-groups/PG-C1.json:90)). PG-B-v2 depends only on the deferred-policy half. Split and serialize them.
+
+Measured: current enumeration is 26 values—12 code, 4 paper, 5 book, 3 concept, and 2 standalone—yielding 325 pairs. PG-B5a3 would make that 27/351. The taxonomy currently has 23 raw entries, 22 required values, and 21 unique required keys; afterward: 23/23/22. The domain guard has 18 markers. The cited work spans 12 unique paths across 4 crates despite PG-B-v2 recording zero.
+
+Existing anchors resolve; absent integration tests and mapping symbols are explicitly declared new outputs. The same-file writer chain is serialized; no scoped concurrent file collision was found. No mutation was made; final `git status --short` is clean.
