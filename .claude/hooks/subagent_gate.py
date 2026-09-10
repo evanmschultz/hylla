@@ -109,6 +109,12 @@ SHELL_CMDS = frozenset({"sh", "bash", "zsh", "ksh", "dash", "fish"})
 # The same carrier with no `-c`: the builtin rejoins its words and hands the
 # result back to the parser, so its arguments ARE a command string.
 EVAL_CMDS = frozenset({"eval"})
+# Current-shell carriers whose command string names only a FILE, never the
+# commands that file contributes. This is a closed shell-language capability
+# class, not a raw-text denylist: `_effective_cmd_index` first resolves command
+# position through assignments, redirections and transparent wrappers, and the
+# operand test below decides whether any external payload is handed to it.
+FILE_PAYLOAD_CMDS = frozenset({"source", "."})
 # Nesting past this cannot be shown safe, so it is refused rather than parsed.
 MAX_SHELL_DEPTH = 4
 
@@ -596,6 +602,30 @@ def _eval_payload(args):
     return " ".join(words) if words else None
 
 
+def _has_file_payload(args):
+    """Whether this current-shell carrier receives a file operand.
+
+    Redirections are shell plumbing rather than the filename the builtin
+    executes, and `--` only terminates option parsing. A bare carrier therefore
+    stays inert, while every actual operand closes the observable boundary:
+    its contents are absent from the command string and may change after the
+    verdict.
+    """
+    i = 0
+    while i < len(args):
+        if args[i] == ")":
+            return False
+        span = _redirection_span(args, i)
+        if span is not None:
+            i = span
+            continue
+        if args[i] == "--":
+            i += 1
+            continue
+        return True
+    return False
+
+
 def _carrier_payloads(tokens):
     """(every payload a carrier in this segment runs, script-not-in-string).
 
@@ -619,6 +649,13 @@ def _carrier_payloads(tokens):
             body = _eval_payload(tokens[i + 1:])
             if body is not None:
                 payloads.append(body)
+        elif tokens[i] in FILE_PAYLOAD_CMDS:
+            # Unlike `eval` and `-c`, there is no command-string argument to
+            # recurse into. Exact resolved words distinguish the shell builtins
+            # from an external path whose basename happens to match one; the
+            # operand names bytes the gate never receives, so an actual file
+            # payload can only close this boundary.
+            closed = closed or _has_file_payload(tokens[i + 1:])
     return payloads, closed
 
 
@@ -627,11 +664,11 @@ def _carrier_payloads(tokens):
 # send an agent hunting a path it never touched. Carries the remedy, because a
 # refusal an agent cannot act on is the one it routes around.
 CLOSED_SCRIPT_DENY = (
-    "a shell running a script the gate cannot see is denied: the bytes stand "
-    "outside this command — a file operand, an input redirection, a "
-    "substitution, or an fd 0 no here-string on that descriptor filled — so "
-    "they are never opened here and can change between this verdict and the "
-    "run. Spell the command "
+    "a shell running a file payload the gate cannot see is denied: the bytes "
+    "stand outside this command — a current-shell file payload, a shell script "
+    "operand, an input redirection, a substitution, or an fd 0 no here-string "
+    "on that descriptor filled — so they are never opened here and can change "
+    "between this verdict and the run. Spell the command "
     "inline (`bash -c '<command>'`) so it is judged, or make the edit with the "
     "Edit or Write tool. Report BLOCKED to the orchestrator if neither can "
     "express what you need."

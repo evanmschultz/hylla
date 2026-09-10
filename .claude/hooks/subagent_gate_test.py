@@ -43,6 +43,11 @@ FAKE_VALIDATOR = FAKE_ROOT / ".claude" / "skills" / "cascade" / "check_nodes.py"
 FAKE_AUDIT_SUITE = FAKE_ROOT / ".claude" / "hooks" / "agent_audit_test.py"
 AUDIT_LINK = FAKE_ROOT / "docs" / "cascades" / "gf_n29c_audit_link.py"
 
+# A real unreadable-to-the-gate payload for the current-shell carrier cases.
+# The gate receives only this path; the inline twin below supplies these same
+# bytes directly and therefore reaches the ordinary git verdict.
+FILE_PAYLOAD = FAKE_ROOT / "tg_f26_payload.sh"
+
 # A link onto that suite carrying the PINNED BASENAME, so nothing but the leaf's
 # own identity separates it from the suite — a name comparison would allow it.
 LEAF_LINK = FAKE_ROOT / "docs" / "cascades" / "agent_audit_test.py"
@@ -88,6 +93,7 @@ def _seed_fake_root():
     FAKE_VALIDATOR.parent.mkdir(parents=True, exist_ok=True)
     FAKE_VALIDATOR.write_text("", encoding="utf-8")
     FAKE_AUDIT_SUITE.write_text("", encoding="utf-8")
+    FILE_PAYLOAD.write_text("git push\n", encoding="utf-8")
     AUDIT_LINK.symlink_to(FAKE_AUDIT_SUITE)
     LEAF_LINK.symlink_to(FAKE_AUDIT_SUITE)
     COMPOSED_REAL.parent.mkdir(parents=True, exist_ok=True)
@@ -516,6 +522,33 @@ CASES = [
     ("bare eval carries nothing — GREEN/GREEN control", "eval", BUILD, "ALLOW"),
     ("eval as an ARGUMENT is not a carrier — GREEN/GREEN control",
      "rg -n eval crates/", BUILD, "ALLOW"),
+    # --- A current-shell file carrier has no command-string payload to re-enter.
+    # The file below contains `git push`, but its CONTENTS are absent from both
+    # spellings. The unconfined arm is the measured one: the confined arm's tool
+    # allowlist already refuses this class, so testing only that arm would leave
+    # the bypass looking closed before this ruling exists.
+    ("source cannot allow an unreadable file payload — THE FILE-PAYLOAD BYPASS",
+     f"source {FILE_PAYLOAD}", BUILD, "DENY-CLOSED-SCRIPT"),
+    ("dot cannot allow the same unreadable file payload",
+     f". {FILE_PAYLOAD}", BUILD, "DENY-CLOSED-SCRIPT"),
+    ("the same file payload inline reaches the git verdict",
+     "git push", BUILD, "DENY-GIT"),
+    ("the confined arm already refuses the source spelling",
+     "source docs/cascades/tg_f26_payload.sh", PLAN, "DENY"),
+    ("the confined arm already refuses the dot spelling",
+     ". docs/cascades/tg_f26_payload.sh", PLAN, "DENY"),
+    # GUARD: these controls read the identical file without handing its bytes to
+    # the shell parser. Both persona arms must keep ordinary file work available.
+    ("an unconfined persona may read the payload file — GREEN/GREEN control",
+     f"cat {FILE_PAYLOAD}", BUILD, "ALLOW"),
+    ("a confined persona may read the payload file — GREEN/GREEN control",
+     f"cat {FILE_PAYLOAD}", PLAN, "ALLOW"),
+    ("a bare source hands the shell no file payload — GREEN/GREEN control",
+     "source", BUILD, "ALLOW"),
+    ("a bare dot hands the shell no file payload — GREEN/GREEN control",
+     ".", BUILD, "ALLOW"),
+    ("a path merely ending in source is not the current-shell carrier",
+     f"{FAKE_ROOT}/source {FILE_PAYLOAD}", BUILD, "ALLOW"),
     # --- unterminated quotes: shlex cannot tokenise, so confinement is
     # unprovable and the segment fails closed.
     ("unterminated single quote denies",
