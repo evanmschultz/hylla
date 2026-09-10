@@ -89,6 +89,13 @@ check("a sizing_call fence does not sink the run",
                '```json\n{"sizing_call": "node.py sizing ... --prod-loc 0"}\n```\n'),
       [("HC-R2", {"title": "a"})])
 
+# Planners keep inventing `sizing*` names. `sizing` is the only writable field with that prefix, so
+# the whole family is skippable without chasing each spelling.
+check("an unforeseen sizing_* spelling is still skipped",
+      parse_md('## SB-A-R3\n\n```json\n{"title": "a"}\n```\n\n'
+               '```json\n{"sizing": {"prod_loc": 1}, "sizing_rederived": true}\n```\n'),
+      [("SB-A-R3", {"title": "a"})])
+
 check("a block with sizing AND another field is still a repair",
       parse_md('## GI-B2-2\n\n```json\n{"sizing": {"prod_loc": 70}, "title": "b"}\n```\n'),
       [("GI-B2-2", {"sizing": {"prod_loc": 70}, "title": "b"})])

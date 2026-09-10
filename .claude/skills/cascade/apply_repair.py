@@ -49,11 +49,6 @@ _NOT_A_NODE = re.compile(r"^\*\*SIZING\b.*\*\*\s*$")
 # one as a repair could only ever fail.
 _SIZING_KEYS = {"prod_symbols", "prod_loc", "test_loc", "prod_files"}
 
-# Planners also emit the sizing call itself as JSON, which is a command to run rather than fields to
-# write. Same disposition as a sizing tuple: no node repair consists of it, so reading one as a
-# repair could only fail.
-_NOT_REPAIR_KEYS = _SIZING_KEYS | {"sizing", "sizing_call"}
-
 # Fields node.py rewrites as whole lists, vs. as a single scalar. Anything outside both sets is
 # REPORTED AND SKIPPED rather than guessed at: silently dropping a field the planner authored is
 # the failure mode this tool exists to remove.
@@ -131,7 +126,11 @@ def parse(md_path):
             # marker is not needed to tell them apart. Planners emit this shape unprompted and the
             # unmarked spelling otherwise sinks the whole run beside it.
             _rest = {k for k in obj if k != "id"} if isinstance(obj, dict) else None
-            if _rest and _rest <= _NOT_REPAIR_KEYS:
+            # `sizing` is the ONLY writable field with that prefix, so a block built purely from
+            # `sizing*` keys plus the bare counts is a sizing artifact under any spelling a planner
+            # invents — `sizing_call`, `sizing_rederived`, the next one. Matching the family beats
+            # chasing each name, and cannot swallow a real field.
+            if _rest and all(k.startswith("sizing") or k in _SIZING_KEYS for k in _rest):
                 print("SKIP a sizing-only fence — landed by `node.py sizing`, which records the "
                       "basis and prints the drift this tool would discard")
                 pending = None
