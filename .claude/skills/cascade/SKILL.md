@@ -104,6 +104,15 @@ Read those there. What you must ACT on here:
    The former depth-≥3 condition is DELETED — `pdfcaps` was depth 2 and got no whole-tree check at all.
 3. **Build the droplets.** After the seal, ALL builders across ALL branches launch, subject only to
    `blocked_by`.
+   **RECONCILE FIRST — before any builder wave, unconditionally (DL-318).** Run `reconcile.py` and
+   byte-check the ready set: a droplet whose work is already in HEAD must be recorded LANDED rather
+   than dispatched. Measured 2026-09-10: SEVEN builders in one session each returned "already built",
+   one full cycle apiece to discover what `git log -S` shows in seconds. `ready.py` asks only "not
+   terminal, blockers complete" — never "is this already in the tree".
+   **The builder is `gpt-5.6-sol` via `codex exec`** — MEDIUM routine, HIGH on RISKY or complex
+   (DL-318). Render with `--persona builder --codex`, which emits the `apply_patch`-only write clause:
+   a codex builder holds no `Edit`, and `apply_patch` fails loud on a context mismatch exactly as
+   `Edit` does, while `sed -i`/`tee`/heredoc succeed SILENTLY having matched nothing.
 4. **Deterministic gate.** Every crate that received droplet edits runs `cargo xtask ci` once all
    droplets targeting it report complete. Fail → the enclosing planner writes fix directives and
    sets the causing droplets back to in-progress. Green siblings do not rebuild.
