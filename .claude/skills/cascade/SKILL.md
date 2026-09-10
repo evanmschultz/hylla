@@ -142,8 +142,12 @@ Per HYLLA.md §5, before accepting ANY delegated result:
 - **Re-derive every line number** an agent cites. Briefs and graphs drift.
 - **Zero graphify-first calls = process violation.**
 
-**Cross-family is mandatory on RISKY. Sol owns falsification** (HIGH on RISKY, MEDIUM routine) and
-is reached ONLY via headless `codex exec` — NOT the Agent tool:
+**Cross-family is mandatory on RISKY. FALSIFICATION SPLITS BY PHASE (DL-317): `gpt-6-astra` takes
+PLAN-QA, `gpt-5.6-sol` keeps BUILD-QA** (HIGH on RISKY, MEDIUM routine). **Cross-family decides the
+exception: where the PLANNER was astra, its plan-QA falsification goes to Sol or Opus instead** —
+DL-140's blind spot is about the PAIR, and the verdict's first line names both families so a
+same-family pair is visible rather than inferred. Both are reached ONLY via headless `codex exec` —
+NOT the Agent tool; swap `-m` for the phase:
 
 ```
 CARGO_TARGET_DIR=/private/tmp/hylla-gate \

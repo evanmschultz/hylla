@@ -12923,3 +12923,30 @@ MAJOR.
 
 *Falsifiable: a BLOCKING verdict whose finding names only a record field; a seal held with no
 finding meeting the bar above; a lens preamble carrying a grading constraint its pair does not.*
+
+## DL-317 · ASTRA TAKES PLAN-QA FALSIFICATION; SOL KEEPS BUILD-QA FALSIFICATION (dev-ruled 2026-09-10)
+
+The OpenAI credit exhaustion that forced the Opus fallback from 2026-09-08 is RESOLVED. Codex is
+live again — probed the same day, `gpt-6-astra` returned its token with `turn.completed` and exit 0.
+
+**THE SPLIT IS BY PHASE, and it is new.** DL-140 gave Sol every falsification lens. From this ruling:
+
+- **Planning** — `gpt-6-astra` via `codex exec`. Unchanged; DL-306 already made astra the primary.
+- **PLAN-QA falsification** — `gpt-6-astra`. This is the change.
+- **BUILD-QA falsification** — `sol`. Unchanged.
+- **Proof, both phases** — Opus. Unchanged.
+
+**Cross-family independence still binds and is what the split must not break.** A plan and the lens
+that attacks it may not come from one family, so an astra PLAN takes a lens that is not astra —
+DL-140's blind-spot measurement is about the PAIR, never about one model being unfit. Where a planner
+is astra, its plan-QA falsification goes to Sol or Opus; where the planner is Opus fallback, astra
+takes it. **Naming the model is not enough: the verdict's first line names the lens family AND the
+planner's, so a same-family pair is visible in the record rather than inferred later.**
+
+The Opus fallback remains DECLARED and reachable for both phases when `codex exec` is unavailable
+(exit 143 / CODEX_EXHAUSTED / an empty capture), and using it is not a violation — but it MUST be
+declared on the verdict's first line, exactly as DL-140 requires.
+
+*Falsifiable: a plan-QA falsification verdict from the same family as the planner that produced the
+plan; a build-QA falsification routed to astra while codex is live; a fallback verdict that does not
+declare the fallback on line 1.*
