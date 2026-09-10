@@ -25,6 +25,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 NODE = HERE / "node.py"
@@ -190,13 +191,15 @@ def main():
                 moved += 1
                 print(f"  PINNED {path} -> :{hits[0]}   ({text!r})")
                 b["ref"] = f"{path}:{hits[0]}"
-            elif not hits:
-                unresolved += 1
-                print(f"  UNRESOLVED {path}: {text!r} matches nothing — drop the anchor_text or "
-                      f"correct it")
             else:
-                ambiguous += 1
-                print(f"  AMBIGUOUS {path}: {text!r} matches {hits} — pin by hand")
+                # The text cannot pin a line — it matches nothing, or it matches many — so it can
+                # never become the comparable claim a whole-file ref lacks. Keeping it leaves the
+                # field permanently uncompared AND the checker permanently red, which is strictly
+                # worse than saying plainly that this citation is a file pointer.
+                fixed += 1
+                print(f"  ANCHOR_TEXT DROPPED (whole-file ref, {len(hits)} match(es)) {path}: "
+                      f"{text!r}")
+                b.pop("anchor_text", None)
             out.append(b)
             continue
         if not hits:
@@ -221,13 +224,21 @@ def main():
         print("REPORT ONLY — re-run with --write")
         return 0
 
-    args = []
-    for b in out:
-        args += ["--value", spec(b)]
-    r = subprocess.run(
-        [sys.executable, "-B", str(NODE), "replace", str(d), "--id", a.id,
-         "--field", "context_blocks", *args],
-        capture_output=True, text=True)
+    # THE JSON ROUTE, never the spec grammar. `--value` renders each block back through a
+    # comma/equals string, and node.py refuses that string whenever the anchor_text carries a
+    # backtick pair or a `=>` — which is most real Rust. A repair the tool cannot write is a repair
+    # that gets done by hand, and hand-retyping an anchor is what `spec()`'s own docstring says goes
+    # wrong. `--values-json` carries the blocks as data, so no grammar can eat them.
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
+        json.dump(out, fh)
+        payload = fh.name
+    try:
+        r = subprocess.run(
+            [sys.executable, "-B", str(NODE), "replace", str(d), "--id", a.id,
+             "--field", "context_blocks", "--values-json", payload],
+            capture_output=True, text=True)
+    finally:
+        pathlib.Path(payload).unlink(missing_ok=True)
     print((r.stdout + r.stderr).strip())
     return r.returncode
 

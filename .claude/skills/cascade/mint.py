@@ -17,6 +17,7 @@ flag at all and are written by a follow-on `replace --values-json`. A field the 
 this script drops is a silent hollow record, so each one is reported per node.
 """
 
+import argparse
 import json
 import pathlib
 import re
@@ -53,7 +54,7 @@ POST = ("seams", "unknowns")
 FENCE = re.compile(r"```json\s*\n(.*?)\n```", re.DOTALL)
 
 
-def records(src: pathlib.Path) -> list:
+def records(src: pathlib.Path, amending: bool = False) -> list:
     text = src.read_text()
     if src.suffix == ".json":
         return json.loads(text)
@@ -70,7 +71,10 @@ def records(src: pathlib.Path) -> list:
         # confusing usage dump, and minting a partial DUPLICATE of a real id is worse: it half-writes
         # a node that already exists. The record shape is what admits a block, and every rejection is
         # PRINTED, because a silent skip is how a planned node fails to exist.
-        if not (isinstance(obj, dict) and obj.get("id") and obj.get("structural_type")):
+        # An AMEND block carries an id and the corrected field and nothing else, so demanding the
+        # full record shape there would reject every one of them.
+        shaped = obj.get("id") if amending else (obj.get("id") and obj.get("structural_type"))
+        if not (isinstance(obj, dict) and shaped):
             print(f"skipped fenced block #{i + 1}: not a record (no id + structural_type)")
             continue
         out.append(obj)
@@ -83,13 +87,39 @@ def _tmp(obj, tmpdir) -> str:
     return str(f)
 
 
-spec = records(pathlib.Path(sys.argv[1]))
-cdir = sys.argv[2]
-cascade = sys.argv[3]
+ap = argparse.ArgumentParser(description=(__doc__ or "mint records").split("\n")[0])
+ap.add_argument("src", help="JSON array of node dicts, or planner markdown holding ```json blocks")
+ap.add_argument("dir")
+ap.add_argument("cascade")
+ap.add_argument("--amend", metavar="FIELD[,FIELD]",
+                help=("skip `create` and write ONLY these list fields onto records that already "
+                      "exist. The repair route: a planner returns a corrected field for a minted "
+                      "record, and re-minting is impossible because `create` refuses a duplicate id"))
+a = ap.parse_args()
+
+amend = [f.strip() for f in a.amend.split(",")] if a.amend else None
+spec = records(pathlib.Path(a.src), amending=bool(amend))
+cdir = a.dir
+cascade = a.cascade
 
 fails = 0
 with tempfile.TemporaryDirectory() as tmpdir:
     for n in spec:
+        if amend:
+            bad = []
+            for field in amend:
+                if field not in n:
+                    continue
+                p = subprocess.run(
+                    ["python3", "-B", NODE, "replace", cdir, "--id", str(n["id"]),
+                     "--field", field, "--values-json", _tmp(n[field], tmpdir)],
+                    capture_output=True, text=True)
+                if p.returncode != 0:
+                    bad.append(f"{field}: {(p.stderr or p.stdout).strip()[:200]}")
+            print(f"{n['id']:10} amended {[f for f in amend if f in n]}"
+                  + (f"  FAILED {bad}" if bad else ""))
+            fails += 1 if bad else 0
+            continue
         argv = ["python3", "-B", NODE, "create", cdir, "--cascade", cascade]
         for key, flag in SCALAR.items():
             if n.get(key) not in (None, ""):
