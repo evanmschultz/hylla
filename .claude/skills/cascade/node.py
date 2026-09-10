@@ -1316,6 +1316,15 @@ def cmd_supersede(a) -> None:
         # through them, taking 39 nodes out of the topological order.
         if n.get("target_id") == a.id:
             continue
+        # A COMPLETE NODE'S BLOCKER EDGE IS HISTORY, NOT SCHEDULING. It already waited, and what it
+        # waited on is a fact about the past. Repointing it asserts the node completed behind a
+        # record that did not exist at the time — and when the successor is still `pending`, that
+        # reads as a DL-212 breach the checker duly reports. Measured: five droplets in one cascade
+        # completed on 2026-09-08/09 behind a seal that was COMPLETE, then a seal supersession on
+        # 2026-09-10 moved their edges onto the pending successor. The tree then showed a barrier
+        # violation that never happened, and both an orchestrator and a proof lens believed it.
+        if n.get("status") == "complete":
+            continue
         repointed = [a.onto if b == a.id else b for b in blockers]
         if nid == a.onto:
             repointed = [b for b in repointed if b != a.onto]

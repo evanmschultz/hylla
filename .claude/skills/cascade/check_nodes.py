@@ -887,6 +887,14 @@ if len(seals) == 1:
     def rule_build_is_behind_the_seal(nid, n):
         if n.get("kind") != "build" or n.get("structural_type") != "droplet":
             return
+        # A TERMINAL DROPLET CANNOT DISPATCH, so "it may dispatch before planning closes" is FALSE of
+        # it and this rule has nothing to protect. The hazard is about SCHEDULING; a `complete` or
+        # `failed` droplet's blocker chain is history. Firing here demands that finished work be
+        # re-ordered behind a seal minted after it ran — which is either impossible or a lie, and a
+        # planner already recorded it as an accepted checker gap rather than adding a meaningless
+        # edge to a dead node.
+        if n.get("status") in ("complete", "failed"):
+            return
         if nid not in sealed:
             problems.append(f"{nid}: build droplet is not transitively blocked_by the seal "
                             f"{seals[0]!r} — follow its blocked_by chain and the barrier is "

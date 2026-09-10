@@ -663,6 +663,15 @@ RESULTS = [
          lambda d: edit(d, "PC-B1.json",
                         lambda n: n.__setitem__("blocked_by", ["PC-P0"])),
          needle="PC-B1: build droplet is not transitively blocked_by the seal"),
+    # A TERMINAL droplet cannot dispatch, so the scheduling hazard this rule protects against is
+    # false of it. Firing there demands that finished work be re-ordered behind a seal minted after
+    # it ran. Measured: five droplets that completed on 2026-09-08/09 behind a COMPLETE seal were
+    # reported as barrier violations after a seal supersession two days later.
+    case("[RB/GA] a COMPLETE builder off the seal's set is not a scheduling hazard", "RED",
+         lambda d: (edit(d, "PC-B1.json",
+                         lambda n: n.__setitem__("blocked_by", ["PC-P0"])),
+                    complete("PC-B1.json")(d)),
+         absent="PC-B1: build droplet is not transitively blocked_by the seal"),
 
     # --- a closeout waits on the build-QA twins of EVERY build droplet in its cascade ---
     case("[RB/GA] closeout naming zero build-QA twins", "RED",

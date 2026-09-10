@@ -2584,6 +2584,19 @@ R = [
          and node(d, "PC-SUP-build-qa-falsification")["blocked_by"]
          == ["PC-SUP", "PC-SUP-build-qa-proof"]),
 
+    # A COMPLETE NODE'S BLOCKER EDGE IS HISTORY. Repointing it asserts the node completed behind a
+    # record that did not exist then — and against a `pending` successor that reads as a DL-212
+    # breach the checker reports. Measured: five droplets showed a barrier violation that never
+    # happened, and an orchestrator and a proof lens both believed the tree over the timestamps.
+    case("supersede does not rewrite a COMPLETE node's blocker history", "OK",
+         "supersede", "--id", "PC-B1", "--onto", "PC-B2",
+         pre=[("block", "--id", "PC-P0", "--on", "PC-B1"),
+              ("set", "--id", "PC-P0", "--field", "status", "--value", "in_progress"),
+              ("outcome", "--id", "PC-P0", "--verdict", "supported", "--status", "complete",
+               "--ts", "2026-09-10", "--evidence", "completed behind the original blocker")],
+         after=lambda d: "PC-B1" in node(d, "PC-P0")["blocked_by"]
+         and "PC-B2" not in node(d, "PC-P0")["blocked_by"]),
+
     # The successor must not adopt ITSELF if it happened to be a child of the predecessor.
     case("supersede does not make the successor its own parent", "OK",
          "supersede", "--id", "PC-B1", "--onto", "PC-B2",
