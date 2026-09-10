@@ -23,6 +23,10 @@ import pathlib
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
+# `.claude/skills/cascade/` -> the worktree root. Rendered into the planner's invocation so the
+# brief carries an ABSOLUTE path: the relative spelling is refused, and a planner that hits that
+# denial reads it as "planners may not write records" and hands back an unapplied repair.
+REPO_ROOT = HERE.parent.parent.parent
 sys.path.insert(0, str(HERE))
 from node import LENS_PREAMBLE  # noqa: E402
 
@@ -51,7 +55,13 @@ WRITE_LENS = """DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER `docs/` — INCLUD
 
 WRITE_BUILDER = """DO NOT WRITE, CREATE OR MODIFY ANY CASCADE RECORD, and do not run `node.py`. You do not record your own outcome and you do not set your own status: a node that grades itself has no independent lens, and `complete` is terminal and cannot be repaired. The orchestrator lands your outcome. Your writes are CODE, inside the `paths` this record declares."""
 
-WRITE_PLANNER = """YOUR OUTPUT IS RECORDS, NOT PROSE. Create every child you decompose to by RUNNING `python3 -B .claude/skills/cascade/node.py create <dir> ...` — one call per child, with its full field set. A record you only describe in your report does not exist, and nobody will transcribe it for you.
+WRITE_PLANNER = """YOUR OUTPUT IS RECORDS, NOT PROSE. Create every child you decompose to by RUNNING `node.py create <dir> ...` — one call per child, with its full field set. A record you only describe in your report does not exist, and nobody will transcribe it for you.
+
+**INVOKE IT BY ABSOLUTE PATH, ALWAYS, and never with a leading `cd`:**
+
+    python3 -B {repo}/.claude/skills/cascade/node.py create {repo}/docs/cascades/<id> ...
+
+The relative spelling is REFUSED. Measured: a planner's `python3 -B .claude/skills/cascade/node.py block …` was denied, it read the denial as "planners may not write records", and it handed back an unapplied repair. The gate exempts this script by RESOLVED path, and your working directory is not guaranteed to be the repo root, so a relative path resolves to nothing it can recognise. `--help` is also refused for the same reason — read the argument parser in the file instead.
 
 Their QA twins are minted AUTOMATICALLY when the child is created; you never author, mint or run a QA node, and you never grade anything — not your own work and not a sibling's.
 
@@ -205,7 +215,8 @@ def render(rec, persona, note, cascade_dir, codex=False):
         io = IO_SHELL_BUILDER
     else:
         io = IO_SHELL
-    out.append(para("STANDING RULES", STANDING.format(io=io, write=write)))
+    out.append(para("STANDING RULES",
+                    STANDING.format(io=io, write=write.replace("{repo}", str(REPO_ROOT)))))
     if persona == "builder":
         out.append(para("YOUR ROLE", BUILDER))
     elif persona == "planner":

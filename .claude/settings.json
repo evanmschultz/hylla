@@ -5,9 +5,6 @@
   },
   "permissions": {
     "allow": [
-      "Bash(python3 -B .claude/skills/cascade/node.py:*)",
-      "Bash(python3 -B .claude/skills/cascade/check_nodes.py:*)",
-      "Bash(python3 -B .claude/skills/cascade/brief.py:*)",
       "Bash(pnpm *)",
       "Bash(git diff *)",
       "Bash(git status *)",
