@@ -83,6 +83,12 @@ check("a self-identifying block needs no heading of its own",
                '```json\n{"id": "HD-B2", "title": "b"}\n```\n'),
       [("HD-B1", {"id": "HD-B1", "title": "a"}), ("HD-B2", {"id": "HD-B2", "title": "b"})])
 
+# Planners also emit the sizing COMMAND as JSON. It is a thing to run, not fields to write.
+check("a sizing_call fence does not sink the run",
+      parse_md('## HC-R2\n\n```json\n{"title": "a"}\n```\n\n'
+               '```json\n{"sizing_call": "node.py sizing ... --prod-loc 0"}\n```\n'),
+      [("HC-R2", {"title": "a"})])
+
 check("a block with sizing AND another field is still a repair",
       parse_md('## GI-B2-2\n\n```json\n{"sizing": {"prod_loc": 70}, "title": "b"}\n```\n'),
       [("GI-B2-2", {"sizing": {"prod_loc": 70}, "title": "b"})])

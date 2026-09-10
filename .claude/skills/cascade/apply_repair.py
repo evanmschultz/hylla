@@ -49,6 +49,11 @@ _NOT_A_NODE = re.compile(r"^\*\*SIZING\b.*\*\*\s*$")
 # one as a repair could only ever fail.
 _SIZING_KEYS = {"prod_symbols", "prod_loc", "test_loc", "prod_files"}
 
+# Planners also emit the sizing call itself as JSON, which is a command to run rather than fields to
+# write. Same disposition as a sizing tuple: no node repair consists of it, so reading one as a
+# repair could only fail.
+_NOT_REPAIR_KEYS = _SIZING_KEYS | {"sizing", "sizing_call"}
+
 # Fields node.py rewrites as whole lists, vs. as a single scalar. Anything outside both sets is
 # REPORTED AND SKIPPED rather than guessed at: silently dropping a field the planner authored is
 # the failure mode this tool exists to remove.
@@ -126,7 +131,7 @@ def parse(md_path):
             # marker is not needed to tell them apart. Planners emit this shape unprompted and the
             # unmarked spelling otherwise sinks the whole run beside it.
             _rest = {k for k in obj if k != "id"} if isinstance(obj, dict) else None
-            if _rest and (_rest == {"sizing"} or _rest <= _SIZING_KEYS):
+            if _rest and _rest <= _NOT_REPAIR_KEYS:
                 print("SKIP a sizing-only fence — landed by `node.py sizing`, which records the "
                       "basis and prints the drift this tool would discard")
                 pending = None
@@ -137,9 +142,12 @@ def parse(md_path):
             if pending is None and isinstance(obj, dict) and "id" in obj:
                 pending = obj["id"]
             if pending is None:
+                # Name the block's keys: without them the operator cannot find which fence of a
+                # 700-line planner output is unlabelled, and the run refuses with nothing to act on.
+                _keys = ", ".join(sorted(obj)[:6]) if isinstance(obj, dict) else f"a {type(obj).__name__}"
                 sys.exit("a ```json block has no `**<id> — replacement fields**` heading above it "
                          "and follows one that is already used; refusing the whole run rather than "
-                         "guessing whether it repairs that node or none")
+                         f"guessing whether it repairs that node or none. The block carries: {_keys}")
             # A planner emits either ONE object under its heading, or an ARRAY of objects each
             # carrying its own `id`. Both are natural to write and both have arrived, so accepting
             # only the first shape rejects a correct repair. In the array form the element's own
