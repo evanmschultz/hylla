@@ -140,6 +140,12 @@ def main():
         b = dict(b)
         ref, text = b.get("ref") or "", b.get("anchor_text")
         path, _, lineno = ref.partition(":")
+        # A RANGE ref (`file:2907-2908`) is legal and common, and `int()` on the whole thing raised
+        # ValueError mid-sweep — which aborted the run and left every later block unexamined. The
+        # START anchors the citation; the SPAN is carried through a move so the range keeps its width.
+        start, _, end = lineno.partition("-")
+        span = (int(end) - int(start)) if (end.isdigit() and start.isdigit()) else 0
+        lineno = start
         lines = lines_of(repo, path)
 
         if text and lines:
@@ -210,8 +216,9 @@ def main():
             print(f"  AMBIGUOUS {path}: {text!r} matches {hits} — decide by hand")
         elif int(lineno) not in hits:
             moved += 1
-            print(f"  {path}:{lineno} -> :{hits[0]}   ({text!r})")
-            b["ref"] = f"{path}:{hits[0]}"
+            dest = f"{hits[0]}-{hits[0] + span}" if span else f"{hits[0]}"
+            print(f"  {path}:{lineno} -> :{dest}   ({text!r})")
+            b["ref"] = f"{path}:{dest}"
         else:
             fine += 1
         out.append(b)
