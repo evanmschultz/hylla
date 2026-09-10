@@ -2157,9 +2157,21 @@ R = [
          "--values-json", str(_json_file(["crates/a/src/lib.rs", "crates/b/src/lib.rs"])),
          after=lambda d: node(d, "PC-B1")["paths"]
          == ["crates/a/src/lib.rs", "crates/b/src/lib.rs"]),
-    case("seams is REPLACEABLE for the same reason", "OK",
+    # A seam is an OBJECT carrying three refs. Writing it as a string produces a record the
+    # validator rejects, so the string route must refuse rather than report OK.
+    case("seams is REPLACEABLE through --values-json, as objects", "OK",
+         "replace", "--id", "PC-B1", "--field", "seams",
+         "--values-json", str(_json_file([{"producer_ref": "a.rs:1", "consumer_ref": "b.rs:2",
+                                           "wire_ref": "c.rs:3"}])),
+         after=lambda d: node(d, "PC-B1")["seams"]
+         == [{"producer_ref": "a.rs:1", "consumer_ref": "b.rs:2", "wire_ref": "c.rs:3"}]),
+    case("seams through --value is REFUSED, naming the route that works", "REFUSE",
          "replace", "--id", "PC-B1", "--field", "seams", "--value", "hylla-doc/pdfium",
-         after=lambda d: node(d, "PC-B1")["seams"] == ["hylla-doc/pdfium"]),
+         out_has="needs --values-json"),
+    case("a seam missing a ref is REFUSED, not written", "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "seams",
+         "--values-json", str(_json_file([{"producer_ref": "a.rs:1"}])),
+         out_has="missing consumer_ref, wire_ref"),
     # A twin whose target is not in the directory cannot have a brief DERIVED, and carrying the
     # superseded one forward is the defect this seam exists to close — so the refusal is the
     # only remaining answer, and it writes nothing on its way out.

@@ -539,12 +539,30 @@ def cmd_replace(a):
                 block = {k: str(v).strip() for k, v in block.items() if v not in (None, "")}
                 _validate_block(block, a.values_json)
                 vals.append(block)
+        elif a.field == "seams":
+            # A seam is an OBJECT carrying three refs, so the stringifying branch below could only
+            # ever write a shape the validator rejects — a repair verb that can only produce an
+            # invalid record is worse than no verb, because it reports OK.
+            vals = []
+            for seam in raw:
+                if not isinstance(seam, dict):
+                    die(f"seams --values-json element is not an object: {seam!r}")
+                missing = [k for k in ("producer_ref", "consumer_ref", "wire_ref")
+                           if not seam.get(k)]
+                if missing:
+                    die(f"seams --values-json element is missing {', '.join(missing)}: {seam!r}")
+                vals.append({k: str(v).strip() for k, v in seam.items() if v not in (None, "")})
         else:
             vals = [v if isinstance(v, str) else json.dumps(v, ensure_ascii=False) for v in raw]
             vals = [v for v in vals if v.strip()]
             if len(vals) != len(raw):
                 die(f"--values-json held {len(raw)} element(s), {len(vals)} usable — the rest are "
                     f"blank. Nothing was written; re-issue the whole list")
+    # The string routes cannot express a three-ref object, so they would write a shape the
+    # validator rejects while reporting OK. Refusing here names the route that works.
+    if a.field == "seams" and not getattr(a, "values_json", None):
+        die("`replace --field seams` needs --values-json: a seam is an object carrying "
+            "producer_ref, consumer_ref and wire_ref, which --value cannot express")
     pieces = []
     if a.field in PATH_SHAPED and not getattr(a, "values_json", None):
         vals, pieces = _split(vals)
