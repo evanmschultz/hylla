@@ -28,7 +28,7 @@
         "mcp",
         "-m",
         "graphify.serve",
-        "/Users/evanschultz/Developer/hylla/hylla/main/graphify-out/graph.json"
+        "${HYLLA_GRAPH:-/Users/evanschultz/Developer/hylla/hylla/main/graphify-out/graph.json}"
       ]
     }
   }
