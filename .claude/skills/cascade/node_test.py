@@ -2099,6 +2099,15 @@ def regen_twins_refreshes_a_preamble_drifted_twin_whose_acceptance_matches() -> 
     return ok
 
 
+def _json_file(payload):
+    """A durable JSON file for a `--values-json` case. Not deleted: the case names it by path and
+    the runner reads it after this returns, so a context-managed temp would be gone by then."""
+    fh = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+    json.dump(payload, fh)
+    fh.close()
+    return pathlib.Path(fh.name)
+
+
 R = [
     # --- `rerun`: a refuted twin is terminal, so every dependent is stranded until it is
     # moved onto the replacement. The move is the step a human forgets. ---
@@ -2139,6 +2148,15 @@ R = [
          "--value", "the pdfium page-count ceiling is unmeasured above 10k pages",
          after=lambda d: node(d, "PC-B1")["unknowns"]
          == ["the pdfium page-count ceiling is unmeasured above 10k pages"]),
+    # `--values-json` carries each element whole, so the eaten-piece guard has nothing to measure
+    # and must not fire. It did: a 54-path scope the checker itself demanded was refused with
+    # "handed 0 comma piece(s), 54 usable", which is the guard comparing against a split that
+    # never ran.
+    case("a PATH_SHAPED field accepts --values-json without the split guard firing", "OK",
+         "replace", "--id", "PC-B1", "--field", "paths",
+         "--values-json", str(_json_file(["crates/a/src/lib.rs", "crates/b/src/lib.rs"])),
+         after=lambda d: node(d, "PC-B1")["paths"]
+         == ["crates/a/src/lib.rs", "crates/b/src/lib.rs"]),
     case("seams is REPLACEABLE for the same reason", "OK",
          "replace", "--id", "PC-B1", "--field", "seams", "--value", "hylla-doc/pdfium",
          after=lambda d: node(d, "PC-B1")["seams"] == ["hylla-doc/pdfium"]),

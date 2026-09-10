@@ -561,7 +561,10 @@ def cmd_replace(a):
     # costs one re-issue; accepting it costs a scope narrower than the author typed, reported
     # OK. Only PATH_SHAPED counts pieces: a comma in a clause or a validation step is PROSE
     # and stays one element, so counting there would shred the sentence it was measuring.
-    if a.field in PATH_SHAPED:
+    # Only the SPLIT route can lose a piece to a shell. `--values-json` carries each element
+    # whole, so `pieces` is legitimately empty there and comparing against it refuses a list that
+    # was never split — measured on a 54-path scope the checker itself demanded.
+    if a.field in PATH_SHAPED and not getattr(a, "values_json", None):
         _eaten(f"replace --field {a.field}", vals, pieces)
     f, n = load(pathlib.Path(a.dir), a.id)
     n[a.field] = vals
