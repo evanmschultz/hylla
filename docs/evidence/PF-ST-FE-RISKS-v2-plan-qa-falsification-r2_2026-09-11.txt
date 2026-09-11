@@ -1,0 +1,11 @@
+VERDICT: REFUTED
+
+- BLOCKING — [PF-FR-VITEST](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-FR-VITEST.json:10)’s negative control is nondiscriminating as specified. It changes `canonicalize` to return an outside-workspace root, but [search.ts](/Users/evanschultz/Developer/hylla/hylla/main/app/src/modules/ai/tools/search.ts:35) leaves absolute mocked hit paths unchanged, while [security.ts](/Users/evanschultz/Developer/hylla/hylla/main/app/src/modules/ai/lib/security.ts:198) checks only sensitive names/directories—not workspace containment. An ordinary allowed outside path therefore leaves the test passing, forcing the probe to reject a correct Vitest candidate. Choosing a protected outside path would test the deny-list, not the claimed workspace escape. Specify an exact mutation that observably reaches the assertion.
+
+- MAJOR — [PF-FR-BIOME](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-FR-BIOME.json:10) archives the hosted schema but never makes those schema bytes an assertion input. Its CLI cases test Biome’s internal parser; the selection leaf checks only schema-version alignment. Replacing the archived schema with incompatible bytes can leave every named assertion passing.
+
+- MAJOR — Parent sizing reports `test_loc: 300`, while the 12 executable descendants total 1,080 estimated test LOC; including the Cosmos planner totals 1,180.
+
+Measured shape: 13 work descendants—12 pending executable probes plus one pending Cosmos planner—covering 12 distinct risk keys, with plugin-log split across JS and Rust. There are 26 automatic QA twins. Current structural check: `nodes=289`, `qa_nodes=188`, `problems=0`, `advisories=19`, `RESULT: GREEN`; that does not cure the Vitest semantic defect.
+
+Graphify calls: 4. No cargo, sockets, repository mutations, or compatibility execution. Initial `git status --short` was empty; final status contains the concurrently created untracked `docs/evidence/PF-ST-FE-RISKS-v2-plan-qa-proof-r2_2026-09-11.txt`. I did not create or modify it.
