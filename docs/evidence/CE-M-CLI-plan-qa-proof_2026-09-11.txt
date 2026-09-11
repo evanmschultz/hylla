@@ -1,0 +1,23 @@
+VERDICT: SUPPORTED · node CE-M-CLI-plan-qa-proof · 0 BLOCKING, 3 MAJOR
+graphify calls: 2 (`graph_stats`, `query_graph`) — graph located `IngestMode` at `crates/hylla-cli/src/cmd/ingest.rs:L152`, then bytes read.
+NOT RECORDED (brief forbids writes, incl. node.py). Orchestrator lands outcome.
+
+RE-DERIVED ANCHORS — all resolve
+- `crates/hylla-cli/src/cmd/ingest.rs:152` `pub enum IngestMode {` ✓ (record anchor exact)
+- Variants `Full`/`Embeddings`/`Structural` :157/:159/:163; default `:211` `default_value_t = IngestMode::Full` ✓ (clause 3 "full remains default" supported)
+- `EnrichmentUnavailable` :190, raised `:293` before any read/write ✓ (clause 1 "omission still selects full … not a structural-only success when full unavailable" is falsifiable — mutate :293 to fall through → red)
+- Objective claim "CLI selects structural-only by WITHHOLDING the embedder" VERIFIED at `ingest.rs:361-372` (`embedding_dim.as_ref().filter(|_| embed_content)`; comment :361 says so verbatim). Claim the codebase does support.
+- `ce_structural_label_cli_execution` / `ce_structural_label_cli_presentation`: 0 source matches repo-wide ✓ exactly as validation_plan states. Both `-E` filters are single-term (no literal-bar `test(a|b)` defect).
+- Leaves are realizable in-file: prod `run()` already driven by in-file tests on real bage + on-disk libsql (`ingest.rs:738-761`); help already renderable in-process (`:1979 render_help`, `:2009 CommandFactory`).
+- CE-SEAL node exists; `blocked_by: []` on a plan ✓ (clause 5). Sibling boundaries coherent: CE-M-RUNTIME owns `hylla-ingest` intent, CE-M-STATE owns node/artifact absence fields — so CE-M-CLI's narrow scope is not a hole.
+- DL-320 read in full (`docs/MVP_DECISIONS_LOG.md:13026-13063`): item 4 keeps structural-only MVP when labelled — acceptance 1/2/3 conform; DL-319 :12983 residue (code embeds summary, nothing lost) untouched by this node. Three dev rulings held as unknowns, not decided ✓ (record `unknowns[0..2]`, clause 4).
+- Decomposes into observable leaves: YES — execution leaf (argv/default/run) and presentation leaf (formatted output + help), with a positive-control pair ("paired present-state output no longer asserts absence"), which stops an always-absent stub passing. No children exist yet.
+
+MAJOR (owed, does not hold the seal — DL-316 record-shape tier)
+1. `paths` omits `crates/hylla-cli/src/report.rs`, the actual landing site of the ingest human line: `Report::Ingest(IngestRunReport)` at `report.rs:29`, exit-code arm `:71`, `human()` composition `:78-125` reading `r.ingest.nodes_written` `:83`. Acceptance 2's "real formatted output" is only half-satisfiable inside `cmd/ingest.rs` (a builder can add a serde field to `IngestRunReport` and satisfy `--json` while the human line stays silent about absence — DL-320 item 4 forbids presenting such a graph as embedded). Repair text: add `"crates/hylla-cli/src/report.rs"` to `paths`, and add a serializer clause in `validation_plan[2]` for `report.rs` against any sibling touching it. Record's `validation_plan[1]` anticipates only a TEST landing file, not this PRODUCTION one.
+2. `sizing.prod_files: 1` under-derived — follows from (1); ≥2 files. `prod_symbols 4 / prod_loc 100 / test_loc 200` are stated separately ✓ and are estimates re-derived by build-QA per `unknowns[3]`.
+3. `seams: []` while the node's objective introduces an explicit-intent handoff to the runtime (CE-M-RUNTIME). The cross-segment intent type is a real seam and should be named so the two segments cannot mint rival shapes; today only `validation_plan[2]` ordering carries it.
+
+NO BLOCKING: no clause is unfalsifiable, no falsifier fails to discriminate, no cited symbol/line is fabricated, no claim exceeds what the bytes support.
+
+Shell-I/O directive: NONE received this session. No writes, no cargo, no socket bound; `rg -n` only, never `rg -r`.

@@ -1,0 +1,29 @@
+VERDICT: SUPPORTED · node CE-M-RUNTIME-plan-qa-proof · 0 BLOCKING, 3 MAJOR
+graphify calls: 3 (`graph_stats`, `query_graph`, `get_node RequestDigestInput`)
+NOT recorded (brief forbids all writes incl. node.py) — orchestrator lands outcome.
+
+ANCHORS — all 4 `existing` refs resolve at the EXACT cited lines (re-derived, `rg -n`):
+- `crates/hylla-ingest/src/pipeline.rs:1125` `if self.content_embedding.is_none() {` ✓
+- `crates/hylla-ingest/src/report.rs:1163` `pub struct IngestReport {` ✓ (`Serialize, Deserialize` at :1162)
+- `crates/hylla-ingest/src/pipeline/checkpoint_digest.rs:30` `pub(crate) struct RequestDigestInput<'a> {` ✓
+- `crates/hylla-storage-libsql/src/ingest_checkpoint.rs:109` `pub async fn apply_ingest_candidate(` ✓
+- `crates/hylla-storage/src/traits.rs` exists; justified by `IngestCheckpoint:1302`, `IngestDigest:1218`
+
+CLAIMS RE-DERIVED (VERIFIED)
+1. "Replace inference from missing content_embedding with explicit intent" — true. pipeline.rs:1125-1130 infers vectorless from `content_embedding.is_none()`; zero-eligible + missing runtime silently succeeds today. `rg -ln "pub enum .*Mode" crates/hylla-ingest/src/` = 0 hits: hylla-ingest holds NO mode type.
+2. Unknown #5 "Vectorless alone cannot identify structural-only intent" — VERIFIED at `checkpoint_digest.rs:238-241`: `Vectorless{nodes_seen}` encodes `u8(0)+count` only; no mode byte anywhere in `encode_embedding_request` (:232-272). So clause-3's "exact mode participates in canonical request identity" is a real unbuilt requirement, not a restatement.
+3. GUARD 4 "Full remains default" — `cli/src/cmd/ingest.rs:211 default_value_t = IngestMode::Full`; exhaustive match :292-296; mcp `tools/ingest.rs:671-673`. DL-320 item 4 (log:13050-13057) ratifies structural-only as MVP when labelled ⇒ clause 1's "successful publication" is a mandated behaviour change from today's `MissingEmbeddingDeclaration` reject (:1128), not a contradiction.
+4. Validation-plan hazard is real and pre-empted: `--mode full` refuses BEFORE the pipeline (cli:293, mcp:671), which is exactly what plan line 2 warns would make a cross-mode replay "fail earlier". Grounded.
+5. Proposed filters select 0 today as stated — `rg` for `ce_structural_label_{admission,receipt,replay}` = zero hits across `crates/`.
+6. Clause 3's applied/finalized split is real: `apply_ingest_candidate:109` and the finalize/`result_receipt` path (`ingest_checkpoint.rs:214-247`).
+
+DECOMPOSITION — acceptance DOES decompose into three independent one-oracle leaves, each with a distinct discriminating observable: (1) `ingest()` Ok/Err admission result, (2) `IngestReport` serde round-trip fields, (3) reopened-libsql checkpoint replay vs digest identity. Clause 3's "conflict OR new legitimate request" disjunction still excludes exactly one outcome (a replayed structural-only receipt), so it can fail. No children minted yet.
+
+MAJOR (owed, does not hold the seal — DL-316)
+- M1 `seams: []` while the objective states cross-segment producer/consumer coupling (CE-M-STATE metadata in, CE-A refusal coordination). Parent CE-M carries two seam entries; this segment carries none. Shape gap.
+- M2 `paths` names no PRODUCER of the explicit intent. Two independent enums exist — `crates/hylla-cli/src/cmd/ingest.rs:152` and `crates/hylla-mcp/src/tools/ingest.rs:332` — each collapsing mode to bool/`Option` before the pipeline. Carried as unknown #5 + pre-seal path widening, and GUARD 6 orders presentations after, so not BLOCKING; but the carrier decision has no owning path today.
+- M3 Sibling path collision unresolved at record level: `pipeline.rs` (CE-M-STATE, CE-A-ADMISSION, CE-A-REPLAY, CE-A-REPORT), `checkpoint_digest.rs`/`ingest_checkpoint.rs` (CE-A-REPLAY, CE-A-ADMISSION), `report.rs` (CE-A-REPORT), `traits.rs` (CE-M-STATE). GUARD 6 defers to descendant `blocked_by`; plan-level `blocked_by: []` is correct per that guard, so this is a tracked obligation, not a defect.
+
+PROCESS
+- No shell-I/O-preference instruction received this session (reporting its absence as required).
+- Disclosure: one of my Bash commands accidentally carried a leading `python3 -B -c` fragment; the permission gate REFUSED it, I did not retry any spelling and used `rg` instead. No `cat`/`head`/`sed`/heredoc used; no sockets bound; zero writes anywhere.

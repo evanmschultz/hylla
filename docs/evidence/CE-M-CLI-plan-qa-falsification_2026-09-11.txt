@@ -1,0 +1,17 @@
+VERDICT: REFUTED
+
+- **BLOCKING — presentation combines two unrelated observables.** The proposed single `ce_structural_label_cli_presentation` leaf combines static Clap help with dynamic result formatting ([CE-M-CLI.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-M-CLI.json:20)). They have independent production paths and falsifiers. Decompose into execution, result-output, and bounded help-recognizer leaves.
+
+- **BLOCKING — real formatted output is unreachable within declared scope.** The only declared path is `cmd/ingest.rs` ([CE-M-CLI.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-M-CLI.json:15)), while default human output is produced by private `Report::human` in [report.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-cli/src/report.rs:76) and printed through [main.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-cli/src/main.rs:24). Adding absence fields in `ingest.rs` could fix JSON serialization while leaving the default human CLI output unchanged. Add `src/report.rs` and an appropriate test landing path; the record’s instruction to repair later does not make the present oracle reachable.
+
+- **MAJOR — the explicit CLI→runtime dependency has no recorded seam.** `seams` is empty despite the objective requiring explicit intent to cross into CE-M-RUNTIME. This is record-shape debt, not an additional substantive blocker.
+
+Re-derived counts: 5 acceptance clauses (2 ORACLE, 3 GUARD); 1/1 declared path exists; 2 anchors (1 resolving existing, 1 proposed-new); 3 validation entries; 4 unknowns preserving all three required developer holds; 0 seams; 0 implementation children. Both proposed test symbols currently have zero matches. Recorded `prod_files: 1` matches; LOC and symbol figures remain estimates. The QA record’s `comments` array is empty.
+
+[Graphify](https://github.com/safishamsi/graphify) calls: **4**. No Cargo, sockets, writes, or mutations. Final `git status --short` has no tracked changes and three pre-existing untracked evidence files:
+
+```text
+?? docs/evidence/CE-D-plan-qa-falsification-r2_2026-09-11.txt
+?? docs/evidence/CE-P-plan-qa-falsification-r2_2026-09-11.txt
+?? docs/evidence/CE-V-plan-qa-falsification-r2_2026-09-11.txt
+```

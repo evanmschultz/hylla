@@ -1,0 +1,29 @@
+VERDICT: SUPPORTED · node `CE-M-MCP-plan-qa-proof` · 0 BLOCKING, 2 MAJOR, 2 MINOR
+graphify calls: 2 (`graph_stats`, `query_graph`). Shell-I/O-preference instruction: **none received** this session.
+Not recorded (brief forbids writes, incl. `node.py`) — orchestrator lands outcome.
+
+**Anchors re-derived, all resolve byte-exact**
+- `crates/hylla-mcp/src/tools/ingest.rs:332` = `pub enum IngestMode {` ✓
+- `crates/hylla-cli/tests/serve_audit_wired.rs:35` = `fn serve_wires_the_audit_query_store() {` ✓; real-binary stdio pattern confirmed at `:51` `Command::new(env!("CARGO_BIN_EXE_hylla"))` + `Stdio::piped()` ✓
+- `crates/hylla-cli/tests/serve_ingest_mode.rs` absent → `anchor_state:"new"` correct ✓
+
+**Claims re-derived against bytes**
+- `IngestMode` = Full(default)/Embeddings/Structural, `ingest.rs:330-344`; `#[serde(default)] pub mode` `:374-375`; omitted→Full is real, not doc-only.
+- Omitted/explicit `full` → `IngestToolError::EnrichmentUnavailable`, refused ahead of any read/write, `ingest.rs:670-673` + `:98-113`; mapped `invalid_params` `:149-151`. So "omitted mode retains full and cannot silently succeed as structural-only" is SUPPORTED by current code, and validation_plan[2] correctly says preserve it.
+- `IngestOutput` today carries `content_embedded/content_rejected_over_cap/... : Option<…>` (`:539-595`) and NO summaries-absence field → ORACLE 2 requires real production work, inside this segment's own path. Sizing (4 sym / 100 prod LOC / 1 file) is consistent with that.
+- ORACLE 1's "explicit structural on eligible source and observes success" is NOT satisfiable today: `crates/hylla-ingest/src/pipeline.rs:1126-1128` returns `MissingEmbeddingDeclaration` for `eligible_nodes > 0`. That change is owned elsewhere — `CE-A-ADMISSION.json` acceptance[1] verbatim owns it — and CE-M-MCP validation_plan[3] names the CE-A dependency. Consistent, not a defect.
+- DL-320 item 4 (`docs/MVP_DECISIONS_LOG.md:13050-13057`) read in full: structural-only stays MVP **when labelled** in nodes, artifact metadata, docs AND tool docstrings. Docstring half is correctly split to `CE-M-TOOLS-LIST`, which really is `blocked_by:["CE-SEAL","CE-M-MCP","CE-M-CLI","CE-M-GUIDANCE"]` and shares both paths → the objective's serialization claim VERIFIED. DL-319's surviving clauses unaffected.
+- Three DEV-RULINGs carried as unknowns[0..2] + GUARD 4; none decided. ✓
+- No cycle: `CE-SEAL.blocked_by` is QA twins only (incl. this node at `:38-39`); TOOLS-LIST→CE-SEAL→twins is acyclic.
+- Zero children (`rg -l --no-ignore '"parent": "CE-M-MCP"'` → exit 1). CE-SEAL's jq recognizer (`CE-SEAL` validation_plan[0]) machine-rejects exactly this state, so GUARD 5's recursion obligation is enforced, not prose.
+
+**Does the acceptance decompose into observable leaves?** Yes. Two named real-binary tests (`ce_ingest_mode_execution`, `ce_ingest_mode_result`) in a new file on a byte-verified stdio pattern; each discriminates (a refusal→success flip or a label removal reddens them). No clause is unfailable; clauses 3/4/5 are guards that only say NO.
+
+**MAJOR-1 (record shape, owed, non-blocking DL-316).** ORACLE 1 loads ONE named leaf with THREE distinct falsifiers — explicit-structural-succeeds, omitted-mode-refuses, embeddings-loud-failure-preserved — while validation_plan[0] pins "exactly 1 executed test". At leaf mint that droplet violates DL-241's one-oracle bar; the clause's own "Split from execution if a different falsifier serves it" must be applied to ORACLE 1 too, not only to ORACLE 2.
+
+**MAJOR-2 (record shape).** `seams: []` while ORACLE 1 depends on a real cross-segment producer→consumer edge (`hylla-ingest/src/pipeline.rs:1126` admission → MCP structural publish, owned by `CE-A-ADMISSION`). Parent `CE-M` records seams; this segment records none. Dependency survives only in validation_plan[3] prose.
+
+**MINOR-1.** ORACLE 2's "supported present-state control" is unqualified: on this surface a **summaries-present** control is unreachable (`full` always refuses, `ingest.rs:671`), so only an **embeddings-present** control is producible. Leaf mint must name which half.
+**MINOR-2.** `sizing` is planner estimate over entirely new code; no drift derivable this round (nothing measurable exists). Stated: 4 / 100 prod LOC / 330 test LOC / 1 prod file.
+
+Gate refusals encountered (no effect on result): two `cd`-prefixed Bash calls refused by the planner/QA allowlist; re-issued with absolute paths.

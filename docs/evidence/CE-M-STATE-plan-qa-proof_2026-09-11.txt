@@ -1,0 +1,43 @@
+VERDICT: SUPPORTED-WITH-FINDINGS · node CE-M-STATE-plan-qa-proof · 1 BLOCKING, 2 MAJOR, 1 MINOR
+Nothing written anywhere (no `node.py`, no files, no cargo). Graphify calls: 5 (`graph_stats`, `query_graph`, `get_node` ×2, `get_neighbors`).
+Shell-I/O-preference instruction: **NOT received** this session (reporting absence per brief §6).
+
+## VERIFIED — what holds
+- All 4 `existing` anchors resolve byte-exact: `crates/hylla-model/src/node.rs:572` `pub struct Node {`; `crates/hylla-storage/src/traits.rs:40` `pub struct ArtifactMeta {`; `crates/hylla-storage-libsql/src/artifact.rs:33` `pub async fn upsert_artifact(`; `artifact.rs:181` `pub async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, LibsqlError> {`. All 5 `paths` files exist.
+- ORACLE 2 is a **real, discriminating oracle with a built-in positive control**. `artifact.rs:52-56` INSERTs exactly `(artifact_id, branch, display_name, latest_version)`; `artifact.rs:185` SELECTs exactly `display_name, latest_version`; `traits.rs:40` `ArtifactMeta` carries only those two. "unchanged SQL fails" is TRUE — an absence-readback assertion cannot pass without column + migration + field + reconstruction. Close/reopen defeats a cache-only pass.
+- Contract maps exactly onto DL-320 item 4 (`docs/MVP_DECISIONS_LOG.md:13050-13057`): nodes AND artifact metadata carry fields stating absence. DL-319 residue (code embeds summary, non-code embeds content+summary, nothing lost) is untouched by this node — correctly.
+- GUARD 3 is substantive, not decorative: `node.rs:581` `enrichment: Option<Enrichment>` today means "absent OR not-yet", exactly the legacy/unknown conflation the guard forbids asserting through.
+- Three dev rulings held as named unknowns, never decided (`unknowns[0..2]` + GUARD 5).
+- Sizing stated and separated (10 sym / 250 prod / 390 test / 5 files). `validation_plan[0]` correctly declares 0-selection at planning and demands exactly-one-selected post-implementation; it does NOT use the broken `test(a|b)` union spelling.
+
+## BLOCKING-1 — ORACLE 1's precondition is produced by CE-M-RUNTIME, which this record orders AFTER it
+VERIFIED at `crates/hylla-ingest/src/pipeline.rs:1125-1130`:
+```rust
+if self.content_embedding.is_none() {
+    let eligible_nodes = eligible_content_count(&cs.nodes);
+    if eligible_nodes > 0 {
+        return Err(IngestError::MissingEmbeddingDeclaration { eligible_nodes });
+    }
+}
+```
+Today an ingest of **eligible document content** with no embedder is REFUSED; `crates/hylla-cli/src/cmd/ingest.rs:361-364` states it in-tree ("structural serves only walks that carry none"). There is no explicit structural intent in `hylla-ingest` — `rg` finds `IngestMode::Structural` only in `hylla-cli` and `hylla-mcp`.
+
+CE-M-STATE ORACLE 1 requires that ingest to **succeed**. The mechanism that makes it succeed is owned elsewhere: `CE-M-RUNTIME.json:10` "Replace inference from missing content_embedding with explicit intent", its ORACLE 1 (`:27`) "explicitly selected structural-only, observing successful publication without embedding runtime", anchored at `pipeline.rs:1125` (`CE-M-RUNTIME.json:36-38`), and its `unknowns[4]` "choose one public/shared explicit intent carrier".
+
+Yet CE-M-STATE `acceptance[5]` states "Representation/state producers precede admission/receipt consumers" and `validation_plan[2]` "order CE-M-RUNTIME consumers **after** these state leaves"; CE-M-RUNTIME `validation_plan[2]` agrees ("CE-M-STATE leaves, then these consumers"). Both records place STATE first.
+
+Consequence if built as written: the STATE node-leaf builder either STOPS BLOCKED (its named oracle `ce_structural_label_node_reload` cannot pass), or implements the explicit-intent carrier itself in `pipeline.rs` — a file both segments claim — producing a duplicate/conflicting intent representation that CE-M-RUNTIME ORACLE 1 then grades. That is wrong code, not a record-shape gap.
+
+OWED REPAIR (either, not both): (a) the node-state leaf carries a real `blocked_by` on the CE-M-RUNTIME admission leaf, with STATE still freezing the absence representation first; or (b) ORACLE 1's instrument narrows to the node write → close/reopen → read path (mirroring ORACLE 2's shape) so admission is genuinely out of scope, matching its own clause "separate from mode admission".
+
+## MAJOR-1 — `paths` do not cover where the node-state fix lands
+A persisted `Node` field must be written and read by the libsql adapter. `rg -n "INSERT INTO nodes"` + `rg -ln enrichment crates/hylla-storage-libsql/src/` put those sites in `apply.rs`, `reads.rs`, `promote.rs`, `advance.rs`, `reconcile.rs` — **none in `paths`** (node.rs, pipeline.rs, traits.rs, schema.rs, artifact.rs). Mitigated, not cured: `validation_plan[1]` ("a model-only serde roundtrip is insufficient... If necessary landing files are outside paths, repair scope before seal") and `unknowns[3]` name the obligation pre-seal. Not BLOCKING because no builder is dispatched against these paths from a plan node — but the descendant mint MUST widen or the leaf is unbuildable.
+
+## MAJOR-2 — ORACLE 1 carries two dependencies, so it is not cleanly one-oracle
+"An absent-to-present control through CE-V clears obsolete absence claims" makes the node leaf depend on CE-V (`CE-V-REP.json:16-18`, `CE-V-LIFECYCLE.json:15-21` both own `node.rs`/`traits.rs`) *in addition to* CE-M-RUNTIME. Combined with BLOCKING-1 the leaf has two cross-segment producers. Either split the absent-to-present control into its own leaf or state it as a post-CE-V follow-on.
+
+## MINOR-1 — second `artifacts` INSERT not enumerated
+`artifact.rs:131-139` `advance_artifact_latest_version` INSERTs the same four columns and reconstructs `ArtifactMeta` via `RETURNING display_name, latest_version`. A new NOT NULL absence column breaks it. ORACLE 2's "artifact.rs INSERT/update SELECT and reconstruction" is broad enough to cover it and `artifact.rs` is in `paths`; naming it would remove the ambiguity.
+
+## Answer to the brief's question
+CE-M-STATE has **no children yet** (only its two twins). Its acceptance **does** decompose into observable leaves — two genuinely independent readback observables, one of which (artifact) is already fully instrumented and self-falsifying. The node observable is well-chosen but its instrument is over-scoped past its own declared ordering position; fix that edge or narrow the instrument and the sub-plan is seal-ready.

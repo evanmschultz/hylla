@@ -1,0 +1,13 @@
+VERDICT: REFUTED
+
+- **BLOCKING — The desktop frontend-to-Tauri bridge remains ungraded.** `CE-D-UI-GLOBAL` and `CE-D-UI-OVERRIDE` exercise HTTP through Playwright; the native leaves begin at Rust IPC dispatch. No leaf owns or runs [client.test.ts](/Users/evanschultz/Developer/hylla/hylla/main/app/src/lib/hylla/client.test.ts:1), despite the distinct Tauri branch in [client.ts](/Users/evanschultz/Developer/hylla/hylla/main/app/src/lib/hylla/client.ts:309). A wrong Tauri command name or Tauri-only field drop can therefore pass every prescribed oracle while breaking the actual desktop control. Add a separate Tauri-client transport leaf with a mutation that must turn its Vitest oracle red.
+
+- **BLOCKING — `max_input_chars` can be silently erased by the actual model editor.** `CE-D-UI-GLOBAL` promises to expose the new capacity but omits `AlgoModelsPanel.tsx`. That editor reconstructs rows field-by-field and explicitly documents that omitted fields are erased ([AlgoModelsPanel.tsx](/Users/evanschultz/Developer/hylla/hylla/main/app/src/settings/sections/AlgoModelsPanel.tsx:81)). Its draft and `toWire` inventories contain no future `max_input_chars`. Editing another model field would therefore delete the capacity, turning a known incompatibility into “unknown,” while the chunk-settings E2E remains green. Add a one-oracle model-capacity UI leaf covering declaration preservation and incompatible-size refusal.
+
+- **MAJOR — Native IPC harness prerequisite is unowned.** The standard Tauri dispatch utilities are feature-gated, while [Cargo.toml](/Users/evanschultz/Developer/hylla/hylla/main/app/src-tauri/Cargo.toml:22) enables only `protocol-asset`; none of the four native leaves owns the manifest or names another runnable dispatch harness.
+
+- **MAJOR — Round-2 grading-record shape is still empty.** Its `paths`, validation, unknowns, seams, and `comments` are empty. `CE-D.json` also has no comments, contrary to the orchestrator note; the repair exists in rewritten fields and children instead.
+
+Counts re-derived: 31 paths = 26 production/config + 5 test paths; the two absent paths are honestly marked new. CE-D has 21 implementation/planning children: 20 build droplets and one construction segment. All 7 parent anchors and all 44 existing anchors across CE-D and those children resolve. The three developer rulings remain named unknowns.
+
+Graphify calls: **3**, using the [graphify skill](/Users/evanschultz/.codex/skills/graphify/SKILL.md). No cargo, writes, sockets, or mutations. Final `git status --short` contains only the unrelated untracked `docs/evidence/CE-V-plan-qa-falsification-r2_2026-09-11.txt`.

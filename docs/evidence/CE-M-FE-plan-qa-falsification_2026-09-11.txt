@@ -1,0 +1,11 @@
+VERDICT: REFUTED
+
+- BLOCKING — Production ingest can still leave artifact metadata stale. The artifact oracle only requires `listArtifacts` readback of already-persisted states; sibling storage coverage uses direct `upsert_artifact`/`get_artifact`. Neither forces production ingest to write those states. Today finalization only updates `latest_version` or inserts the four existing columns at `crates/hylla-storage-libsql/src/ingest_checkpoint.rs:367-385`. Tests could pass while structural-only ingest never persists absence, violating DL-320. Require the artifact leaf to perform production structural-only ingest and a supported present transition before refreshing `listArtifacts`.
+
+- BLOCKING — The GraphPage oracle does not prevent selector echo. A UI can label absence directly from the selected mode while ignoring the returned state and still pass the stated structural/present sequence. This is especially material because Rust `IngestSummary` exposes `embedded` at `crates/hylla-fe-api/src/dto.rs:415`, while the TS interface currently omits it, and `GraphPage.tsx:59-64` only consumes `nodes_written`. Require a constant-selector control whose production result changes absent→present, or an equivalent mutation proving dropped/ignored result metadata fails.
+
+- MAJOR — Caller/path inventory remains incomplete. Adding a Rust request field affects 24 `IngestRequest` construction sites: 22 in `api.rs`, one Tauri site, and the omitted production seed caller in `crates/hylla-fe-api/src/bin/devserver.rs:553`; GraphPage is the sole TS caller. The record acknowledges this inventory debt, so it is not independently blocking under DL-316.
+
+Measured: 9/9 production paths exist; the proposed E2E file is absent as expected; 5/5 existing anchors resolve and the new-file anchor is absent; all three proposed test-title matches are zero; direct children = 0. The four clauses do describe separate host, GraphPage, artifact, and node leaves, but none has been minted. All three developer rulings remain explicitly unknown. Sizing `14/330/520/9` is still a planner estimate; only the 9 production files are presently byte-measurable.
+
+Graphify calls: 4. No cargo, writes, sockets, or mutations. Final tracked `git status` and `git diff --stat` were empty; full status showed only externally created untracked `docs/evidence/*` files.
