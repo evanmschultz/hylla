@@ -1,0 +1,16 @@
+VERDICT: REFUTED  
+LENS: gpt-5.6-sol · PLANNER: gpt-6-astra
+
+- **BLOCKING — Eligible build-surface nodes are unowned and untested.** Production ingest independently creates whole-file nodes for lockfiles, GitHub Actions workflows, and Dockerfiles ([pipeline.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/pipeline.rs:1073)). Those nodes have `content: None` and nonempty whole-file locators ([lockfile.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/surfaces/lockfile.rs:220)); `embedding_eligibility` therefore classifies them as eligible ([node.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-model/src/node.rs:470)). CE-P covers only code, Markdown, and loaded documents and names no `surfaces/*` path ([CE-P.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-P.json:35)). Consequently an oversized `Cargo.lock`, workflow, or Dockerfile can remain one node and be rejected/aborted while every planned CE-P fixture passes. This breaks root clauses 2 and 4. Add explicit parsing/chunk ownership and vector-kind handling for all three surface producers.
+
+- **MAJOR — Inter-segment seams are prose-only.** CE-D→CE-P parsing budget, CE-P→CE-V chunk production, and CE-P/CE-V→CE-A publication completeness are named in prose, but every segment has `seams: []`. This is owed record structure, not the substantive refutation above.
+
+- **MAJOR — DL-319’s documentation recommendation has no owner.** DL-319 requires README/docs to recommend a search-useful size below the technical maximum ([MVP_DECISIONS_LOG.md](/Users/evanschultz/Developer/hylla/hylla/main/docs/MVP_DECISIONS_LOG.md:13000)). CE-D mentions it only as a guard and names no documentation path or observable.
+
+- **MAJOR — Sizing file counts are misclassified.** Re-derived from listed paths: CE-D `10/10`, CE-P `10/13`, CE-V `13/13`, CE-A `5/6`, CE-M `4/4` listed production files versus declared `prod_files`. The five segments contain 30 unique production files and 4 unique test files. Root CE’s meta-plan `0` is correct. Symbol/LOC/test-LOC figures remain forward estimates until leaves exist; no count affected the verdict.
+
+The original gap claims otherwise re-derived: compiled character chunking, raw-code embedding, absent summary-vector purpose, lossy Markdown/paper coverage, all-rejected publication, and structural-only CLI/MCP exposure are supported. DL-319 ownership is otherwise singular: 1–2 CE-D; 3–4 and byte coverage CE-P; 5–6 CE-V; DL-161 zero-success publication CE-A; mode removal CE-M.
+
+The narrow embeddings-mode summary source remains a genuine developer ruling, but CE-V and CE-SEAL already carry it explicitly, so it is not an additional plan defect.
+
+Graphify calls: **5** — 2 queries and 3 explains. No cargo, sockets, code changes, docs writes, or falsifier mutations. Initial worktree status was clean; final status shows `?? docs/evidence/CE-plan-qa-proof_2026-09-11.txt`, created concurrently at the proof-lens timestamp, not by this lens.
