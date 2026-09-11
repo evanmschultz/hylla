@@ -1,0 +1,13 @@
+VERDICT: REFUTED
+
+- **BLOCKING — CE-SEAL cannot detect missing recursive plans.** CE-D/P/V/A/M promise recursion, but currently have zero descendants. The named recognizer nevertheless returns `GREEN` (`nodes=27 qa_nodes=18 problems=0`). `require_children_complete` does not enforce completion ([methodology](/Users/evanschultz/Developer/hylla/hylla/main/docs/CASCADE_METHODOLOGY.md:526)), so the seal’s claim that missing decomposition prevents release is non-discriminating ([CE-SEAL](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-SEAL.json:32)).
+
+- **BLOCKING — CE-M cannot round-trip artifact absence metadata within its edit scope.** CE-M requires persisted artifact metadata and reload but omits `crates/hylla-storage-libsql/src/artifact.rs` from its paths ([CE-M](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-M.json:14)). That omitted file owns both [`upsert_artifact`](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-storage-libsql/src/artifact.rs:33) and [`get_artifact`](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-storage-libsql/src/artifact.rs:181), including their fixed SQL columns. A scoped builder cannot make the new metadata persist and read back.
+
+- **MAJOR — All 12 current plan-QA twins remain generic stubs.** Each has empty `context_blocks` and comments, and none names an independently derived “most-likely-wrong,” contrary to the QA-record contract ([methodology](/Users/evanschultz/Developer/hylla/hylla/main/docs/CASCADE_METHODOLOGY.md:550)). This is a record-shape defect, so it does not independently hold the seal under DL-316.
+
+Counts re-derived: production files D/P/V/A/M/R = `23/16/16/5/18/2`; test paths = `0/4/0/1/0/1`; 51 unique production paths and 6 unique test paths. All 20 existing anchors resolve; CE-R’s sole absent path is correctly marked `new`. Symbol/LOC/test-LOC values remain planner estimates because build leaves and deltas do not yet exist.
+
+Graphify calls: **3**. No cargo, writes, sockets, or mutations. `git status --short` is clean.
+
+[^1]: Process followed the [Graphify skill](/Users/evanschultz/.codex/skills/graphify/SKILL.md).

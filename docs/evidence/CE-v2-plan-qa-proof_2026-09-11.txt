@@ -1,0 +1,89 @@
+VERDICT: SUPPORTED · node CE-v2-plan-qa-proof · 0 BLOCKING, 5 MAJOR, 2 MINOR
+lens: proof (Opus); planner: astra. Nothing was written anywhere. I did not use node.py `outcome` because the brief forbids it, so the orchestrator lands this result.
+
+**Process**
+- 5 graphify calls: `graph_stats`, `query_graph` over the chunking/embedding path, the CLI `graphify query` over summary embedding, and `get_neighbors` on `chunk_text()` and on `ChunkParams`.
+- `check_nodes.py --anchor-all` on cascade 50: `nodes=27 qa_nodes=18 problems=0 advisories=0 RESULT: GREEN`.
+- I also ran `node.py --help`, which is read-only.
+- No cargo, no socket. I received no instruction to prefer shell I/O over the dedicated tools, so there was nothing to refuse.
+
+**Per-clause grades against DL-320 and the parts of DL-319 that still stand**
+
+1. **Clause 1 (CE-D): SUPPORTED.**
+   - `runner.rs:164` `DocLoadBuilder::new` uses the compiled default `ChunkParams` (`chunk.rs:59-69`: 500/1000/100).
+   - `with_params` has no production caller.
+   - `hylla-config` has zero `doc.chunk` keys.
+   - DL-319 item 2's "refused at declaration" survives into CE-D oracle 3, with a positive and a negative control.
+   - Global MCP setter authority checks out: `registry.rs:237` is `AuthorityClass::Sm`.
+2. **Clause 2 (CE-P): SUPPORTED.**
+   - Today's ids use `chunk-{n}` (`chunk.rs:169`), not `_N`.
+   - `paragraphs()` trims and drops blank runs (`chunk.rs:253-280`), so whitespace is lost.
+   - A lone oversized paragraph is kept whole (`chunk.rs:188`).
+   - The surface producers emit locator-only nodes (`lockfile.rs:245`, `gh_actions.rs:150`, `dockerfile.rs:119`).
+   - The GDD caller is at `gdd.rs:2526`.
+3. **Clause 3 (CE-V): SUPPORTED, but only at the enumeration tier, with a stated limit** ("refresh writer inventory before seal… no total static-analysis claim"). I exceeded that limit; see MAJOR-1.
+   - `mint.rs:147` confirms concept content is the summary with `enrichment: None` (`mint.rs:152`).
+   - The writers at `enrich.rs:155` and `:789` and `reingest.rs:248` resolve.
+4. **Clause 4 (CE-A): SUPPORTED.**
+   - `pipeline.rs:1125` rejects a run with no runtime.
+   - `pipeline.rs:1236-1253` lowers outcomes, then `:1289` applies the candidate with no zero-success check.
+5. **Clause 5 (CE-M): SUPPORTED.**
+   - CLI `ingest.rs:292-296` makes structural-only mean withholding the embedder.
+   - The `IngestMode::Structural` doc at `ingest.rs:160-162` records the fail-loud-on-eligible behaviour.
+   - `IngestRequest` (`dto.rs:366-383`) has no mode field.
+6. **Clause 6 (CE-R): SUPPORTED.** The recognizer has accepting and rejecting controls, and the current documents fail it (an inert change fails). Anchors `README.md:210` and `MVP_DECISIONS_LOG.md:13040` resolve.
+7. **Clause 7 (seal): SUPPORTED.**
+   - The seal is blocked by all 12 current plan-QA twins (D, P, V, A, M, v2).
+   - The blocker graph is acyclic: D → R → M-docs.
+   - HELD-39-41-43 is recorded on CE-SEAL. The real overlaps are confirmed: GI-A2*, GI-B2*, GI-C2* on `pipeline.rs`, `tools/ingest.rs`, `api.rs`, `gdd.rs`, and HD-A-I on `settings_cmds.rs`.
+   - Cascades 40 and 42 have no open code-path overlap.
+
+**Developer rulings:** SURFACE-KIND, CODE-NO-SUMMARY and CONCEPT-SUMMARY are all present in CE-v2 and CE-V as named unknowns. None is decided anywhere in the tree, and CE-P and CE-A are guarded against deciding them.
+
+**Findings**
+- **MAJOR-1 (CE-V writer inventory):**
+  - `promote.rs:302` (`promote_working`, reached via `hylla_gdd_commit`) re-stamps `version_start` on rows carrying enrichment and never touches `node_embeddings`.
+  - Vectors are keyed by `version_start` (`vector.rs:74`).
+  - The ingest planner refuses working-band versions (`embedding.rs:1168-1171`), so the GDD leaf's "vector for the resulting node/version" cannot be written at the working band.
+  - Promotion is not in the inventory.
+  - Owed:
+    - add a promotion writer leaf, or a named unknown tied to DL-322 item 5;
+    - consider a check inside the same transaction that refuses an open row carrying a summary but no summary vector, which would make the gap impossible by construction.
+- **MAJOR-2 (CE-M tool docstrings):**
+  - The description served over `tools/list` is a hand-written literal at `tools/ingest.rs:643`, separate from the registry summary at `registry.rs:446`.
+  - `tool_doc_parity` (`registry.rs:536-564`) only locks the WARNING span, and only in the description-to-summary direction.
+  - The `IngestMode::Structural` schema doc at `tools/ingest.rs:340` also needs to change.
+  - An edit to the registry alone passes CE-M oracle 4 while the docstring agents actually see still says eligible content "fails loud".
+- **MAJOR-3 (test instruments):**
+  - No child names a stdio test that drives the real binary. The worked example exists: `crates/hylla-cli/tests/serve_audit_wired.rs`. It is needed for the MCP setters, MCP mode/description, `hylla_submit_summary` and the GDD edit.
+  - No child names a `--manifest-path app/src-tauri` check, even though CE-D and CE-M change public fe-api and Tauri surfaces.
+  - The proposed filters are all in-process `-p hylla-mcp` runs.
+- **MAJOR-4 (CE-D blast radius):**
+  - A loud failure on a missing declaration breaks devserver seed ingest and e2e, which inject declarations through env (`app/playwright.config.ts:11,48`).
+  - CE-D's paths omit `crates/hylla-fe-api/src/bin/devserver.rs`, `app/playwright.config.ts` and the e2e declaration leaves.
+  - The blind-surface gate steps are not in the plan.
+- **MAJOR-5:** CE-D's declaration-time refusal of "known incompatibility" has no unit-correct set defined yet. It is recorded as an unknown and the clause has both controls, so it is not an inert acceptance. The design is still owed before seal.
+- **MINOR-1:** The `chunk.rs:21,37,61,100` docstrings claim `doc.chunk.*` config keys that do not exist. This is a false docstring in CE-D scope.
+- **MINOR-2:** CE-R is `blocked_by` the whole CE-D plan rather than its naming leaf. It is conservative and recorded, and should be narrowed when that leaf is minted.
+
+**Sizing, stated back (prod files re-derived from paths, excluding `/tests/`):**
+
+| Node | Symbols | Prod LOC | Test LOC | Prod files |
+|---|---|---|---|---|
+| CE-D | 42 | 820 | 1000 | 23 ✓ |
+| CE-P | 43 | 1290 | 1450 | 16 ✓ (20 − 4 test files) |
+| CE-V | 40 | 1250 | 1450 | 16 ✓ |
+| CE-A | 10 | 260 | 370 | 5 ✓ |
+| CE-M | 27 | 620 | 850 | 18 ✓ |
+| CE-R | 0 | 36 | 90 | 2 ✓ |
+
+All five segments recurse before the seal. The counts are telemetry only; none is a finding.
+
+Evidence files:
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-v2.json
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-V.json
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-M.json
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-D.json
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-SEAL.json
+- /Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-storage-libsql/src/promote.rs
+- /Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/tools/ingest.rs
