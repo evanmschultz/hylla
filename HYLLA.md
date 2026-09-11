@@ -276,6 +276,12 @@ Decided, load-bearing every wave:
   PER-MODEL THRESHOLDS · GENERATED TOOL DOCS (SPEC §1.1.22–26) · **ENFORCE-THE-DECLARATION** —
   Hylla hardcodes no workflow/fusion/review/hook/isolation/taxonomy policy; it enforces what the
   user declared and hard-fails, surfacing the real error, when it cannot — · **EMBEDDINGS ALWAYS**.
+- **EVERY MVP INGEST MODE EMBEDS, SIZED SO SEARCH WORKS AND NOTHING IS LOST (DL-319).** Structural-only
+  is ROADMAP (`docs/DEFERRED.md` RM39). Content splits by a DECLARED token count; a split beyond the
+  embedding model's input limit is a LOUD ERROR, never a clamp; the split size IS node parsing size,
+  so chunks are nodes, edges attach to chunks, and each chunk's path id is the parent's enumerated by
+  chunk. **CODE embeds its SUMMARY, never its raw content. NON-CODE content embeds each chunk's CONTENT
+  AND its SUMMARY.** No eligible byte may be absent from every chunk.
 - **EMBEDDINGS REQUIRED is a GRAPH-VALIDITY invariant, NOT a hardcoded provider/model/workflow
   policy (DL-161).** The distinction is load-bearing and must stay explicit, because the first rule
   makes HARDCODES-NOTHING supreme. Every production corpus adapter MUST expose vector capability.

@@ -12979,3 +12979,46 @@ builder wave (dev-ruled the same day).
 
 *Falsifiable: a codex builder writing through a shell vector; a builder dispatch at LOW; a RISKY
 droplet built at MEDIUM; a builder wave dispatched with no reconcile pass ahead of it.*
+
+## DL-319 · EMBEDDINGS ALWAYS, SIZED SO SEARCH WORKS AND NOTHING IS LOST; STRUCTURAL-ONLY IS ROADMAP (dev-ruled 2026-09-11)
+
+**SUPERSEDES DL-296 ON ONE CLAUSE ONLY: mode 3, "structural only", LEAVES MVP and moves to roadmap
+(`docs/DEFERRED.md` RM39).** DL-296's other two modes and its default are unchanged: `full`
+(structural + embeddings + summaries) is the default and a narrow mode is structural + embeddings.
+**Every MVP ingest mode embeds.** The fork that forced this: DL-296 mode 3 and DL-161 EMBEDDINGS
+REQUIRED together made mode 3 refuse on any corpus with eligible content (DG-3 acceptance, cascade 38).
+
+**THE RULING, verbatim in substance:** *"it should always have embeddings, structural only is meant
+for roadmap (post mvp) so put it there. we expected embeddings always, and we expect that embeddings
+are of a size that search would actually work AND that NOTHING is lost!"* The developer then stated
+the design, second-guessed it, and confirmed it: *"that was my intention from the start. I second
+guessed myself, and realized I was right from the start."*
+
+**THE DESIGN, as ruled:**
+1. **Content is SPLIT BY TOKEN COUNT, and the count is CONFIGURABLE** (a declaration, per HYLLA §1's
+   first rule — never a compiled constant).
+2. **A split size beyond what the embedding model can take is a LOUD ERROR** — refused at
+   declaration, never truncated, never silently clamped. The README and docs RECOMMEND a smaller size,
+   because a chunk that technically fits the model can still be too large for search to work well.
+3. **THE SPLIT SIZE DETERMINES NODE PARSING SIZE, AND THEREFORE EDGES.** A split is not a
+   post-processing step on a finished node; the chunks ARE the nodes, and edges attach to them.
+4. **IDS ARE ENUMERATED BY CHUNK:** each chunk's path-derived id is the parent path id enumerated by
+   chunk (DL-217's path id stays navigable and deterministic).
+5. **CODE: the SUMMARY is embedded, never the raw code content.**
+6. **NON-CODE DOCUMENTS: the CONTENT is split into nodes that fit the size, each chunk's CONTENT is
+   embedded, AND each chunk's SUMMARY is embedded as well.**
+7. **NOTHING IS LOST.** Every byte of eligible content lands in some chunk; a split that drops, trims
+   or truncates content is a defect against this ruling, not a tuning choice.
+
+**RELATION TO EARLIER RULINGS.** DL-41 already required a per-model `max_input_tokens` guard, a typed
+per-item `InputTooLong`, and a REPORTED split|reject fallback for content; this ruling makes SPLIT
+the answer for content, fixes WHERE the split happens (at node parsing, so chunks are nodes), and says
+WHAT is embedded per content kind. DL-161's invariant is unchanged and now has no MVP exception.
+
+**STATE IS NOT ASSERTED HERE.** Whether current code embeds code content or code summaries, where
+splitting happens, and how chunk ids are formed is to be DERIVED from the bytes, not from this entry.
+
+*Falsifiable: an MVP ingest mode that publishes eligible content with no embedding; a declared split
+size above the model's input limit that is accepted or silently clamped; a code node whose raw content
+is embedded; a non-code chunk whose content or summary is not embedded; eligible bytes present in the
+source and absent from every chunk; chunk ids not derived from the parent path id.*

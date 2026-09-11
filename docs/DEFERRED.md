@@ -1362,3 +1362,16 @@ tier in the gate.
 
 **Falsifiable:** a staleness check that mutates a manifest rather than reporting; a compiled notion of
 "current" a user cannot override by declaration; this shipping before the definition substrate exists.
+
+## RM39 · STRUCTURAL-ONLY INGEST, A MODE THAT DOES NOT EMBED (dev-ruled 2026-09-11, DL-319)
+
+**What:** DL-296 named a third ingest mode, structural only. DL-319 moved it here: every MVP ingest mode
+embeds, because EMBEDDINGS REQUIRED (DL-161) and the search-works-and-nothing-is-lost design are MVP.
+
+**Why deferred, not dropped:** a declared no-vector graph has legitimate uses (fast structural
+exploration, a machine with no embedding provider). It needs its own honest contract before it ships:
+the graph must record that it carries no vectors, and every surface that needs vectors must REFUSE on
+it loudly rather than answer from a vector-less index.
+
+**Falsifiable:** an MVP build accepting a structural-only ingest; a structural-only graph answering a
+vector query instead of refusing.
