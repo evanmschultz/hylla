@@ -67,9 +67,8 @@ developer's attention on a decision that does not exist.
 
 ### Open decisions — the developer's, not the orchestrator's
 
-- **`MD-4`** — see the verified finding below. The fork: make the timeout guarantee ABSOLUTE with a
-  code/design change, or state an HONEST NARROWER guarantee and record the residual openly. MVP and
-  open-source posture both bear on this; nothing here leaks a user's system or leaks memory.
+**None outstanding.** `MD-4`, `MD-27y`/`EV-CASDRIFT` and `EV-3m` were all ruled on 2026-09-10; see
+below. Do not re-open any of them without a NEW dated ruling naming what it supersedes.
 
 ### Rulings made this session
 
@@ -96,6 +95,26 @@ developer's attention on a decision that does not exist.
   to tell apart, which is the same shape as compiling policy in. The developer also noted a
   simplification worth pursuing first: **Hylla should not save or merge unless git does, or unless
   something explicit does** — tightening that closes part of the gap, though not all of it.
+- **`MD-4` — EMBEDDINGS FAIL LOUDLY; THE UNTIMED HOLE IS CLOSED, NOT DOCUMENTED AWAY (dev-ruled
+  2026-09-10).** The orchestrator recommended stating an honest narrower guarantee and moving on. **The
+  developer rejected that outright as diametrically opposed to fail-loud**, and he was right: the
+  timeout exists so a hung provider surfaces instead of hanging, so an untimed embedder is a SILENT
+  FAILURE — the worst case, not a soft edge. The rule now lives in HYLLA §1 beside EMBEDDINGS REQUIRED.
+  **The fix is smaller than any option the orchestrator offered:** `BoundedEmbedder` is already a
+  TYPE-LEVEL PROOF that `timeout` + `connect_timeout` were set (`crates/hylla-llm/src/bounded.rs:1-25`,
+  ctor crate-private ON PURPOSE). `from_untimed_for_tests` (`:44`) punches a hole in that proof. Tests
+  do not need NO timeout, they need a SHORT one — so the hatch takes a `Duration` and the proof becomes
+  absolute, with no feature hole to reason about. **Bounded backoff with a user-declared ceiling and
+  ordered fallback endpoints is ROADMAP** (`docs/DEFERRED.md`), and failing loudly now is precisely
+  what makes that safe to add later: a system that stops at the boundary can grow a declared backoff
+  in FRONT of the stop; one that degrades quietly has nowhere to put it.
+- **BRANCH HYGIENE — a merged branch is TRASH and gets deleted (dev-ruled 2026-09-10).** Now in
+  HYLLA §6. Each cascade gets its own branch; when it is done, MERGE then DELETE the branch and its
+  worktree. The orchestrator recommended keeping the lanes "in case we want parallel work" and that
+  reasoning was refused: **someone starting a new cascade cannot know what other open branches exist
+  or what they were for**, so kept branches accumulate into a mess that misleads the next reader —
+  which is exactly what the surviving `lane-a/b/c` did in this session. Minting a fresh branch costs
+  two commands.
 - **DL-316** — only SUBSTANCE blocks a seal; a record-shape gap is MAJOR, never BLOCKING.
 - **DL-317, DL-318** — the model policy above.
 
@@ -179,12 +198,21 @@ work — verify before assuming either way.** Independently checked 2026-09-10
 unique commits, no retained-reflog commits outside main. **Nothing is stranded in them.** They are
 empty parallel checkouts left over from a Rust-parallelism experiment, not branches holding work.
 
-**THEY ARE KEPT DELIBERATELY, and the next orchestrator should treat them as tooling rather than
-state.** A lane exists so two builders can mutate different crates without fighting over one cargo
-target dir. Before reusing one: fast-forward it onto main, rebuild its graph (`graphify update .`
-from inside it), and confirm its `.claude/settings.local.json` sets `GRAPHIFY_GRAPH_JSON` to its OWN
-graph — otherwise its agents answer questions about main's tree. Before deleting one: confirm 0
-commits ahead AND no untracked work, because `rev-list` alone does not see untracked files.
+**THEY ARE TRASH AND ARE OWED DELETION UNDER THE NEW HYLLA §6 RULE — this is the first thing to do.**
+They hold nothing, they belong to no live cascade, and their mere existence in `git branch` already
+misled a reader once. **Deleting a branch is destructive, so it is consent-gated** and had not been
+performed when this file was written; confirm with the developer, then remove the three worktrees and
+delete the three branches.
+
+**BEFORE DELETING, check untracked work, not just `rev-list`** — `rev-list` does not see untracked
+files, and `lane-a` has one. Its content is already preserved at
+`docs/evidence/WA0_workflow_autonomy_start.rs.txt` and was verified byte-identical, so nothing is lost.
+
+**WHEN YOU MINT A FRESH BRANCH AND WORKTREE for a cascade:** build its graph from inside it
+(`graphify update .`) and set `GRAPHIFY_GRAPH_JSON` in its gitignored `.claude/settings.local.json` to
+its OWN `graphify-out/graph.json`. Without that, its agents answer questions about a different tree —
+`.mcp.json` falls back to main's graph, and `${CLAUDE_PROJECT_DIR}` does NOT help because it stays at
+the directory the session started in.
 
 `main` carries the work. `lane-a` holds one untracked file,
 `crates/hylla-cli/tests/workflow_autonomy_start.rs`, preserved as

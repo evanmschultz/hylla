@@ -294,6 +294,22 @@ Decided, load-bearing every wave:
   **VERIFY BY READING ROWS, never a success report** — and never with the external `sqlite3`
   binary's `count(*)` on `node_embeddings` (DL-192; §11 records the measured hazard and the exact
   probe rule, including that `k` MUST exceed the expected row count).
+  **WHEN EMBEDDINGS FAIL, THEY FAIL LOUDLY AND THE PROCESS STOPS (dev-ruled 2026-09-10).** There is no
+  "continue without", no silent degrade, and no quiet retry forever. Embeddings come from an
+  openai-compat HTTP endpoint the USER declares, however near or far that endpoint is, so a provider
+  that hangs or errors is an ordinary condition and must surface as one. **A HANG IS A SILENT FAILURE
+  AND IS THEREFORE THE WORST CASE**, which is why `BoundedEmbedder` is a TYPE-LEVEL PROOF that
+  `timeout` + `connect_timeout` were set: an embedder that cannot be constructed untimed cannot hang
+  unbounded. **Any hole in that proof — a constructor that skips the timeout, however feature-gated —
+  is a defect against this rule, not a convenience.** A test that wants speed takes a SHORT timeout,
+  never no timeout.
+  **BOUNDED BACKOFF, USER-DECLARED LIMITS, AND ORDERED FALLBACK ENDPOINTS ARE ROADMAP, NOT MVP**
+  (`docs/DEFERRED.md`): a declared retry ceiling, and a declared secondary/tertiary endpoint to try
+  when the first is exhausted. Those are the user's choices to declare, exactly like the provider and
+  model. **Failing loudly NOW is what makes that future safe to add** — a system that already stops at
+  the boundary can grow a declared backoff in front of the stop, whereas one that degrades quietly has
+  nowhere to put it. *Falsifiable: an embedding failure that does not stop the process; an
+  `Embedder` reachable in any build without a timeout bound.*
 - **Embeddings guard + tiering + usage skills (DL-41)**: per-model `max_input_tokens` pre-flight
   guard, typed per-item InputTooLong, batch isolates offender, reported (never silent)
   resummarize|split|reject fallback (SPEC §6.3.2); node-split op user+orch-decidable, FE + orch MCP
@@ -772,6 +788,16 @@ hosted CI without asking each time. The gate is what gates a push, not a permiss
 SHA and watched. Every other outward or destructive action still asks.
 Commit format: conventional `type(scope): message`,
 subject-line ONLY, ≤~72 chars, lowercase except proper nouns/acronyms; doesn't fit = split.
+
+**A BRANCH IS TRASH THE MOMENT ITS WORK IS MERGED. CLEAN IT UP (dev-ruled 2026-09-10).** Each cascade
+gets its OWN branch; when the cascade is done the branch is MERGED and then DELETED, along with its
+worktree. **You create one when you need it and you delete it when the work is merged** — there is no
+third state, and "keep it, we might want a branch later" is not a reason. **WHY, and this is the whole
+argument:** someone starting a new cascade CANNOT KNOW what other open branches exist or what they
+were for, so kept-around branches accumulate into a mess that silently misleads the next person. A
+stale branch is not a resource, it is a question nobody can answer. Minting a fresh branch and
+worktree costs two commands; leaving trash costs every future reader. *Falsifiable: a branch surviving
+its cascade's completion; a `git branch` listing an entry no live cascade claims.*
 
 **`.claude/hooks/commit_fmt_guard.py` DENIES `git commit` on a rustfmt-dirty tree**, so the miss
 lands next to its cause instead of surfacing at the wave gate attributed to whichever commit is
