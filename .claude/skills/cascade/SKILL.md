@@ -101,6 +101,9 @@ Read those there. What you must ACT on here:
    sharing a file without `blocked_by` · leaf acceptance composes into the cascade outcome · no
    orphan droplets · every `blocked_by` resolves · no duplicate id · **seam-deferral hunt** (§5.5).
    **NO BUILDER DISPATCHES ANYWHERE UNTIL BOTH LENSES PASS**, however green a local subtree looks.
+   **AND THE SEAL ALSO REQUIRES `cross_cascade.py` OVER EVERY LIVE CASCADE, each cross-cascade
+   same-file pair disposed as MERGE ORDER, CEDED SEAM or FOLD (methodology §2.1b)** — each cascade
+   builds in its own worktree, and that is worthless if the branches cannot merge back clean.
    The former depth-≥3 condition is DELETED — `pdfcaps` was depth 2 and got no whole-tree check at all.
 3. **Build the droplets.** After the seal, ALL builders across ALL branches launch, subject only to
    `blocked_by`.

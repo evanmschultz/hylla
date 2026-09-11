@@ -125,6 +125,31 @@ separate worktrees — it surfaces at merge instead of at build. Plan-QA's "no t
 a file without `blocked_by`" check is what keeps lanes genuinely independent; worktrees do not repeal
 it. The GDD ∩ Community-rename collision on `hylla-mcp/{registry.rs,lib.rs}` is the live example.
 
+## 2.1b CONCURRENT CASCADES MUST MERGE CLEAN — the overlap is planned, never discovered at merge (dev-ruled 2026-09-11)
+
+**Every cascade builds on its OWN branch in its OWN worktree (HYLLA.md §6), so agents in one cascade
+never touch another's working tree. That isolation is only worth anything if the branches MERGE BACK
+INTO `main` WITHOUT CONFLICT — and a worktree does not make two cascades that edit the same file
+independent, it only moves their collision to merge time** (§2.1's known collision class, one level
+up).
+
+**THE RULE: no cascade's seal passes until `cross_cascade.py` has been run against EVERY live cascade
+and each cross-cascade same-file pair is DISPOSED.** `node.py block` cannot cross a cascade
+directory, so a disposition is one of exactly three, recorded on the seal:
+1. **MERGE ORDER** — the cascades build in sequence, not in parallel: the later one branches from
+   `main` only AFTER the earlier one merges, and its planner RE-DERIVES every anchor in the shared
+   files against the merged tree before its builders dispatch.
+2. **CEDED SEAM** — one cascade owns the file; the other is re-scoped off it by its planner.
+3. **FOLD** — the two cascades are really one body of work and are merged into one tree.
+
+File-disjoint cascades build fully in parallel. **Overlap is not a defect; UNDISPOSED overlap is.**
+*Measured the day this was ruled: six live cascades carried 1,011 unordered cross-cascade same-file
+droplet pairs and ZERO within-cascade pairs — every within-cascade check was green while the set as a
+whole could not merge. Two cascades shared 21 files, most of one crate.*
+
+*Falsifiable: a seal passing while `cross_cascade.py` over the live set reports an undisposed pair; a
+cascade branch whose merge into `main` conflicts on a file another live cascade's plan named.*
+
 ## 2.3 TEST SCOPE IS A SHARED RESOURCE — plan around it, do not discover it
 
 **An agent runs ONLY the tests covering what it touched.** The narrowest command that exercises its

@@ -42,6 +42,8 @@ STANDING = """{write}
 
 **DO NOT BIND A LISTENING SOCKET.** No HTTP server, no capture endpoint, no proxy — not even on loopback. macOS raises a Local Network privacy prompt on ANY bind, which interrupts the developer with a security decision they did not ask for and cannot evaluate out of context. Measured: a research agent stood up a loopback capture server and the prompt reached the developer as an apparent network scan. If a task seems to need one, STOP and report what you needed it for; the orchestrator either authorizes it explicitly or finds another instrument. Running a test suite that binds its own port is different and is fine — this is about servers YOU write.
 
+**GRAPHIFY-FIRST IS A HARD RULE (HYLLA.md §7).** Before reading source, LOCATE with `graphify query "<question>"`, `graphify path <a> <b>` or `graphify explain <symbol>` against `graphify-out/graph.json`, then read the real bytes — the graph augments, never replaces them. Report how many graphify calls you made; zero is a process violation that voids the result. Cascade records are NOT in the graph by design, and `docs/cascades/` is gitignored, so `rg` needs `--no-ignore` to see them.
+
 Line numbers in this brief are HINTS to RE-DERIVE, never facts."""
 
 # THE WRITE CLAUSE IS PERSONA-SCOPED, and collapsing it into one sentence broke planning outright.
@@ -139,38 +141,18 @@ covering where the fix LANDS (not where the defect is visible), crates, `blocked
 validation_plan naming the NARROWEST command that covers that child alone, `context_blocks` with
 `ref:LINE` + `anchor_state` + BYTE-VERIFIED `anchor_text`, and a sizing estimate.
 
-**GRAPHIFY-FIRST IS A HARD RULE.** Run `graphify query "<question>"` to LOCATE before reading bytes,
-and report which commands you ran. Every symbol you write is a CLAIM: `anchor_state: existing` must
-resolve against real bytes, so verify before writing it.
+Every symbol you write is a CLAIM: `anchor_state: existing` must resolve against real bytes, so
+verify before writing it.
 
 Two droplets that would run the same test command are NOT parallel work — they are serial work you
 have not ordered yet, so give one a `blocked_by` (§2.3).
 
-**EMIT EVERY FIELD SET AS A LABELLED ```json BLOCK.** `apply_repair.py` pairs each block to a node
-by the heading on the line ABOVE it, so an unlabelled block cannot be landed and would have to be
-retyped — which is the ungraded layer this whole render-don't-type rule exists to remove. Use
-exactly one of these, verbatim:
-
-    **<node-id> — replacement fields**
-    **New droplet <node-id> — full field set**
-
-A replacement block carries ONLY the fields that CHANGE, from: objective, title, acceptance,
-validation_plan, paths, crates, blocked_by. One heading per fence — fourteen small fences beat one
-big one. An array of objects each carrying its own `id` also lands, and there the element's `id`
-wins over the heading.
-
-**A NEW DROPLET CARRIES `parent`, AND OMITTING IT IS NOT COSMETIC.** The full set is: id, `parent`,
-title, objective, acceptance, paths, crates, validation_plan, blocked_by, structural_type, kind,
-risky, sizing, context_blocks, unknowns. A droplet minted with no parent is INVISIBLE to its
-segment's `require_children_complete` join — the segment then completes while every leaf is still
-pending, and its acceptance composes into nothing. Measured: twenty droplets landed parentless in
-one pass because the field was left off a brief, and a lens refuted the whole tree for it.
-
-**`sizing` GOES IN ITS OWN FINAL FENCE**, as an array of `{id, prod_symbols, prod_loc, test_loc,
-prod_files, why}`. It is landed by a different verb that records the BASIS and prints the drift
-against any earlier figure, so `why` must say what you counted and how you apportioned it. A number
-with no basis cannot be attacked. State plainly that these are planner ESTIMATES; build-QA
-re-derives them from the diff and the disagreement is the signal."""
+**EVERY CHILD CARRIES `--parent`, AND OMITTING IT IS NOT COSMETIC.** A droplet minted with no parent
+is INVISIBLE to its segment's `require_children_complete` join — the segment then completes while
+every leaf is still pending. Pass sizing through `create`'s `--prod-symbols/--prod-loc/--test-loc/
+--prod-files` flags; they are planner ESTIMATES, build-QA re-derives them from the diff, and the
+disagreement is the signal. A REPAIR to an existing record goes through `node.py replace`, `amend`,
+`block`, `unblock` or `anchor` — never through prose for someone else to apply."""
 
 CODEX = """Lead with `VERDICT: SUPPORTED` or `VERDICT: REFUTED` on line one. Keep it short — earlier broad runs ran out of budget before reporting, so scope discipline beats breadth. Give each finding its own severity (BLOCKING / MAJOR / MINOR).
 
