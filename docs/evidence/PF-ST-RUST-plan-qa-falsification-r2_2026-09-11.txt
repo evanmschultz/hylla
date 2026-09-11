@@ -1,0 +1,20 @@
+VERDICT: SUPPORTED
+
+No BLOCKING, MAJOR, or MINOR findings.
+
+- Round-one self-ownership falsifier is closed: `--leaves` exited 1 with an empty frontier, missing all 5 labels and 6 risks, and explicitly reported absent decomposition.
+- Round-one canned-evidence falsifier is closed: the regression suite passed; throwing, inert, and unbound-input assertions each failed as intended.
+- Re-derived scope: 0 live descendants; 5 landing paths; 5 selection labels; 6 independent risks; 1 root toolchain selector plus 5 executable `dtolnay/rust-toolchain` occurrences; T1 has 2 occurrences, T2 and T3 have 1 each, and T4 is the installer’s implicit cargo-binstall fallback.
+- Blast radius is supported: 26 workspace crates inherit Rust 1.90; `xtask` and excluded `terax` do not. The release matrix contains the stated 4 targets. No tracked manifest contains cargo-dist configuration.
+- Archive reconciliation reproduced: 1,216 baseline + 63 additions + 9 environment keys = 1,288 historical keys, with 57 removals.
+- At `2026-09-11T19:22Z`, the five baselines remain valid: Rust 1.98.1; nextest 0.9.143 because 0.9.144 was only ~22 hours old; llvm-cov 0.9.1; dist 0.32.0; binstall 1.23.0. All four Cargo versions were non-yanked.
+- The QA record’s `comments` array is empty; the target’s reconciliation comment was read. Zero Cargo calls, mutations, or sockets. Graphify calls: 2.
+- Final worktree remained non-clean from unrelated concurrent work: 22 modified files and untracked `docs/evidence/PF-ST-ACTIONS-plan-qa-proof-r2_2026-09-11.txt`. I made no mutations requiring reversal.
+
+### Sources consulted
+
+- [Graphify skill instructions](/Users/evanschultz/.codex/skills/graphify/SKILL.md)
+- [QA record](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-ST-RUST-plan-qa-falsification-r2.json)
+- [Target record](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-ST-RUST.json)
+- [Coverage oracle](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-ST-COVERAGE.json)
+- [Rust 1.98.1](https://github.com/rust-lang/rust/releases/tag/1.98.1), [nextest 0.9.144](https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.144), [llvm-cov 0.9.1](https://github.com/taiki-e/cargo-llvm-cov/releases/tag/v0.9.1), [cargo-dist 0.32.0](https://github.com/axodotdev/cargo-dist/releases/tag/v0.32.0), [cargo-binstall 1.23.0](https://github.com/cargo-bins/cargo-binstall/releases/tag/v1.23.0)

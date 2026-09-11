@@ -1,0 +1,11 @@
+VERDICT: REFUTED
+
+- BLOCKING — Occurrence coverage is vacuous. The fixed scope contains 14 family labels, not 28 occurrence keys, and replay requires reading only one declared target. An in-memory leaf owning all 14 labels while asserting only unchanged `.github/workflows/ci.yml` passed; release and coverage were unread. Therefore omitted occurrences—including release `setup-node`—cannot make the oracle fail.
+
+- BLOCKING — Selection/probe separation is bypassable. The recognizer rejects multiple risks in one owner but permits labels plus one risk. Risk-bearing owners skip production-byte binding. A child owning all 14 labels plus `install-bootstrap`, using normal bytes literally equal to `NOT PRODUCTION WORKFLOW BYTES`, passed with the other four risk owners. Require mutually exclusive selection/risk payloads and always bind every selection owner to production bytes.
+
+Round-one reruns: start self-ownership now rejects; missing-action-probe now rejects. The real undecomposed target correctly exits 1, which is expected pending descent.
+
+Re-derived: 28 uses—CI 10, coverage 5, release 13—across 493 lines; families 6 checkout, 5 rust-toolchain, 5 rust-cache, 3 install-action, 2 pnpm, 2 setup-node, 2 upload, and one each download/softprops/tauri. Also 14 labels, seven `runs-on` declarations, four apt packages. Archive reconciliation: 1216 baseline + 63 additions + 9 environment = 1288 historical keys; 57 removals; resulting 1222 project + 9 environment = 1231.
+
+Graphify calls: 2. No Cargo and no filesystem mutations. Final `git status --short` retains the 22 pre-existing tracked modifications; `docs/evidence/PF-ST-ACTIONS-plan-qa-proof-r2_2026-09-11.txt` appeared concurrently and was not touched.

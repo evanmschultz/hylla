@@ -1,0 +1,39 @@
+VERDICT: SUPPORTED
+
+Node `PF-ST-RUST-plan-qa-proof-r2` · target `PF-ST-RUST` · plan phase, round 2 of 2 · proof lens Opus. **0 BLOCKING, 2 MAJOR, 2 MINOR, 2 UNKNOWN.** Nothing is recorded: the brief forbids `node.py` writes, so the orchestrator lands this.
+
+**Round-1 findings**
+- Proof M1 (`crates` too narrow): **CLOSED.** `crates` now lists 28 entries. I counted 26 `rust-version.workspace = true` hits under `crates/*/Cargo.toml`, one per crate in 26 crate dirs. `xtask/Cargo.toml` and `app/src-tauri/Cargo.toml` (package `terax`, `edition = "2021"`) have no `rust-version`. No nested `rust-toolchain.toml` exists under `app/` or `app/src-tauri`, so terax builds with the root toolchain.
+- Proof M2 (`risks: []`): **CLOSED.** OWNERSHIP_JSON now has 6 risks. They match `RUST_RISKS` and `scopes["PF-ST-RUST"]` in the latest coverage program (`PF-ST-COVERAGE.json:354`), which is fixed independently of the record.
+- Proof M3 (T3 dist build): **CLOSED.** The objective, guard 7 and unknowns[3] now limit T3 to install plus `dist --version`, and state the release-build residual. I re-ran the search: no `metadata.dist` or `[dist]` in any tracked TOML, and `git ls-files` finds no dist config. `release.yml:39-43` still reads "ASSUMPTION".
+- Proof M4 (toolchain name vs targets): **CLOSED at the plan level.** Guard 7 requires matching explicit toolchain input at all 5 dtolnay calls plus the 4 release targets. I checked the targets against `release.yml:51-57`. The tauri matrix (`release.yml:127-134`) adds no fifth target. `PF-ST-ACTIONS.json:32` gives A2/A2a the non-version inputs only and gives the toolchain value to R. Nothing has been executed yet.
+- Proof M5 (stale twin text): **CLOSED.** The r2 twin's acceptance matches the target's acceptance word for word.
+- Proof MINOR (context blocks): **CLOSED.** All 13 context blocks match exact bytes: `rust-toolchain.toml:2`, `Cargo.toml:10`, `ci.yml:74,124,135`, `coverage.yml:68,79`, `release.yml:39,64,66,74,141,143`.
+- Falsification B1 (start node owns itself): **CLOSED.**
+  - Program line: `if(payload&&!below&&(!onlyLeaves||n.id!==start))`. With `--leaves`, the start node never enters the frontier.
+  - Program line: `recursive.has(n.id)&&!children.length` marks a missing decomposition as unresolved.
+  - The archived run (`PF-ST-COVERAGE.json:424`) shows `FRONTIER []`, labels missing R and T1–T4, risks missing all 6, exit 1. That is what `validation_plan[1]` requires.
+- Falsification B2 (fabricated execution): **CLOSED at the stated tier.** `evidence()` now binds the input hash to an artifact, replays the assertion in `vm` for both inputs, requires the assertion to read the target, and compares the stored traces to the replay. The archived regression (`:374`) rejects `throwing-program-canned-traces`, `inert-program`, `unbound-input-hash` and `start-self-ownership`. Whether external probe output really came from a run is explicitly left to GUARD in the ORACLE text, and that limit is stated correctly.
+- Falsification M3 (blast radius): **CLOSED.** Same evidence as proof M1.
+
+**MAJOR**
+1. **The seal does not wait on this node's decomposition.** `PF-S.json:13-25` blocks on the PF-ST-RUST twins, not on PF-ST-RUST or any of its children. `--leaves` cannot pass before the seal, because it needs completed builds and the resulting file bytes. The default mode passes with PF-ST-RUST itself in the frontier (`:364` FRONTIER lists `PF-ST-RUST kind plan`). So guard 3 ("finish recursion before PF-S") has no mechanical check. The phase conflict is already raised in PF-S comments (`PF-S.json:85,90`). Routed to the orchestrator.
+2. **T4 (cargo-binstall) has no in-scope byte that selects it.** `rg binstall .github` returns zero hits. The ledger (`PF-R_PIN_LEDGER:43`) calls it an "implicit fallback", fixed indirectly by the install-action ref, which is A4 in PF-ST-ACTIONS. The record does not say whether T4 becomes a hold or a selection that depends on A4, or which landing file it would target. The oracle requires `target_path ∈ paths` with a matching resulting-bytes hash. The decomposition owes this answer.
+
+**MINOR**
+- The regression's positive-control assertion is a whole-file equality readback: `read(target) === normal`. The oracle therefore accepts an inert selection leaf. Freshness is left to guards 3 and 4, and the ORACLE says so. Each leaf's acceptance must assert against independent upstream evidence.
+- Sizing 6/45/120/5 cannot be re-derived before decomposition. `prod_files` = 5 matches `paths`. I counted 6 R edit sites, 2 for T1, 1 each for T2 and T3, and 0 for T4.
+
+**UNKNOWN (routed)**
+- I did not run `node` (it is not on the QA allowlist). The ORACLE and regression results above come from reading the program plus the archived executed outputs, so they are SUSPECTED, not VERIFIED.
+- I did not re-check baseline freshness for Rust 1.98.1, nextest 0.9.143, llvm-cov 0.9.1, dist 0.32.0 and binstall 1.23.0 myself. Round-1 falsification checked them at 10:27Z, and guard 4 requires a recheck at bump UTC.
+
+**Checked and not a finding:** the stale `ci.yml:19-22` "NOT pinned / DEPENDENCIES.md" comment is owned by `PF-ST-WORKFLOW-METADATA.json:10,31`. The archive counts 1216+63+9=1288 and 57 removals match the `:364` output. `PF-I-LLVM` owns LLVM selection (`PF-I-LLVM.json:13-19`). The order ACTIONS → RUST → NODE-POLICY holds (`PF-ST-NODE-POLICY.json:14-15`).
+
+**Process:** 3 graphify calls (`graph_stats` and 2× `query_graph`). No cargo, no writes, no denials. I never received an instruction preferring shell I/O over the dedicated tools, so there was nothing to refuse.
+
+Files:
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-ST-RUST.json
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-ST-COVERAGE.json
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-S.json
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/evidence/PF-R_PIN_LEDGER_2026-09-11.md

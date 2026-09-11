@@ -1,0 +1,13 @@
+VERDICT: SUPPORTED — lens Sol; planner Astra
+
+- MAJOR — `PF-ST-FE-RISKS.blocked_by` names pending planner `PF-ST-NODE-POLICY`, contrary to the plan’s “never joining planners” guard and `CASCADE_METHODOLOGY.md` §7.0b. Record-shape defect; not substance-blocking under DL-316.
+
+Round-one recheck:
+
+- Missing descendants remains an explicit pre-seal prerequisite, not a compatibility claim. Coverage exited 1, reporting all 12 risks missing, empty frontier, and unfinished recursion.
+- Cosmos reachability is corrected: `graph-scale.spec.ts` still pins 3.3.0 plus its dist hash and rejects dirty/mismatched runtime before `measureCamera`; the plan now requires scope repair or authorized scratch instrumentation.
+- Pnpm handling claim is supported: `LockfileWalker` recognizes and reads `pnpm-lock.yaml` as a whole-file node; `dependency_parser("Pnpm")` returns none.
+
+Measured: 12 risks; 0 descendants/probes; 4 paths; 4 crates; 8 anchors; sizing 0 production symbols/LOC/files and 300 estimated test LOC. Archive: 1,216 baseline, +63/−57, 9 environment, 1,222 project / 1,231 total.
+
+Graphify calls: 3. No mutation made. Final worktree remains dirty: 22 modified tracked files and 3 untracked evidence files; I changed none.
