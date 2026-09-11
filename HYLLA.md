@@ -276,12 +276,17 @@ Decided, load-bearing every wave:
   PER-MODEL THRESHOLDS · GENERATED TOOL DOCS (SPEC §1.1.22–26) · **ENFORCE-THE-DECLARATION** —
   Hylla hardcodes no workflow/fusion/review/hook/isolation/taxonomy policy; it enforces what the
   user declared and hard-fails, surfacing the real error, when it cannot — · **EMBEDDINGS ALWAYS**.
-- **EVERY MVP INGEST MODE EMBEDS, SIZED SO SEARCH WORKS AND NOTHING IS LOST (DL-319).** Structural-only
-  is ROADMAP (`docs/DEFERRED.md` RM39). Content splits by a DECLARED token count; a split beyond the
-  embedding model's input limit is a LOUD ERROR, never a clamp; the split size IS node parsing size,
-  so chunks are nodes, edges attach to chunks, and each chunk's path id is the parent's enumerated by
-  chunk. **CODE embeds its SUMMARY, never its raw content. NON-CODE content embeds each chunk's CONTENT
-  AND its SUMMARY.** No eligible byte may be absent from every chunk.
+- **EMBEDDINGS ARE SIZED SO SEARCH WORKS AND NOTHING IS LOST (DL-319, DL-320).** Content splits by a
+  USER-DECLARED size in CHARACTERS, set in settings.db through BOTH Tauri and MCP, globally AND per
+  ingest — never a compiled limit. A size the embedding model cannot take is a LOUD failure, never a
+  clamp. An oversized unit splits into NEW nodes carrying the same deterministic path id enumerated
+  `_N`; the split size IS node parsing size, so edges attach to those nodes. **CODE embeds its SUMMARY,
+  never its raw content. NON-CODE content embeds each chunk's CONTENT AND its SUMMARY. A SUMMARY IS
+  ALWAYS EMBEDDED — a deliberate, developer-ruled fixed rule.** No eligible byte may be absent from
+  every node. **Structural-only ingest is an MVP mode only when honestly LABELLED**: nodes and artifact
+  metadata state that embeddings and summaries are absent, and docs and tool docstrings say so.
+- **EVERY ROW IN EVERY HYLLA DATABASE CARRIES A UUID; code and content nodes also carry a deterministic
+  path id (DL-321, widening DL-217).**
 - **EMBEDDINGS REQUIRED is a GRAPH-VALIDITY invariant, NOT a hardcoded provider/model/workflow
   policy (DL-161).** The distinction is load-bearing and must stay explicit, because the first rule
   makes HARDCODES-NOTHING supreme. Every production corpus adapter MUST expose vector capability.

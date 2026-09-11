@@ -13022,3 +13022,58 @@ splitting happens, and how chunk ids are formed is to be DERIVED from the bytes,
 size above the model's input limit that is accepted or silently clamped; a code node whose raw content
 is embedded; a non-code chunk whose content or summary is not embedded; eligible bytes present in the
 source and absent from every chunk; chunk ids not derived from the parent path id.*
+
+## DL-320 · CHUNK SIZE IS CHARACTERS AND USER-DECLARED; SPLITS MINT `_N` NODES; SUMMARIES ALWAYS EMBEDDED; STRUCTURAL-ONLY STAYS MVP WHEN LABELLED (dev-ruled 2026-09-11)
+
+**SUPERSEDES DL-319 on four points, same day, on the developer's reading of the measured gap
+(`docs/evidence/DL319_EMBEDDING_INTENT_VS_CODE_2026-09-11.md`). Everything in DL-319 not named here
+stands** — including: code embeds its summary and never its raw content; non-code chunks embed content
+and summary; nothing is lost; the split size is node parsing size.
+
+1. **THE SPLIT SIZE IS IN CHARACTERS, NOT TOKENS**, because tokenizers differ across embedding models.
+   *"we should probably go with chars over tokens because of model diffs... but users set the num and
+   we fail LOUDLY if it fails!"* **What he objects to most is the HARDCODED limit:** *"the thing I am
+   most upset about is the fact that it has hardcoded limits. hylla is flexible."* The number is
+   **declared in settings.db and settable through BOTH the Tauri app and MCP, as a GLOBAL setting AND as
+   a per-ingest option.** If the declared embedding model cannot take a chunk of the declared size, that
+   is a **LOUD failure** — never a clamp, truncation or silent reject. Docs RECOMMEND a smaller size so
+   vector search works well; the number stays the user's.
+2. **AN OVERSIZED UNIT SPLITS INTO NEW NODES** with the same deterministic path-based id, **enumerated
+   with a `_N` suffix**. *"it is supposed to be split to NEW nodes, with the same deterministic path
+   based ids, just enumerated with a _N for num.... that is the plan!"* Rejecting or aborting on an
+   oversized unit instead of splitting it is a defect against this ruling.
+3. **SUMMARIES ARE ALWAYS EMBEDDED — ONE OF THE FEW THINGS THAT IS DELIBERATELY FIXED, NOT DECLARED.**
+   *"summaries are supposed to ALWAYS be embedded, and that is ONE of the few things that should be
+   hardcoded. if summaries are done on nodes, they are embedded!"* This is a stated exception to HYLLA
+   §1's hardcodes-nothing rule, ruled by the developer: a node that carries a summary carries that
+   summary's embedding.
+4. **STRUCTURAL-ONLY INGEST STAYS AN MVP MODE — REVERSING DL-319's move to roadmap — IF IT IS HONESTLY
+   LABELLED.** *"structural only is fine, IF we have the proper fields in the nodes and artifact metadata
+   and so to make sure that people know that there are no embeddings or summaries and so on. so docs
+   need to show it and the tool docstrings and so on."* So: nodes and artifact metadata carry fields
+   stating that embeddings and summaries are absent; documentation and generated tool docstrings say so;
+   and a surface must never present such a graph as though it were embedded. `docs/DEFERRED.md` RM39 is
+   withdrawn. DL-161's EMBEDDINGS REQUIRED continues to govern every mode that is not an explicitly
+   declared, labelled structural-only ingest.
+
+*Falsifiable: a compiled chunk-size constant; a chunk size settable through only one of Tauri and MCP,
+or only globally, or only per ingest; a declared size the model cannot take that is accepted, clamped or
+truncated; an oversized unit rejected or aborted instead of split into `_N` nodes; a summarized node with
+no summary embedding; a structural-only graph whose nodes or artifact metadata do not state the absence
+of embeddings and summaries; a tool docstring that omits it.*
+
+## DL-321 · EVERY ROW IN EVERY HYLLA DATABASE CARRIES A UUID; CODE AND CONTENT ALSO CARRY A DETERMINISTIC PATH ID (dev-ruled 2026-09-11)
+
+**WIDENS DL-217.** DL-217 required two ids on every graph node and edge. On learning that NO node or
+edge carries a uuid today (`hylla-model` holds no uuid field; measured
+`docs/evidence/DL319_EMBEDDING_INTENT_VS_CODE_2026-09-11.md` §4, byte-checked by the orchestrator), the
+developer ruled: *"literally EVERYTHING in the db's are supposed to get uuid's, and if they are code or
+content otherwise, they get a deterministic path id."* He had been told this was done long ago; it was
+not. **Scope: every record in the corpus, settings and audit databases gets a uuid; code and content
+nodes additionally carry the deterministic path id DL-217 already requires.** DL-217's reasoning for the
+node/edge case stands unchanged — a uuid bound to a version range is what lets a dependant become a new
+version when its dependency changes.
+
+*Falsifiable: any row in hylla.db, settings.db or audit.db without a uuid; a code or content node
+without a deterministic path id; a claim that DL-217 is implemented while any node or edge lacks a
+version-range uuid.*
