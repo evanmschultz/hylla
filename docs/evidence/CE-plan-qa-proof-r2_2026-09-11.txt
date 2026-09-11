@@ -1,0 +1,83 @@
+VERDICT: SUPPORTED · node CE-plan-qa-proof-r2 (target CE, round 2 of 2) · 0 BLOCKING, 6 MAJOR, 2 MINOR, 2 UNKNOWN
+Lens: Opus proof. Planner: astra.
+recorded: nothing. The brief says to write nothing, including through node.py, so the orchestrator lands this outcome.
+Process: 4 graphify calls (1 graph_stats, 3 query_graph), made before reading source. No cargo, no sockets, no writes. I ran `check_nodes.py --anchor-all`: `nodes=24 qa_nodes=16 problems=0`, GREEN. No instruction to prefer shell I/O arrived this session, so there was nothing to refuse.
+
+**Round-1 findings, all repaired:**
+- Build surfaces now belong to CE-P: `surfaces/{lockfile,gh_actions,dockerfile,locator}.rs` are in its paths and the producers are named in its acceptance.
+- GDD reparse now belongs to CE-P.
+- The byte-coverage check now runs over every production producer, and its limit is stated: valid UTF-8 source and extracted page text, not arbitrary PDF/OCR.
+- The size recommendation now has an owner, CE-R.
+- Seams are filled in on every segment.
+- `prod_files` counts now match the paths, re-derived: D 21, P 15 (+4 test), V 13, A 5 (+1 test), M 16, R 2 (+1 test).
+
+**Claims checked against the bytes:**
+- Every anchor resolves: `content_runtime.rs:200`, `chunk.rs:197`, `embedding.rs:773`, cli `ingest.rs:152`, `vector.rs:63`, `README.md:210`, `MVP_DECISIONS_LOG.md:13033` and `:13040`, `CASCADE_METHODOLOGY.md:124`.
+- Every seam ref resolves: `runner.rs:164`, `code.rs:118`, `embedding.rs:1019`, `pipeline.rs:1125`, `:1224`, `:1289`, `ingest_checkpoint.rs:190`, cli `ingest.rs:292`. Every listed path exists.
+- The current defects the plan cites are real:
+  - Compiled chunk sizes 500/1000/100 (`chunk.rs:65-67`).
+  - Chunk ids are `chunk-{n}` child segments, not `_N` suffixes (`chunk.rs:169`).
+  - Whitespace is trimmed (`:275`) and an oversized paragraph is kept whole (`:188`).
+  - Code embeds its raw content (`embedding.rs:1030`).
+  - `submit.rs` makes no embedding call.
+  - The vector key has no purpose column (`vector.rs:74`).
+  - Pipeline refuses a vectorless run with eligible content (`pipeline.rs:1125`).
+  - Structural mode disables embeddings in MCP (`:673`).
+  - The frontend DTO has no mode field.
+  - The tokenizer is a real cl100k counter (`token_counter.rs`), so CE-D's input check can be built.
+- Root clauses 1-7 map onto D / P / V / P+A / M / R / SEAL. The two developer rulings are named unknowns owned by CE-V and are not decided anywhere.
+- CE-R's check fails on today's docs: `rg "choosing a chunk size"` finds nothing (exit 1).
+
+**Planner sizing, restated:**
+
+| Node | Symbols | Prod LOC | Test LOC |
+|---|---|---|---|
+| D | 36 | 700 | 850 |
+| P | 40 | 1200 | 1300 |
+| V | 30 | 950 | 1050 |
+| A | 10 | 260 | 370 |
+| M | 24 | 560 | 750 |
+| R | 0 | 36 | 90 |
+
+**MAJOR-1 (verified): the CE-SEAL overlap check misses cascades 39, 41 and 43.**
+- The seal's `cross_cascade.py` command lists only 38 and 44-50. The repair comment says "No overlapping held records appeared", which is false.
+- Pending build nodes that touch CE paths:
+  - 39/HD-A-I: `settings_cmds.rs`
+  - 41/GI-A2-1: `pipeline.rs`
+  - 41/GI-A2-2: `mcp/tools/ingest.rs`
+  - 41/GI-A2-3: `fe-api/api.rs`
+  - 43/FR2-DI: `src-tauri/hylla.rs`
+  - 43/FR2-GW and FR2-KW: `src-tauri/lib.rs`
+  - 43/FR2-PT: `types.ts`, `client.ts`
+  - 43/FR2-RN-ATTRIB: `README.md`
+  - 43/FR2-RN-UI: `GeneralSection.tsx`
+- `HANDOFF.md:74` says cascades 31-43 are under a close-or-keep audit, so these nodes are held, not closed.
+
+**MAJOR-2: GDD edits keep a node's summary but nothing gives it a vector.** Source facts verified; the runtime effect is suspected.
+- `reingest.rs:229/281` and the working-set path at `:720` copy `enrichment` into a new version window. The production caller is `mcp/tools/gdd.rs:2526`.
+- The vector key includes `version_start`, and `advance.rs` and `promote.rs` never touch `node_embeddings`.
+- CE-V's paths name only `submit.rs` as a summary writer. Root clause 3 ("every node that carries a summary") names no set of writers it covers.
+
+**MAJOR-3: CE-P's paths leave out `crates/hylla-mcp/src/tools/gdd.rs`.**
+- It is the production caller of `reingest_intersection_working_set` (`:40`, `:2526`), where the declared size has to be passed in.
+- CE-P also does not cite DL-322, which rules the in-place GDD band a defect whose survival is still open.
+
+**MAJOR-4: two of the three compiled chunk numbers have no owner.** `target_min_chars` and `overlap_chars` (`chunk.rs:65,67`) are not assigned anywhere. CE-D declares a single size, so the other two could survive as compiled constants, which the DL-320 falsifier forbids.
+
+**MAJOR-5: CE-D does not say who may call the global MCP setter.** The existing settings family is orchestrator-only (`AuthorityClass::Sm`, `tools/settings.rs:1-14`, §7.7/§5.4: gated agents may not change config). CE-D should require the chunk-size setter to join that class.
+
+**MAJOR-6: CE-R's validation plan never runs the checker against its own test documents.** It only runs the checker over README and SPEC. The acceptance also promises that sample documents missing a required phrase are rejected and a complete one is accepted, but no command runs those. `scripts/tests/` does not exist, and no gate runs the script.
+
+**MINOR:**
+- The seal acceptance says every plan-QA twin blocks the seal. That is literally false for the failed round-1 twins, which carry no `superseded_by` link to their r2 replacements.
+- CE-R is blocked only by CE-SEAL, yet its guard requires it to match CE-D's final setting names.
+
+**UNKNOWN, routed upward:**
+- DL-319 item 2 says an oversized size is "refused at declaration". CE-D moves the check to "before candidate publication". Whether DL-320 item 1 supersedes that timing needs a ruling.
+- Concept nodes carry their summary as `content` (`hylla-concept/src/mint.rs:147`). Root clause 3 does not say whether it covers them.
+
+Files:
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-SEAL.json
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-V.json
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-P.json
+- /Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-gdd/src/reingest.rs
