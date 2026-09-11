@@ -1823,6 +1823,13 @@ RESULTS = [
          needle="two build-QA twins of the SAME target both write "
                 "'crates/hylla-model/src/lib.rs'",
          absent="PC-B1 and PC-B2: both build"),
+    # Two sibling PLANNERS sharing a path: their droplets are what collide, and §7.0b forbids the
+    # planner-to-planner edge this rule would otherwise demand. Two BUILDERS stay raised (above).
+    case("two sibling planners sharing a path are not a byte collision", "RED",
+         lambda d: (_share("PC-B1", "PC-B2")(d),
+                    edit(d, "PC-B1.json", lambda n: n.__setitem__("kind", "plan")),
+                    edit(d, "PC-B2.json", lambda n: n.__setitem__("kind", "plan"))),
+         absent="PC-B1 and PC-B2: both build"),
     # THE PLAN-TIME GUARD. Every node pending is the state the check was written for, and the
     # reference cascade is exactly that: six builders, no shared path, nothing suppressed.
     case("[N45] an all-pending cascade is untouched", "GREEN",

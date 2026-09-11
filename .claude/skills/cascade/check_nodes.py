@@ -824,10 +824,13 @@ for _path, _owners in sorted(_shares.items()):
             # is unsatisfiable in the only direction that would help — ordering the PLANNER behind
             # the BUILDER puts it behind the seal, where it can never run. That is the defect a
             # lens found on AP-M in cascade 40, and this rule was pushing every caller toward it.
-            # Two planners still collide, through the subtrees they will emit; two builders
-            # obviously do.
+            # TWO PLANNERS ARE NOT A COLLISION EITHER. A planner writes records, never the file its
+            # `paths` names; the bytes are written by the droplets it emits, and those droplets are
+            # checked pairwise here once they exist. Demanding a planner-to-planner edge is also
+            # forbidden outright (methodology §7.0b: a plan node never blocks a plan node), so the
+            # demand could only be met by breaking that rule.
             _kinds = {nodes.get(_a, {}).get("kind"), nodes.get(_b, {}).get("kind")}
-            if _kinds == {"plan", "build"}:
+            if _kinds in ({"plan", "build"}, {"plan"}):
                 continue
             problems.append(
                 f"{_a} and {_b}: both build {_path!r} with NO blocker between them — "
