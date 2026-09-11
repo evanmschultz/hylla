@@ -1,0 +1,18 @@
+VERDICT: SUPPORTED  
+SOL lens: gpt-5.6-sol; ASTRA planner: gpt-6-astra.
+
+No BLOCKING findings.
+
+Round-one blockers:
+
+- CLOSED — PF-H now requires successful exact-SHA checks independently of clean annotations. [PF-H.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-H.json:21)
+- CLOSED — PF-R/PF-V now inventory workspace overrides, policy, WHY text, and lock resolutions. [PF-R.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-R.json:19)
+- CLOSED — PF-S requires the complete live-cascade scan and a disposition for every collision. [PF-S.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-S.json:24)
+
+- MAJOR — A concurrent six-line HYLLA.md insertion made six recorded anchors stale. The current checker is RED with six anchor failures; the real locations are 382, 385, 387, 435, 514, and 1142. This is record-shape debt and cannot produce falsely accepted code because PF-S reruns the checker.
+- MAJOR — Durable pin-adjacent WHY representation for JSON/lockfile pins remains unresolved, but PF-I explicitly requires resolution or an orchestrator ruling before sealing. [PF.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF.json:34)
+- MAJOR — Hosted observation of the release-only workflow remains unresolved. The plan correctly forbids substituting static runtime inspection and requires safe coverage or a scope ruling before sealing. [PF.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF.json:35)
+
+Measured: 17 records, 8 QA records, 2 planners, 0 build leaves; 28 active root-workflow action occurrences across 10 refs; 6 Rust selectors, 3 Node selectors, 1 pnpm selector; 109 direct/dev FE declarations; 1,216 lock package keys, 1,218 snapshot keys, and 3 workspace overrides. Target comments: 0.
+
+Graphify calls: 1. Cargo calls: 0. I made no mutations. Initial `git status --short` was clean; concurrent work left `HYLLA.md`, `docs/DEFERRED.md`, and `docs/MVP_DECISIONS_LOG.md` modified plus two untracked round-two proof reports. I did not revert another worker’s changes.
