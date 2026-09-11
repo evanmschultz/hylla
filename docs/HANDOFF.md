@@ -6,10 +6,9 @@
 > Ratified intent resolves by DL NUMBER in `docs/MVP_DECISIONS_LOG.md`; normative detail is `SPEC.md`;
 > process is `docs/CASCADE_METHODOLOGY.md`; execution authority is `HYLLA.md`.
 >
-> **A fact copied into this file starts rotting the moment it is written.** The previous version of
-> this file reached 3,563 lines and repeatedly told agents that finished work was unbuilt. If you find
-> yourself adding a status, a count, a line number or a test name here, it belongs in a record or in
-> the code, not here.
+> **A fact copied into this file starts rotting the moment it is written**, and a stale copy tells
+> agents that finished work is unbuilt. If you find yourself adding a status, a count, a line number
+> or a test name here, it belongs in a record or in the code, not here.
 
 ## 0-START — READ FIRST
 
@@ -37,11 +36,8 @@ firing tests, but anything you read from before 2026-09-10 may carry their effec
 invoked by ABSOLUTE PATH — the relative spelling is refused by the gate, and a planner that hits that
 denial reads it as "planners may not write records" and hands back an unapplied repair.
 
-**MODEL POLICY MOVED TWICE (DL-317, DL-318).** astra plans and takes PLAN-QA falsification; sol takes
-BUILD-QA falsification; sol BUILDS, MEDIUM routine and HIGH on risky or complex. Cross-family decides
-every exception: where sol built the droplet, its build-QA falsification goes to OPUS, because DL-318
-made the same-family collision the default rather than the exception. A codex builder writes through
-`apply_patch` and nothing else.
+**MODEL POLICY lives in HYLLA.md §5 and nowhere else** (DL-306, DL-317, DL-318). Read the role
+table there before any dispatch.
 
 **RECONCILE BEFORE ANY BUILDER WAVE.** Seven droplets dispatched in one session came back "already
 built at HEAD". The deciding instrument is `git log -S '<symbol the acceptance requires>' -- <path>`,
@@ -138,7 +134,7 @@ naming what it supersedes.
   which is exactly what the surviving `lane-a/b/c` did in this session. Minting a fresh branch costs
   two commands.
 - **DL-316** — only SUBSTANCE blocks a seal; a record-shape gap is MAJOR, never BLOCKING.
-- **DL-317, DL-318** — the model policy above.
+- **DL-317, DL-318** — the model policy (HYLLA.md §5).
 
 ### The premise audit, and why the first number was wrong
 
@@ -167,9 +163,8 @@ The orchestrator had relayed a record's own prose and an audit's verdict as esta
    exposure was not empirically established, and cargo was deliberately not run.
    **Disposition: keep the supporting tests; do NOT close MD-4 on "structurally unreachable."** The
    fork this verification left open is CLOSED by the `MD-4` ruling above: the hatch takes a short
-   `Duration` and the guarantee becomes absolute. The WITHDRAWAL at
-   `docs/evidence/MD_4_RULING_WITHDRAWN.md` overstated in the other direction and is itself corrected
-   by this entry. **The code is unchanged** — `from_untimed_for_tests` still takes no `Duration`
+   `Duration` and the guarantee becomes absolute. This entry governs over
+   `docs/evidence/MD_4_RULING_WITHDRAWN.md`. **The code is unchanged** — `from_untimed_for_tests` still takes no `Duration`
    (`crates/hylla-llm/src/bounded.rs`) — and the `MD-4` record was closed with cascade 17, so the ruled
    fix has NO owner yet (see "CASCADES 00-30 ARE CLOSED").
 2. **`EV-CASDRIFT` — the DEFECT is live; the NODE is closed.** All three mis-scoped `CasDrift`
@@ -209,9 +204,22 @@ detection (HYLLA §7's graphify exit condition), because graphify has communitie
   summaries, exact-sense identity, atomic multi-scope refine lowering with partial per-scope lowering
   FORBIDDEN. Unit sequencing is in `docs/MVP_EXECUTION_PLAN.md` under DL-113/DL-117/DL-119, and
   cross-artifact polysemous correctness may NOT be claimed until E8 lands.
-- **GDD** — the edit leg, two-phase dual-write, region anchors, promotion through `hylla_gdd_commit`.
-  **GDD is for developing ANYTHING, not code that tolerates documents** (DL-258): prose, papers and
-  books are in scope on the same terms, with a DIRECTORY of Markdown a first-class case.
+- **GDD** — edits on a PAIRED COPY only, never live state; user-declared grouping; files-first merge
+  then ingest of the merged commit; declared copy-history retention (DL-322 — the normative home is
+  SPEC DES-160, INV-177, INV-181). Whether today's in-place working-band machinery survives inside the
+  copy is OPEN (DL-322 item 5) and needs its investigation. **Until the copy ships, ingest MUST refuse on
+  working rows (DL-234); the shipped pipeline still DELETES them** (`reconcile_working_band`, called from
+  `crates/hylla-ingest/src/pipeline.rs`) — never re-ingest an artifact with an open GDD session. Derive
+  current conformance from the code. **GDD is for developing ANYTHING, not code that tolerates
+  documents** (DL-258): prose, papers and books are in scope on the same terms, with a DIRECTORY of
+  Markdown a first-class case.
+- **Embeddings, chunking and ingest modes** — three ingest modes with FULL the default (DL-296);
+  labelled structural-only kept in MVP (DL-320 item 4); a user-declared CHARACTER split size, global
+  and per ingest, through Tauri AND MCP; oversized units split into `_N` nodes; code embeds its
+  summary, never raw content; every summary is embedded (DL-319, DL-320). Normative home: SPEC
+  DES-120, INV-110, INV-111. Derive what the code does today from the code.
+- **A uuid on every row of every Hylla database** — corpus, settings and audit — plus deterministic
+  path ids on code and content (DL-321; normative home SPEC DES-100).
 - **Community detection** — TOPOLOGICAL detection, DL-173 R2 Unit B. Its former cascade (16) was
   closed on 2026-09-11 with 00-30, so it has NO live owner. Until it ships, the graphify-parity
   comparison cannot honestly be made.

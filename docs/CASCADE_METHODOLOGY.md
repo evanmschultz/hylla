@@ -1,11 +1,7 @@
 # CASCADE_METHODOLOGY.md
 
-> **REINSTATED 2026-08-04 (DL-142), deliberately.** This document was deleted by `06b64cd8`
-> ("purge Go-era tree and stale docs") on 2026-07-07, and its final committed version at
-> `b866b04a` already carried a deprecation banner naming "LEAN + Workflow-driven mode" as its
-> successor. That deprecation was regretted; the successor it named is itself now superseded.
-> This is a REWRITE of the recovered 585-line Go-era document, not a restoration — Rust
-> toolchain, current model policy, graphify-first, and the DL-143…147 rulings applied.
+> **This file owns PROCESS (DL-142, DL-203)** — how we decompose, build and verify Hylla. Its
+> history lives in the decisions log and `git log`, never here.
 >
 > **SCOPE — load-bearing.** Cascade governs how WE build Hylla. It does **NOT** enter the
 > product, the binary, or any user-facing enum, and it is never imposed on users. A
@@ -368,16 +364,12 @@ EXCEPTION** — as an ANTI-LABEL rule. A planner may not LABEL its way past deco
 that NAMES ONE FALSIFIABLE OBSERVABLE has done the work the label was pretending to do. That
 distinction is the whole of DL-241.
 
-*Why the counts went (DL-143 → DL-241):* they were calibrated for a smaller model's one-shot window
-and we run Opus everywhere. Measured, they did not predict quality — every droplet that failed
-review on 2026-08-28/29 was WITHIN budget and failed on an unfalsifiable clause — and once they
-destroyed it: splitting `TP-2-A-8f-2` to satisfy the symbol count produced a half whose acceptance
-was "the struct has the field," while a re-planner measured that no two-symbol subset compiles at
-all. The rule's only remedy produced something that could not build, and its legal form produced
-something that could not fail. *What DL-143 was written against still holds:* a 340–460-LOC batch
-labelled "one non-separable unit" and accepted on the label. That batch still splits here, because
-it plainly served many oracles — the protection moved from an arithmetic proxy to the property the
-proxy stood in for.
+*Why counts are telemetry, not caps (DL-241):* measured, they did not predict quality — failing
+droplets were within budget and failed on an unfalsifiable clause — and splitting to satisfy a
+count can produce a half that cannot build or an acceptance that cannot fail. The one-oracle rule
+is independent of which model runs the droplet (HYLLA.md §5 owns model selection). A large batch
+labelled "one non-separable unit" still splits here, because it plainly serves many oracles — the
+protection is the property the count stood in for.
 
 ### 3.1 FIVE ORCHESTRATOR DEFECT SHAPES, each with a rule
 
@@ -397,7 +389,7 @@ was measured 2026-08-12 and a fifth on 2026-09-06; both are listed last.
    droplet whose `fixture_sites` dwarfs its `prod_lines` is a re-cut candidate — a judgement, and now
    explicitly not a threshold.
 3. **REASONED ABOUT CONCEPTS, NOT CALLERS.** (Two backwards cascade edges shipped.)
-   **RULE, corrected after Sol showed the first draft contradicted §7: an edge is justified by EITHER
+   **RULE: an edge is justified by EITHER
    an enumerated call-site table OR a shared-file collision — and the droplet SAYS WHICH.** The naive
    form ("edges follow callers") conflicts with the rule that planners set `blocked_by` whenever
    sibling droplets share a file or crate, and would delete legitimate edges like
@@ -446,7 +438,7 @@ was measured 2026-08-12 and a fifth on 2026-09-06; both are listed last.
 
 ## 4. Vocabulary (DL-146)
 
-Three fields. One axis, two modifiers. `role` is DROPPED — it is derivable from `kind`.
+Three fields. One axis, two modifiers. There is no `role` field — role is derivable from `kind`.
 
 ### 4.1 `structural_type` — UNIVERSAL across domains
 
@@ -493,8 +485,7 @@ Other domains swap the set. Literature might use `extract` / `corroborate` / `sy
 
 ### 4.3 `lens` — optional modifier on QA kinds
 
-`a11y` · `visual` · `security` · `perf`. Same agent, different attack angle. This is what the
-dropped `role` axis was really encoding on FE nodes.
+`a11y` · `visual` · `security` · `perf`. Same agent, different attack angle.
 
 ### 4.4 `multiplicity` + fusion strategy
 
@@ -539,7 +530,7 @@ SEMANTICS: who produces each field, who consumes it, and which invariant it feed
 **HARD RULE. A planner MUST NOT author its own QA nodes, and a builder MUST NOT author the QA of its
 own droplet.** Self-authored QA lets the author define the test it will be graded by — it can shape
 the QA to look past precisely what it got wrong. This is the same failure as same-family review
-(§6), and it is why Sol owns falsification.
+(§6), and it is why falsification is routed to a family different from the author's (HYLLA.md §5).
 
 **Who authors them:** the orchestrator, or a dedicated QA-authoring pass, reading the plan or the
 build output as an independent party. Authoring uses the canonical per-lens checklist in this
@@ -658,13 +649,10 @@ under DL-212 it releases only its child PLANNERS. Builders wait for the §5.5 se
 **Every droplet gets its own proof ∥ falsification pair.** Routine included. The deterministic gate
 (§5.1) runs as well; it does not replace the twins.
 
-**RISKY droplets additionally require an executed probe** and a cross-family lens — Sol HIGH via
-headless `codex exec`, never same-family (§10, HYLLA.md §5). That extra is what "RISKY" still buys;
-the tier no longer decides *whether* there is QA, only *how much*.
-
-*Superseded rationale, kept so nobody re-derives it:* DL-143 tiered droplet QA because dogfood
-measured it as full cost for near-zero signal. That measurement was taken against defects
-`cargo xtask ci` already catches, so it never licensed dropping the lens — see DL-213.
+**RISKY droplets additionally require an executed probe** and a cross-family falsification lens at
+HIGH effort, routed by phase and author per HYLLA.md §5, never same-family. That extra is what
+"RISKY" still buys; the tier decides *how much* QA, never *whether* there is QA (DL-213: a
+measurement against defects `cargo xtask ci` already catches never licenses dropping the lens).
 
 ### 5.5 THE SEAL — unconditional whole-tree sweep before ANY builder (DL-212)
 
@@ -672,9 +660,8 @@ When planning reaches the leaves **at any depth**, a whole-tree plan-QA pass run
 visibility into the constructed tree. **Both its lenses must pass before a single builder
 dispatches anywhere in the cascade.** This is the phase barrier of §2.
 
-**The depth-≥3 condition is DELETED.** It was a live hole, not a saving: `pdfcaps` is depth 2 and
-was therefore subject to none of the checks below. Shallow cascades are exactly where a missing
-`blocked_by` is easiest to overlook.
+**There is no depth threshold:** shallow cascades are exactly where a missing `blocked_by` is
+easiest to overlook.
 
 It checks: blocker graph is acyclic · no two
 sibling droplets share a file without an explicit `blocked_by` · **no two droplets that may run
@@ -702,10 +689,8 @@ whole-file and whole-tree `rg` scans — unbounded work that checks nothing in p
 plan's SHAPE. This one validates the CODE the plan wires INTO. For every integration seam a plan
 touches, read ~30 lines either side of the wire point and surface every `TODO`, `DEFERRED`,
 `unimplemented!()`, `todo!()`, empty `pub mod x {}`, or "blocked on" comment. **A plan that wires a
-seam with an active deferral FAILS.** Live example, verified 2026-08-09:
-`crates/hylla-runtime/src/lib.rs:30` and `:44` ship `pub mod admission {}` and `pub mod run {}` as
-EMPTY BRACES — a plan wiring admission today dead-ends into nothing, and no shape check would say so.
-Use `rg` and Read; Hylla is the PRODUCT, never our code-understanding tool (HYLLA.md §7).
+seam with an active deferral FAILS** — an empty module a plan wires into dead-ends into nothing, and
+no shape check would say so. Use `rg` and Read; Hylla is the PRODUCT, never our code-understanding tool (HYLLA.md §7).
 
 ### 5.6 Domain caveat — research cascades differ in the GATE, not the twins
 
@@ -732,10 +717,9 @@ Both must PASS. A failed proof OR falsification re-routes: `kind=plan` failures 
 atomically and respawn the planner with synthesized failure context; `kind=build` failures respawn
 the build with findings injected.
 
-**Cross-family is mandatory on RISKY (DL-140).** Same-family review has a proven blind spot —
-2026-08-04, two consecutive Opus QA passes over the same handoff, and round 2 refuted round 1 AND
-found a false root cause round 1 had passed over. Sol owns falsification; never run falsification
-on the same family as the builder.
+**Cross-family is mandatory on RISKY (DL-140).** Same-family review has a proven blind spot (DL-140,
+evidence in the log). Falsification is routed by phase and author per HYLLA.md §5; never run
+falsification on the same family as the planner or builder it grades.
 
 ### 6.1 THE FIRST QUESTION EVERY FALSIFICATION TWIN ASKS — can this test fail at all?
 
@@ -1189,29 +1173,21 @@ Agents carry the `cas_` prefix and live in `main/.claude/agents/` (DL-144). Per-
 allowlists enforce role separation: **planners never edit code; builders never spawn agents; QA
 agents read and verify but never edit.**
 
-Model policy is **HYLLA.md §5 and nowhere else** (DL-140, amended by **DL-148** 2026-08-05).
-Two changes DL-148 makes that matter here:
+Model policy — which model plans, builds and grades, at what effort, and the declared fallbacks — is
+**HYLLA.md §5 and nowhere else.** The process rules that bind whichever model runs:
 
-- **Fable is retired.** Planning is Opus (high thinking) AND an independent Sol HIGH review —
-  still two lenses, never one. Vary THINKING LEVEL, not model family, to match task weight.
-- **Builders run on OPUS with LOW thinking effort (DL-152, 2026-08-07 — SUPERSEDES DL-148's sonnet
-  carve-out).** Sonnet's output was good across A3's dispatches; what failed was its
-  SELF-MEASUREMENT (~30 prod LOC claimed vs 36 actual). Measured sizing is the ENTIRE basis on
-  which a smaller model was authorized, so a builder under-reporting its own size erodes the only
-  evidence justifying its use — circular, and the circularity is the defect. Removing the lone
-  family-level exception restores DL-148's own principle: **vary THINKING LEVEL, not model family.**
-  **The builder no longer authors the authoritative size**; the planner sets it and plan-QA and
+- Every plan gets two lenses, never one, and the falsifier is a different family from the author.
+- **The builder never authors the authoritative size** (DL-152); the planner sets it and plan-QA and
   build-QA re-derive it independently. The builder still MUST refuse and report **`BLOCKED`** rather
   than stretch, on the rules that carry the weight (DL-241): acceptance no single observable serves,
   acceptance an INERT change satisfies, or a droplet that cannot build and pass `clippy -D warnings`
   alone. Such a droplet reaching a builder is a planner/plan-QA defect and the flag is how it gets
-  found. Haiku and luna remain banned outright.
+  found.
 
 **Isolation deviation, stated honestly (DL-144, AMENDED by DL-155 2026-08-07):** cascade's
 original isolation rule required `claude --bare` bundles with zero inherited context. `cas_*`
 agents ship as built-in agent files, which **inherit project context by design**. The isolated path
-lands later as a named unit. **`hylla-harness` PARTIALLY implements it, and the earlier claim that
-it "already implements it" was byte-refuted:** `adapters/claude.rs:90-101` appends only
+lands later as a named unit. **`hylla-harness` PARTIALLY implements it:** `adapters/claude.rs:90-101` appends only
 `--settings`, `--mcp-config`, `--strict-mcp-config` — it does NOT append
 `--append-system-prompt-file` despite a docstring saying so, and real help calls `--settings`
 "ADDITIONAL settings", so omitted keys STILL INHERIT. **Zero inherited context is neither
@@ -1222,15 +1198,13 @@ not the same claim.
 isolation.** Measured against CLI 2.1.223: `--bare`'s own help states *"Anthropic auth is strictly
 ANTHROPIC_API_KEY or apiKeyHelper via --settings (OAuth and keychain are never read)."* HYLLA.md §5
 and `HYLLA.md` §5's model policy forbid `ANTHROPIC_API_KEY` for our
-dev-time fallback — subscription billing only. So the original `--bare` design collides head-on
-with the model policy, and nobody had noticed.
+dev-time fallback — subscription billing only, so `--bare` collides head-on with the model policy.
 
 **The distinction that resolves it:** for the PRODUCT, a user choosing `--bare` + their own API key
 is entirely legitimate — Hylla dictates nothing (DL-155). For OUR dev cascade, `--bare` is
 off-limits. Same flag, opposite verdicts depending on which side of the product boundary it sits.
 
-The prose note this previously rested on (2026-07-12, CLI 2.1.207) is now doubly stale — we run
-**2.1.223**. That unit must include a real-binary sentinel canary; several isolation flags are
+Derive the Claude CLI version from the binary, never from a doc. The isolation unit must include a real-binary sentinel canary; several isolation flags are
 hidden from `--help`, so **`--help` is not a sufficient oracle** — use accept-vs-control probes.
 
 ## 11. Evidence ordering — GRAPHIFY-FIRST
@@ -1248,9 +1222,7 @@ accurate.
 
 ### 11.1 Graph freshness is per-DROP, not per-commit (measured gap, A3)
 
-**Measured from the recorder, not asserted. Figures corrected 2026-08-07 after an adversarial pass
-caught a misattribution — the first draft said "12 of 17 in A3", which was a mid-session aggregate
-spanning A3 PLUS later work, not A3:**
+**Measured from the recorder, not asserted:**
 - **A3 population (8 agents): 7 called graphify FIRST, 0 called it LAST.** The single miss is the
   audit node, which opened on `Bash` to read JSONL streams — defensible in substance, a miss by the
   letter of §7.
@@ -1278,14 +1250,14 @@ work. In A3, D2 and D3 queried a graph without D1's changes.
    required unit before any paper asserts graph-guided development, not something the current
    recorder can be read to support.
 
-**Honest scope for the papers — sequence corrected 2026-08-07 to match real bytes.** Hylla's GDD
-design edits and RE-INGESTS into working-band rows; `hylla_gdd_commit` then performs the git commit
-followed by atomic promotion (`crates/hylla-mcp/src/tools/gdd.rs:4022-4026`). So re-ingest happens
-BEFORE commit, into working state — not after. **Graphify has no analogous transactional
-working-state model**, and our cascade has no automatic refresh for uncommitted drops (manual
-`update`/watch exist, so "commit-granular" was too strong a word for the tool; it is accurate about
-our PROCESS). **A cascade paper claiming per-drop graph currency would be FALSE today.** Keep the
-GDD claim and the cascade claim strictly separate; neither inherits the other's properties.
+**Honest scope for the papers.** Product GDD architecture is owned by SPEC DES-160 and DL-322:
+edits on a paired copy, files-first merge, and the live graph updated by INGEST of the merged commit.
+The shipped implementation instead edits in place and re-ingests into working-band rows before a
+`hylla_gdd_commit` promotion; a paper must distinguish the required design from the measured
+implementation and never present the latter as the design. Our cascade has no automatic graph
+refresh for uncommitted drops (manual `update`/watch exist, so the limit is our PROCESS, not the
+tool). **A cascade paper claiming per-drop graph currency would be FALSE today.** Keep the GDD claim
+and the cascade claim strictly separate; neither inherits the other's properties.
 
 ### 11.1b EVERY SYMBOL A PLANNER WRITES IS A CLAIM — verify BEFORE writing
 
@@ -1330,10 +1302,9 @@ the hits into production and `#[cfg(test)]` before writing the number.
 
 ### 11.3 A CORRECTION IS A NEW CLAIM (DL-200)
 
-**Measured 2026-08-09: seven lanes re-verified one session's doc corrections. Sol returned REFUTED
-on five of six items and UNDERSTATED on the sixth — zero confirmations. Every Opus lane also
-returned REFUTED.** The corrections were written by an author who had just byte-verified the
-underlying findings, which is exactly why they were trusted and exactly why they were wrong.
+**Measured (DL-200): independently re-verified doc corrections returned zero confirmations.** A
+correction's author has usually just byte-verified the underlying finding, which is exactly why the
+correction is trusted and exactly why it goes unchecked.
 
 **The defect class, stated so it can be recognized: each correction imported a true property of one
 thing onto a DIFFERENT thing.** A tool named as a *desirable* denial became a member of the shipped
@@ -1349,9 +1320,9 @@ Rules that follow:
    claim**, because its function is to remove items from future scrutiny. A false entry there is
    strictly worse than a false entry anywhere else. One shipped, inside the very block written to
    stop this class.
-3. **Fixing the instance you were TOLD about is not fixing the defect.** A ruling refuted a claim in
-   `HYLLA.md` §10; the §10 row was corrected and the identical claim in §1, one page up, was left
-   standing. **When a ruling refutes a claim, grep the whole doc set for that claim.**
+3. **Fixing the instance you were TOLD about is not fixing the defect** — the identical claim usually
+   stands elsewhere in the same file. **When a ruling refutes a claim, grep the whole doc set for that
+   claim.**
 4. **When a doc cites a command AND its output, re-execute the command.** A `SECURITY.md` bullet
    published a grep as proof of absence; the pattern matched 8 lines of ordinary prose. An
    `ARTICLES.md` count line carried its own verifying command and was still wrong, because the

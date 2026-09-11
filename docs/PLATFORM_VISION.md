@@ -229,18 +229,17 @@ Full synthesis: session scratchpad; per-agent reports in workflow journal. Verdi
   identity i64 (semver bit-pack `major<<42|minor<<21|patch`, fail-loud overflow, prerelease
   label-only; git-hash → first-parent commit ordinal per (artifact,branch), raw hash =
   provenance; fail-loud shallow clone). Persisted snapshot↔version mapping table.
-- **R-B GDD working states**: scaled i64 snapshots (`N*SCALE+seq`, SCALE~10^6); committed =
-  integer×SCALE; working rows UPDATEd in place (no per-edit history); CAS/ABA on advancing seq
-  + region_hash; promotion = `hylla_gdd_commit` MCP tool (MVP) — git commit THROUGH Hylla,
-  hash→ordinal recorded, pre-session rows close at (N+1)×SCALE, working residue deleted, ONE
-  atomic apply. Abandon = delete working rows + git restore. External-commit detection =
-  roadmap; ingest REFUSES on stranded working rows (fail-loud report only, no auto-clean —
-  DL-234). Path change = new id + close old; old id persists ONLY if
-  it reached a committed snapshot.
-- **R-C**: the per-edit integer minting in `crates/hylla-mcp/src/tools/gdd.rs`
-  (`next_version = head.max(node_max)+1`) = BUG,
-  superseded. Interim Phase A (until G6/G9): edit leg live-graph; contained-arm ambiguity =
-  typed fail-loud; PROBE4 fixed now; PROBE5 un-ignored per F2.
+- **R-B GDD workspace**: the GDD design is DL-322 — edits on a PAIRED COPY (graph branch + git
+  worktree for code, graph branch + temp file copies for non-code), files-first merge, then ingest
+  of the merged commit; normative home SPEC DES-160. The scaled-snapshot working band
+  (`N*SCALE+seq`, in-place working-row updates, `hylla_gdd_commit` promotion recording git-hash
+  provenance only) is implementation state, not a settled requirement; whether it
+  survives inside the copy is OPEN (DL-322 item 5). Ingest MUST refuse on working rows (DL-234).
+  External-commit detection = roadmap. Path change = new id + close old; old id persists ONLY if it
+  reached a committed snapshot.
+- **R-C**: snapshots are never minted per edit on a live branch; contained-arm ambiguity = typed
+  fail-loud (SPEC INV-179). A live-graph edit leg is a conformance defect against DL-322, not an
+  authorized interim design.
 - **R-D Query semantics**: `as_of_version` → typed comparison predicates (snapshot
   =/&lt;=/&gt;=/&lt;/&gt;, version ranges, git-hash-range → ordinal range); `as_of` = sugar. Named
   scenario: time-travel deps context (query the dep version your project actually uses).
@@ -249,18 +248,19 @@ Full synthesis: session scratchpad; per-agent reports in workflow journal. Verdi
   fixed tool args per spawn. Graph/GDD tools expose these filter params uniformly.
 - **R-F Lagom dual purpose**: context minimality AND authority gating (reads included); minting
   policies right = the authority model.
-- **R-G Enforcement**: profiles deny built-in Read/Edit/Write + raw git; GDD MCP = only file
-  surface; `hylla_gdd_commit` = only commit surface; install-hooks guard = roadmap; dirty-tree
-  ingest = typed reject + `allow_dirty`.
-  [SUPERSEDED by DL-156/DL-157/DL-160/DL-197: the shipped DEFAULT declaration, not mandatory policy;
-  the floor is an ALLOWLIST, and deny-by-name is not the capability boundary.]
+- **R-G Enforcement** (DL-156/DL-157/DL-160/DL-197): the shipped DEFAULT declaration — an ALLOWLIST
+  floor with GDD MCP as the only file surface and `hylla_gdd_commit` as the only commit surface — is a
+  default users may replace by declaration, and Hylla enforces and audits exactly what was declared.
+  Deny-by-name buys context minimality, never the capability boundary; the boundary is the lagom seal
+  plus pinned-argument policy. install-hooks guard = roadmap; dirty-tree ingest = typed reject +
+  `allow_dirty`.
 - **R-H Crash recovery universal**: GDD = WAL + stale-seq detect → resume/abandon; structural
   ingest = atomic apply + run journal → wipe+redo; enrichment = per-node durable completion →
   ready feed re-emits ONLY incomplete nodes (never re-spend tokens) + crash-recovery test locks
   this.
 - **R-I Roadmap adds**: fuller semver-ordering algo (community input invited) · back-in-time
   ingest of older versions · external-commit detection/reconcile.
-- **R-J**: CLI Unix-timestamp default snapshot KILLED — ingest-count semantics.
+- **R-J**: CLI snapshots use ingest-count semantics, never a Unix timestamp.
 - Execution: `docs/MVP_EXECUTION_PLAN.md` (worktree lanes + waves + Track V). R2–R5 settled at
   Wave 0; Wave-1 lanes green (92.33/93.02/93.08, orch-verified), 4-lane merge + push
   consent-gated.

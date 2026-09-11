@@ -11,8 +11,8 @@
 > wins and THIS file is what must be corrected. A clause present in a record and absent here is a
 > DEFECT HERE, never a repeal — reversal requires a new dated ruling naming what it supersedes.**
 > Any §1 edit summarizing a ruling cites the record's `file:line` and is diffed clause-by-clause
-> against it. `docs/PLATFORM_VISION.md:200-204` is PROTECTED — do not edit. (Widened from `:200-202`
-> 2026-08-09: the fusion ruling it exists to protect is at `:202-204`; `:200-201` is the omp ruling.)
+> against it. `docs/PLATFORM_VISION.md:200-204` is PROTECTED — do not edit. Line identities drift:
+> locate the persistence, omp and fusion rulings by their text before citing any of them.
 >
 > `AGENTS.md` was DELETED 2026-08-04 (developer decision); do not recreate it. `CLAUDE.md` in
 > both bare root and `main/` = POINTER to this file, carries no independent rules. Any other
@@ -23,9 +23,8 @@
 > `docs/MVP_EXECUTION_PLAN.md` (unit specs/tracks; wave framing superseded by handoff groups) ·
 > `docs/PLATFORM_VISION.md` (ratified rulings) · `docs/DEFERRED.md` (everything postponed +
 > why).
-> **DEPENDENCY STATE IS `Cargo.toml` + `Cargo.lock` AND NOTHING ELSE.** `docs/DEPENDENCIES.md` was
-> DELETED (DL-305): a prose pin ledger is state in prose, it documented its own 16-dependency gap, and
-> it fed a reader a stale version while the manifest held the right one. Deviation rationale — observed
+> **DEPENDENCY STATE IS `Cargo.toml` + `Cargo.lock` AND NOTHING ELSE.** Do not create a prose pin
+> ledger (DL-305): a pin in prose is state in prose and drifts from the manifest. Deviation rationale — observed
 > failure, rejected alternatives, advisory/yank status, re-evaluation trigger — lives in
 > `docs/MVP_DECISIONS_LOG.md`, beside a `WHY` comment at the pin itself. Never re-create a successor.
 > `docs/archive/` is HISTORICAL — never cite it as current state (DL-203).
@@ -59,7 +58,9 @@ Decided, load-bearing every wave:
   you broke your OWN stated intention, or when something silent happened. This is SPEC §1.1.4
   *primitives-not-policy* generalized from agent kinds to workflow/fusion/hook/isolation/taxonomy
   kinds. A compiled constant that a user cannot override by declaration is a violation of this
-  rule even when its VALUE is the one we want (DL-196, DL-197).
+  rule even when its VALUE is the one we want (DL-196, DL-197). **The only exceptions are ones the
+  developer has ruled fixed, each named where it lives** — today: a summary is ALWAYS embedded
+  (DL-320 item 3, below).
   **Calling an agent is JUST running a CLI command.** ONE `argv` list the user declares, with
   user-written placeholders Hylla substitutes (run dir, settings path, MCP config). Harnesses change
   fast, so nothing about them is compiled in — a new harness needs a definition, never a recompile.
@@ -75,8 +76,7 @@ Decided, load-bearing every wave:
   graph context; skills return graph-group + findings + `suggested_next` + UNKNOWNS — NEVER
   verdicts. HARNESS LAYER (workflow engine, harness runner, fusion, audit) = separate crates ON
   TOP; provider purity = core-crate-boundary invariant, not repo-wide ban.
-- **Skill = graph-pull/graph-nav primitive** (DL-45; the old "debrief" coinage is DROPPED, clean
-  break, no aliases). Wire `hylla_skill_run`/`hylla_skill_list`, crate `hylla-skill`, types
+- **Skill = graph-pull/graph-nav primitive** (DL-45; no `debrief` aliases). Wire `hylla_skill_run`/`hylla_skill_list`, crate `hylla-skill`, types
   `SkillDef`/`SkillResult`, CLI `hylla skill`. Skills traverse the static graph (tier-1 + tier-2
   nodes, §6.2) to surface state + prevent-before-it-happens findings — never verdicts.
 - **Concept mapping = cross-domain concept groups**: embeddings PREFILTER + LLM pairwise VERDICT
@@ -100,10 +100,13 @@ Decided, load-bearing every wave:
   write unit. **COMMITTED band:** `apply(ChangeSet)` — the only general committed-band write unit —
   plus `apply_cas` (typed guarded intents, incl. exact concept mutation CAS) and `promote_working`
   (GDD-commit atomic promotion: re-stamp closes + open committed + delete working residue in ONE
-  txn). **GDD WORKING band:** `advance_working` / `advance_working_set` take `Vec<WorkingSetOp>` and
-  UPDATE working rows in place, with their own validate-all-before-any-write + CAS contract. That
-  second write unit is DELIBERATE — working rows carry no per-edit history. Everything else on the
-  trait is a NARROW TYPED operation, never a general write unit.
+  txn). **GDD WORKING band — the CURRENT in-place mechanism, NOT the settled GDD design:**
+  `advance_working` / `advance_working_set` take `Vec<WorkingSetOp>` and UPDATE working rows in
+  place, with their own validate-all-before-any-write + CAS contract, and carry no per-edit history.
+  GDD storage MUST serve the paired-copy model (DL-322, SPEC DES-160); whether this band and
+  `promote_working` survive inside the copy is OPEN (DL-322 item 5) and is decided on investigation,
+  not by this paragraph. Everything else on the trait is a NARROW TYPED operation, never a general
+  write unit.
   **Reads cursor-drained by default.** Explicit `limit` = truncation only, and truncation is ALWAYS
   REPORTED. Search tools = thin projections over storage search capability. Nebula seam guard: no
   caller assumes libsql-FTS5/free-transaction semantics. **Production corpus adapters MUST expose
@@ -186,9 +189,12 @@ Decided, load-bearing every wave:
   abandon = delete working rows + git restore; an unmapped git HEAD MUST fail loud with ZERO
   mutation (`GddToolError::UnmappedGitHead`), subject to documented orphan/external-HEAD residuals;
   PROACTIVE external-commit detection is roadmap RM16. **Contained-arm ambiguity MUST return a
-  typed fail-loud error, never a silent close** (SPEC INV-179). Ingest REFUSES on stranded working rows
-  (fail-loud report, NO auto-clean — DL-234 repealed it); cleanup only under an explicit recorded
-  override, committing inside the candidate-apply transaction.
+  typed fail-loud error, never a silent close** (SPEC INV-179).
+  **REQUIRED, and NOT what ships: ingest MUST REFUSE on any GDD working rows** — fail-loud report,
+  zero mutation, NO auto-clean (DL-234, reaffirmed by DL-322 until the copy ships); cleanup only
+  under an explicit recorded override, committing inside the candidate-apply transaction (SPEC
+  INV-077). **The shipped pipeline still DELETES working rows before candidate work — never use
+  ingest as cleanup, and never re-ingest an artifact with an open GDD session.**
 - **Workflows**: declarative **USER-DECLARED**-typed DAG skeleton (serde JSON, settings.db,
   FE-renderable, auto-triggers user-declared agent types) + rquickjs-sandboxed JS hooks
   (capability-scoped: injected hylla ops only; ops/memory/timeout caps). **Node PRIMITIVES**:
@@ -200,7 +206,7 @@ Decided, load-bearing every wave:
   the DECLARED one; MAST is our default taxonomy and MUST ship as a user-replaceable DEFINITION.
   **Fusion = both paths user-selectable (naive judge-compose + bage unit-level); full
   customizability, lock-in nothing — users can design their own fusion/judge compositions**
-  (`docs/PLATFORM_VISION.md:202-204`). Per-agent contribution % logged (generic audit substrate,
+  (`docs/PLATFORM_VISION.md` RULINGS, "fusion = BOTH paths"). Per-agent contribution % logged (generic audit substrate,
   independent of whether anyone fuses). **The FE is a viewer/editor over definitions — never a
   second workflow engine.**
   **AUTONOMY PRIMITIVES — THE ENGINE OWES THESE; THE DEFINITION OWES THE BEHAVIOUR (DL-311).** The
@@ -284,7 +290,9 @@ Decided, load-bearing every wave:
 - **SEVEN INVARIANTS**: NO SILENT CAPS · SEARCH-FIRST · AGENT-DRIVEN ENRICHMENT default ·
   PER-MODEL THRESHOLDS · GENERATED TOOL DOCS (SPEC §1.1.22–26) · **ENFORCE-THE-DECLARATION** —
   Hylla hardcodes no workflow/fusion/review/hook/isolation/taxonomy policy; it enforces what the
-  user declared and hard-fails, surfacing the real error, when it cannot — · **EMBEDDINGS ALWAYS**.
+  user declared and hard-fails, surfacing the real error, when it cannot — · **EMBEDDINGS ALWAYS**
+  (outside an explicitly declared, LABELLED structural-only ingest — DL-320 item 4; a summary is
+  embedded whenever one exists).
 - **EMBEDDINGS ARE SIZED SO SEARCH WORKS AND NOTHING IS LOST (DL-319, DL-320).** Content splits by a
   USER-DECLARED size in CHARACTERS, set in settings.db through BOTH Tauri and MCP, globally AND per
   ingest — never a compiled limit. A size the embedding model cannot take is a LOUD failure, never a
@@ -299,18 +307,22 @@ Decided, load-bearing every wave:
 - **EMBEDDINGS REQUIRED is a GRAPH-VALIDITY invariant, NOT a hardcoded provider/model/workflow
   policy (DL-161).** The distinction is load-bearing and must stay explicit, because the first rule
   makes HARDCODES-NOTHING supreme. Every production corpus adapter MUST expose vector capability.
-  **Users declare provider, model, dimension, guards, and fallback; Hylla chooses NONE of them.** A
-  MISSING declaration is invalid input and every ingest surface rejects it BEFORE publication. Every
-  ELIGIBLE content node exits with an embedding, or with the persisted, REPORTED rejection §6.3.2
-  permits; an ingest containing eligible content MUST HARD-FAIL rather than publish a wholly
-  vector-less result. **Contentless nodes and zero-eligible ingests may legitimately produce zero
-  embedding rows** — the invariant is about eligible content, never a raw row count.
+  **Users declare provider, model, dimension, guards, and fallback; Hylla chooses NONE of them.** On
+  every EMBEDDING-ENABLED ingest a MISSING declaration is invalid input, rejected BEFORE publication;
+  an explicitly declared structural-only ingest instead MUST label its nodes and artifact metadata as
+  carrying no embeddings and no summaries (DL-320 item 4). Outside that labelled mode, an oversized
+  unit SPLITS losslessly into `_N` nodes rather than being rejected (DL-320 item 2), code embeds its
+  summary and non-code chunks embed content and summary (DL-319), and an embedding-enabled ingest
+  containing eligible content MUST HARD-FAIL rather than publish a wholly vector-less result.
+  **Contentless nodes and zero-eligible ingests may legitimately produce zero embedding rows** — the
+  invariant is about eligible content, never a raw row count.
   **WHY:** vector search IS the differentiator — graphify cannot do vector search at all, so parity
   is the FLOOR and embeddings are how we pass it; and the embeddings PREFILTER is load-bearing for
   concept mapping (SPEC §4.3.2 = prefilter AND LLM verdict, never slug-match alone).
-  *Falsifiable: an ingest containing ELIGIBLE content nodes that publishes with no embedding and no
-  reported rejection; a surface accepting a missing embedding declaration; Hylla selecting a
-  provider, model, or dimension the user did not declare.*
+  *Falsifiable: an embedding-enabled ingest containing ELIGIBLE content that publishes a node with
+  no embedding; an embedding-enabled surface accepting a missing embedding declaration; a
+  structural-only graph whose nodes or artifact metadata do not state the absence of embeddings and
+  summaries; Hylla selecting a provider, model, or dimension the user did not declare.*
   **VERIFY BY READING ROWS, never a success report** — and never with the external `sqlite3`
   binary's `count(*)` on `node_embeddings` (DL-192; §11 records the measured hazard and the exact
   probe rule, including that `k` MUST exceed the expected row count).
@@ -331,14 +343,16 @@ Decided, load-bearing every wave:
   nowhere to put it. *Falsifiable: an embedding failure that does not stop the process; an
   `Embedder` reachable in any build without a timeout bound.*
 - **Embeddings guard + tiering + usage skills (DL-41)**: per-model `max_input_tokens` pre-flight
-  guard, typed per-item InputTooLong, batch isolates offender, reported (never silent)
-  resummarize|split|reject fallback (SPEC §6.3.2); node-split op user+orch-decidable, FE + orch MCP
+  guard, typed per-item InputTooLong, batch isolates offender, reported (never silent) fallback —
+  for CONTENT the answer is SPLIT into `_N` nodes (DL-319, DL-320), and rejecting or aborting an
+  oversized content unit is a defect, never a successful outcome; a model-capacity failure is loud
+  (SPEC DES-120); node-split op user+orch-decidable, FE + orch MCP
   only (§6.10); per-algo model + reasoning-effort tiering keys editable FE + orch MCP, gated agent
   MCP config-mutation-free (§7.7/§5.4); Hylla MUST ship harness usage skills — agent-protocol skill
   seeded into every spawned RunDir + user onboarding skill, tool docs from generated registry
   (§6.14). Contributors BYO embeddings (no bundled default, fail-loud unset); the dev/test route we
   actually use is recorded in `docs/HANDOFF.md`, not here.
-- **Trust boundary (DL-1, ingestion arm superseded by DL-249)**: TWO surfaces, distinct rules.
+- **Trust boundary (DL-1; ingestion arm DL-249 as amended by DL-250)**: TWO surfaces, distinct rules.
   (1) **Ingestion** — **MVP INGESTION RUNS CODE, ASSUMES ITS INPUT IS TRUSTED, AND BUILDS NO TRUST
   MACHINERY (DL-250, superseding DL-249's never-execute clause).** LSP-assisted ingest is MVP and
   REQUIRED: language servers are how cross-file EDGE CORRECTNESS is achieved, and they execute code —
@@ -397,10 +411,9 @@ supply-chain/fresh-regression window → take previous stable, note pending bump
 **GitHub Actions versions, the Rust toolchain, Node, pnpm, and the FE dependency tree** exactly as it
 governs `Cargo.toml`. The bar is the same in both directions: **never OLDER than we have a reason for,
 and never YOUNGER than 72 hours** — the only exception being an explicit security patch we need, which
-is taken immediately and recorded with its advisory. **Measured 2026-09-10:** hosted CI emitted
-*"Node.js 20 is deprecated… actions/setup-node@v4, pnpm/action-setup@v4 are being forced to run on
-Node.js 24."* A forced runtime upgrade is the platform telling us a pin has rotted, and a deprecation
-warning that nobody owns becomes a broken build on somebody else's schedule.
+is taken immediately and recorded with its advisory. A forced runtime upgrade — hosted CI running
+Node-20 actions on Node 24 — is the platform telling us a pin has rotted, and a deprecation warning
+that nobody owns becomes a broken build on somebody else's schedule.
 **A GREEN CI DOES NOT MEAN CURRENT.** Annotations are not failures, so staleness accumulates silently
 behind a passing run — read the annotations, not just the conclusion. The developer's own machine is
 in scope too: a toolchain that drifts from CI produces failures that reproduce nowhere.
@@ -609,9 +622,9 @@ enforced by NEITHER root CI nor this gate until `frontend-static` landed; only t
 covered here. **Do not read a green `frontend-static` as "the frontend lints clean".**
 
 **NEVER READ THE GATE'S STATUS THROUGH A PIPELINE OR A TRAILING `echo`. Redirect to a log and read
-the `GATE_RESULT` token out of it** — the token is the verdict. **Measured 2026-09-02: a wrapper
-ending `; echo "gate exit=$?"` reported exit 0 over a FAILING gate**, because the shell's status is
-the echo's. Push is standing-authorized behind a passing gate, so that reads as permission to push
+the `GATE_RESULT` token out of it** — the token is the verdict. **A wrapper ending
+`; echo "gate exit=$?"` reports exit 0 over a FAILING gate**, because the shell's status is the
+echo's. Push is standing-authorized behind a passing gate, so that reads as permission to push
 over red. Put NOTHING after the script in the command list. Note `set -o pipefail` above protects
 a pipeline INSIDE this script; it does NOT protect `bash gate.sh | tail`, because the pipefail
 setting belongs to the shell that owns the pipeline, and there the outer shell owns it.
@@ -696,10 +709,9 @@ paragraph.
 - **SEEK THE SIMPLEST SOLUTION, AND TEST THE EDGE INSTEAD OF DESIGNING AROUND IT (dev-ruled
   2026-09-10).** Before proposing a mechanism, ask: **would the simple thing work, and is the real
   answer a TEST rather than a design?** Most "we must make this unreachable" instincts are a missing
-  test wearing a costume. **Measured the day this landed:** an untimed-embedder hatch drew three
-  proposed options — document the gap, redesign the seam, narrow the feature — when the answer was
-  that the hatch should take a SHORT timeout instead of none, and that the real obligation was to TEST
-  the timeout firing and escalating. Three designs considered, none needed.
+  test wearing a costume. Example: a test hatch that builds an embedder with NO timeout needs a SHORT
+  timeout plus a test that watches it fire and escalate — not a documented gap, a seam redesign, or
+  a narrowed feature.
   **WHAT "TEST THE EDGE" MEANS HERE, because it is the operative half:** test the NORMAL path, the
   EDGE, and the PRACTICAL edge cases — for a bounded embedder that means watching the backoff run,
   watching a timeout actually TRIGGER, and watching that failure ESCALATE TO THE TOP and fail loud.
@@ -725,21 +737,21 @@ every report/verdict/closing comment. No filler, no restating, no hedging.
 
 ```toon
 roles[10]{role,model,notes}:
-  planning,"gpt-6-astra via codex exec — LOW routine, MEDIUM on RISKY — AND sol HIGH; BOTH, always","ASTRA IS THE PRIMARY PLANNER (DL-306). Fable retired (DL-148). Every plan still gets a decomposition AND an independent Sol HIGH review before any builder is dispatched; two lenses, not alternatives, and the second lens must stay a DIFFERENT family from the first. Plan-proof QA byte-verifies every cited path/symbol/line — a dispatch shipped two fabricated paths on 2026-07-29"
+  planning,"gpt-6-astra via codex exec — LOW routine, MEDIUM on RISKY — AND sol HIGH; BOTH, always","ASTRA IS THE PRIMARY PLANNER (DL-306). Every plan still gets a decomposition AND an independent Sol HIGH review before any builder is dispatched; two lenses, not alternatives, and the second lens must stay a DIFFERENT family from the first. Plan-proof QA byte-verifies every cited path/symbol/line — a dispatch shipped two fabricated paths on 2026-07-29"
   planning-FALLBACK,"opus HIGH thinking","The DECLARED fallback, and `.claude/agents/cas_*_plan.md` keep `model: opus` precisely so it stays reachable. Use it when codex exec is unavailable (exit 143 / CODEX_EXHAUSTED) or when astra returns an empty capture. Opus planning is NOT a violation — it is the documented second choice — but pairing an Opus PLAN with an Opus falsification lens is, because same-family review has a measured blind spot"
   qa-falsification-PLAN,"gpt-6-astra via codex exec — HIGH on RISKY, MEDIUM routine","DL-317 splits falsification BY PHASE. Astra takes the PLAN phase. Cross-family independence still binds and decides the exception: where the PLANNER was astra, its plan-QA falsification goes to Sol or Opus instead — DL-140's blind spot is about the PAIR. The verdict's first line names the lens family AND the planner's, so a same-family pair is visible rather than inferred"
   qa-falsification-BUILD,"sol — HIGH on RISKY, MEDIUM routine — EXCEPT on a droplet SOL BUILT","SOL KEEPS THE BUILD PHASE, via headless codex exec. **NEVER RUN FALSIFICATION ON THE SAME FAMILY AS THE BUILDER, AND DL-318 MADE THAT COLLISION THE DEFAULT RATHER THAN THE EXCEPTION:** the builder is now Sol, so a Sol build-QA falsification lens would grade its own family on every droplet. Where SOL BUILT the droplet, its build-QA falsification goes to OPUS. Sol keeps the build phase for anything Opus built under the DL-318 fallback. The verdict's first line names the lens family AND the builder's, so a same-family pair is visible in the record rather than inferred later"
-  qa-falsification-FALLBACK,"opus","ONLY when codex exec is unavailable (exit 143 / CODEX_EXHAUSTED). Fallback is the BUILT-IN Agent tool = subscription billing; NEVER claude -p or ANTHROPIC_API_KEY. Using opus as the primary falsification lens on a RISKY unit violates this policy and MUST be declared in the verdict's first line"
+  qa-falsification-FALLBACK,"opus","ONLY when codex exec is unavailable (exit 143 / CODEX_EXHAUSTED). Fallback is the BUILT-IN Agent tool = subscription billing; NEVER claude -p or ANTHROPIC_API_KEY. Opus is a routed falsification lens only where the rows above name it: a Sol-built droplet (DL-318), or an astra plan's plan-QA, where DL-317 allows Sol OR Opus and sets no priority between them. Anywhere else, Opus falsification is this fallback and MUST be declared on the verdict's first line, naming lens and author families"
   qa-proof,opus,"proof/verification QA stays Opus"
-  builder,"gpt-5.6-sol via codex exec — MEDIUM routine, HIGH on RISKY or complex","DL-318 (2026-09-10) SUPERSEDES the Opus-LOW row below. A CODEX BUILDER WRITES THROUGH `apply_patch` AND NOTHING ELSE: it holds no Edit, and apply_patch fails loud on a context mismatch exactly as Edit does, while `sed -i`/`tee`/heredoc succeed SILENTLY having matched nothing. Render its brief with `--persona builder --codex`. Opus LOW remains the DECLARED fallback when codex exec is unavailable, declared on line 1 of the report. Everything in the row below about SELF-MEASUREMENT and BLOCKED still binds unchanged"
-  builder-SUPERSEDED-DL-318,"opus LOW thinking","DL-152 (2026-08-07) SUPERSEDES DL-148's sonnet carve-out. Sonnet's OUTPUT was fine; its SELF-MEASUREMENT was not (~30 prod LOC claimed vs 36 actual). The builder NO LONGER authors the authoritative size: planner sets it, plan-QA and build-QA re-derive it. DL-241/DL-242 REPEAL the numeric BLOCKED-OVERSIZE stop — counts are reported telemetry, never a veto. A droplet is ONE SEAM WITH ONE ORACLE plus its GUARDS; a guard can only say NO, and a clause carrying its own falsifier is a second oracle, so it splits. 'One coherent concern' remains NOT an exception — a planner may not LABEL its way past decomposition. Past the old DL-143 figures the planner OWES a written reviewability argument and plan-QA attacks THAT, never the number. The builder STILL STOPS and reports BLOCKED (DL-242): acceptance no single observable serves, acceptance an INERT change satisfies, an oracle that is a suite rather than a named assertion, or a droplet that cannot build and lint clean alone. Such a droplet reaching a builder is a PLANNER/plan-QA defect and the flag is the point"
+  builder,"gpt-5.6-sol via codex exec — MEDIUM routine, HIGH on RISKY or complex","DL-318. A CODEX BUILDER WRITES THROUGH `apply_patch` AND NOTHING ELSE: it holds no Edit, and apply_patch fails loud on a context mismatch exactly as Edit does, while `sed -i`/`tee`/heredoc succeed SILENTLY having matched nothing. Render its brief with `--persona builder --codex`. The builder-FALLBACK row below is taken when codex exec is unavailable, declared on line 1 of the report. The SELF-MEASUREMENT and BLOCKED rules in that row bind EVERY builder, whichever model"
+  builder-FALLBACK,"opus LOW thinking","The DECLARED builder fallback (DL-318). Rules binding every builder: the builder NEVER authors the authoritative size (DL-152 — a builder's self-measurement is not evidence): planner sets it, plan-QA and build-QA re-derive it. DL-241/DL-242 REPEAL the numeric BLOCKED-OVERSIZE stop — counts are reported telemetry, never a veto. A droplet is ONE SEAM WITH ONE ORACLE plus its GUARDS; a guard can only say NO, and a clause carrying its own falsifier is a second oracle, so it splits. 'One coherent concern' remains NOT an exception — a planner may not LABEL its way past decomposition. Past the old DL-143 figures the planner OWES a written reviewability argument and plan-QA attacks THAT, never the number. The builder STILL STOPS and reports BLOCKED (DL-242): acceptance no single observable serves, acceptance an INERT change satisfies, an oracle that is a suite rather than a named assertion, or a droplet that cannot build and lint clean alone. Such a droplet reaching a builder is a PLANNER/plan-QA defect and the flag is the point"
   research,opus,"version checks, docs lookup, multi-source comparisons"
   everything-else,opus,"closeout, synthesis, milestone review, doc QA, audits"
-BANNED[1]: "NEVER haiku or luna. Fable retired 2026-08-05. No sonnet carve-out remains (DL-152)"
+BANNED[1]: "NEVER haiku or luna; fable is retired (DL-148). No sonnet carve-out (DL-152)"
 ```
 
-  **Vary THINKING LEVEL, not model family, to match task weight (DL-148).** Opus is the floor
-  everywhere; reach for more or less reasoning effort rather than a weaker model.
+  **The model for each role is the table above; within a role, vary THINKING LEVEL / effort to match
+  task weight rather than reaching for a weaker model (DL-148).**
 
   **BEFORE writing off a model, exhaust FLAGS, SETTINGS, and PROMPT STRUCTURE (dev-ruled
   2026-08-07).** A review phase that concludes "this model can't do the job" without first
@@ -749,14 +761,15 @@ BANNED[1]: "NEVER haiku or luna. Fable retired 2026-08-05. No sonnet carve-out r
   a whole arm of a comparison. Any published claim that a model underperforms MUST show the
   flag/setting/prompt space was searched first, or it is unfalsifiable.
 
-  **WHY BOTH LENSES, WHY SOL OWNS FALSIFICATION:** same-family review has a PROVEN blind spot —
-  measured 2026-08-04, round 2 of two consecutive Opus QA passes over one handoff refuted round 1
-  AND found a FALSE root cause round 1 passed over, which would have sent a session on a
-  2,800-line refactor that fixed nothing. Opus-vs-Opus is NOT an independent lens. Sol reaches
-  via headless `codex exec`; disable researcher MCP for QA spawns
+  **WHY INDEPENDENT LENSES, AND WHY THE FALSIFIER IS ROUTED BY PHASE AND AUTHOR:** same-family
+  review has a PROVEN blind spot (DL-140, evidence in the log) — a same-family lens is NOT an
+  independent lens, so falsification goes to a family different from the plan's or the build's
+  author, per the table. Astra and Sol reach via headless `codex exec`; disable researcher MCP for QA spawns
   (`-c mcp_servers.hylla_researcher.enabled=false`) — HYLLA §7 makes Graphify the agents' tool.
-- Before any RISKY dispatch confirm BOTH lenses live: the Opus planner runs, Sol authenticates from
-  a fresh `~/.codex/auth.json`. NEVER resume a RISKY chain without Sol.
+- Before any RISKY dispatch confirm the planner and lenses the role table selects are live: `codex
+  exec` authenticates from a fresh `~/.codex/auth.json` (astra, Sol). If it is unavailable, take the
+  declared Opus fallback and DECLARE it on line 1 — never pair a same-family plan or build with its
+  falsification lens.
 - **Orchestrator NEVER writes production Rust/TS.** Plans, routes, dispatches, audits agent
   output against real files/diffs/test output, transitions state, commits. Writes ONLY
   governance/docs, config, task records.
@@ -811,8 +824,8 @@ BANNED[1]: "NEVER haiku or luna. Fable retired 2026-08-05. No sonnet carve-out r
   proved coverage canary + exclusion of unobservable tool paths; Hylla MCP uses NCA's
   server-boundary `audit.db` rows + WF5C inventory/denial evidence. Parent byte-verifies the
   compact audit against real files + state before relying on it.
-- RISKY units require BOTH independent lenses (Opus plan + Sol HIGH falsification) + an executed
-  probe. Byte-verify every external-lens finding before acting. Split at PLAN time when no single
+- RISKY units require BOTH independent lenses (proof + a cross-family falsification routed by phase
+  and author per the role table) + an executed probe. Byte-verify every external-lens finding before acting. Split at PLAN time when no single
   observable serves the whole acceptance array (DL-241) — never on a file or symbol count alone.
 - Research spawns at every tier include tool-call-per-claim / quote-actual / verify-existence /
   block-not-invent / self-audit clauses.
@@ -857,12 +870,10 @@ not the real one. It is a convenience, NOT a capability boundary. **Neither is `
 metacharacter (`case x in x)git …`, executed) is invisible to them.** The boundary is two things, both
 the orchestrator's. **(1) §5's complete tool-call audit read from the `calls[]` rows** — NOT
 the digest's `git_mut` flag, which tokenizes on whitespace and missed both executed bypasses (DL-288;
-widening it is `CW-N29`). **⚠ THOSE ROWS ARE NOT VERBATIM, and the earlier wording here said they
-were.** `render_toon` builds each row's final cell through `brief_input`, which keeps at most THREE
+widening it is `CW-N29`). **⚠ THOSE ROWS ARE NOT VERBATIM.** `render_toon` builds each row's final cell through `brief_input`, which keeps at most THREE
 keys, only scalar values, and cuts any value over 80 chars to 77 plus an ellipsis
 (`agent_audit.py:193-202`). So a row can CONFIRM that a call happened and can never prove one did
-not: **measured 2026-09-05, searching a builder's rows for a FILE BASENAME returned two read-only
-hits and missed six `Edit` rows whose path was cut mid-directory.** Search the DIRECTORY PREFIX with
+not: **a FILE-BASENAME search misses `Edit` rows whose path was cut mid-directory.** Search the DIRECTORY PREFIX with
 `rg`, treat any absence as unproven, and let the effect-level compare below close it. **(2) THE EFFECT-LEVEL COMPARE:** before a dispatch the orchestrator holds
 `git status --short` and `git log --oneline -1`; after EVERY delegated result it re-runs both and
 reconciles each change against that dispatch's declared write scope. An unexplained change to tracked
@@ -1022,12 +1033,12 @@ crates[28]{crate,role,invariants}:
   hylla-doc,"lossless doc ingestion: BlobStore CONSUMER (trait = hylla-storage, fs impl = hylla-blob-fs), pdfium page render + per-page text, pure-Rust pre-parse PDF gate, node-split","the pure-Rust gate runs on RAW BYTES before any document reaches pdfium, so a hostile PDF is never PARSED; binding the library is not parsing, and the gate does not claim to prevent global initialisation. **GATE CAPS ARE RESOLVED FROM DECLARATION, never defaulted at the call site.** Node-split is user- and orchestrator-decidable, never automatic. Paper CHUNKING is not in this crate — it belongs to the ingest builder"
   hylla-enrich,"ready-NOW per-node feed, child-completeness gate, eligibility policy","**DISPATCH IS A PER-UNIT DEPENDENCY PREDICATE, NEVER A GLOBAL LEVEL COUNTER** — a unit is offered when every node it depends on is satisfied, so two independent chains proceed on their own schedules and a fast chain is never held behind an unrelated slow one. `level` MUST remain agent-facing presentation and MUST NOT re-enter the dispatch decision. The dependency set is {containment, imports}: a node waits for the summaries of what it CONTAINS and what it IMPORTS, which is what makes accumulation bottom-up. **WHAT THE AGENT RECEIVES AS GROUNDING MUST MATCH WHAT THE FRONTIER WAITED ON** — waiting on a dependency and then withholding its summary is pure cost. Ineligible counts as satisfied (deadlock guard). COMPLETION MUST BE DURABLE ON THE NODE ITSELF, never a side store, and readiness state MUST be rebuilt from a store read rather than cached — a second store would duplicate the indexed status column and create a rival source of truth, and caching would re-spend tokens on written summaries after a restart"
   hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter + verdict","exact-sense identity + CAS lane per §1 concept mapping; atomic refine lowering is ONE typed multi-scope transaction — partial per-scope lowering is FORBIDDEN; zero/one/many lookup NEVER guesses"
-  hylla-llm,"Embedder/ChatModel/AnalogyJudge traits + openai-compat adapter; fence + prompt registry","outbound clients MUST set timeout AND connect_timeout; auth = {auth_mode,key_env_var,base_url}; fence clause-before-fence ⟪HYLLA_DATA⟫. Templates resolve per node-type × action × PROFILE with NO generic fallback — a missing type FAILS LOUD and a profile NEVER silently falls back to another profile's body (DL-253). **`ChatModel` IS NOT THE GENERATION PATH: all summary and concept GENERATION runs as spawned harness agents (DL-193).** Embedding batches are token-guarded pre-flight; a per-item overflow is typed, isolates the offender, and its resummarize|split|reject fallback is REPORTED, never silent"
+  hylla-llm,"Embedder/ChatModel/AnalogyJudge traits + openai-compat adapter; fence + prompt registry","outbound clients MUST set timeout AND connect_timeout; auth = {auth_mode,key_env_var,base_url}; fence clause-before-fence ⟪HYLLA_DATA⟫. Templates resolve per node-type × action × PROFILE with NO generic fallback — a missing type FAILS LOUD and a profile NEVER silently falls back to another profile's body (DL-253). **`ChatModel` IS NOT THE GENERATION PATH: all summary and concept GENERATION runs as spawned harness agents (DL-193).** Embedding batches are token-guarded pre-flight; a per-item overflow is typed, isolates the offender, and its fallback is REPORTED, never silent — oversized CONTENT splits into `_N` nodes, never a rejection-as-success (DL-320)"
   hylla-search,"FTS/vector/concept-group projections, batched-BFS shortest_path, rerank","**A CONCEPT GROUP IS NOT A COMMUNITY**: membership is a concept plus its expresses-members, decided by embeddings prefilter + LLM verdict, and members may share NO edges. The name 'community' stays RESERVED for genuine topological detection (DL-173, DL-254). SearchHit.score is adapter-defined. **EVERY RANKING PATH MUST USE THE SAME BLEND** — veracity · trust · activation, with the UCB exploration bonus GATED BY veracity rather than added outside it; a path that cannot supply veracity must not silently rank without it (SPEC INV-006). OLD and REFUTED are different axes: a closed window is temporal, a refuted node has an OPEN window and is suppressed BY RANK, never excluded (DL-245). This crate owns activation DECAY/BLEND SEMANTICS only — the table and its reads/writes live in the adapter and NEVER go through apply(). Token budgeting here serves NO-SILENT-CAPS; WHERE it binds is an open fork and is not settled by this file"
   hylla-findings,"SARIF ingest","serde-typed; validate() before use at the parse boundary"
   hylla-checks,"graph checks + tier-2 pairing checks","resource acquire/release pairing, lock balance, spawn hygiene — CONTAINMENT-PRESENCE ONLY, never control-flow, and that limit is STATED rather than implied; findings-NEVER-verdicts; RAII false-positive honesty stated in reasons[]"
   hylla-deps,"dependency graph surfaces","vulnerability = a cross-surface JOIN of existing findings, NEVER re-detection; an UNINGESTED dependency is DATA ON THE NODE, never a graph node (DL-261)"
-  hylla-gdd,"GDD edit leg (the WHOLE leg lives here — there is NO separate hylla-edit crate): two-phase dual-write coordinator, region anchors","xxHash64 anchor contract vs bage; GDD working states = scaled i64 snapshots, working rows UPDATEd in place, CAS/ABA guarded by advancing seq + region_hash. **CONTAINED-ARM AMBIGUITY MUST RETURN A TYPED FAIL-LOUD ERROR, NEVER A SILENT CLOSE** (SPEC INV-179). An unmapped git HEAD fails loud with ZERO mutation. GDD applies to ANY development work, not only code (DL-258)"
+  hylla-gdd,"GDD edit leg (the WHOLE leg lives here — there is NO separate hylla-edit crate): two-phase dual-write coordinator, region anchors","xxHash64 anchor contract vs bage; **GDD MUST edit ONLY a paired COPY — never the live graph or live checkout (DL-322, SPEC DES-160)**; edits inside the copy are CAS-guarded against concurrent agents. **CONTAINED-ARM AMBIGUITY MUST RETURN A TYPED FAIL-LOUD ERROR, NEVER A SILENT CLOSE** (SPEC INV-179). An unmapped git HEAD fails loud with ZERO mutation. GDD applies to ANY development work, not only code (DL-258)"
   hylla-mcp,"rmcp stdio server, tool registry, skills, generated docs","registry↔router bidirectional parity; tool docs are GENERATED from the registry, never hand-maintained; hylla_gdd_commit = the sole commit surface under the default declaration"
   hylla-cli,"clap bin `hylla`, typed Report seam, --json","the corpus db resolves through hylla-config to the platform data dir, NEVER the caller's cwd; an explicitly declared db path still wins verbatim. Snapshots are allocated as the next committed ordinal, never derived from wall-clock time. **A subcommand that speaks a protocol on stdout MUST keep every diagnostic on stderr**"
   hylla-fe-api,"FE contract crate","typed FeError; the storage-adapter dependency belongs in the devserver bin ONLY; re-exports hylla-log and owns no log seam of its own"
@@ -1065,9 +1076,8 @@ Normative detail: `SPEC.md`. Process: `docs/CASCADE_METHODOLOGY.md`.
 - Local nextest discovery/loader stall = old target-directory state (HK8/DL-100). Signature:
   `target/debug/deps` at `nlink=65535`, `size_bytes=28390560`; `hylla-* --list` children stuck
   at macOS `_dyld_start` after compilation. Fix: run against the ONE STABLE gate target dir
-  `/private/tmp/hylla-gate` — **REUSED, never `mktemp -d` (DL-167)**. The old "brand-new
-  `CARGO_TARGET_DIR`" wording is SUPERSEDED: taken literally it produced **166 orphaned dirs / 91 GB
-  by 2026-08-08**, filling the volume to 291 MiB and breaking `git` mid-commit. Cargo never GCs a
+  `/private/tmp/hylla-gate` — **REUSED, never `mktemp -d` (DL-167)**: a fresh `CARGO_TARGET_DIR` per
+  run orphans dirs until the volume fills and `git` breaks mid-commit. Cargo never GCs a
   target dir (rust-lang/cargo#13136, open), so only a human reclaims them; reuse is safe because
   `.cargo-lock` blocks concurrent Cargo rather than corrupting state. Mint a throwaway dir ONLY to
   diagnose an HK8 recurrence, and delete it that session. NEVER delete/rotate the old
@@ -1076,13 +1086,10 @@ Normative detail: `SPEC.md`. Process: `docs/CASCADE_METHODOLOGY.md`.
   inverted.** `/private/tmp/hylla-gate` (workspace) and `/private/tmp/hylla-gate-tauri` (the `app/`
   gate — needed because `app/` is workspace-EXCLUDED, DL-168). **Never `mktemp -d`; never rotate
   these.** Mint a third ONLY to diagnose an HK8 recurrence, and delete it that session.
-  **Measured 2026-08-09: ~80 GiB across NINE `hylla-*` gate dirs; after reclaim, ~58 GB across the
-  TWO standing dirs** — DL-167 traded unbounded COUNT for unbounded SIZE and nothing watched the size.
-  **Re-derive with `cargo xtask reclaim`; do not expect these figures to hold.**
-  **WHERE THE BYTES ACTUALLY ARE — research-verified 2026-08-09, and the naive read is WRONG.**
-  `CARGO_INCREMENTAL=0` was worth ~22 GB and is APPLIED (gate `incremental/` now measures 0 B);
-  Cargo already defaults it off when `CI` is set (`config.md:639-651`), so it is load-bearing LOCALLY
-  only. **That lever is now SPENT — the remaining three are different:**
+  Reuse bounds dir COUNT, not SIZE — **watch the size with `cargo xtask reclaim`.**
+  **WHERE THE BYTES ARE (the naive read is WRONG).** `CARGO_INCREMENTAL=0` is APPLIED in the gate
+  (§2.1); Cargo already defaults it off when `CI` is set (`config.md:639-651`), so it is load-bearing
+  LOCALLY only. **The remaining three levers:**
   1. **`[profile.test] opt-level = 1` (root `Cargo.toml`) DUPLICATES THE ENTIRE DEPENDENCY ARTIFACT
      SET.** `cargo test` selects the `test` profile and it "applies to all Cargo targets"
      (`profiles.md:399-420`) — there is no dependency carve-out. Executed probe: one dep built twice
@@ -1107,7 +1114,7 @@ Normative detail: `SPEC.md`. Process: `docs/CASCADE_METHODOLOGY.md`.
   `cargo xtask reclaim` now REPORTS gate-dir sizes; it is report-only BY DESIGN and deletes nothing,
   because scratch holds §5 acceptance evidence (Sol transcripts, probe stdout) until promoted into
   `docs/evidence/`. **An over-broad reaper costs evidence, silently, which is worse than costing disk.**
-  Reclaim deliberately: `cargo llvm-cov clean --workspace` (reclaimed 6.2 GB on 2026-08-09),
+  Reclaim deliberately: `cargo llvm-cov clean --workspace`,
   `cargo clean --doc`, `cargo clean --profile <unused>`, and delete finished ONE-OFF gate dirs.
 - **`target/` GROWS WITHOUT BOUND — Cargo has NO target GC.** `<workspace>/target` reached **266 GB**
   (238 GB `debug`, 23 GB `llvm-cov-target`) on 2026-08-08. Per-artifact debuginfo is already
@@ -1122,18 +1129,18 @@ Normative detail: `SPEC.md`. Process: `docs/CASCADE_METHODOLOGY.md`.
 - React 19 strict-mode double-mounts (terax-inherited FE); SolidJS-era notes are obsolete.
 - **The external `sqlite3` binary misplans `count(*)` / `count(rowid)` on `node_embeddings`** —
   `libsql_vector_idx` is an expression index with an empty b-tree and gets chosen as a covering
-  index. **The result is ANALYZE-STATE DEPENDENT, not reliably zero** (DL-192, measured: `count(*)`
-  = 0 before `ANALYZE`, = 2 after, on the same rows, with identical `EXPLAIN QUERY PLAN`). It is
+  index. **The result is ANALYZE-STATE DEPENDENT, not reliably zero** (DL-192: the same rows read
+  differently before and after `ANALYZE` under an identical `EXPLAIN QUERY PLAN`). It is
   unpredictable, which is why it is BANNED rather than merely "known to read 0". **Use
   `count(node_id)` or enumerate.** libsql's own engine reads correctly. When probing with `top_k`,
   pass `k` strictly GREATER than the expected row count — a `k=1` probe proves nothing about
   totals — and remember `top_k` is HEAD-only, so it cannot verify historical windows at all.
 - **`cargo check` exit 0 says NOTHING about a trait-default runtime failure.** Five defaulted trait
   methods, two forwarders missed, `cargo check` green, CI red. Run the tests.
-- **THE STANDING GATE DIR CAN SERVE A POISONED ARTIFACT THAT CARGO REPORTS FRESH — measured
-  2026-08-31, and the dangerous direction is SILENT.** `/private/tmp/hylla-gate` served a stale
-  `hylla-search` artifact across FOUR consecutive invocations, producing a reproducible FALSE RED
-  that cleared only under `cargo clean -p <crate>`. Cargo's freshness check did not detect it.
+- **THE STANDING GATE DIR CAN SERVE A POISONED ARTIFACT THAT CARGO REPORTS FRESH, and the dangerous
+  direction is SILENT.** A stale crate artifact can survive repeated invocations and produce a
+  reproducible FALSE RED that clears only under `cargo clean -p <crate>`; Cargo's freshness check
+  does not detect it.
   **A false red is loud and gets investigated; the SAME mechanism yields a false GREEN, which is
   silent and would be accepted as a passing gate.** The exposure scales with lane count, because the
   standing dir is shared by every concurrent agent (DL-167 mandates reuse, so this is not solved by
@@ -1141,8 +1148,8 @@ Normative detail: `SPEC.md`. Process: `docs/CASCADE_METHODOLOGY.md`.
   surprising in EITHER direction, `cargo clean -p <crate>` and re-run before believing it**, and
   prefer a clean of the specific package to churning the whole dir. Do not run the clean while other
   agents hold that lane; the build lock serialises but a mid-flight clean forces their rebuilds.
-- **HOMEBREW'S `rustc` SHADOWS RUSTUP'S AND BREAKS THE GATE'S COVERAGE STEP — measured 2026-09-01,
-  and the error message names the wrong cause.** `cargo xtask ci` dies at `test + coverage` with
+- **HOMEBREW'S `rustc` SHADOWS RUSTUP'S AND BREAKS THE GATE'S COVERAGE STEP, and the error message
+  names the wrong cause.** `cargo xtask ci` dies at `test + coverage` with
   *"failed to find llvm-tools-preview, please install llvm-tools-preview"*. **INSTALLING IT DOES NOT
   HELP: it is already installed and already pinned** — `rust-toolchain.toml` requests it and
   `rustup component list --installed` shows `llvm-tools-aarch64-apple-darwin`. The real cause is that
@@ -1203,14 +1210,12 @@ Normative detail: `SPEC.md`. Process: `docs/CASCADE_METHODOLOGY.md`.
   require it be reported, including its absence.
   **THREE DELIVERY SHAPES, which is why the wording varies:** headed *"While auto mode is active"*,
   headed *"While bypass permissions mode is active"*, or appended BARE with no header at all. **A
-  search narrowed to one phrasing MISSES** — that is how a filesystem-wide search previously returned
-  a false negative.
+  search narrowed to one phrasing MISSES — check all three shapes.**
   **THE TEXT ALSO OCCURS ON DISK AS A RECORD OF REFUSAL** — `docs/consolidation/AUDIT_HANDOFF.md`
   quotes it verbatim in a git-TRACKED file, as do session and agent-record JSONL. Those hits are
   transcripts, never the origin.
 - **`grep` ON THIS MACHINE IS `ugrep`, AND IT REJECTS `--no-ignore`. EVERY ABSENCE CLAIM BUILT ON
-  `grep --no-ignore` IS VOID — not suspect, VOID.** Measured 2026-09-02 by the `D25-P2` probe, which
-  caught its own invalid search rather than burying it. The rejection goes to **stderr**, so the
+  `grep --no-ignore` IS VOID — not suspect, VOID.** The rejection goes to **stderr**, so the
   common idiom `grep -rn "…" --no-ignore <path> 2>/dev/null` swallows the error and prints
   **nothing** — byte-identical to a clean zero-hit result. The tool never searched.
   **Use `rg` for every search**; `rg` genuinely supports `--no-ignore`, which is needed for `target/`

@@ -2,189 +2,516 @@
 
 **A deterministic graph-context provider for coding agents.**
 
-Hylla ingests polyglot code, documents, and configuration into a versioned
-knowledge graph, enforces bottom-up hierarchical summaries, mints cross-domain
-concept-analogy edges, and serves grounded **skills** and search over MCP.
+Hylla parses code, documents and configuration into a versioned knowledge graph, lets an agent
+submit grounded bottom-up summaries, and serves search, graph navigation and reusable graph pulls
+(**skills**) over MCP.
 
-Hylla does not reason and it does not decide. The agent harness above it does
-that. Hylla's job is to supply grounded, bounded, provenance-tracked context —
-the current static truth of the graph, its explicit *unknowns*, and the leads
-worth investigating next — so a coding agent can trace an issue mechanically
-instead of hunting across code, docs, dependency manifests, lockfiles, CI, and
+Hylla does not reason and it does not decide. The agent harness above it does that. Hylla's job is
+to supply grounded, bounded, provenance-tracked context — the current static truth of the graph,
+its explicit *unknowns*, and the leads worth investigating next — so a coding agent can trace an
+issue mechanically instead of hunting across code, docs, dependency manifests, lockfiles, CI, and
 prose by hand. **The agent reasons; Hylla informs.**
 
-> **Status:** a from-scratch **pure-Rust rebuild**, in active development toward `v0.1.0`.
-> There is no installable binary yet. The prior Go/Wails implementation proved
-> the core mechanisms end-to-end; this
-> rewrite rebuilds them on a Rust workspace with a cleaner storage seam, real
-> time-travel versioning, and a search-first MCP surface. Licensed under
-> Apache-2.0. Expect `0.x` churn.
+> **Status:** in active development toward `v0.1.0`, with a Rust core. There is no published
+> release or registry package yet — build from source (below). You bring your own agent harness
+> and your own embedding endpoint. Anything this README labels **designed** is not a working
+> control yet. Licensed under Apache-2.0. Expect `0.x` churn.
 
 ## Why Hylla
 
-Hard questions about a codebase or a corpus are simple to *ask* and brutal to
-*answer*, because the answer is scattered:
+Hard questions about a codebase or a corpus are simple to *ask* and brutal to *answer*, because the
+answer is scattered:
 
 - *Does this dependency's CVE actually reach our code?*
 - *Do the versions we ship in Docker, CI, and the lockfile agree?*
 - *What deep idea connects two papers that never cite each other?*
 
-Hylla builds all of it — source, docs, config, dependency graph — into **one
-versioned graph**, so a question that used to require a sprawling manual hunt
-becomes a single bounded query.
+Hylla puts source, docs, config and the dependency graph into **one versioned graph**, so such a
+question starts from a bounded query and continues by explicit traversal, rather than by a manual
+hunt across files.
 
 ### The primitive: skills
 
-A **skill** is Hylla's deterministic, token-aware graph pull. You ask about
-one thing; you get back a small connected starting set of nodes, the findings
-the graph already knows, `suggested_next` leads, and the explicit UNKNOWNS.
+A **skill** is Hylla's deterministic graph pull. You ask about one thing; you get back a small
+connected starting set of nodes, the findings the graph already knows, `suggested_next` leads, and
+the explicit UNKNOWNS. A skill is bounded by a **node count**, not by model tokens.
 
-A skill **never renders a verdict** and never makes a decision. It reports
-what the graph knows and shows the agent where to look next — the agent
-dispatches follow-up work (tests, sweeps, deeper reads), then re-runs the
-skill and repeats. Because navigation is near-pure-programmatic, a *cheap*
-model can mechanically trace an issue from the same simple question that a
-*premier* model uses to go far deeper with higher confidence.
+A skill **never renders a verdict** and never makes a decision. It reports what the graph knows and
+shows the agent where to look next — the agent dispatches follow-up work (tests, sweeps, deeper
+reads), then re-runs the skill and repeats.
 
-### The killer feature: cross-domain concept groups
+### The goal: cross-domain concept groups
 
-Hylla builds the structural graph **and** governs how things get hierarchical
-summaries, bottom-up: lower-level summaries land first, and every higher-level
-summary must be **grounded in all of its containment children**. Hylla enforces
-that ordering and completeness even when the summarization is driven by an
-external agent over MCP.
+Hylla builds the structural graph **and** governs how things get hierarchical summaries, bottom-up:
+lower-level summaries land first, and every higher-level summary must be **grounded in all of its
+containment children**. Hylla enforces that ordering and completeness even when the summary is
+written by an external agent over MCP.
 
-Those grounded, layered summaries feed **concept groups** — the mechanism that
-connects *disparate* sources which never reference each other. A biology paper
-and a knot-theory paper that share a deep topological idea get an
-`analogous-to` edge; code, a paper, a dataset, and a config that express the
-same concept are linked across domains. Cross-domain edges are **LLM-judged
-analogy, not slug string-match**: an embeddings prefilter proposes candidates,
-an LLM pairwise judge confirms them, and every edge carries provenance and a
-confidence tier. Making that linking real, fast, and trustworthy is the north
-star.
+Those grounded, layered summaries are meant to feed **concept groups** — the mechanism that connects
+*disparate* sources which never reference each other. A biology paper and a knot-theory paper that
+share a deep topological idea get an `analogous-to` edge; code, a paper, a dataset, and a config
+that express the same concept are linked across domains. Cross-domain edges are **LLM-judged
+analogy, not slug string-match**: an embeddings prefilter proposes candidates, an LLM pairwise judge
+confirms them, and every edge carries provenance and a confidence tier. Making that linking real,
+fast, and trustworthy is the north star; the complete harness-driven pipeline is still being built
+(see *What works today*).
 
-Concept identity is deliberate: **one global physical concept node per slug at
-corpus scope**, so two artifacts writing the same slug collapse onto a single
-node.
+**Concept identity is an exact sense id.** The same slug can name different meanings: two concepts
+that share a slug are distinct senses unless you select the same one. A request that cannot be
+resolved to exactly one sense refuses and returns the candidates rather than guessing.
 
-## Architecture
+## What works today
 
-Hylla is a **hexagonal Rust workspace** — ports as traits, adapters behind
-them, no speculative abstraction.
+| Capability | Current limit |
+| --- | --- |
+| CLI and MCP ingest of code, Markdown and PDF, with content embeddings | The default `full` mode refuses until harness summary generation lands; select `--mode embeddings` explicitly. |
+| MCP keyword and vector search | Vector search needs an explicit neighbour count `k`, reads the current HEAD only, and refuses keyword filters, version ranges and cursors. |
+| Bottom-up summary submission (context → ready units → submit) | Hylla checks child completeness; it does not yet generate summaries for you. |
+| Concept sense submission and concept-group projection | The analogy-linking tool is a legacy direct-HTTP path with the limits described under *Concepts*. |
+| Graph navigation, degree ranking, shortest path, graph stats, skills | Bounds are node counts; see *Search, navigation and skills*. |
+| Trust-gated editing (GDD) tools | **They edit your live files today.** The copy-based workflow is designed, not built — read *Editing (GDD) today* before using them. |
+| Desktop app: terminal, graph, settings, trust, ingest | Some stored settings do not yet have a runtime consumer or an MCP equivalent. |
 
-- **Storage — one trait, one embedded adapter.** A single storage trait is
-  implemented by an embedded **libsql** adapter (Graph + Keyword + Vector +
-  GraphRAG on libsql, in-process, no external server). libsql
-  natively provides keyword and vector indexes, so the search tools are thin
-  projections over storage capabilities rather than a bolted-on layer. Writes
-  land through a single atomic `apply(ChangeSet)`; reads are cursor-drained by
-  default (any truncation is an explicit, reported `limit`).
-- **Parsing — tree-sitter via [bage](https://github.com/hylla-io/bage).**
-  `bage` is the Rust tree-sitter parsing crate (consumed directly, no FFI, no
-  sidecar). It supplies structural nodes across ~20 grammars plus a text
-  fallback; config and vulnerability surfaces are text-only.
-- **Ingestion — lossless.** The original bytes are content-addressed and kept
-  verbatim; documents also keep per-page renders and a derived, cheap
-  structured extraction as a navigation aid. Losslessness at ingest is what
-  makes every later dial (extraction quality, embedding strategy, model tier)
-  meaningful.
-- **Versioning — real time-travel.** History rows are written on an atomic
-  apply with window-closing, so `as_of_version` reads reflect the graph as it
-  was. A persistent slug registry plus rename-alias edges keep node identity —
-  and the agent-written summaries and concept edges anchored to it — stable
-  across structural drift.
-- **Enrichment — agent-driven over MCP.** Summaries and concepts are produced
-  by an agent through an MCP tool trio (pull enrichment context → submit
-  grounded summary → submit concepts), scoped to containment edges and gated on
-  child-completeness. *(Corrected 2026-08-09: an earlier version of this bullet described MCP
-  **sampling** as an optional fast path. No sampling code exists —
-  `rg 'sampling|create_message|CreateMessageRequest' --type rust` returns nothing repo-wide. Summary
-  generation is RULED to run through spawned harness agents (DL-193) — that is the decision, not
-  yet the state: the assembly layer `hylla-runtime` still ships empty `admission`/`run` modules with
-  zero reverse dependencies, so no generation path is wired today. Corrected 2026-08-09.)*
-- **Surfaces.** A **Tauri v2 + React 19 + TypeScript** desktop app — a hard fork of
-  **terax v0.8.5**, Apache-2.0 attribution retained — and an **MCP stdio**
-  server. *(Corrected 2026-08-09: this previously read "SolidJS … built from scratch". Both halves
-  were wrong; SolidJS was dropped 2026-07-12 and the app is a fork, not original work.)*
-  The MCP surface is search-first: **keyword** search, path and
-  neighborhood traversal, graph stats, and skills. *(Corrected 2026-08-09: this previously
-  advertised "keyword + vector search". Embeddings are WRITTEN on the configured CLI ingest path,
-  but no MCP tool reads them — `vector_search` has zero production callers, and
-  `LibsqlStorage::search()` is FTS5 only. Vector search is the differentiator and it is not yet
-  exposed; wiring the read leg is a named, unshipped unit.)*
+## Build and connect
 
-Dependency pins live in `Cargo.toml` and `Cargo.lock` — this README intentionally
-does not hardcode version numbers.
+Build the CLI from the repository:
+
+```sh
+cargo build --locked -p hylla-cli
+./target/debug/hylla --help
+```
+
+This builds the CLI, not the desktop app, which has its own Tauri manifest under `app/src-tauri`
+and the Node/pnpm requirements in `app/package.json`. Every subcommand's `--help` describes its
+actual arguments. `--json` selects structured CLI reports.
+
+Point your harness's MCP configuration at the built binary, with an explicit config file:
+
+```json
+{
+  "mcpServers": {
+    "hylla": {
+      "command": "/absolute/path/to/hylla/target/debug/hylla",
+      "args": ["--config", "/absolute/path/to/hylla.toml", "serve"]
+    }
+  }
+}
+```
+
+MCP runs over stdio, so stdout is protocol traffic and logs go to stderr. Use the same config file
+and data directory for ingesting and serving.
+
+An **unbound** `serve` is the operator surface: it can, for example, manage model settings. A
+**bound** server takes `--artifact-id`, `--branch` and `--version-pin` together — all three or
+none; a partial set is refused. `--version-range` narrows the readable window, and `--session-id` /
+`--shadow-id` carry write-session identity; each of those needs the full bound set.
+
+## Configuration — where every setting lives
+
+Hylla chooses no provider, model or policy for you. You declare them; Hylla checks the declaration,
+enforces it, and fails loudly — with the real error — when it cannot. **Every setting below is
+yours to change.**
+
+There are four places a setting can come from:
+
+1. **A TOML config file you pass with `--config <path>`.** Hylla does not look for a `hylla.toml`
+   automatically today.
+2. **Environment variables.** Names start with `HYLLA_`; two underscores separate nested keys, so
+   `HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS` sets `models.embed_content.max_input_tokens`.
+   Use the TOML file for arrays. Hylla does not load a `.env` file.
+3. **`settings.db`,** edited through the desktop app's settings panes or through MCP — harness
+   profiles, agent routes, prompt templates, workflow definitions, model settings, trusted paths
+   and language servers live here.
+4. **Command-line flags,** per command.
+
+**Precedence:** built-in defaults, then the config file, then the environment — a later layer wins.
+For model settings, rows saved in `settings.db` sit between the built-in defaults and the config
+file, so a config-file or environment value overrides what you saved in the desktop app.
+
+`hylla --config /path/hylla.toml config show` reports the resolved data directory, corpus database,
+settings database and blob directory, and where each value came from. It is not a dump of every
+setting.
+
+**Restart `hylla serve` after changing model or provider settings.** The server builds its
+embedder once, at startup; saving a setting does not change a running server.
+
+### Data locations
+
+| Setting | Default | How to change it |
+| --- | --- | --- |
+| `data_dir` | Your platform's application-data directory under `io.hylla.app`. **Debug builds — including a plain `cargo build` — use `io.hylla.app-dev`.** | Config `data_dir`, or `HYLLA_DATA_DIR` (used exactly as given, no `-dev` suffix). |
+| `storage.db_path` | `hylla.db` in the data directory | Config or `HYLLA_STORAGE__DB_PATH`. Changes only the corpus database. |
+| `settings.db`, `audit.db`, `blobs/` | In the data directory | Follow `data_dir`. |
+| `agent-runs/`, `step-cache/` | In the data directory | Follow `data_dir`. |
+| MCP ingest `blob_root` | `.hylla/blobs`, relative to the server's working directory | Pass `blob_root` on each `hylla_ingest` call. Set it to the CLI's blob directory to keep one store. |
+| `gdd.wal_dir` | `.hylla/gdd-wal`, relative to the working directory | Config or env. Use an absolute path for a predictable crash-recovery location. |
+| `lagom.policy_root` | none — required for workflow runs | Config or env. |
+| `RUST_LOG` | `info` | Environment. A blank value warns and uses `info`; an invalid value is an error. |
+
+`hylla data migrate` copies a legacy `.hylla/db.sqlite3` and its blobs into the resolved data
+directory and leaves the source in place. It refuses when the source is missing or the destination
+already exists. A `settings.db` from an older version upgrades automatically; a newer schema, or an
+ambiguous legacy harness command, is refused rather than dropping your data.
+
+### Embedding provider and model
+
+Declare an OpenAI-compatible endpoint and a model. Local and remote endpoints use the same shape.
+The `model` value is `provider/model_id`: the part before the first `/` picks the provider table,
+and the rest is sent to that provider as the model id. The content-ingest and vector-query route
+reads `models.embed_content`.
+
+An example — these values are illustrations, not defaults:
+
+```toml
+[models.embed_content]
+model = "openrouter/openai/text-embedding-3-small"
+embedding_dim = 1536
+max_input_tokens = 8191
+tokenizer = "cl100k_base"
+fallback_policy = "reject"
+
+[providers.openrouter]
+base_url = "https://openrouter.ai/api/v1"
+auth_mode = "api_key"
+key_env_var = "OPENROUTER_API_KEY"
+timeout_ms = 30000
+connect_timeout_ms = 5000
+```
+
+| Key | What it does | Default |
+| --- | --- | --- |
+| `models.<algo>.model` | `provider/model_id` | none — required |
+| `models.<algo>.embedding_dim` | The vector width your model returns; must match the model | none — required |
+| `models.<algo>.max_input_tokens` | Per-input token cap, checked before anything is sent | none — required |
+| `models.<algo>.tokenizer` | Token counter for that cap. Only `cl100k_base` is supported; any other name is refused. | none — required |
+| `models.<algo>.margin` | Tokens held back below the cap | `0` |
+| `models.<algo>.fallback_policy` | What happens to an input over the cap: `reject`, `split` or `resummarize`. For raw content today, `reject` omits the item and reports it, `split` refuses as not yet available, and `resummarize` is invalid. | none — required |
+| `models.<algo>.reasoning_effort` | `low`, `medium`, `high` or `xhigh`, for algorithms that use it | none |
+| `models.<algo>.max_batch_tokens` | Per-algorithm token budget per request | inherits `embeddings.batch.max_batch_tokens` |
+| `models.<algo>.max_batch_items` | Per-algorithm input count per request. Config file or environment only. | inherits `embeddings.batch.max_batch_items` |
+| `embeddings.batch.max_batch_tokens` | Token budget per embedding request | `300000` |
+| `embeddings.batch.max_batch_items` | Inputs per embedding request | `2048` |
+| `providers.<p>.base_url` | Your endpoint URL | none — required |
+| `providers.<p>.auth_mode` | `none` or `api_key` | none — required |
+| `providers.<p>.key_env_var` | The **name** of the environment variable holding your key. Required for `api_key`, forbidden for `none`. A missing or blank key fails. | none |
+| `providers.<p>.timeout_ms` | Total request timeout, milliseconds | none — required |
+| `providers.<p>.connect_timeout_ms` | Connection timeout, milliseconds | none — required |
+
+Algorithm ids use lowercase ASCII letters, digits and single underscores. The desktop app's model
+settings and the operator-only MCP tools `hylla_settings_model_set` / `_get` / `_list` edit every
+model key above except `max_batch_items`. A saved model row does not by itself mean some part of
+Hylla uses that algorithm.
+
+**A provider failure stops the run.** A provider that errors or times out fails the ingest or query
+loudly. The one case that does not stop is an input over the model's cap with `fallback_policy`
+`reject`: that item is left unembedded and reported, and the rest continue. Put your key in the environment, never in the
+config file: `key_env_var` holds a variable name, not a key.
+
+## Ingest
+
+**Do not ingest untrusted code.** Hylla's design uses language servers during ingest, and language
+servers can run build scripts, macros and plugins. Ingest assumes you trust what you point it at;
+there is no ingest-side trust gate. (The current ingest path resolves references statically;
+language-server-assisted ingest is still being built.)
+
+| Mode | What it does today |
+| --- | --- |
+| `full` — the default, also used when no mode is given | Refuses with an "enrichment unavailable" error before touching the corpus, because summary generation through your harness is not wired yet. |
+| `embeddings` | Builds the graph and embeds content, without summaries. **This is the mode to use today.** |
+| `structural` | Builds the graph without embeddings. Content that could be embedded is currently refused. |
+
+```sh
+./target/debug/hylla --config /path/hylla.toml ingest repo /path/project \
+  --artifact-id my-project --branch main --mode embeddings
+```
+
+- **`--artifact-id`** names the artifact; **`--branch`** names its line of development (default
+  `main`). The same source under a different artifact id gets its own history and its own embedding
+  work.
+- **Git history.** On a clean git checkout, Hylla records the first-parent commit number and the
+  commit hash; a shallow clone is refused. `--release-version MAJOR.MINOR.PATCH` records a release
+  instead, and `--release-label TEXT` adds a display label. Non-git sources get no guessed release.
+- **Dirty trees** are refused by default; `--allow-dirty` accepts one and skips the clean-commit
+  provenance.
+- **`--doi`** attaches a DOI to a single document root. A DOI error can be reported after the
+  structural ingest committed, so read the whole report.
+- **MCP ingest** (`hylla_ingest`) takes `repo`, `artifact_id`, `branch`, a bare semver `version`,
+  an optional `mode` (`full`, `embeddings`, `structural`) and an optional `blob_root`. It has no
+  dirty-tree or git-history option.
+
+**What gets included.** The walker honours `.gitignore`, `.ignore` and your global git excludes,
+then skips a built-in list: lockfiles (`Cargo.lock`, `package-lock.json`, `yarn.lock`,
+`pnpm-lock.yaml`, `go.sum`, `poetry.lock`), `.DS_Store`, `Thumbs.db`; the directories
+`node_modules`, `vendor`, `target`, `dist`, `build`, `.git`, `.cache`, `__pycache__`,
+`graphify-out`, `.hylla`; and binary, archive and image extensions. The lockfile surface records
+`Cargo.lock`, `package-lock.json` and `pnpm-lock.yaml` as lockfile nodes, but only `Cargo.lock` and
+`package-lock.json` have dependency parsers today; `yarn.lock`, `go.sum` and `poetry.lock` are not
+read. To exclude more today, use `.ignore`; a Hylla-specific include/exclude setting
+is planned for after MVP.
+
+**Documents.** Code and Markdown are parsed from source. PDF loading keeps the original bytes, a PNG
+of each page and the extracted text, and builds page-chunk nodes; document chunks currently use
+fixed sizes (500 / 1000 / 100 characters minimum / soft maximum / overlap) that you cannot change yet.
+Point Hylla at your PDF library with `doc.pdfium_lib_path` (config or env); without it, PDFs are
+reported as having no loader and are not loaded. MCP ingest reads the library path only from the
+`HYLLA_DOC__PDFIUM_LIB_PATH` environment variable. EPUB files are routed as documents but there is no
+EPUB loader, and there is no document-format conversion. PDF safety limits are currently fixed:
+256 MiB per file, 1,000,000 objects, nesting depth 32, decompression ratio 100, 1 GiB total
+decompressed, 10,000 pages.
+
+> **⚠ Before re-ingesting an artifact, finish or abandon every editing (GDD) session on it.** The
+> current ingest deletes GDD working rows before it builds the new version — even if the ingest then
+> fails. The designed behaviour is to refuse, with an explicit cleanup override; it is not built yet.
+
+**Re-ingesting unchanged content is not detected.** It can replace existing summaries and repeat
+embedding cost. Refusing an unchanged re-ingest is planned for after MVP.
+
+**Interrupted ingests.** If an ingest reports an unsupported retained checkpoint, it names the exact
+candidate to abandon:
+
+```sh
+./target/debug/hylla --config /path/hylla.toml ingest abandon \
+  --artifact-id my-project --branch main --candidate CANDIDATE_FROM_ERROR
+```
+
+This clears that ingest checkpoint only; it is unrelated to GDD abandon. Ingest is forward-only:
+older versions cannot be ingested after newer ones.
+
+## Search, navigation and skills
+
+Read tools take `artifact_id`, `branch` and `version_pin`. A pin is `@LATEST`,
+`snapshot:<integer>`, `release:<major.minor.patch>` or `git_hash:<hash>`; an optional
+`version_range` (`<lower>..<upper>`) narrows the window and may not exceed the pin. Snapshot numbers
+count ingests; release versions and commit numbers identify releases — they are different axes.
+
+**`hylla_search`** runs keyword search by default over names and content. `kind` filters exactly,
+and `imports` switches to a reverse import lookup. Results come in pages of up to 20, ranked within
+each page; pass the returned cursor to continue. The `fields` parameter is accepted but not applied
+yet, and a `language` filter is refused. For vector search, pass `"mode": {"k": 20}` — `k` is your
+choice of neighbour count; there is no default. Vector search reads the current HEAD only and
+refuses `fields`, `imports`, `language`, `kind`, `version_range`, a cursor and historical pins.
+
+By default a search records which nodes it returned, which feeds ranking; set `"reinforce": false`
+to skip that. Ranking settings (config file or environment):
+
+| Setting | Default | Range |
+| --- | --- | --- |
+| `weights.veracity_weight` | `1.0` | 0–1 |
+| `weights.activation_weight` | `0.5` | 0–1 |
+| `weights.ucb_c` | `1.4142135623730951` | ≥ 0 |
+| `weights.decay_half_life_snapshots` | `30.0` (snapshots, not days) | > 0 |
+| `weights.decay_floor` | `0.1` | 0–1 |
+
+Setting `veracity_weight` below 1 weakens how far a retracted node is pushed down.
+
+Other read tools: `hylla_node_full` (one node), `hylla_graph_nav` (`max_hops` required;
+`edge_kinds` optional), `hylla_imports_find`, `hylla_shortest_path` (fewest hops, directed),
+`hylla_god_nodes` (`limit` required), `hylla_graph_stats`, and `hylla_concept_group` (concept-sense
+membership — not topological communities, which are not built yet).
+
+**Skills.** MCP offers four: `trace-imports`, `trace-calls`, `trace-dependencies` and
+`audit-resource-pairing`, each bounded to 50 nodes; findings stop at 256 and say so. From the CLI,
+`hylla skill run FILE --artifact-id ID [--branch NAME] [--seed ID ...]` runs a skill you write in
+TOML (`name`, `scope_key`, a positive `bound`, optional `edge_kinds` and `checks`). Loading your own
+skills over MCP is not available yet.
+
+## Editing (GDD) today
+
+**Trust first.** Editing tools refuse any path you have not trusted. Use the desktop trust dialog or:
+
+```sh
+hylla trust add /path/project        # trust a repository
+hylla trust add /path/dir --dir      # trust a directory
+hylla trust add /path/x --deny       # record a denial
+hylla trust revoke /path/project
+hylla trust list [--limit N]
+hylla trust repair                   # only with no live sessions or servers
+```
+
+Trust is yours to grant, through the CLI or the desktop dialog. A filesystem root can be neither trusted nor denied. Denials match more
+broadly than grants (Unicode case-folded), so a denial can cover more than you typed.
+
+**Language servers are yours to supply.** `hylla lsp add LANGUAGE --command BIN --arg ARG
+--root-marker FILE` registers one (repeat `--arg`/`--root-marker`; write `--arg=--stdio` for a value
+starting with a hyphen); `hylla lsp list` and `hylla lsp remove LANGUAGE` manage them. Hylla bundles
+none. Editing code needs its grammar and a registered server; config files need only a grammar.
+
+**⚠ The current GDD tools edit your live files.** They support anchored region replacement and
+whole-file create, delete and move, plus graph metadata edits. They are not the copy workspace
+described below. `hylla_gdd_commit` commits through Hylla — declare `gdd.commit_name` and
+`gdd.commit_email` together (a partial identity is refused); `allow_dirty` defaults to `false`.
+`hylla_gdd_abandon` restores the files a session touched and discards its working state;
+`force: true` overwrites files that changed underneath it. `hylla_gdd_resume` adopts a crashed
+session. The graph-only `hylla_shadow_copy` / `_diff` / `_merge` tools copy graph rows between
+branches; they do not copy files or create a worktree.
+
+## Prompts, concepts and retractions
+
+**Summaries.** An agent pulls context with `hylla_enrichment_context`, asks which nodes are ready
+with `hylla_enrichment_ready`, and submits with `hylla_submit_summary` (`node_id`, `summary`,
+`algo_provenance`, `algo_version`). A parent's summary is accepted only once its containment
+children have theirs; completion is saved, so a restart does not ask for finished summaries again.
+
+**Prompt templates** can be stored per prompt group, node type and action in the desktop app.
+Group names are trimmed, Unicode-normalized and case-sensitive; `default` is the default group. A
+stored template is not yet used by any generation path.
+
+**Concepts.** `hylla_submit_concepts` selects a sense per concept: automatic (only when exactly one
+sense matches), an exact `sense_id`, or a new sense with a UUIDv4 `mint_key` you generate — reuse the
+same key when you retry. `hylla_link_corpus` is the analogy-linking tool: you supply the concept
+cards, embedding and judge endpoints and models, per-model thresholds and a candidate budget. It is
+a legacy direct-HTTP path without configured timeouts, not the planned harness-driven pipeline.
+
+**Retractions.** `hylla ingest retractions --artifact-id ID [--branch NAME] [--rw-csv FILE]` reads
+a Retraction Watch CSV you supply (none is bundled). `--query-doi DOI` (repeatable) with `--live`
+queries Crossref and OpenAlex; without `--live` the command is offline. Retracted maps to veracity
+0.0, expression of concern and correction to 0.5, reinstated to "no external fact" — a fixed map you
+cannot change yet. A retracted node is ranked down, not deleted. Hylla does not judge the truth of
+the scientific literature.
+
+## Harness profiles, workflows and audit
+
+**Harness profiles** (desktop app, stored in `settings.db`) describe how to launch your own agent
+CLI: a name, one `argv` list, working directory, config directory, MCP seed, output mode (`json`,
+`jsonl` or `text`), timeout, and API settings. Seed profiles exist for Claude Code and Codex
+(subscription) and omp (API key via OpenRouter), with a 120,000 ms timeout; edit or replace them.
+**Store environment-variable names, never secret values** — a declared value is refused. `argv` is
+stored exactly as you write it, so a secret typed into `argv` is stored in plain text.
+
+**Agent routes** (desktop app) pick the profile, model, policy assets and deny set for an agent
+type; a missing route fails rather than choosing for you. A run directory gives each agent its own
+working directory and generated config — it is **not** filesystem confinement; use your harness's
+or your OS's sandbox for that.
+
+**Workflows** are versioned JSON definitions in `settings.db`, built from `agent`, `parallel`,
+`pipeline`, `conditional` and `loop` nodes; judge and fusion ship as definitions composed from
+those. Loops need an explicit positive iteration cap, and definitions nest at most three deep.
+`hylla capability mint WORKFLOW_ID --artifact-id --branch --snapshot` prints a secret run token, and
+`hylla workflow run WORKFLOW_ID --artifact-id --branch --snapshot --capability --hook-seed` runs a
+workflow. Today a run refuses once any agent route is saved, because the CLI cannot yet supply the
+inputs an agent spawn needs — so a saved workflow and profile do not yet make a runnable agent
+workflow.
+
+| Run setting (config file or environment) | Default |
+| --- | --- |
+| `workflow.run.spawn_concurrency` | `4` |
+| `workflow.run.step_concurrency` | `8` |
+| `workflow.run.emitter_capacity` | `1024` |
+| `workflow.run.max_retries` | `0` |
+| `workflow.run.base_backoff_ms` | `50` |
+| `workflow.run.max_backoff_ms` | `5000` |
+
+Workflow hooks run in a sandboxed JavaScript runtime with fixed limits you cannot change yet: 8 MiB
+heap, 256 KiB stack, 5,000,000 interrupt ticks, 1 MiB GC threshold, 1,000 ms deadline.
+
+**Audit.** `audit.db` records the tool calls of agents Hylla runs, separately from your corpus and
+settings. Query it with `hylla_audit_query_workflow`, `_agent` or `_run`. A retention setting is
+planned (below); there is no way to set one today.
+
+The desktop app is a terminal first: launch your orchestrating agent in an in-app terminal at your
+project, and let it use Hylla over MCP. The graph, settings, trust and ingest views sit alongside.
 
 ## Designed and in development — settings you will be able to change
 
-These are ratified design decisions, **not shipped behaviour**. Each is listed so it is not lost and so
-you know what you will be able to change. Every value below is a declaration you own, set in
-`settings.db` through the desktop app or MCP; nothing is compiled in unless it says so.
+These are ratified designs, **not shipped behaviour**. They are listed so they are not lost and so
+you know what you will be able to change. Do not add these keys to your config expecting them to
+work.
 
-- **Development happens on a copy (GDD).** When agents edit through Hylla, they work on a copy: a new
-  branch of your project's graph paired with a git worktree in a temp directory for code, or a temp
-  directory of file copies for non-code work. Your live graph and your checkout are never edited
-  directly. Finished work merges back files first — git merges, and a conflict fails loudly exactly as
-  git does — and Hylla then updates the graph from the merged files. For non-code work, a merge fails
-  loudly if the original changed since the copy was made.
-  - *You choose* what shares a copy: the grouping unit is your declaration, not a built-in workflow.
-  - *You choose* how long a copy's history is kept: default 30 days, "forever" allowed.
-- **Content is split so search works and nothing is lost.** A unit too large to embed is split into new
-  nodes that keep the same path id with a `_N` suffix. Every byte of eligible content lands in a node.
-  - *You choose* the split size, in characters, globally and per ingest. A size your embedding model
-    cannot take fails loudly — it is never silently clamped. **We recommend a smaller size than your
+- **Development happens on a copy (GDD).** When agents edit through Hylla, they will work on a copy:
+  a new branch of your project's graph paired with a git worktree in a temp directory for code, or a
+  temp directory of file copies for other work. Your live graph and checkout are never edited
+  directly. Finished work merges back files first — git merges, and a conflict fails loudly exactly
+  as git does — then Hylla updates the graph by ingesting the merged files, keeping summaries for
+  anything unchanged. For non-code work, a merge fails loudly if an original changed since the copy
+  was made.
+  - *You choose* what shares a copy — the grouping is your declaration, set in the desktop app or
+    over MCP, never a built-in workflow.
+  - *You choose* how long a copy's history is kept, in `settings.db` via the desktop app or MCP:
+    **default 30 days**, "forever" allowed.
+- **Content is split so search works and nothing is lost.** A unit too large to embed becomes new
+  nodes that keep its path id with a `_N` suffix, and every byte of eligible content lands in a node.
+  - *You choose* the split size, **in characters**, in `settings.db` via the desktop app or MCP —
+    globally, and again for a single ingest. No default has been set yet. A size your embedding model
+    cannot take fails loudly; it is never silently clamped. **We recommend a size smaller than your
     model's limit**, because very large chunks make vector search worse.
 - **What gets embedded.** Code embeds its summary, never its raw text. Documents embed each chunk's
-  content and its summary. **A summary is always embedded** — this one is deliberately fixed.
-- **Ingest modes.** Full ingest (structure, embeddings and summaries) is the default. A structural-only
-  ingest is allowed, and the graph and its metadata say plainly that it has no embeddings or summaries.
+  content and its summary. **A summary is always embedded** — this one is deliberately fixed. How the
+  `embeddings` mode (which makes no summaries) treats code is still to be decided.
+- **Ingest modes.** `full` (structure, embeddings and summaries, generated by your harness) will be
+  the working default. `embeddings` (no summaries) and `structural` (no embeddings or summaries)
+  stay available when you ask for them; a structural-only graph and its metadata will say plainly
+  that it has no embeddings or summaries.
+- **Prompt groups.** Shipped default templates for every code and document node type; your own named
+  groups (as many as you want), per-node-type summary granularity, and full create/edit/delete in the
+  desktop app **and** over MCP. Each ingest will record its artifact type and prompt group, and you
+  will be able to filter searches by them.
+- **Project files.** A git-tracked `hylla.toml` for what a teammate should share (prompt groups,
+  workflows, embedding model and dimension, policies) and a gitignored `hylla.local.toml` for this
+  machine; corpus and audit databases per project, rebuildable from those declarations and your
+  source.
+- **Audit retention**, set by you, default 30 days, "forever" allowed.
+- **Agent launching.** Placeholders you write into `argv` for the run directory, settings and MCP
+  config paths; declared tool inventories; per-harness settings translation; separate editor and
+  summarizer roles by default; command-based secret sources with a warning when you declare them.
+- **Workflow autonomy.** Declared event subscribers with the causing event recorded, durable
+  suspend/resume with a timeout, recipient and expiry action you declare, per-step retry with a
+  declared destination when retries run out, spawn-depth and total-spawn budgets, and replaceable
+  hook kinds, event names, board columns and audit failure taxonomies.
 - **Every record has a uuid**, and code and content nodes also carry a deterministic path id.
+- **Also designed:** configurable PDF safety limits, chunk sizes and parsing concurrency; token-aware
+  skill pagination; a user-supplied browser for single-URL web ingest (Hylla will bundle and download
+  none); topological community detection.
+
+## After MVP
+
+Detecting and refusing unchanged re-ingests; per-project include/exclude settings; per-project and
+per-route credentials; richer retraction grading and a community process for refutation; following
+dependencies and references into further ingests; automatic release detection and fuller version
+ordering; ingesting older versions after newer ones; detecting commits made outside Hylla; document
+format conversion; evaluated trust propagation; a sandboxed worker for PDF parsing; hosted, sync,
+sharded and mobile setups.
 
 ## Honesty
 
-- **Reducing attack surface is a cat-and-mouse game.** Hylla does not claim to
-  solve vulnerability detection. Its value is JOINING findings across surfaces in
-  the graph — ingesting commodity scanner output (OSV-Scanner, govulncheck,
-  zizmor, hadolint, Trivy) as SARIF and correlating it — not re-detecting what
-  those tools already find. Coverage is partial and always catching up.
-- **Prompt-injection is a tracked, first-class open question**, not a solved
-  problem. It does not block shipping the core; mitigation is iterative.
-- Other open questions we want help on: re-examination (when to re-summarize as
-  code and knowledge change), human-in-the-loop, cross-domain edge quality, and
-  cheapest-model-first ingestion tiering.
+- **Reducing attack surface is a cat-and-mouse game.** Hylla does not claim to solve vulnerability
+  detection. Its value is JOINING findings across surfaces in the graph — representing SARIF output
+  you supply from commodity scanners (OSV-Scanner, govulncheck, zizmor, hadolint, Trivy) and
+  correlating it — not re-detecting what those tools already find. Hylla does not run those scanners
+  for you. Coverage is partial and always catching up.
+- **Prompt-injection is a tracked, first-class open question**, not a solved problem. Untrusted
+  content is fenced in prompts, which reduces exposure and does not remove it.
+- No model-quality, graph-scale or cost figure here is a benchmark; any number we publish will come
+  with its method and data.
+- Other open questions we want help on: re-examination (when to re-summarize as code and knowledge
+  change), human-in-the-loop, cross-domain edge quality, and cheapest-model-first ingestion tiering.
 
-## Building (in development)
-
-Hylla builds with **Cargo**. No Docker is required — the embedded libsql
-store runs in-process, so storage tests use a real store on a temp path; all
-paths use real infrastructure — no behavioral mocks.
+## For contributors
 
 ```sh
 cargo build              # compile the workspace
-cargo xtask ci           # full deterministic gate (fmt, clippy, test, coverage)
+cargo xtask ci           # the canonical local merge gate (fmt, clippy, tests, coverage, size)
 cargo test               # fast-tier unit/integration tests
 ```
 
-`cargo xtask ci` is the canonical merge gate — always run it rather than raw
-`cargo` sub-commands piecemeal. The storage tier runs in-process (no Docker);
-only live LLM/embedding provider integration tests are opt-in (and require
-provider credentials).
+Storage tests run against a real embedded libsql store on a temp path — no Docker. Some tests use
+faithful test doubles and some provider tests are opt-in and need credentials; each covers a
+different property. `cargo xtask ci` reports a skipped tier (for example, coverage when
+`cargo-llvm-cov` is absent) rather than passing it. The desktop app under `app/src-tauri` is
+excluded from the Cargo workspace and is checked separately.
 
-The workspace is organized as focused crates behind the hexagonal seam: a core
-ports crate; the embedded libsql storage adapter (`hylla-storage-libsql`); ingest,
-enrichment, and concept-analogy crates; the MCP server; the CLI; the Tauri app;
-and an `xtask` build-automation crate.
+The workspace is organized as focused crates behind ports-and-adapters seams: a core model crate,
+the storage port and its embedded libsql adapter, ingest, enrichment, concept and search crates,
+the MCP server, the CLI, the harness/workflow/audit layer, and an `xtask` automation crate; the
+desktop app is a Tauri v2 + React + TypeScript fork of terax. Dependency pins live in `Cargo.toml`
+and `Cargo.lock`.
 
 ## Reference
 
+- `HYLLA.md` — the project constitution: architecture, quality bar and contributor rules.
 - `SPEC.md` — the normative specification.
-- `CLAUDE.md` — project constitution: methodology, product design constraints,
-  and contributor rules.
-- `docs/archive/` — superseded planning and evaluation documents from the Go
-  build and the rewrite decision, retained for provenance only. Not current
-  state; do not cite.
+- `docs/MVP_DECISIONS_LOG.md` — the dated record of ratified decisions.
+- `docs/DEFERRED.md` — what is postponed, and why.
+- `docs/archive/` — superseded planning documents, kept for provenance only. Not current state.
 
 ## Licensing
 
@@ -200,7 +527,7 @@ CSS crates [`cssparser`](https://github.com/servo/rust-cssparser) and
 **[terax](https://github.com/terax-editor/terax) v0.8.5**, Apache-2.0, whose attribution and LICENSE
 we retain in full.
 
-No GPL, LGPL-only, or AGPL code ships in any Hylla binary.
+Our dependency policy admits no GPL, LGPL-only, or AGPL code into any Hylla binary.
 
 ---
 

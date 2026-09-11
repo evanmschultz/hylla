@@ -19,9 +19,10 @@ procedure; it adds nothing normative that those two do not already say.
    the sole source of pending-chain sequencing.
 3. `git status` + `git log --oneline -20`. Confirm `pwd` is the intended worktree.
 4. Refresh the graph: `graphify update .` if tracked files are newer than `graphify-out/graph.json`.
-5. Confirm both lenses are live before any RISKY dispatch — the Opus planner runs, and Sol
-   authenticates from a fresh `~/.codex/auth.json` (Fable retired, DL-148).
-   **Never resume a RISKY chain without Sol.**
+5. Confirm the planner and both lenses that HYLLA.md §5 selects are live before any RISKY dispatch —
+   `codex exec` authenticates from a fresh `~/.codex/auth.json` (astra, Sol). If it is unavailable,
+   take the declared Opus fallback and DECLARE it on line 1; never pair a same-family author and
+   falsification lens.
 
 ## 1. Your job, and what you never do
 
@@ -36,7 +37,9 @@ gate (dev-ruled 2026-08-27) — the gate is the gate, not a permission prompt.
 
 ## 2. Build the tree
 
-Create a level-1 `cascade` root, then decompose top-down with `cas_rs_plan` / `cas_fe_plan`.
+Create a level-1 `cascade` root, then decompose top-down through the primary planner route in
+HYLLA.md §5 (astra via `codex exec`); `cas_rs_plan` / `cas_fe_plan` are the retained, declared Opus
+fallback personas.
 
 **Vocabulary** (`structural_type`, `kind`, `lens`, `multiplicity`): §4.1-4.4.
 **Decomposition rules** (no child cap, default to recursion, the three-block anti-pattern): §1.
@@ -50,8 +53,7 @@ Read those there. What you must ACT on here:
   node cannot be found missing.
 - **Every symbol a planner writes is a CLAIM** (§11.1b) — and the marker is the structured field
   **`anchor_state: "existing" | "new"`**, never prose. `"existing"` must resolve against real bytes;
-  `check_nodes.py` enforces the field's presence. *(The former prose marker `new — not in tree`
-  drifted on its first use — the planner wrote an ASCII variant and nothing read labels.)*
+  `check_nodes.py` enforces the field's presence. A prose marker drifts and nothing reads it.
 - **YOU author the QA nodes, never the planner** (§4.6) — self-authored QA lets the author define
   the test it is graded by. Mint the derived id mechanically, fill it substantively from the
   target's own record. **Ids are PHASE-SCOPED**: `<target>-plan-qa-{proof,falsification}` and
@@ -66,13 +68,9 @@ Read those there. What you must ACT on here:
   record.
 - **A BRIEF MUST NOT ASSERT WHAT THE LENS IS THERE TO DETERMINE. Give it the RULE and the BYTES,
   never the CONCLUSION.** Rendering is most of this guarantee, because a rendered brief can only
-  say what the record says. Measured 2026-08-31: three lenses across two cascades independently
-  "confirmed" a trust-boundary hole because every brief told them *"TRUST BOUNDARY, and it is the
-  one substantive risk in this cascade … any path by which a read reaches an untrusted repo is
-  BLOCKING."* `HYLLA.md` already ruled the opposite — falsifiers do NOT hunt untrusted-repo exec
-  vulns on GDD paths, trusted by definition — so the convergence was one seeded premise reported
-  three times, and it read as three independent corroborations. **Cross-family independence buys
-  nothing when both families are handed the same conclusion.**
+  say what the record says. A premise seeded into every brief comes back from every lens as if it
+  were independent corroboration, even where HYLLA.md has ruled the opposite. **Cross-family
+  independence buys nothing when both families are handed the same conclusion.**
   Practically: name the governing rule and CITE it rather than characterising the risk; say "verify
   whether X holds" instead of "X is the substantive risk"; never pre-assign a severity — `BLOCKING`
   in a brief is the orchestrator grading, not the lens. If a brief contains a sentence the lens
@@ -104,13 +102,13 @@ Read those there. What you must ACT on here:
    **AND THE SEAL ALSO REQUIRES `cross_cascade.py` OVER EVERY LIVE CASCADE, each cross-cascade
    same-file pair disposed as MERGE ORDER, CEDED SEAM or FOLD (methodology §2.1b)** — each cascade
    builds in its own worktree, and that is worthless if the branches cannot merge back clean.
-   The former depth-≥3 condition is DELETED — `pdfcaps` was depth 2 and got no whole-tree check at all.
+   There is no depth threshold.
 3. **Build the droplets.** After the seal, ALL builders across ALL branches launch, subject only to
    `blocked_by`.
    **RECONCILE FIRST — before any builder wave, unconditionally (DL-318).** Run `reconcile.py` and
    byte-check the ready set: a droplet whose work is already in HEAD must be recorded LANDED rather
-   than dispatched. Measured 2026-09-10: SEVEN builders in one session each returned "already built",
-   one full cycle apiece to discover what `git log -S` shows in seconds. `ready.py` asks only "not
+   than dispatched — a builder sent at finished code spends a full cycle discovering what
+   `git log -S` shows in seconds. `ready.py` asks only "not
    terminal, blockers complete" — never "is this already in the tree".
    **The builder is `gpt-5.6-sol` via `codex exec`** — MEDIUM routine, HIGH on RISKY or complex
    (DL-318). Render with `--persona builder --codex`, which emits the `apply_patch`-only write clause:
@@ -211,7 +209,7 @@ succeeds and `cargo nextest run -p hylla-model` runs its cases and reports them 
 `--add-dir` grants write alongside the workspace; `-C/--cd` is a DIFFERENT flag (it moves the working
 root) — do not reach for it here.
 
-**EXECUTED end-to-end at `codex-cli 0.147.0` (DL-209, corrected by execution 2026-08-09).**
+**EXECUTED end-to-end at `codex-cli 0.147.0` (DL-209); re-derive flags against the installed CLI.**
 `--ignore-user-config` is the isolation win — without it Sol inherits ALL of
 `~/.codex/config.toml` (model, plugins, `[projects]` trust, every other MCP server); auth still
 resolves from `CODEX_HOME`. `--ephemeral` persists no session files. `--strict-config` hard-fails on
@@ -305,14 +303,10 @@ under the same base id and letting the latest-round collapse discharge the froze
 **Do not hand-edit the JSON to tidy this** — records are writable only through `node.py`, and
 reaching around that rule to fix a record destroys the property that makes the rule worth having.
 
-**THE PROHIBITION IS NOT LENS-ONLY. IT BINDS BUILDERS TOO, AND A BUILDER BROKE IT THE SAME DAY.**
-Claude-family builders reach `node.py` through plain `Bash`, so the hook that confines them does not
-stop this either. **Measured:** an `opus` builder finished its droplet and then ran `node.py set` and
-`node.py outcome` on its own target, writing `status: complete` + `verdict: supported` — **grading
-itself, before either DL-213 twin had run.** `complete` is terminal, so the orchestrator cannot put
-it back to `pending`; the node is frozen as self-certified. It survived only because the dependent
-droplet was ALSO `blocked_by` the two unrun twins, which is topology the orchestrator happened to
-have restored earlier — not something the rule guaranteed.
+**THE PROHIBITION IS NOT LENS-ONLY. IT BINDS BUILDERS TOO.** Claude-family builders reach `node.py`
+through plain `Bash`, so the hook that confines them does not stop this either: a builder that runs
+`node.py set`/`outcome` on its own target grades itself before either DL-213 twin has run, and
+`complete` is terminal, so the node is frozen as self-certified.
 **So put the clause in EVERY subagent brief, builder and lens alike, and say WHY:**
 
 > **DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER `docs/` — INCLUDING VIA `node.py`.** Report your
@@ -327,12 +321,15 @@ target is complete` — so the state is VISIBLE, but visibility is not repair.
 
 Keep the raw JSONL as a durable artifact outside model context; promote it into `docs/evidence/`
 when it backs an accepted verdict. The `cas_*_qa_falsification`
-personas run on opus and are the **fallback for when codex is unavailable** (exit 143 /
-`CODEX_EXHAUSTED`) — built-in Agent tool, subscription billing, never `claude -p` or
-`ANTHROPIC_API_KEY`. Opus-vs-Opus is not an independent lens; if you fall back on a RISKY unit,
-record that the independent lens was not obtained.
+personas run on opus through the built-in Agent tool (subscription billing, never `claude -p` or
+`ANTHROPIC_API_KEY`). They are a routed falsification lens where HYLLA.md §5 names Opus — a Sol-built
+droplet (DL-318), or an astra plan's plan-QA where DL-317 allows Sol OR Opus with no priority — and
+the declared FALLBACK elsewhere when codex is
+unavailable (exit 143 / `CODEX_EXHAUSTED`). Record lens and author families on line 1; a same-family
+pair is not an independent lens.
 
-**Builders run on `opus` with LOW thinking effort (DL-152, supersedes DL-148's sonnet carve-out).**
+**Builder model, effort and write tools: HYLLA.md §5** (DL-318 — Sol via `codex exec`, MEDIUM
+routine, HIGH on RISKY or complex, `apply_patch` only; Opus LOW is the declared fallback).
 The builder does NOT author its own size measurement — the planner sets it, plan-QA and build-QA
 re-derive it. Treat a builder `BLOCKED` on the one-oracle rules — acceptance no single observable
 serves, acceptance an inert change satisfies, cannot build and pass `clippy -D warnings` alone — as
@@ -369,10 +366,10 @@ dispatch a repair, and again before you re-grade:
    list** — a concurrently-repairing sibling can mint a droplet the list predates, and you inherit
    the gap silently.
 
-**AND CHECK THE `-rN` BRIEF BEFORE DISPATCHING IT.** `node.py rerun` historically copied the failed
-twin's `objective` and `acceptance` wholesale, so every round-2 lens graded against a round-1 brief
-that did not know what the repair had changed. Whatever the tool does today, **read the minted `-rN`
-record and confirm its brief describes the CURRENT tree** — the tool is not your oracle for this.
+**AND CHECK THE `-rN` BRIEF BEFORE DISPATCHING IT.** A rerun twin that carries the failed twin's
+`objective` and `acceptance` grades against a brief that does not know what the repair changed.
+**Read the minted `-rN` record and confirm its brief describes the CURRENT tree** — the tool is not
+your oracle for this.
 
 ## 7. Close
 
@@ -391,7 +388,7 @@ record and confirm its brief describes the CURRENT tree** — the tool is not yo
    `python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/<name>`. Without the records,
    retro has nothing to compare the audit against.
    **Five `.md` node tables remain LEGACY-IN-PLACE** (`cg-rename`, `d2-5`, `d2-alpha`, `emb2`,
-   `self-loop-guard`). `t0-eviction` was CONVERTED — its `.md` is now only a pointer. Convert one only when you next touch it — never in a
+   `self-loop-guard`); `t0-eviction`'s `.md` is a pointer. Convert one only when you next touch it — never in a
    sweep.
 
 ## 8. Stop conditions

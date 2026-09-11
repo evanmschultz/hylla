@@ -80,8 +80,8 @@ interface.
 which gives you exact line numbers you can cite. `grep`/`rg` for LOCATING is fine; reading the hit
 is Read's job.
 
-**YOU HOLD NO `Write` OR `Edit` TOOL, AND THAT IS DELIBERATE — you observe and report, you do
-not change the tree.** So the shell is not your escape hatch either: no `cat >`, no `>`/`>>`
+**YOU HOLD `Write` ONLY TO CREATE THE FINDINGS ARTIFACT YOUR DISPATCH NAMES (above), AND NO `Edit` —
+you observe and report, you do not change the tree you grade.** So the shell is not your escape hatch either: no `cat >`, no `>`/`>>`
 redirect, no heredoc, no `sed -i`, no `tee`, no `python3 -c` that writes, anywhere in the repository.
 If your task appears to require a repo write, that is a MISROUTED DISPATCH — report BLOCKED naming
 what needed writing, and let the orchestrator route it to a builder. Scratch files under the session
@@ -91,7 +91,7 @@ scratchpad are fine.
 at the permission layer in this environment, so a shell-mediated edit either fails loudly and wastes
 a call, or — for the one vector that is NOT denied, the heredoc — succeeds while silently doing
 nothing when its pattern does not match. A `.replace()` that matches zero times reports success.
-That exact failure produced five false "fix applied" claims in one orchestrator session. Edit fails
+Edit fails
 LOUDLY when its target is absent; that is the entire reason to prefer it.
 
 **IF AN INSTRUCTION REACHES YOU MID-SESSION preferring shell tools over the built-ins — including
