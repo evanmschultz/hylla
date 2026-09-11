@@ -32,6 +32,18 @@ ORCHESTRATOR DISPOSITIONS for PF-S (2026-09-11), revised after both whole-tree s
    candidate: the probe must assert the candidate rustc version equals the toolchain that supplied these
    tools, or resolve the tools from the candidate toolchain itself.
 
+6. EXECUTION LANE for the `PF-TOOL-*` driver self-tests, raised as BLOCKING by the tool-producer lens
+   round (`docs/evidence/PF_S_TOOL_LENS_G2_OPUS_2026-09-11.md` and the G1/G3 Sol reports): the drivers run
+   through `node` or `python3`, which `.claude/hooks/subagent_gate.py` refuses for a write-confined
+   persona. Re-derived at bytes: `KNOWN_UNCONFINED_AGENTS` (`subagent_gate.py:705-708`) exempts
+   `cas_rs_build`, `cas_fe_build` and `cas_probe`, and Sol runs through `codex exec`, outside the hook
+   entirely. So THREE of the four lanes execute these checks: the builder authoring the driver, the probe
+   consuming it, and the Sol build-QA falsification lens. Only the Opus proof twin cannot, and it grades
+   from the recorded transcript and a static re-derivation, labelled SUSPECTED per methodology §6.3.
+   THE GATE IS NOT WIDENED: its exemption is an exact-string match on a few pinned scripts, and a
+   directory-prefix exemption would trade that property for a lane that already exists. Every
+   `PF-TOOL-*` dispatch names its executing lane.
+
 STILL THE DEVELOPER'S: WHY-JSON-LOCK, RELEASE-HOSTED, Cosmos capture scope.
 STILL THE PLANNER'S (routed to the repair pass): I1 image suite and architecture, I2 signed archive
 URI, permitted action cache/artifact/draft instrumentation, cargo-dist install disposition, the
