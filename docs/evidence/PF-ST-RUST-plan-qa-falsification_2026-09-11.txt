@@ -1,0 +1,18 @@
+VERDICT: REFUTED
+
+- BLOCKING — `--leaves` does not enforce decomposition. With zero children, it treats `PF-ST-RUST` itself as the frontier owning all five labels and fails only for a missing evidence receipt. One receipt could therefore satisfy the undecomposed planner, contrary to PF-ST-RUST.json:65-66. Moreover, `risks:[]` provides no keys for the six required compiler/tool/MSRV probes. Missing individual R/T1–T4 leaves and missing probes are not independently detectable.
+
+- BLOCKING — The evidence protocol accepts fabricated execution. It hashes files named by the receipt but never executes the program or binds `normal/control.input_sha256` to an input artifact. PF-ST-COVERAGE.json:282 demonstrates this: its positive fixture uses a never-run `throw Error('simulation only')` program and prewritten `ok`/`not ok` traces; the oracle passes. Thus an inert change can satisfy acceptance.
+
+- MAJOR — Blast-radius metadata is incomplete. The record lists two crates, but the workspace contains 26 immediate crates plus `xtask`. All 26 crates inherit `rust-version = 1.90`; `xtask` does not, despite being a workspace member. Independent MSRV evidence must explicitly cover that distinction.
+
+Re-derived counts: 0 descendants; ownership 5 labels/0 packages/0 risks; 5 production files and 6 logical groups; R has 6 selector occurrences, T1 2, T2 1, T3 1, and T4 is implicit fallback. The 45 production/120 test LOC are estimates, not measurable with no leaves.
+
+Candidate check at 2026-09-11T10:27Z: [Rust 1.98.1](https://github.com/rust-lang/rust/releases/tag/1.98.1), [nextest 0.9.143](https://github.com/nextest-rs/nextest/releases/tag/cargo-nextest-0.9.143), [llvm-cov 0.9.1](https://github.com/taiki-e/cargo-llvm-cov/releases/tag/v0.9.1), [dist 0.32.0](https://github.com/axodotdev/cargo-dist/releases/tag/v0.32.0), and [binstall 1.23.0](https://github.com/cargo-bins/cargo-binstall/releases/tag/v1.23.0) remain the eligible baselines; nextest 0.9.144 was only about 13 hours old.
+
+QA-record `comments` was empty. Graphify calls: 1. Cargo calls: 0. No mutations performed. Final status retains two unrelated untracked files:
+
+```text
+?? docs/evidence/DOC_CONSISTENCY_SWEEP_2026-09-11.md
+?? docs/evidence/PF-I-STACK-v2-plan-qa-falsification-r2_2026-09-11.txt
+```

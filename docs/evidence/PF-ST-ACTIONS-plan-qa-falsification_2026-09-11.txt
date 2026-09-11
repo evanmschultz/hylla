@@ -1,0 +1,17 @@
+VERDICT: REFUTED  
+Lens: SOL (gpt-5.6-sol); planner: Astra (gpt-6-astra).
+
+- BLOCKING — `--leaves` permits planner self-readback. Although [PF-ST-ACTIONS.json:68](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-ST-ACTIONS.json:68) explicitly requires rejection of the undecomposed planner, an in-memory receipt attached directly to `PF-ST-ACTIONS` produced:
+  `FRONTIER [{"id":"PF-ST-ACTIONS","kind":"plan","labels":14...}]`
+  `UNFINISHED_RECURSION []`
+  `PF_STACK_PLAN_COVERAGE: PASS`
+  Thus acceptance 1 can pass with zero descendants.
+
+- BLOCKING — required compatibility probes are absent from the recognizer’s domain. [OWNERSHIP_JSON](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-ST-ACTIONS.json:27) declares `"risks":[]`. A second in-memory case created one completed build child owning all 14 labels, with no install/bootstrap, cache, manifest-lookup, artifact, or draft-contract probes. It passed with `RISKS {"expected":0,"owned":0}`. Therefore acceptance 3 cannot fail when every required probe is omitted. Those probe contracts need explicit owned keys, and `start` must be excluded from the final ownership frontier.
+
+Re-derived: 28 `uses:` occurrences—CI 10, coverage 5, release 13—across 493 workflow lines. Families: checkout 6, rust-toolchain 5, rust-cache 5, install-action 3, pnpm 2, setup-node 2, upload 2, download 1, softprops 1, tauri 1. Also 14 owned labels, seven `runs-on` declarations, and four apt packages. All five anchors resolve. Current unmodified `--leaves` correctly exits 1 only for missing evidence.
+
+Graphify calls: 2. No Cargo. No repository mutations. `git status --short` shows two untracked files not touched by this review:
+
+- `docs/evidence/DOC_CONSISTENCY_SWEEP_2026-09-11.md`
+- `docs/evidence/PF-I-STACK-v2-plan-qa-falsification-r2_2026-09-11.txt`

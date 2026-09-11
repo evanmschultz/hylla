@@ -1,0 +1,16 @@
+VERDICT: REFUTED
+
+- BLOCKING — The plan has 12 risk IDs but zero descendants, executed probes, or concrete leaf commands. The coverage oracle correctly returned `UNFINISHED_RECURSION: missing unique executable evidence` and exited 1. A single planner ownership payload cannot independently grade the distinct compiler, runtime, integration, lifecycle, and ingest observables required by acceptance clause 3.
+
+- BLOCKING — The prescribed Cosmos candidate cannot reach the performance assertion through the cited test. [graph-scale.spec.ts](/Users/evanschultz/Developer/hylla/hylla/main/app/tests/e2e/graph-scale.spec.ts:49) hard-pins Cosmos `3.3.0` and its dist hash; its runtime precondition aborts on any mismatch at line 1490, before the camera measurement at line 1727. Testing `3.4.1` therefore requires either formal scope repair to parameterize that test or an explicitly defined scratch diagnostic. The plan provides neither.
+
+Measured counts: 12 risks, 0 descendants/probes, 4 paths, 2 crates, 4 context anchors. The coverage program also re-derived the archived two-document lock as 1,222 project packages plus 9 environment packages, with +63/−57 versus the 1,216-package baseline. Counts agree but do not cure the missing executable contracts.
+
+Graphify calls: 3.
+
+No falsifier mutation was made. Final tracked diff is clean. `git status --short` contains two untracked evidence files that I did not touch:
+
+```text
+?? docs/evidence/DOC_CONSISTENCY_SWEEP_2026-09-11.md
+?? docs/evidence/PF-I-STACK-v2-plan-qa-falsification-r2_2026-09-11.txt
+```
