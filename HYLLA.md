@@ -168,7 +168,16 @@ Decided, load-bearing every wave:
   STATED, never promised away. Format conversion (docx, epub, PDF) is roadmap (`docs/DEFERRED.md`
   RM30). The standard: Hylla and GDD work as well for non-coding work as for code, and any shortfall
   is a named roadmap gap, never a scope boundary to defend (DL-258).
-  GDD working states = scaled
+  **GDD HAPPENS ON A COPY, NEVER ON LIVE STATE (DL-322, SPEC DES-160).** A GDD workspace is a new
+  branch of the artifact holding a copy of its graph, PAIRED with the files — a git worktree on a
+  matching branch in a temp dir for code, a temp dir of copies for non-code. **Agents act ONLY on the
+  copy.** What shares a copy is the USER'S DECLARED grouping, never a compiled workflow concept. Merge
+  is FILES FIRST: git merges and fails loud on conflict, then ingest of the merged commit updates the
+  live graph, carrying over unchanged nodes' summaries by path id + content hash; non-code merge fails
+  loud if an original changed since the copy. Copy history retention is a DECLARED, DOCUMENTED setting.
+  **⚠ THE MECHANISM BELOW IS WHAT SHIPS TODAY AND IT EDITS IN PLACE ON LIVE STATE — the defect DL-322
+  corrects. Whether any of it survives inside the copy is OPEN (DL-322 item 5); do not read it as the
+  design.** GDD working states = scaled
   i64 snapshots (`N*SCALE+seq`, SCALE~10^6; committed = integer×SCALE); working rows UPDATEd in
   place; CAS/ABA = advancing seq + region_hash; promotion = `hylla_gdd_commit` MCP tool (git commit
   runs THROUGH Hylla; **GDD promotion records git-hash PROVENANCE ONLY — the INGEST path records

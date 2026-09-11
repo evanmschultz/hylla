@@ -13077,3 +13077,57 @@ version when its dependency changes.
 *Falsifiable: any row in hylla.db, settings.db or audit.db without a uuid; a code or content node
 without a deterministic path id; a claim that DL-217 is implemented while any node or edge lacks a
 version-range uuid.*
+
+## DL-322 · GDD HAPPENS ON A COPY — never on the live graph or the live checkout — and merges back like git, failing loud (dev-ruled 2026-09-11)
+
+**MAKES `SPEC.md` DES-160 ("Shadow edit workspace") THE MVP GDD MODEL.** DES-160 already said edits land
+in *"a shadow graph paired 1:1 with a temporary worktree on a temporary branch, promoted or dropped as a
+unit — rather than on live state."* The shipped implementation and HYLLA.md §1 instead describe GDD
+editing IN PLACE: working rows written onto the live `(artifact, branch)` that ingest reads, and file
+edits landing in the live checkout. **That in-place design is what produced the ingest-deletes-a-live-
+working-band data loss** (DL-234's case). The developer, on learning this: *"we MUST fix this!"*
+
+**THE RULING, in the developer's words:** *"gdd is supposed to happen on a copy of the full graph and
+happen in the db and git and a tmp dir. or for non-coding just hylla db and tmp dir (depending on os),
+and then they get merged and our system merges it all and makes sure there are conflicts by failing
+loudly! it is important that the history is held in the db for a configurable time... all gdd happens on
+a duplicate of repo/artifact... and then all agents ONLY act on that copy... gdd duplicates the existing
+graph, if one exists, or makes one, and then our system helps merge the db and the files and fails
+loudly on failures just like git!"*
+
+1. **THE COPY IS A BRANCH.** A GDD workspace is a new branch of the same artifact in the same `hylla.db`,
+   holding a copy of the current graph (or a fresh graph when none exists), PAIRED with the files: a git
+   worktree on a matching git branch in a temp dir for code; a temp dir of file copies for non-code work
+   (location per OS). A branch is already Hylla's line of development (DL-257), so no new storage concept
+   is needed. **Agents act ONLY on the copy.** The live branch and the live checkout are never written by
+   a GDD edit.
+2. **WHAT SHARES A COPY IS THE USER'S DECLARED GROUPING — never a compiled workflow concept.** The
+   developer's analogy is "one copy per cascade", but Hylla knows no cascade: the grouping unit is
+   declared through Tauri or MCP, and Hylla enforces whatever the user declared (HYLLA.md §1 first rule).
+   The docs and README describe the grouping and how to change it.
+3. **MERGE IS FILES FIRST, GRAPH SECOND.** For code, git merges the files and a conflict FAILS LOUD
+   exactly as git does; Hylla then updates the live graph by INGESTING the merged commit, so the graph
+   follows the files. Summaries made on the copy carry over wherever the node is unchanged, matched by
+   deterministic path id and content hash, so completed enrichment is not re-spent. For non-code, Hylla
+   records each original file's hash when the copy is made and FAILS LOUD on merge if an original changed
+   since. This is the developer's standing simplification: Hylla does not save or merge unless git does,
+   or unless something explicit does.
+4. **HISTORY RETENTION IS A DECLARED SETTING** in settings.db, settable through Tauri and MCP, default 30
+   days, "forever" allowed — and DOCUMENTED so users know to change it, like every other setting.
+5. **WHAT HAPPENS TO TODAY'S IN-PLACE WORKING-BAND MACHINERY IS OPEN** (scaled `N*SCALE+seq` snapshots,
+   in-place working-row updates, `hylla_gdd_commit` promotion). The developer: *"I can't see why to keep
+   it because we want something else that is more flexible, but developed and fails loudly... I would
+   change my mind if you made a convincing arg after agents investigated."* Decided on that evidence, not
+   by default.
+
+**Until the copy model ships, ingest REFUSES on working rows loudly (DL-234)**, because that is the
+already-ruled safe behaviour and the shipped code still deletes them.
+
+**THE DOCS MUST STOP MISLEADING.** Every document describing GDD as in-place editing on live state is a
+defect against this ruling and gets corrected — HYLLA.md, SPEC.md, the README, PLATFORM_VISION,
+MVP_EXECUTION_PLAN, generated tool docstrings.
+
+*Falsifiable: a GDD edit that writes a row on the live `(artifact, branch)` ingest reads, or a byte in
+the live checkout; a compiled grouping unit for copies; a graph merge that does not follow a git merge
+for code; a non-code merge that overwrites an original changed since the copy; an undeclared or
+undocumented history retention; a doc still describing in-place GDD as the design.*
