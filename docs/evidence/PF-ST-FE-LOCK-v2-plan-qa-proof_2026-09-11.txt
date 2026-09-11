@@ -1,0 +1,42 @@
+VERDICT: SUPPORTED · node PF-ST-FE-LOCK-v2-plan-qa-proof · lens: proof (Opus) · 0 BLOCKING, 2 MAJOR, 2 MINOR, 1 UNKNOWN
+
+I did not record this. The brief's standing rule forbids `node.py` writes, so the orchestrator lands this outcome.
+
+**What I checked, and how**
+- **Ownership payload:** it holds 1288 keys, and `sort -u` still gives 1288, so there are no duplicates. I compared it with the current `app/pnpm-lock.yaml` (1216 `resolution:` rows): 1216 keys appear in both, 0 are only in the lock, and 72 are only in the payload. So every baseline row is owned.
+- **The 72 extra keys:** 63 are project additions (19 `@oxc-parser/binding-*@0.146.0`, 19 `@oxlint/binding-*@1.79.0`, 12 lightningcss@1.33.0 packages, 13 others) and 9 are environment keys (`pnpm@12.3.4` plus 8 `@pnpm/exe.*`).
+- **Selected lock:** the retained file `scratchpad/pfip/runs/12.3.4/V2-none-noallow/pnpm-lock.yaml` hashes to `351530c26e458711e203e8c38f0474bbaa7b367359146241bce5933388df7570`, matching the claim. It has two documents (`---` at lines 1 and 101). Against the payload: 1231 keys match and 57 are only in the payload. Those 57 are the removals, and all of them are baseline keys.
+- **Five importer drifts:** confirmed in the selected lock's importers:
+  - `@ai-sdk/openai-compatible` 2.0.51 → 2.0.57
+  - `@codemirror/commands` 6.10.4 → 6.11.0
+  - `@codemirror/search` 6.7.1 → 6.7.2
+  - `@codemirror/state` 6.7.0 → 6.7.4
+  - `@codemirror/view` 6.43.4 → 6.43.11
+- **Disposition counts:** match `docs/evidence/PF-R_PIN_LEDGER_2026-09-11.md:79-89` and sum to 1216. Section D (`:162-177`) lists the 14 refresh names plus the `@vitest/mocker` and `@ai-sdk/provider-utils` rows. The supplement (`PF-R_PIN_LEDGER_SUPPLEMENT_2026-09-11.md:84-88`) refutes the override hold reasons for W3 and W4 and marks W5 redundant.
+- **Other PF-I-P figures:** the zod `latest` → 4.5.4 result and the 1222 rows (+63/−57) match `docs/evidence/PF-I-P_PNPM_PROBE_2026-09-11.md:44,49,60-65`.
+- **Anchors:** all four hold — `app/package.json:9` (`"node": ">=22"`), `app/package.json:142` (`"vitest": "^4.1.9"`), `app/biome.json:2` (schema 2.4.16), `app/pnpm-lock.yaml:1` (`lockfileVersion: '9.0'`).
+- **Other references:** `44/HC-R2-12` does own `app/src-tauri/Cargo.toml`. `tauri-plugin-log = "2"` is at `app/src-tauri/Cargo.toml:38`. `prod_symbols` 109 equals the direct dependency count (82 + 27).
+- **Checker:** `check_nodes.py` reports RED for cascade 49, but there is no failure on PF-ST-FE-LOCK-v2.
+
+**Findings**
+- **MAJOR-1:** `validation_plan[0]` is `sed -n '1,180p' <own record>`. It just reads the record back, it uses a shell reader the persona gate denies, and the file is only 88 lines. It checks nothing in the domain.
+- **MAJOR-2 (suspected):** the ORACLE's main check is a lock/importer consistency run, and the current unchanged lock already passes that. The "newest eligible or reasoned hold" property is only in GUARDs 3, 4 and 10 and in the PF-V rows. Those would still fail an inert change, so this does not block. The descendant selection leaf must carry the newest-eligible assertion as its oracle.
+- **MINOR-3:** `app/src-tauri/Cargo.lock` shares a lane with `44/HC-R2-12`, which edits `Cargo.toml`. Only `Cargo.toml` is ceded, and the unknowns do not mention the `Cargo.lock` overlap. A cross-cascade edge cannot be expressed in `node.py`, so it needs an orchestrator-level ordering.
+- **MINOR-4:** `prod_loc` 2500 has no reviewability argument of its own. The co-resolution reasoning in the objective partly covers it.
+- **UNKNOWN (for you):** the checker reports a split verdict on PF-ST-FE-RISKS-v2 (its proof twin refuted), and PF-S is blocked on that failed twin. This plan's compatibility prerequisites depend on FE-RISKS-v2 being repaired.
+- **Side note:** the PF-I-P evidence says "20 `@oxc-parser/binding-*`". The actual count is 19, and 63 is still correct. This error is in PF-I-P's evidence file, not in the target record.
+
+**Process**
+- Graphify calls: 3 (`graph_stats`, `query_graph`, `get_neighbors lockfile.rs`).
+- Four attempts were denied by the gate:
+  - an `rg` whose pattern contained `>` was read as a write;
+  - two quoted `-e` alternations were rejected as unparseable;
+  - `comm` is not on the allowlist.
+- No cargo run, no git mutation, no file writes.
+- No instruction preferring shell I/O arrived this session.
+
+Files:
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-ST-FE-LOCK-v2.json
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/evidence/PF-I-P_PNPM_PROBE_2026-09-11.md
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/evidence/PF-R_PIN_LEDGER_2026-09-11.md
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/evidence/PF-R_PIN_LEDGER_SUPPLEMENT_2026-09-11.md

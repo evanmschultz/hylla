@@ -1,0 +1,13 @@
+VERDICT: SUPPORTED
+
+- BLOCKING — None. Acceptance requires executed selected-lock/importer evidence over actual candidate bytes, a broken control, separate compatibility probes, and PF‑V per-occurrence reconciliation. It explicitly rejects marker-only/self-readback evidence and no longer relies on `PF-ST-COVERAGE`.
+- MAJOR — None. Concrete descendants remain intentionally pre-descent and are required before PF‑S.
+
+Re-derived counts:
+
+- Baseline: 1,216 packages, 1,218 snapshots, 1,070 names, 109 direct dependencies (82 runtime/27 dev), 2,663 parent edges, 154 CPU markers.
+- Dispositions: 555/465/106/55/14/12/3/2/2/1/1 = 1,216.
+- Ownership: 1,288 unique keys, exactly matching 1,216 baseline + 63 additions + 9 environment keys; zero set differences.
+- Selected lock: 1,222 project rows, nine environment rows, +63/−57, 1,231 total; 458,016 bytes; SHA-256 `351530c26e458711e203e8c38f0474bbaa7b367359146241bce5933388df7570`.
+
+Both the QA record and target record have zero comments. Graphify calls: 2. No cargo or mutations. Final `git status --short` shows five untracked `docs/evidence/*-v2-*` files; I did not create or modify them.

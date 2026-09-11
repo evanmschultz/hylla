@@ -1,0 +1,16 @@
+VERDICT: SUPPORTED
+
+Findings: none.
+
+Measured against live workflow bytes:
+
+- 28 `uses:` occurrences: CI 10, coverage 5, release 13.
+- 10 action families: checkout 6, rust-toolchain 5, rust-cache 5, install-action 3, pnpm setup 2, setup-node 2, upload 2, download 1, softprops 1, tauri 1.
+- Both setup-node/cache sites exist at [ci.yml](/Users/evanschultz/Developer/hylla/hylla/main/.github/workflows/ci.yml:178) and [release.yml](/Users/evanschultz/Developer/hylla/hylla/main/.github/workflows/release.yml:152).
+- Five dtolnay occurrences and four apt packages confirmed.
+- Expanded runner matrix: 13 jobs—Ubuntu 7, macOS 4, Windows 2.
+- Ownership is 14 labels and five independent risk keys.
+
+The acceptance explicitly requires actual executed normal/failure/control evidence for all five compatibility contracts and per-occurrence PF-V reconciliation against final bytes and both PF-R ledgers. Marker/readback evidence is rejected; PF-ST-COVERAGE is not used as authority. Missing descendants are accurately declared as unfinished pre-seal work, not claimed completion.
+
+Graphify calls: 2. Mutations: none. `git status --short`: clean.
