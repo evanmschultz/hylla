@@ -372,6 +372,20 @@ cargo nextest run -p <crate>     # focused tests
 
 **Dependency policy:** latest STABLE of every dep **that is >72h old** = default (younger =
 supply-chain/fresh-regression window → take previous stable, note pending bump).
+
+**THE 72h RULE BINDS EVERY PINNED THING, NOT JUST CARGO DEPS (dev-ruled 2026-09-10).** It governs
+**GitHub Actions versions, the Rust toolchain, Node, pnpm, and the FE dependency tree** exactly as it
+governs `Cargo.toml`. The bar is the same in both directions: **never OLDER than we have a reason for,
+and never YOUNGER than 72 hours** — the only exception being an explicit security patch we need, which
+is taken immediately and recorded with its advisory. **Measured 2026-09-10:** hosted CI emitted
+*"Node.js 20 is deprecated… actions/setup-node@v4, pnpm/action-setup@v4 are being forced to run on
+Node.js 24."* A forced runtime upgrade is the platform telling us a pin has rotted, and a deprecation
+warning that nobody owns becomes a broken build on somebody else's schedule.
+**A GREEN CI DOES NOT MEAN CURRENT.** Annotations are not failures, so staleness accumulates silently
+behind a passing run — read the annotations, not just the conclusion. The developer's own machine is
+in scope too: a toolchain that drifts from CI produces failures that reproduce nowhere.
+*Falsifiable: a pinned action, toolchain or FE dependency more than one stable release behind with no
+`WHY` recording the reason; a bump taken inside the 72h window that is not a named security patch.*
 **WE OWN `lagom` AND `bage`, SO A DEFECT IN EITHER IS FIXED AT THE PACKAGE, NEVER WORKED AROUND IN
 HYLLA (DL-307).** No papering over, no local shim, no Hylla-side guard compensating for a bug
 upstream — the fix lands in the package, gets its own tests and its own green CI there, is released,

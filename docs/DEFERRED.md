@@ -1333,3 +1333,32 @@ names must still be available. `cargo publish --dry-run` reports all of it witho
 
 **Falsifiable:** a claim that Hylla is crates.io-publishable while any git dependency remains in its
 manifest; a claim that public repos alone make a Rust crate installable from the registry.
+
+## RM38 · A DECLARED, USER-TRIGGERED STALENESS CHECK FOR PROJECTS USING GDD (dev-ruled 2026-09-10)
+
+**What:** Hylla grows the ability to check that a project's pinned things — dependencies, CI action
+versions, toolchains — are current, and to surface what has rotted. **It is a CHECK that reports, never
+an updater that acts.**
+
+**WHO IT IS FOR, and this is the boundary:** projects using GDD. Hylla already knows a GDD project's
+manifests as graph nodes, so the staleness question is answerable from material it holds. A project
+that only ingests for search gets nothing here and needs nothing.
+
+**FULLY DECLARED, per HYLLA §1's first rule — and every word of this is the user's choice, not ours:**
+whether it triggers AT ALL, on what event (a GDD session opening, a commit, a schedule, a manual call),
+what it treats as stale, and what it does with the answer. **Hylla compiles NO policy about what
+"current" means for someone else's project.** Our own 72h-and-no-older rule is OUR declaration for
+THIS repo; it ships as an editable default definition, never as behaviour a user cannot replace.
+
+**WHY IT IS ROADMAP AND NOT MVP:** it needs the declaration substrate (open registries, definition
+loading, the event primitives DL-311 assigns to the engine) to exist first. Building it before those
+land would mean compiling in the very policy this entry exists to keep declarable.
+
+**THE MOTIVATING OBSERVATION, kept because it generalises:** hosted CI reported *"Node.js 20 is
+deprecated… being forced to run on Node.js 24"* as an ANNOTATION on a GREEN run. A passing build said
+nothing was wrong while the platform was already overriding our pins. **Staleness is invisible to a
+pass/fail gate by construction**, which is exactly why it wants a check of its own rather than another
+tier in the gate.
+
+**Falsifiable:** a staleness check that mutates a manifest rather than reporting; a compiled notion of
+"current" a user cannot override by declaration; this shipping before the definition substrate exists.

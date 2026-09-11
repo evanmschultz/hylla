@@ -251,14 +251,32 @@ variants. Separately `SHIPPED_COMPOSITES` is two `include_str!` calls with no pr
 caller, so adding a composite still requires a recompile — DL-196 RELOCATED, not removed. Full
 write-up: `docs/evidence/HC1_CAPABILITY_REGRESSION.md`. `HC-R3`'s acceptance now covers both.
 
-## 4. Gate and CI
+## 4. OWED NOW — pinned things have rotted, and CI told us behind a green run
+
+**Hosted CI is emitting:** *"Node.js 20 is deprecated. The following actions target Node.js 20 but are
+being forced to run on Node.js 24: `actions/setup-node@v4`, `pnpm/action-setup@v4`."* That is an
+ANNOTATION on a PASSING run — the platform is already overriding our pins, and no gate will ever go red
+for it. **Read annotations, not just conclusions.**
+
+**OWED, and HYLLA §2 now states the rule that governs it:** bring the GitHub Actions versions, the Rust
+toolchain, Node, pnpm and the FE dependency tree current. **The 72h rule binds ALL of them, not just
+cargo deps** — never older than we have a written reason for, never younger than 72 hours, with an
+explicit named security patch as the only exception. The developer's own machine is in scope: a
+toolchain that drifts from CI produces failures that reproduce nowhere.
+
+This is not a cascade yet. Decide with the developer whether it becomes one or rides as a bounded
+maintenance unit — but do not let it sit, because the next forced runtime bump breaks a build on
+someone else's schedule rather than ours. The eventual product answer is `docs/DEFERRED.md` **RM38**, a
+declared user-triggered staleness check for GDD projects — roadmap, and deliberately not MVP.
+
+## 5. Gate and CI
 
 Local §2.1 gate and hosted CI both PASSED on `26d436a9` (2026-09-10): 3,552 workspace tests, 370
 Tauri, 408 e2e, coverage 95.02%, all three CI jobs green. The gate recipe as actually run is preserved
 at `docs/evidence/gate_run.sh`. **Read the `GATE_RESULT` token out of a log file** — a wrapper ending
 `; echo` has reported exit 0 over a failing gate.
 
-## 5. Standing hazards worth re-reading before you trust a result
+## 6. Standing hazards worth re-reading before you trust a result
 
 - **A verdict from a codex sandbox carries that sandbox's environment.** A builder reported 327 e2e
   failures attributing 318 to a Chromium Mach-port denial; ZERO reproduce here. But the remaining 9
