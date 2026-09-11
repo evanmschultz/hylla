@@ -47,27 +47,55 @@ made the same-family collision the default rather than the exception. A codex bu
 built at HEAD". The deciding instrument is `git log -S '<symbol the acceptance requires>' -- <path>`,
 not `reconcile.py`, which flags scope-touching commits and says so in its own docstring.
 
+### STOP BEFORE YOU RESTART WORK — this is an instruction, not advice
+
+**DO NOT resume dispatching on picking this file up.** The developer's standing requirement: work
+out what is true, then STOP AND DISCUSS WITH HIM before any cascade restarts. The sequence he asked
+for, in order:
+
+1. **Derive state from the RECORDS and the DOCS, never from prose summaries** — including this file,
+   which is a pointer, not an authority.
+2. **Use AGENTS with graphify to CONFIRM** what the records claim, because a record's own objective is
+   a claim and this session shipped three wrong answers by relaying claims as facts.
+3. **Then talk to the developer** and agree that the plan is right before anything is dispatched.
+
+**WHY THIS IS HERE.** Three times in one session the orchestrator escalated something to the developer
+that was not real — a test-surface "vulnerability" that overstated its own boundary, an authority
+escape that lagom already closes, and a node called STALE that was live. Each came from the same
+habit: repeating a record's or an agent's claim without re-deriving it. A wrong escalation spends the
+developer's attention on a decision that does not exist.
+
 ### Open decisions — the developer's, not the orchestrator's
 
-- **`MD-27y`** — when a write is blocked because another session holds an unfinished edit, does that
-  reuse today's conflict error with a machine-readable reason, or get its own error type? Today a
-  caller can only tell it from a genuine retryable race by string-matching English prose, which
-  HYLLA §8 forbids. **Orchestrator recommendation: separate variant**, because a reason field fails
-  OPEN (a caller may ignore it and retry against a lock) while a separate variant fails CLOSED (the
-  compiler refuses until every caller decides). DL-71(b) at `docs/MVP_DECISIONS_LOG.md:1614-1615`
-  chose the shared variant for two OTHER cases in July and never saw this one, so the change is a
-  dated amendment naming what it supersedes, not a reversal.
+- **`MD-4`** — see the verified finding below. The fork: make the timeout guarantee ABSOLUTE with a
+  code/design change, or state an HONEST NARROWER guarantee and record the residual openly. MVP and
+  open-source posture both bear on this; nothing here leaks a user's system or leaks memory.
 
 ### Rulings made this session
 
-- **EV-3m — MVP ALLOWS NO MID-WRITE READS.** Corrected framing at
-  `docs/evidence/EV_3M_RULING_CORRECTED.md`, which SUPERSEDES `EV_3M_RULING.md`. This is **not** a
-  policy debate about work-in-progress: `VersionPin` parses `snapshot:<i64>` with NO BAND VALIDATION,
-  and GDD working states are scaled i64, so `snapshot:1000001` IS `working(1,1)`. An agent whose lagom
-  policy pins it to committed state reaches working state by ARITHMETIC on the pin. **The bound does
-  not hold**, which makes it an authority-model escape rather than a preference. Fix belongs at the
-  pin parse/resolve boundary. The roadmap "look in" capability is unaffected and remains WANTED — that
-  is the declared case; this is the undeclared one.
+- **EV-3m — LAGOM ALREADY SOLVES THIS; it is not an open defect (dev-ruled 2026-09-10).** The
+  orchestrator escalated it twice and framed it wrongly both times — first as a policy debate about
+  reviewing work in progress, then as an unbounded authority escape. **Neither is the situation.**
+  HYLLA §1 already states the boundary: *"the lagom seal plus pinned-argument policy: policies pin
+  branch + snapshot/version bounds as FIXED TOOL ARGS, so agents structurally cannot read OR write
+  other branches. Minting policies right IS the authority model."* The orchestrator and the user stand
+  up a lagom-gated MCP where the agent cannot reach any other view of the graph; with the agent's
+  settings minted correctly the arithmetic escape is not reachable, because the agent never supplies
+  the pin at all. **The developer's point, recorded because it generalises:** this was a failure to
+  look at our own tools and our own stated intent before escalating. Before raising any
+  authority-boundary concern, check what lagom's pinned arguments already make unreachable.
+  *Residual, and it is a policy-minting duty rather than a code defect:* the guarantee holds only
+  where the shipped default policies actually pin the snapshot/branch args. That is worth CONFIRMING
+  against the shipped default declaration — not worth a droplet against `VersionPin`'s parser. The
+  roadmap "look in" capability stays WANTED and is the DECLARED case.
+- **MD-27y / EV-CASDRIFT — DISTINCT ERROR TYPES AND/OR MESSAGE FIELDS ARE REQUIRED (dev-ruled
+  2026-09-10).** One ruling, both nodes, because the verification pass proved they are the same defect
+  family. **The reason is FLEXIBILITY, not tidiness:** the user and the orchestrator must be able to
+  handle each case as they see fit, and **user-defined workflows require multiple distinguishable
+  outcomes** to route on. A single shared error with prose inside collapses cases a declaration needs
+  to tell apart, which is the same shape as compiling policy in. The developer also noted a
+  simplification worth pursuing first: **Hylla should not save or merge unless git does, or unless
+  something explicit does** — tightening that closes part of the gap, though not all of it.
 - **DL-316** — only SUBSTANCE blocks a seal; a record-shape gap is MAJOR, never BLOCKING.
 - **DL-317, DL-318** — the model policy above.
 
@@ -110,11 +138,55 @@ The orchestrator had relayed a record's own prose and an audit's verdict as esta
    EXACTLY, so nothing is stranded — but it is still absent from main's runnable suite, which is
    correct while WA-0 is blocked on `DG-2d`.
 
-## 1. Repository and worktree state
+## 1. WHAT MVP STILL OWES — the intent, and where it actually lives
 
-`main` carries the work; `lane-a`, `lane-b`, `lane-c` are worktrees that are **0 commits ahead** of
-main and behind it. They are NOT merged and NOT deleted — there is nothing in them to merge, but the
-branches exist. `lane-a` holds one untracked file,
+**The cascade records do NOT yet track all of this, which is the reason this section exists.** Several
+of these are half-covered by a live cascade and half not, and some have no record at all. Read the
+authorities, not this list — it is a map of where to look, and every line of it is a claim to check.
+
+The MVP bar is **Hylla dogfooding itself**, and the named parity gate is genuine TOPOLOGICAL community
+detection (HYLLA §7's graphify exit condition), because graphify has communities and Hylla does not.
+
+- **Prompt template functionality** — per node-TYPE × ACTION × PROFILE, no generic fallback, editable
+  in the FE and through orch MCP, persisted in settings.db (HYLLA §1 *Prompts fully customizable*,
+  DL-253). Cascade `47-summary-fidelity` touches the shipped BODIES; the SEEDING path is a known gap —
+  `SF`'s own `unknowns` records that nothing seeds compiled defaults into `prompt_templates`.
+- **Ingestion, and PARALLELISM within it** — bounded parallelism at EVERY phase with a single-writer
+  apply, and **every concurrency bound DECLARED rather than compiled** (HYLLA §10 `hylla-ingest`).
+  Independent per-file work and independent network requests fan out; only the WRITE is serial;
+  results must reassemble deterministically so changing a bound cannot change the output.
+- **Summaries / enrichment** — agent-driven by default, ready-NOW per-node feed, containment-scoped
+  child-completeness gate, durable per-node completion (HYLLA §1 *Summary enforcement*, §10
+  `hylla-enrich`). Generation MUST run as spawned harness agents (DL-193/DL-300). Cascade
+  `46-harness-generation` owns the routing; `47` owns what the summary SAYS.
+- **Concept node mapping** — embeddings PREFILTER plus LLM pairwise VERDICT over enforced bottom-up
+  summaries, exact-sense identity, atomic multi-scope refine lowering with partial per-scope lowering
+  FORBIDDEN. Unit sequencing is in `docs/MVP_EXECUTION_PLAN.md` under DL-113/DL-117/DL-119, and
+  cross-artifact polysemous correctness may NOT be claimed until E8 lands.
+- **GDD** — the edit leg, two-phase dual-write, region anchors, promotion through `hylla_gdd_commit`.
+  **GDD is for developing ANYTHING, not code that tolerates documents** (DL-258): prose, papers and
+  books are in scope on the same terms, with a DIRECTORY of Markdown a first-class case.
+- **Community detection** — `docs/cascades/16-…-community-detection`, DL-173 R2 Unit B. Until it
+  ships, the graphify-parity comparison cannot honestly be made.
+- **Everything deferred on purpose** — `docs/DEFERRED.md`. Deferred is not forgotten, and it is the
+  first place to check before minting work that looks new.
+
+## 2. Repository and worktree state
+
+**`git branch` shows `lane-a`, `lane-b`, `lane-c` beside `main`, and that is NOT a sign of unfinished
+work — verify before assuming either way.** Independently checked 2026-09-10
+(`docs/evidence/THREE_CLAIM_VERIFICATION_2026-09-10.md`): each lane is **0 commits AHEAD** of main, no
+unique commits, no retained-reflog commits outside main. **Nothing is stranded in them.** They are
+empty parallel checkouts left over from a Rust-parallelism experiment, not branches holding work.
+
+**THEY ARE KEPT DELIBERATELY, and the next orchestrator should treat them as tooling rather than
+state.** A lane exists so two builders can mutate different crates without fighting over one cargo
+target dir. Before reusing one: fast-forward it onto main, rebuild its graph (`graphify update .`
+from inside it), and confirm its `.claude/settings.local.json` sets `GRAPHIFY_GRAPH_JSON` to its OWN
+graph — otherwise its agents answer questions about main's tree. Before deleting one: confirm 0
+commits ahead AND no untracked work, because `rev-list` alone does not see untracked files.
+
+`main` carries the work. `lane-a` holds one untracked file,
 `crates/hylla-cli/tests/workflow_autonomy_start.rs`, preserved as
 `docs/evidence/WA0_workflow_autonomy_start.rs.txt`; it is WA-0's build, correct and compiling, blocked
 only on cascade 38's `DG-2d` supplying a production `SpawnInputs` producer.
@@ -128,7 +200,7 @@ graph and always did; the lanes simply had no `graphify-out/` until 2026-09-10.
 **Cascade records are gitignored** (`.gitignore:119`). Cascade state and git state are independent: a
 half-finished cascade cannot make a push unsafe, because none of that state is pushed.
 
-## 2. What is actively being built
+## 3. What is actively being built
 
 Read the cascade roots for detail; this is the map only.
 
@@ -153,14 +225,14 @@ variants. Separately `SHIPPED_COMPOSITES` is two `include_str!` calls with no pr
 caller, so adding a composite still requires a recompile — DL-196 RELOCATED, not removed. Full
 write-up: `docs/evidence/HC1_CAPABILITY_REGRESSION.md`. `HC-R3`'s acceptance now covers both.
 
-## 3. Gate and CI
+## 4. Gate and CI
 
 Local §2.1 gate and hosted CI both PASSED on `26d436a9` (2026-09-10): 3,552 workspace tests, 370
 Tauri, 408 e2e, coverage 95.02%, all three CI jobs green. The gate recipe as actually run is preserved
 at `docs/evidence/gate_run.sh`. **Read the `GATE_RESULT` token out of a log file** — a wrapper ending
 `; echo` has reported exit 0 over a failing gate.
 
-## 4. Standing hazards worth re-reading before you trust a result
+## 5. Standing hazards worth re-reading before you trust a result
 
 - **A verdict from a codex sandbox carries that sandbox's environment.** A builder reported 327 e2e
   failures attributing 318 to a Chromium Mach-port denial; ZERO reproduce here. But the remaining 9
