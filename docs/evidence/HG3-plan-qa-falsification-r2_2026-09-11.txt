@@ -1,0 +1,24 @@
+VERDICT: REFUTED — SOL lens; planner family: OPUS fallback, revealed by HG3 leaf comments.
+
+BLOCKING — HG3-ADMIN requires a direct `hylla-mcp → hylla-runtime` dependency, also consumed by HG-J2 ([HG3-ADMIN.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/46-2026-09-09-harness-generation/HG3-ADMIN.json:10), [HG-J2.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/46-2026-09-09-harness-generation/HG-J2.json:10)). But `hylla-mcp`’s load-bearing security oracle defines `hylla-runtime` as the minting crate and asserts that no dependency path may reach it ([lib.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:1178), [lib.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:1337)). The prescribed edge makes `no_dependency_path_reaches_the_minting_crate` fail immediately. HG3-ADMIN’s three-test filter omits that oracle, so its named validation can report green while the crate’s security suite is red. This requires a dependency-inversion seam or moving the adapter above `hylla-mcp`, not deleting the lock.
+
+MAJOR — The historical sizing BLOCKING is corrected in current fields, but `hg3_defect_closure` still cannot literally classify it through either permitted route: it has no named RED assertion, and HG3’s comment describes applied sizing rather than an owed edit containing the exact command and replacement text. This is record shape only, so it does not independently hold the seal.
+
+Round-1 HG3 BLOCKING disposition:
+
+- B1 direct-handler regression: CLOSED.
+- B2 untestable `None` arm: CLOSED; unknown-tool behavior is preserved and observed over stdio.
+- B3 false parity-absence claim: CLOSED; existing bidirectional parity is acknowledged and reused.
+- B4 parent HG-7 contradiction: CLOSED in HG2/HG2-v2.
+- B5 independently chosen group names: CLOSED; both sides pin `group_{create,get,list,delete}`.
+
+Re-derived counts: 109 bare Tauri command attributes, 27 recognized `hylla_*` commands, 13 currently family-filtered; HG-GT2 adds four groups for 17. HG3-ADMIN constructs 16 operations and HG3-PARITY adds `workflow_events`, also yielding 17. HEAD has three live non-planned `Sm` entries. The cascade has 25 live builders; all now carry sizing, including nine test-only leaves. Checker: 159 records, 104 QA records, 0 problems, 5 advisories. Graphify calls: 3.
+
+I made no repository write and removed the temporary `/private/tmp` counting file. Final `git status --short`:
+
+```text
+ M .claude/skills/cascade/SKILL.md
+ M .claude/skills/cascade/brief.py
+ M docs/CASCADE_METHODOLOGY.md
+ M docs/HANDOFF.md
+```

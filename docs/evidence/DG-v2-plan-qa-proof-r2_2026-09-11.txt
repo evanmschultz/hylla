@@ -1,0 +1,64 @@
+VERDICT: SUPPORTED · node `DG-v2-plan-qa-proof-r2` (target `DG-v2`, plan-QA proof lens, Opus; planner family not stated in the record) · 0 BLOCKING, 5 MAJOR, 6 MINOR
+
+Nothing recorded. The brief forbids writes under `docs/`, `node.py` included, and it outranks the persona's self-record rule, so you land the outcome. The evidence is this text.
+
+**Process**
+- Graphify: 2 calls (`graph_stats` 21473/54664/946, then `query_graph "workflow run CLI run_admitted resolve_spawner production entry point"`). Everything after that was checked at bytes.
+- I received no instruction to prefer shell I/O, and I'm reporting that it was absent.
+- The gate refused three of my calls: an `rtk proxy` pipe, a `cd`, and one `jq` program. I reissued them read-only.
+- No cargo, no socket, no git mutation. Plan node, so there are no tests to run.
+- `check_nodes.py` on the cascade: `nodes=147 qa_nodes=105 problems=14 advisories=18 RESULT: RED`.
+
+**Round-1 BLOCKING items, disposition**
+
+Proof lens:
+- **Seal built on historical halves: PARTIAL.** `DG-SEAL-v2.blocked_by` now points at the r2 twins. It still carries `DG-plan-qa-proof-r2` and `DG-1e-plan-qa-proof`, which its own acceptance[1] and `DG-v2.validation_plan[4]` say must not appear. See M1.
+- **UNOWNED / OWED edits: PARTIAL.** The `DG-AUDITKEY` UNOWNED is gone. `DG-plan-qa-proof` and `-r2` are still UNOWNED with no discharge. The same OWED set is still unapplied: `DG-1d-build-qa-proof`, `DG-1e-plan-qa-proof`, `DG-3M-build-qa-proof`, `DG-3M`, `DG-7` ×3, `DG-7P`, `DG-plan-qa-proof`, `DG-plan-qa-proof-r2`.
+- **Supersession: CLOSED.** `DG` → `DG-v2` and `DG-AUDITKEY` → `DG-AUDITKEY-v2`, both failed.
+- **Seal barrier: PARTIAL, and the set has moved.** See M2.
+- **DL-213: CLOSED.** `DG-1e-DOC-build-qa-proof` is complete/supported.
+- **Anchors: CLOSED.** `workflow.rs:227` holds `let spawner = resolve_spawner(SpawnerComposition {` and `:244` holds `let driven = run_admitted(`. `DG-2`, `DG-2c` and `DG-7` now cite those lines.
+
+Falsification lens:
+- **B1 (conflict referent missing): CLOSED** by `unknowns[0]`.
+- **B2 (clause 6 as a universal): CLOSED.** The clause is narrowed and states its coverage limit; `unknowns[1]` carries the rest. Bytes confirmed: `defaults.rs:27,33,40`, `harness.rs:358`, and `PROFILE_SEED_SQL` `ON CONFLICT(name) DO NOTHING` at `:521`.
+- **B3 (DG-2a r2 lenses grading different trees): CLOSED.** `DG-2a-build-qa-falsification-r2.blocked_by` now includes `DG-2a-ENVSEAM`.
+- **B4 (external prerequisite): CLOSED at the root** by `unknowns[2]` and `validation_plan[2]`. At bytes, `PG-B7`, `PG-B7a` and `PG-B7b` are all pending, and `prompts/mod.rs:323` still reads `pub body: &'static str`.
+
+**Acceptance clauses, traced to what runs**
+1. **Clause 1: SUPPORTED at its stated tier.** `production_compose.rs:144 definition_for`, `:219 declared_databases`, the `agent_spawned` assertion at `:293`, and `drive_leg_api_contract.rs:43,79` all exist.
+2. **Clause 2: SUPPORTED.** `DG-2c` owns it, although the clause does not name that owner. The test is `hylla-cli/tests/workflow_run_executes.rs`: it launches the real binary at `:112` (`CARGO_BIN_EXE_hylla`) and reads events back through a cursor-drained `events_for` at `:168`. Its r2 QA twins sit in `DG-v2.blocked_by`.
+3. **Clause 3: SUPPORTED with its stated limit.** `DG-3` acceptance[0,1] match. The CLI `IngestMode` and its refusal are already at HEAD (`cmd/ingest.rs:178-212`).
+4. **Clause 4: SUPPORTED only over the fixture's population, not over the universal as worded.** See M3.
+5. **Clause 5: SUPPORTED as a gated clause.** See M4.
+6. **Clause 6: SUPPORTED.** `DG-6` acceptance[0] re-seeds an edited shipped file into a fresh database, which a hardcoding seeder would fail.
+7. **Clause 7: SUPPORTED as delegated to `DG-AUDITKEY-v2`.** Its r2 plan-QA twins are still pending.
+
+**MAJOR**
+- **M1. The seal contradicts itself.** `DG-SEAL-v2.blocked_by` contains `DG-plan-qa-proof-r2` and `DG-1e-plan-qa-proof`, and its acceptance[1] forbids exactly those two. Its `validation_plan[1]` says "six blockers" while the field holds eight. The seal cannot pass its own acceptance until `node.py unblock` removes them.
+- **M2. Two pending droplets can be dispatched before the seal.** The checker flags `DG-2a-CEILINGS` (blocked only by `DG-2a`, which is complete behind the old `DG-SEAL`) and `DG-2a-RETRY` (blocked only by `CEILINGS`). Both are pending and were created 2026-09-10T04:08:41Z. `DG-3` is in_progress and also unsealed.
+  - `DG-v2`'s repair comment says "The edges are restored". The bytes refute that: neither record has an edge to the seal, and neither has any comments.
+  - `unknowns[3]` still names `DG-1`/`DG-1a`/`DG-1b`, which is stale. Its argument that a failed node can't be dispatched does not cover pending nodes.
+- **M3. Clause 4 states no limit on its input.** `DG-4` acceptance[0] checks one two-level fixture, yet claims "a new node kind is therefore covered by construction". A node kind the fixture does not contain is inside that claim and never reached.
+- **M4. DG-2d is pending, not blocked.** Its own comment relies on a blocked status as one of its three instruments. It isn't dispatchable today (`DG-7` QA is pending), but once that clears, only the manual check in `DG-v2.validation_plan[2]` and the clause 1/4 contradiction stand in the way.
+- **M5. The checker is RED on record shape.** Seal acceptance[3] requires zero OWED and zero UNOWNED problems; there are 8 OWED nodes and 3 UNOWNED. The `DG-v2` UNOWNED hit is a false positive on the word "UNOWNED" in the repair comment. Sizing is `0/0/0/0` on `DG-1c-v2`, whose test file already exists at 91 lines, and on `DG-1c-REGRESSION`.
+
+**MINOR**
+- `unknowns[0]` cites `MVP_DECISIONS_LOG.md:11913` for "declared, supported, and tested"; the phrase is actually at `:11953`.
+- `unknowns[1]`'s case against cites SPEC INV-001 (`SPEC.md:13`). INV-001 says shipped defaults are "downloadable user-editable definitions", which reads more like the case for.
+- `DG-2` is failed with no `superseded_by`, and its twins are pending orphans that nothing waits on.
+- `DG-AUDITKEY-build-qa-*` are pending orphans that nothing waits on.
+- Clause 2 does not name its owner (`DG-2c`).
+- The round-1 falsification's M1 is carried: `DG-1c-v2` acceptance text is unchanged. Its counterexample mutates the test rather than production code, so grading it belongs to `DG-1c-v2-build-qa-falsification-r2`.
+
+**UNKNOWNS for you to decide**
+- `unknowns[0]` and `[1]` each need a dated ruling before the seal closes, per `DG-v2.validation_plan[1]`.
+- SUSPECTED, not verified: `DG-2d`'s clause 1 could be satisfied by a separate string renderer that bypasses `Template`, which would sidestep the `PG-B7` keystone.
+
+Files:
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/38-2026-09-08-dogfood-assembly/DG-v2.json
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/38-2026-09-08-dogfood-assembly/DG-SEAL-v2.json
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/38-2026-09-08-dogfood-assembly/DG-2a-CEILINGS.json
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/38-2026-09-08-dogfood-assembly/DG-2a-RETRY.json
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/38-2026-09-08-dogfood-assembly/DG-4.json
+- /Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/38-2026-09-08-dogfood-assembly/DG-2d.json

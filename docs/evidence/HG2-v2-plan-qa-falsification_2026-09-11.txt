@@ -1,0 +1,20 @@
+VERDICT: REFUTED — QA family: SOL; planner family: not disclosed in the target record or comments.
+
+- BLOCKING — HG-1 cannot detect an incorrect summary. The root requires an “exact persisted summary” (`HG2-v2-plan-qa-falsification.json:17`), but HG-S2 requires only a correlated persisted summary (`HG-S2.json:26`). Its validation checks durability and the no-submission case, never equality with an independent expected summary (`:52-54`). A harness can persist the wrong constant summary with the correct promoted identity and remain green. Both HG-S2 QA twins repeat this weaker contract.
+
+- BLOCKING — HG-GC2’s mandatory falsifier is inert. Its setup populates the same template key in both groups (`HG-GC2.json:23`), while its mutation activates only when the selected group has no row for that key (`:44`). That condition never occurs, so the mutation cannot reach the assertion or produce the required RED.
+
+- BLOCKING — HG-M2 derives its tested domain from the resolver under test (`HG-M2.json:23,42`). If the resolver omits one required kind and its check—such as the profile requirement named by HG-R2—the loop never tests that omission, while the positive control can still spawn and persist. This is declared-value readback, not independent completeness evidence.
+
+- MAJOR — Two critical context blocks lack `anchor_text`: `HG-OWN2.json:28` and `HG-W2.json:40`. The checker reports these among five advisories.
+
+Re-derived counts: 159 records, 104 QA records, 138 adopted children, 25 live builds, 50 direct plus 42 retained build reviews = 92, and 23 supersession edges total, including all 20 original-to-revision links. The current Tauri recognizer baseline is 13 family-filtered commands; adding the four group commands reaches 17.
+
+Checker: GREEN, 0 problems, 5 advisories. Cargo tests selected/executed: 0/0, as required for plan-QA. Graphify calls: 3.
+
+No files or falsifier mutations were made. Final `git status --short`:
+
+```text
+ M .claude/skills/cascade/brief.py
+ M docs/HANDOFF.md
+```

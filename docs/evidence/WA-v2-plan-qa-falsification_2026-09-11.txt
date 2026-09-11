@@ -1,0 +1,13 @@
+VERDICT: REFUTED — lens family SOL (`gpt-5.6-sol`); planner family GPT-6/astra.
+
+- BLOCKING — Open kanban columns have no enforcing owner. DL-312 requires kanban columns to be declaration-owned open registry data, but production still has compiled [`enum Column`](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-workflow/src/board.rs:24). [`WA-R3-6V`](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/45-2026-09-08-workflow-autonomy/WA-R3-6V.json:36) explicitly excludes that enum, while WA-R3-6F varies event names—not column names. Leaving `Column` closed satisfies every planned assertion while producing code that violates DL-312.
+
+- BLOCKING — `wa_v2_record_coverage` cannot discriminate assertion identity. Its [`contains($r[2] + ":")`](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/45-2026-09-08-workflow-autonomy/WA-v2.json:72) passes after replacing WA-0’s assertion key with `different_assertion:` and merely mentioning `started_run_join:` in prose. In-memory results: baseline `true`; replaced key `true`; removed owner row, parent edge, or required path each `false`. This contradicts the oracle’s assertion-name coverage claim. The recorded semantic residual does not cure this: exact key identity is the root observable itself, not arbitrary Rust semantics.
+
+- MAJOR — The claimed serial lane remains unordered: WA-6 and WA-R3-6E are both directly blocked only by WA-R3-6V. WA-6 mutates `hylla-workflow/src`; WA-R3-6E concurrently walks and builds that same crate.
+
+- MAJOR — WA-R3-14 still combines timeout execution with independent missing/malformed-declaration refusal. Its fixed-timeout-tuple falsifier cannot redden the validation conjunct, so this remains two observables under one assertion.
+
+Re-derived: 28 coverage rows, 28 unique labels, owners, and assertion strings; 28 live owners = 27 builds + 1 probe. Thirteen owners have all-zero sizing—12 builds plus the legitimately zero-sized probe. Target QA sizing is `0/0/0/0`; its `comments` array is empty. The claimed 17 Rust files under `hylla-workflow/src` re-derives to 13, though the `>10` control still holds. `check_nodes.py` reports GREEN: 109 nodes, 72 QA nodes, 0 problems, 7 advisories. Graphify calls: 3.
+
+No files were changed by this audit. Final `git status --short` was already non-clean: 4 modified files and 8 untracked evidence files.

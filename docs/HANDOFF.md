@@ -65,10 +65,32 @@ escape that lagom already closes, and a node called STALE that was live. Each ca
 habit: repeating a record's or an agent's claim without re-deriving it. A wrong escalation spends the
 developer's attention on a decision that does not exist.
 
+### CASCADES 00-30 ARE CLOSED (dev-ruled 2026-09-11) — do not revive, cite or re-audit them
+
+Every open record in `docs/cascades/00-*` through `30-*` (1,084 records) is `status: failed` with
+`outcome.verdict: "closed-by-developer"` and a `closed.prior_status` stamp. They were planned under a
+cascade process since found contrary to the developer's design; their open and failed nodes reflect
+that process, not missing work, and reviving them risks bringing back superseded premises or redoing
+shipped work. **The developer holds the intent.** A closed node owns nothing. Three RULED obligations
+lost their only record in the closure and need FRESH nodes built from the rulings below, never revived
+from the old records: the `MD-4` short-`Duration` fix, the `EV-CASDRIFT`/`MD-27y` typed-error split,
+and TOPOLOGICAL community detection (HYLLA §7's graphify-parity gate, formerly cascade 16).
+Cascades 31-43 (minus 38) are under astra audit for close-or-keep:
+`docs/evidence/OLD_CASCADE_AUDIT_G31*_2026-09-11.md`.
+
+### CONCURRENT CASCADES MUST MERGE CLEAN (dev-ruled 2026-09-11) — `docs/CASCADE_METHODOLOGY.md` §2.1b
+
+Each cascade builds in its own worktree, which is worthless if the branches conflict at merge. No seal
+passes until `cross_cascade.py` over every live cascade is clean or each overlap is disposed as MERGE
+ORDER, CEDED SEAM or FOLD. **Measured 2026-09-11: the live set carried 1,011 unordered cross-cascade
+same-file droplet pairs and zero within-cascade pairs; 44 and 45 share 21 files, most of
+`hylla-workflow`; `hylla-cli/src/cmd/workflow.rs` and `hylla-runtime/src/lib.rs` are touched by nearly
+every live cascade.** That disposition is owed before any of them seals.
+
 ### Open decisions — the developer's, not the orchestrator's
 
-**None outstanding.** `MD-4`, `MD-27y`/`EV-CASDRIFT` and `EV-3m` were all ruled on 2026-09-10; see
-below. Do not re-open any of them without a NEW dated ruling naming what it supersedes.
+None of the 2026-09-10 rulings below is re-opened; do not re-open one without a NEW dated ruling
+naming what it supersedes.
 
 ### Rulings made this session
 
@@ -144,18 +166,23 @@ The orchestrator had relayed a record's own prose and an audit's verdict as esta
    that a user can toggle it in a built application, nor that the shipped CLI uses it — release
    exposure was not empirically established, and cargo was deliberately not run.
    **Disposition: keep the supporting tests; do NOT close MD-4 on "structurally unreachable."** The
-   fork is a code/design change to make the guarantee absolute, versus stating an honest narrower
-   guarantee. The WITHDRAWAL at `docs/evidence/MD_4_RULING_WITHDRAWN.md` overstated in the other
-   direction and is itself corrected by this entry.
-2. **`EV-CASDRIFT` — REFUTED. STALE WAS WRONG; the node is LIVE.** All three mis-scoped `CasDrift`
-   producers remain. The node-window overlap refusal returns that variant at
-   `crates/hylla-storage-libsql/src/apply.rs:3238`, and callers still have no typed reason separating
-   it from a genuine compare-and-set drift. This is the SAME defect family as `MD-27y` above, so
-   whatever is ruled there should govern both.
-3. **Lanes — PARTLY, and nothing is lost.** Branch measurements confirmed; no unique commits and no
-   retained-reflog commits outside main. `lane-a`'s untracked test matches the committed evidence copy
-   EXACTLY, so nothing is stranded — but it is still absent from main's runnable suite, which is
-   correct while WA-0 is blocked on `DG-2d`.
+   fork this verification left open is CLOSED by the `MD-4` ruling above: the hatch takes a short
+   `Duration` and the guarantee becomes absolute. The WITHDRAWAL at
+   `docs/evidence/MD_4_RULING_WITHDRAWN.md` overstated in the other direction and is itself corrected
+   by this entry. **The code is unchanged** — `from_untimed_for_tests` still takes no `Duration`
+   (`crates/hylla-llm/src/bounded.rs`) — and the `MD-4` record was closed with cascade 17, so the ruled
+   fix has NO owner yet (see "CASCADES 00-30 ARE CLOSED").
+2. **`EV-CASDRIFT` — the DEFECT is live; the NODE is closed.** All three mis-scoped `CasDrift`
+   producers remain in `crates/hylla-storage-libsql/src/` (`apply.rs`, `vector.rs`, `advance.rs`), and
+   the variant still carries only `id` plus prose `detail`, so callers cannot tell an overlap refusal
+   from a genuine compare-and-set drift without string-matching. Same defect family as `MD-27y`; the
+   ruling above governs both. Both records were closed with cascades 17 and 29, so the ruling needs a
+   fresh owner. Evidence: `docs/evidence/VERIFY_CLAIMS_2026-09-11.md`.
+3. **Lanes — PARTLY.** Branch measurements confirmed; no unique commits and no retained-reflog
+   commits outside main. `lane-a`'s one untracked test matches the committed evidence copy EXACTLY.
+   That proves the one discovered file is preserved — it does NOT prove no other byte was lost, since
+   expired/unreachable history and ignored lane artifacts were outside the check. The test is absent
+   from main's runnable suite, which is correct while WA-0 is blocked on `DG-2d`.
 
 ## 1. WHAT MVP STILL OWES — the intent, and where it actually lives
 
@@ -185,23 +212,21 @@ detection (HYLLA §7's graphify exit condition), because graphify has communitie
 - **GDD** — the edit leg, two-phase dual-write, region anchors, promotion through `hylla_gdd_commit`.
   **GDD is for developing ANYTHING, not code that tolerates documents** (DL-258): prose, papers and
   books are in scope on the same terms, with a DIRECTORY of Markdown a first-class case.
-- **Community detection** — `docs/cascades/16-…-community-detection`, DL-173 R2 Unit B. Until it
-  ships, the graphify-parity comparison cannot honestly be made.
+- **Community detection** — TOPOLOGICAL detection, DL-173 R2 Unit B. Its former cascade (16) was
+  closed on 2026-09-11 with 00-30, so it has NO live owner. Until it ships, the graphify-parity
+  comparison cannot honestly be made.
 - **Everything deferred on purpose** — `docs/DEFERRED.md`. Deferred is not forgotten, and it is the
   first place to check before minting work that looks new.
 
 ## 2. Repository and worktree state
 
-**`git branch` shows `lane-a`, `lane-b`, `lane-c` beside `main`, and that is NOT a sign of unfinished
-work — verify before assuming either way.** Independently checked 2026-09-10
-(`docs/evidence/THREE_CLAIM_VERIFICATION_2026-09-10.md`): each lane is **0 commits AHEAD** of main, no
-unique commits, no retained-reflog commits outside main. **Nothing is stranded in them.** They are
-empty parallel checkouts left over from a Rust-parallelism experiment, not branches holding work.
-
-**THEY WERE DELETED 2026-09-10 under the new HYLLA §6 rule, with the developer's consent.** Before
-removal each was confirmed 0 commits ahead, no stashes, and `lane-a`'s single untracked file was
-diffed byte-identical against `docs/evidence/WA0_workflow_autonomy_start.rs.txt`. **`git branch` now
-shows `main` alone and `git worktree list` shows the bare root plus `main`.** Nothing was lost.
+**`git branch` shows `main` alone and `git worktree list` shows the bare root plus `main`.** The
+former `lane-a`, `lane-b`, `lane-c` were DELETED 2026-09-10 under the HYLLA §6 rule, with the
+developer's consent. Before removal each was confirmed 0 commits ahead of main
+(`docs/evidence/THREE_CLAIM_VERIFICATION_2026-09-10.md`), no stashes, no retained-reflog commits
+outside main, and `lane-a`'s single untracked file was diffed byte-identical against
+`docs/evidence/WA0_workflow_autonomy_start.rs.txt`. The one discovered untracked file was preserved;
+that check did not cover expired history or ignored artifacts.
 
 **THE CHECK THAT MATTERED, for whoever deletes the next one:** `rev-list` does NOT see untracked
 files. `lane-a` had one and a `rev-list`-only check would have destroyed it.
@@ -212,16 +237,12 @@ its OWN `graphify-out/graph.json`. Without that, its agents answer questions abo
 `.mcp.json` falls back to main's graph, and `${CLAUDE_PROJECT_DIR}` does NOT help because it stays at
 the directory the session started in.
 
-`main` carries the work. `lane-a` holds one untracked file,
-`crates/hylla-cli/tests/workflow_autonomy_start.rs`, preserved as
-`docs/evidence/WA0_workflow_autonomy_start.rs.txt`; it is WA-0's build, correct and compiling, blocked
-only on cascade 38's `DG-2d` supplying a production `SpawnInputs` producer.
+`main` carries the work. The former `lane-a` untracked file,
+`crates/hylla-cli/tests/workflow_autonomy_start.rs`, survives ONLY as
+`docs/evidence/WA0_workflow_autonomy_start.rs.txt`; it is WA-0's build, blocked on cascade 38's
+`DG-2d` supplying a production `SpawnInputs` producer, and is absent from main's runnable suite.
 
-**Each worktree resolves its OWN graphify graph.** `.mcp.json` reads
-`${GRAPHIFY_GRAPH_JSON:-<main's graph>}` and each lane sets that variable in its gitignored
-`.claude/settings.local.json`. `${CLAUDE_PROJECT_DIR}` does NOT work for this — it stays at the
-project root where the session started. The `post-commit` hook rebuilds the COMMITTING worktree's
-graph and always did; the lanes simply had no `graphify-out/` until 2026-09-10.
+The `post-commit` hook rebuilds the COMMITTING worktree's graph.
 
 **Cascade records are gitignored** (`.gitignore:119`). Cascade state and git state are independent: a
 half-finished cascade cannot make a push unsafe, because none of that state is pushed.
@@ -242,6 +263,8 @@ Read the cascade roots for detail; this is the map only.
   docstrings; a `DocsFidelity` field makes a lying docstring queryable.
 - **`48-composite-key` (`CK`)** — NUL-safe reads, an NFC-then-exact typed key, a DDL-shape guard.
 - **`38-dogfood-assembly` (`DG-v2`)** — admission, spawner composition, run routes, the audit key.
+- **`49-pin-freshness` (`PF`)** — GitHub Actions, Rust toolchain, Node, pnpm and the FE tree current
+  under the 72h rule (§4 below).
 
 **THE HIGHEST-VALUE OPEN DEFECT, byte-verified twice:** `HC-1` shipped a **capability regression**.
 Before `80923418`, `{"kind":"judge",…}` was declarable over HTTP and IPC. At HEAD neither `judge` nor
@@ -249,7 +272,14 @@ Before `80923418`, `{"kind":"judge",…}` was declarable over HTTP and IPC. At H
 the Tauri command still call plain `load`, and `Node` carries `deny_unknown_fields` over five
 variants. Separately `SHIPPED_COMPOSITES` is two `include_str!` calls with no production `insert_json`
 caller, so adding a composite still requires a recompile — DL-196 RELOCATED, not removed. Full
-write-up: `docs/evidence/HC1_CAPABILITY_REGRESSION.md`. `HC-R3`'s acceptance now covers both.
+write-up: `docs/evidence/HC1_CAPABILITY_REGRESSION.md`, re-confirmed 2026-09-11 in
+`docs/evidence/VERIFY_CLAIMS_2026-09-11.md` (a `judge` kind is rejected by `Node`'s five-variant
+tagged vocabulary, not by `deny_unknown_fields`). `HC-R3`'s acceptance names both. **Two separate
+process defects sit here, and they must not be conflated:** (1) `HC-R3-2` was BUILT (`784060bb`)
+before either `HC-R3` plan-QA lens had reported — a real DL-212 breach; (2) `HC-SEAL`'s edges onto
+`HC-R3`'s twins were ADDED AFTER the seal completed — history rewritten, not a seal lifted through
+failed blockers. `HC-R3`'s round-1 plan was refuted by both lenses; a round-2 repair and fresh r2
+twins followed on 2026-09-11. Read `check_nodes.py` on cascade 44 before treating either as settled.
 
 ## 4. OWED NOW — pinned things have rotted, and CI told us behind a green run
 
@@ -264,9 +294,8 @@ cargo deps** — never older than we have a written reason for, never younger th
 explicit named security patch as the only exception. The developer's own machine is in scope: a
 toolchain that drifts from CI produces failures that reproduce nowhere.
 
-This is not a cascade yet. Decide with the developer whether it becomes one or rides as a bounded
-maintenance unit — but do not let it sit, because the next forced runtime bump breaks a build on
-someone else's schedule rather than ours. The eventual product answer is `docs/DEFERRED.md` **RM38**, a
+**Owned by cascade `49-2026-09-11-pin-freshness` (root `PF`)** — do not let it sit, because the next
+forced runtime bump breaks a build on someone else's schedule rather than ours. The eventual product answer is `docs/DEFERRED.md` **RM38**, a
 declared user-triggered staleness check for GDD projects — roadmap, and deliberately not MVP.
 
 ## 5. Gate and CI

@@ -1,0 +1,11 @@
+VERDICT: REFUTED — QA family: SOL (`gpt-5.6-sol`); planner family: undisclosed.
+
+- BLOCKING — SF-F2 falsifier 1 cannot reach its claimed query assertion. Deleting the column tuple leaves the legacy table without `docs_fidelity`; public `ensure_schema()` then attempts the planned index after migration and fails first with “no such column” ([SF-F2.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/47-2026-09-10-summary-fidelity/SF-F2.json:97), [schema.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-storage-libsql/src/schema.rs:366)). The prescribed RED is setup collateral, contrary to the record’s discrimination claim.
+
+- BLOCKING — SF-F3’s exact falsifier uses unqualified `DocsFidelity::Unassessed`, but `DocsFidelity` is not in production scope ([SF-F3.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/47-2026-09-10-summary-fidelity/SF-F3.json:98), [submit.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-enrich/src/handlers/submit.rs:29)). SF-F1 only needs it in the `#[cfg(test)]` module. The mutation can therefore fail compilation instead of reaching the readback assertion. Prescribe `hylla_model::DocsFidelity::Unassessed` or an explicit import.
+
+- BLOCKING — SF-F-6 is ungraded. The listed commands never execute the existing containment, CAS, review-pass, or ineligible-dispatch tests; check/clippy only compile them. Those behaviors can regress while every prescribed validation remains green.
+
+- MAJOR — Re-derived count: `rg 'Enrichment \{' crates/` gives 42 hits across 23 files—33 under `src/`, 9 under `tests/`—but only 36 are struct literals (28/8). Six hits are one declaration, one destructure, and four function signatures. The zeroed sizing fields are therefore also incorrect record shape.
+
+Graphify calls: 3. No cargo run and no mutations made. Final `git status --short` remains non-clean with five existing entries under `.claude/skills` and `docs/`; this audit added none.

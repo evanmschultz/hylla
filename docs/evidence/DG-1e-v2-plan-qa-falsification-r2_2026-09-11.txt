@@ -1,0 +1,22 @@
+VERDICT: REFUTED — SOL family lens; planner family not revealed in the target record/comments.
+
+Round-1 blocking disposition:
+
+- BLOCKING — B1 OPEN. [DG-1e-v2.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/38-2026-09-08-dogfood-assembly/DG-1e-v2.json:19) still omits root `Cargo.toml`, although [Cargo.toml](/Users/evanschultz/Developer/hylla/hylla/main/Cargo.toml:15) is the pin authority and says dependency additions are orchestrator-only. `syn` is absent from workspace dependencies but locked transitively at 2.0.118. The builder cannot add the prescribed workspace dependency within its declared paths.
+
+- BLOCKING — B2 OPEN. [DG-1c-DOC.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/38-2026-09-08-dogfood-assembly/DG-1c-DOC.json:13) still edits `drive_leg_audit_route.rs` without a serialization edge to DG-1e-v2. Concurrent builders can overwrite or contradict each other.
+
+- BLOCKING — B3 OPEN. Acceptance still says unsupported “relevant” constructs must error. “Relevant” remains undefined, allowing an unsupported AST branch to be classified as irrelevant and silently skipped. This matters because `syn::Type` has 15 variants and is `#[non_exhaustive]`.
+
+- BLOCKING — B4 PARTIAL, still blocking. “Every nested type” states the correct universal, but the executable validation list still omits a discriminating `Type::TraitObject → PathArguments::Parenthesized` route such as `Box<dyn Fn() -> AuditDb>`. A traversal can miss that route while every prescribed fixture remains green.
+
+- MAJOR — Target sizing remains all zero and `crates` remains empty despite a 706-line, five-test integration target and a runtime manifest change.
+
+Re-derived current population: 2 unique declarations; 10 fields—6 public `RunComposition`, 4 private spawner; 2 explicit impls; 3 methods; 0 associated const/type items; 0 current violations. There are 27 `crates/*/Cargo.toml` manifests.
+
+Graphify calls: 2 (`query`, `explain`). No cargo run, as directed. No mutations made. Final `git status --short` remains the pre-existing:
+
+```text
+ M .claude/skills/cascade/brief.py
+ M docs/HANDOFF.md
+```
