@@ -198,15 +198,13 @@ work — verify before assuming either way.** Independently checked 2026-09-10
 unique commits, no retained-reflog commits outside main. **Nothing is stranded in them.** They are
 empty parallel checkouts left over from a Rust-parallelism experiment, not branches holding work.
 
-**THEY ARE TRASH AND ARE OWED DELETION UNDER THE NEW HYLLA §6 RULE — this is the first thing to do.**
-They hold nothing, they belong to no live cascade, and their mere existence in `git branch` already
-misled a reader once. **Deleting a branch is destructive, so it is consent-gated** and had not been
-performed when this file was written; confirm with the developer, then remove the three worktrees and
-delete the three branches.
+**THEY WERE DELETED 2026-09-10 under the new HYLLA §6 rule, with the developer's consent.** Before
+removal each was confirmed 0 commits ahead, no stashes, and `lane-a`'s single untracked file was
+diffed byte-identical against `docs/evidence/WA0_workflow_autonomy_start.rs.txt`. **`git branch` now
+shows `main` alone and `git worktree list` shows the bare root plus `main`.** Nothing was lost.
 
-**BEFORE DELETING, check untracked work, not just `rev-list`** — `rev-list` does not see untracked
-files, and `lane-a` has one. Its content is already preserved at
-`docs/evidence/WA0_workflow_autonomy_start.rs.txt` and was verified byte-identical, so nothing is lost.
+**THE CHECK THAT MATTERED, for whoever deletes the next one:** `rev-list` does NOT see untracked
+files. `lane-a` had one and a `rev-list`-only check would have destroyed it.
 
 **WHEN YOU MINT A FRESH BRANCH AND WORKTREE for a cascade:** build its graph from inside it
 (`graphify update .`) and set `GRAPHIFY_GRAPH_JSON` in its gitignored `.claude/settings.local.json` to

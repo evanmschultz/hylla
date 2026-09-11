@@ -659,6 +659,20 @@ paragraph.
   measured size-limit goals — bumping/rebaselining them for justified graph capability is
   AUTHORIZED. Honest floor ~20 MiB (libsql-ffi + rustls + tree-sitter — deliberate); no vanity
   chasing.
+- **SEEK THE SIMPLEST SOLUTION, AND TEST THE EDGE INSTEAD OF DESIGNING AROUND IT (dev-ruled
+  2026-09-10).** Before proposing a mechanism, ask: **would the simple thing work, and is the real
+  answer a TEST rather than a design?** Most "we must make this unreachable" instincts are a missing
+  test wearing a costume. **Measured the day this landed:** an untimed-embedder hatch drew three
+  proposed options — document the gap, redesign the seam, narrow the feature — when the answer was
+  that the hatch should take a SHORT timeout instead of none, and that the real obligation was to TEST
+  the timeout firing and escalating. Three designs considered, none needed.
+  **WHAT "TEST THE EDGE" MEANS HERE, because it is the operative half:** test the NORMAL path, the
+  EDGE, and the PRACTICAL edge cases — for a bounded embedder that means watching the backoff run,
+  watching a timeout actually TRIGGER, and watching that failure ESCALATE TO THE TOP and fail loud.
+  **A guarantee nobody has watched fail is not a proven guarantee**, however good the type signature
+  is; a type stops the bad state being CONSTRUCTED, and only an executed test shows what happens when
+  the world produces it anyway. *Falsifiable: a timeout or refusal path with no test that observes it
+  firing end to end; a design proposed where a test would have settled the question.*
 - **Architecture**: smallest concrete design; YAGNI restrains speculation, NOT the spec —
   fully-planned spec'd features get their designed structure completely; traits-as-ports ONLY at
   real seams (≥2 impls existing or SPEC-planned: storage, LLM, parser); fail-loud ALWAYS (no
