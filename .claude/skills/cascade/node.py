@@ -1236,6 +1236,11 @@ def cmd_rerun(a):
         if new_id in blockers:
             die(f"{nid} is already blocked_by {new_id!r} while still blocked_by {a.id!r} — "
                 f"refusing to collapse two edges the caller wrote separately")
+        # A COMPLETE NODE'S BLOCKER EDGE IS HISTORY, NOT SCHEDULING — the rule `supersede` already
+        # encodes. Repointing a complete seal onto a pending round makes it read as complete over an
+        # ungraded blocker, a breach that never happened.
+        if n.get("status") == "complete":
+            continue
         moves.append((nid, f, n, [new_id if b == a.id else b for b in blockers]))
 
     (d / f"{new_id}.json").write_text(json.dumps(new, indent=2) + "\n")

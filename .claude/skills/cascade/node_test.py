@@ -2119,6 +2119,17 @@ R = [
          out_has="REPOINTED PC-SEAL",
          after=lambda d: node(d, "PC-SEAL")["blocked_by"] == ["PC-plan-qa-proof", R2]
          and node(d, "PC-P0")["blocked_by"] == [R2]),
+    # A COMPLETE dependent already waited; its edge is history. Repointing it onto a pending round
+    # makes it read as complete over an ungraded blocker — a breach that never happened.
+    case("rerun leaves a COMPLETE dependent's blocker edge untouched", "OK",
+         "rerun", "--id", "PC-plan-qa-falsification",
+         pre=[("block", "--id", "PC-P0", "--on", "PC-plan-qa-falsification"),
+              ("set", "--id", "PC-P0", "--field", "status", "--value", "in_progress"),
+              ("set", "--id", "PC-P0", "--field", "status", "--value", "complete"), REFUTE],
+         out_lacks="REPOINTED PC-P0",
+         after=lambda d: "PC-plan-qa-falsification" in node(d, "PC-P0")["blocked_by"]
+         and R2 not in node(d, "PC-P0")["blocked_by"]
+         and node(d, "PC-SEAL")["blocked_by"] == ["PC-plan-qa-proof", R2]),
     case("the replacement carries target, lens, kind, phase and parent", "OK",
          "rerun", "--id", "PC-plan-qa-falsification", pre=[REFUTE],
          after=lambda d: [node(d, R2)[k] for k in

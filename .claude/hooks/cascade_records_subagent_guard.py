@@ -208,6 +208,11 @@ def main() -> int:
         return OK
     if not isinstance(payload, dict):
         return OK
+    # additionalContext at SubagentStop RESUMES the subagent, which stops again and re-fires this
+    # hook with the same report — measured at eight identical deliveries per lens. One delivery is
+    # the report; every later one is a loop.
+    if payload.get("stop_hook_active"):
+        return OK
 
     project = payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or "."
     try:

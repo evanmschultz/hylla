@@ -151,6 +151,16 @@ def main() -> int:
              "DUPLICATE id D1" in (emitted.get("hookSpecificOutput") or {})
              .get("additionalContext", ""), run.stdout)
 
+        # The same payload on the stop-hook RE-ENTRY must be silent, or every report resumes the
+        # subagent and the hook re-fires on its next stop, indefinitely.
+        reentry = json.dumps({"hook_event_name": "SubagentStop", "cwd": str(root),
+                              "agent_transcript_path": str(broken), "stop_hook_active": True})
+        run = subprocess.run([sys.executable, "-B", str(HOOK)], input=reentry,
+                             capture_output=True, text=True, timeout=120)
+        want("a stop-hook re-entry must emit nothing, or the report loops",
+             run.returncode == 0 and run.stdout.strip() == "",
+             f"exit {run.returncode}\n{run.stdout}")
+
         # A subagent that touched nothing must not even produce output to parse.
         payload = json.dumps({"hook_event_name": "SubagentStop", "cwd": str(root),
                               "agent_transcript_path": str(quiet)})
