@@ -130,8 +130,12 @@ independent, it only moves their collision to merge time** (§2.1's known collis
 up).
 
 **THE RULE: no cascade's seal passes until `cross_cascade.py` has been run against EVERY live cascade
-and each cross-cascade same-file pair is DISPOSED.** `node.py block` cannot cross a cascade
-directory, so a disposition is one of exactly three, recorded on the seal:
+and each cross-cascade same-file pair THAT INCLUDES ONE OF THAT CASCADE'S NODES is DISPOSED.** A pair
+between two OTHER cascades is those cascades' obligation and blocks their seals, not this one — a
+cascade with zero pairs of its own may seal while others still carry theirs. `cross_cascade.py`
+omits `blocked` (held) nodes, so inspect held nodes' `paths` separately before calling the scan
+clean. `node.py block` cannot cross a cascade directory, so a disposition is one of exactly three,
+recorded on the seal:
 1. **MERGE ORDER** — the cascades build in sequence, not in parallel: the later one branches from
    `main` only AFTER the earlier one merges, and its planner RE-DERIVES every anchor in the shared
    files against the merged tree before its builders dispatch.
