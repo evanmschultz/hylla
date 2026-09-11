@@ -117,6 +117,31 @@ them, no speculative abstraction.
 Dependency pins live in `Cargo.toml` and `Cargo.lock` — this README intentionally
 does not hardcode version numbers.
 
+## Designed and in development — settings you will be able to change
+
+These are ratified design decisions, **not shipped behaviour**. Each is listed so it is not lost and so
+you know what you will be able to change. Every value below is a declaration you own, set in
+`settings.db` through the desktop app or MCP; nothing is compiled in unless it says so.
+
+- **Development happens on a copy (GDD).** When agents edit through Hylla, they work on a copy: a new
+  branch of your project's graph paired with a git worktree in a temp directory for code, or a temp
+  directory of file copies for non-code work. Your live graph and your checkout are never edited
+  directly. Finished work merges back files first — git merges, and a conflict fails loudly exactly as
+  git does — and Hylla then updates the graph from the merged files. For non-code work, a merge fails
+  loudly if the original changed since the copy was made.
+  - *You choose* what shares a copy: the grouping unit is your declaration, not a built-in workflow.
+  - *You choose* how long a copy's history is kept: default 30 days, "forever" allowed.
+- **Content is split so search works and nothing is lost.** A unit too large to embed is split into new
+  nodes that keep the same path id with a `_N` suffix. Every byte of eligible content lands in a node.
+  - *You choose* the split size, in characters, globally and per ingest. A size your embedding model
+    cannot take fails loudly — it is never silently clamped. **We recommend a smaller size than your
+    model's limit**, because very large chunks make vector search worse.
+- **What gets embedded.** Code embeds its summary, never its raw text. Documents embed each chunk's
+  content and its summary. **A summary is always embedded** — this one is deliberately fixed.
+- **Ingest modes.** Full ingest (structure, embeddings and summaries) is the default. A structural-only
+  ingest is allowed, and the graph and its metadata say plainly that it has no embeddings or summaries.
+- **Every record has a uuid**, and code and content nodes also carry a deterministic path id.
+
 ## Honesty
 
 - **Reducing attack surface is a cat-and-mouse game.** Hylla does not claim to

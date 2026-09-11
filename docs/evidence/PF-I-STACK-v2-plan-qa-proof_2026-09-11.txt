@@ -1,0 +1,39 @@
+VERDICT: SUPPORTED · node PF-I-STACK-v2-plan-qa-proof · 0 BLOCKING, 4 MAJOR, 4 MINOR
+Lens: Opus proof, plan-QA. Graphify calls: 4 (graph_stats, query_graph, get_node, get_neighbors). No shell-I/O directive reached me, so none was refused. Nothing was written: the brief forbids `node.py` writes, which overrides the default self-record rule. The orchestrator lands this outcome.
+
+**What I checked against the real files:**
+- **Anchors:** all 14 `context_blocks` resolve at the cited lines. So do the child anchors: `ci.yml:175`, `release.yml:74`, `release.yml:176`, `ci.yml:19`, `release.yml:14`, `pnpm-workspace.yaml:1,3`, `package.json:7,14,20,28`.
+- **Workflow `uses:` count:** 28 (ci 10, coverage 5, release 13).
+- **Selected lock:** the scratch file `pfip/runs/12.3.4/V2-none-noallow/pnpm-lock.yaml` has sha256 `351530c26e458711e203e8c38f0474bbaa7b367359146241bce5933388df7570`, which matches the record. It is 458016 bytes, has 2 YAML documents, and has 1231 resolution rows (1222 project + 9 environment). The 9 environment keys are `pnpm@12.3.4` plus 8 `@pnpm/exe.*`.
+- **Baseline and ownership:** the current `app/pnpm-lock.yaml` has 1216 resolution rows. The FE-LOCK ownership payload holds 1288 entries. Spot checks: `@astrojs/compiler@4.0.0` appears only in the selected lock (an addition), and `vscode-uri@3.1.0` appears only in the baseline (a removal).
+- **PF-I-P evidence:** `PF-I-P` is complete/supported. Its evidence file confirms pnpm 12.3.4, V2-none-noallow, zod resolving to 4.5.4, the two-document lock, and pnpm 12.4.0 becoming eligible at 2026-09-11T11:26:56Z. The PF-R ledger confirms Node 24.21.0 becomes eligible at 2026-09-11T21:48Z and names Cosmos 3.4.1.
+- **Labels:** 12 A + I1/I2 + 5 R/T + 13 N/P/W = 32.
+- **Sizing:** the seven live children sum to 154 / 2883 / 1002 / 10. That matches the planner's figures exactly, with no drift.
+- **Supersession:** FE-01..08 and FE-DELTA are failed and superseded by FE-LOCK. The old STACK is superseded by v2. PF-I-A/R/N/F are failed and superseded.
+- **Blocker edges:** ACTIONS ← PF-I-P; RUST ← ACTIONS; NODE-POLICY ← RUST; FE-RISKS ← NODE-POLICY; FE-LOCK ← FE-RISKS; METADATA ← PF-S and NODE-POLICY. LLVM ← PF-S and v2; D ← PF-S, v2 and LLVM. PF-S blocks on all 12 new plan-QA twins, and the retired twins are gone from it.
+- **Checker:** `check_nodes.py` reports nodes=90, problems=0, advisories=14, RESULT: GREEN. I ran it; it matches the recorded run.
+- **Metadata recogniser:** it fires on current source at `ci.yml:19,20,22` and `release.yml:14,15`.
+- **Node selector:** the pnpm docs (Context7) confirm `devEngines.runtime {name: node, version, onFail: download}`.
+- **Round-2 blocking findings, now closed:**
+  - Relabel bypass: `evidence()` requires `PF_STACK_EXECUTED_EVIDENCE` with hashed normal and control traces, regardless of record kind.
+  - Declared-value readback: the program now gunzips the archived lock, hashes it against the constant, derives the delta itself, and throws if the declared delta differs.
+  - Over-decomposition: the nine FE partitions are merged into FE-LOCK.
+
+**MAJOR:**
+1. **I could not run the coverage program.** `node` is refused by the QA allowlist. Its results (frontier exit 0, `--leaves` exit 1 on 6 unfinished owners, relabel and invented-package regressions exit 1) rest on the recorded runs at `PF-ST-COVERAGE.json:191,196,271` plus my reading of the code. The SHA, byte count, row counts and key count listed above are corroborated independently.
+2. **When executed evidence can exist is still undecided.** The `--leaves` oracle, GUARD 3 ("execute narrow risk probes … before its bump leaf") and the Node runtime lock rows `devEngines` would add all need execution or ownership that cannot happen before the seal. Descendant builds wait on PF-S. The planner routed this honestly (`PF-S.json:85`), but the orchestrator still owes a ruling on the timing.
+3. **Required rulings are not yet recorded:** WHY-JSON-LOCK, RELEASE-HOSTED, Cosmos, and the cross-cascade live set. The recorded cross_cascade run exited 1 with 899 cross pairs; I could not re-run it because `cross_cascade.py` is not allowlisted. PF-S's oracle blocks release until these land.
+4. **`crates` is still `[xtask, hylla-fe-api]`.** The `rust-toolchain.toml` and root `Cargo.toml` `rust-version` pins reach every workspace crate, so this under-declares the blast radius. This is a record-shape gap, carried from round 2.
+
+**MINOR:**
+- **The ruling cited for planner-to-planner ordering is not in any record.** It is quoted only in planner-authored text: v2 `unknowns[2]` and `PF-S.json:85`. `rg "step 6"` hits only those two files. The shared-file serialization is a legitimate reason, but the ruling itself is SUSPECTED unrecorded.
+- **METADATA header is premature.** It lands before the pin leaves, so "declared below" is false in the interim. Nothing re-runs `PF_WORKFLOW_PIN_METADATA` after the RUST and NODE leaves edit `ci.yml` and `release.yml`. Carried.
+- **Evidence may be reaped.** The executed lock and probe artifacts live in scratch `pfip/` (1.0G, marked for reaping). The lock bytes are archived inside PF-ST-COVERAGE; the other artifacts are not.
+- **PF-I-P evidence miscount.** `PF-I-P_PNPM_PROBE_2026-09-11.md` says 20 oxc bindings at 0.146.0; the delta has 19. Carried from round 2.
+
+Recorded: none, per the brief.
+Key paths:
+- `/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-I-STACK-v2.json`
+- `/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-ST-COVERAGE.json`
+- `/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-ST-FE-LOCK.json`
+- `/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-S.json`
