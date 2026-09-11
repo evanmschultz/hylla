@@ -110,6 +110,18 @@ def main():
 
     scratch.write_text(verdict_text, encoding="utf-8")
 
+    # `pending -> complete` is not a legal transition, so a SUPPORTED verdict on a lens nobody
+    # marked in_progress could never land — every passing Sol lens died here while every refuting
+    # one (`pending -> failed`, legal) went through, which silently skews the record toward refusal.
+    rec = json.loads((pathlib.Path(a.dir) / f"{a.id}.json").read_text(encoding="utf-8"))
+    if status == "complete" and rec.get("status") == "pending":
+        step = subprocess.run([sys.executable, "-B", str(NODE), "set", a.dir, "--id", a.id,
+                               "--field", "status", "--value", "in_progress"],
+                              capture_output=True, text=True)
+        if step.returncode != 0:
+            print((step.stdout or step.stderr).strip())
+            raise SystemExit(step.returncode)
+
     # THE NODE WRITE COMES FIRST. node.py refuses a second outcome — correctly, outcomes are
     # written once — and promoting the evidence file before that refusal left a real artifact
     # attached to a landing that never happened, which reads as though the node points at it.
