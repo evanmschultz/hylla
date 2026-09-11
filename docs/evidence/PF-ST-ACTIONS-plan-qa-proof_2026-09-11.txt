@@ -1,0 +1,30 @@
+VERDICT: SUPPORTED · node PF-ST-ACTIONS-plan-qa-proof · 0 BLOCKING, 2 MAJOR, 2 MINOR · lens: Opus proof
+
+The target's claims hold against the real files. It is an undecomposed planner, and it says so. Nothing recorded: the brief forbids writes under `docs/` including `node.py`, so the orchestrator lands this outcome.
+
+**Claims checked (VERIFIED)**
+- **Inventory of 28 top-level `uses:` (CI 10, coverage 5, release 13):** holds. `rg -n "uses:"` over the three workflows returns exactly that split.
+- **Anchors:** all 5 match their exact text: `ci.yml:66`, `ci.yml:175`, `release.yml:149`, `release.yml:176`, `coverage.yml:100`.
+- **Labels A1–A10 plus A2a/A5b, I1, I2:** all defined in `docs/evidence/PF-R_PIN_LEDGER_2026-09-11.md:23-45`. That is 12 A labels, matching the parent `PF-I-STACK-v2`. The owned label set matches the hardcoded `LABELS` in the coverage program.
+- **Row-level facts:** I2's apt packages are at `release.yml:162-166`. The softprops `draft: true` (`:111`) and tauri `releaseDraft: true` (`:183`) share a draft contract. `release.yml:149` runs `pnpm/action-setup@v4` with no inputs, and `git ls-files` shows no root `package.json`, so the manifest-lookup probe is warranted.
+- **Blockers and owners:** `blocked_by` PF-I-P is `complete`. PF-S, PF-I-D, PF-I-LLVM, PF-G and PF-H exist, and `44/HC-R2-12.json` exists.
+- **The three rulings (WHY-JSON-LOCK, RELEASE-HOSTED, Cosmos):** none appears in `MVP_DECISIONS_LOG.md` or `HANDOFF.md`. They are routed on `PF-S.json:80,85`, which matches the record's unknowns.
+
+**Oracle — traced by reading, NOT run (SUSPECTED)**
+- The coverage program is the last `PF_STACK_PLAN_COVERAGE_PROGRAM` comment in `PF-ST-COVERAGE.json:278`. It parses `--node`, so with `--node PF-ST-ACTIONS` the expected set is this record's own ownership payload.
+- The walk finds no non-QA children, so the frontier is just PF-ST-ACTIONS. The 14 labels then match with no missing, extra or duplicate keys.
+- `evidence()` then reports "missing unique executable evidence", so `--leaves` exits 1. That matches the record's own claim that the command must reject the undecomposed record.
+- The persona gate refused my `node -e` run of `validation_plan[0]` (a denied attempt, stated here for the tool-call audit). So the exit 1 is unexecuted.
+
+**Findings**
+- **MAJOR-1 — the ledger drops one setup-node occurrence.** Ledger row 6 (`PF-R_PIN_LEDGER:30`) lists `actions/setup-node@v4` at `ci:178` only and omits `release.yml:152`. The ledger rows add up to 27 occurrences, not 28. The target's own count of 28 is right. But the oracle checks labels, not occurrences, so a descendant built from row 6 could leave `release.yml:152` on `@v4` and the oracle would still pass. Owed: descendants enumerate occurrences, including `release.yml:152` (node20 runtime, `cache: pnpm`), and the setup-node selection assertion reads every occurrence in the resulting files.
+- **MAJOR-2 — nothing here grades the decomposition itself.** There are no descendants yet (`rg '"parent": "PF-ST-ACTIONS'` finds none). This pass grades the planning contract only. The selection leaves, probes and `blocked_by` wiring minted later need their own plan grading before PF-S lifts. The phase conflict between the pre-seal `--leaves` requirement and builds that wait on PF-S is already routed at `PF-S.json:85`.
+- **MINOR-1 — stale oracle text on this QA node.** This node's ORACLE clause copies an older wording. The target's current clause is the evidence-protocol version from the round-2 repair.
+- **MINOR-2 — odd crates field.** `crates: [xtask, hylla-fe-api]` is inherited from the parent. This planner's paths are workflow YAML only.
+
+**Context and process**
+- `check_nodes.py` exits 1 on the cascade (6 problems), including `PF-S` blocked on the FAILED (terminal) `PF-ST-ACTIONS-plan-qa-falsification`. That is orchestrator-owned; I did not read the twin's verdict.
+- Graphify calls: 3 (`graph_stats`, `query_graph`, `get_neighbors`). No cargo, no writes.
+- I received no instruction to prefer shell I/O over the dedicated tools, so there was nothing to refuse.
+
+Evidence: `/Users/evanschultz/Developer/hylla/hylla/main/docs/evidence/PF-R_PIN_LEDGER_2026-09-11.md`, `/Users/evanschultz/Developer/hylla/hylla/main/.github/workflows/release.yml`, `/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/49-2026-09-11-pin-freshness/PF-ST-COVERAGE.json`

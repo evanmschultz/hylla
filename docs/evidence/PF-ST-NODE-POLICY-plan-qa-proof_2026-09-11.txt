@@ -1,0 +1,51 @@
+VERDICT: SUPPORTED
+
+**Node `PF-ST-NODE-POLICY-plan-qa-proof` · lens: Opus proof · 0 BLOCKING, 4 MAJOR, 3 MINOR, 1 UNKNOWN**
+
+**Not recorded.** The brief forbids `node.py` writes, so the orchestrator lands this outcome. Status should be `complete`, verdict `supported`.
+
+**Verified against real bytes**
+- **Anchors:** all six in `context_blocks` match: `app/package.json:7` and `:9`, `app/pnpm-workspace.yaml:1`, `:3` and `:12`, and `.github/workflows/release.yml:154`.
+- **Labels:** N1, N2, N3 and P resolve in `docs/evidence/PF-R_PIN_LEDGER_2026-09-11.md:36-39`. W1–W9 resolve in `docs/evidence/PF-R_PIN_LEDGER_SUPPLEMENT_2026-09-11.md:13-21`.
+- **Eligibility times:** pnpm 12.4.0 at 2026-09-11T11:26:56Z and Node 24.21.0 at 2026-09-11T21:48Z both match the ledger.
+- **PF-I-P claims:** all match `docs/evidence/PF-I-P_2026-09-11.txt`:
+  - pnpm 12.3.4 with V2-none-noallow selected (line 5).
+  - Lock SHA `351530c2…7570`, reproduced from an empty store (line 51).
+  - 1222 rows (+63/−57) and 9 environment packages (lines 44, 65).
+  - X2 resolves zod `latest` to 4.5.4 (lines 49, 70).
+  - The lock is two documents (line 74).
+- **Mirrored overrides:** present at `app/pnpm-lock.yaml:7-10`.
+- **devEngines.runtime:** pnpm docs support `{name: node, version, onFail: download}` (pnpm.io/package_json, via Context7).
+- **No existing selector file:** no `.nvmrc`, `.node-version`, `.tool-versions` or `.npmrc` in the repo.
+- **Paths:** the ceiling is complete. `coverage.yml` uses neither node nor pnpm, and `app/.github` is reference-only.
+- **Ordering:** the planner chain ACTIONS → RUST → NODE-POLICY → FE-RISKS → FE-LOCK has no cycle. Both twins are in `PF-S` `blocked_by`.
+- **Lock consumer:** `crates/hylla-ingest/src/surfaces/lockfile.rs:55-66` has no YAML parser for pnpm locks, so ingest takes little risk from the two-document lock.
+
+**MAJOR**
+1. **Probe ownership is doubled.** The objective in `PF-ST-NODE-POLICY.json:10` says this node adds the lifecycle and multi-document-lock probes. But its ownership guard (`:30`) lists no risks, and `PF-ST-FE-RISKS.json:29` owns `lifecycle` and `multidoc-lock`. Repair: the objective should wire the P and W6–W8 selection leaves to FE-RISKS's probe IDs rather than add its own.
+2. **Stale reference to FE-delta.** The objective names "the FE-delta planner", but `PF-ST-FE-DELTA.json:11` is `failed` and `:64` is superseded by `PF-ST-FE-LOCK`.
+3. **The Node runtime adds lock rows nobody owns.** pnpm docs say devEngines.runtime records exact versions and checksums in the lockfile. So the final lock cannot equal the executed SHA `351530c2`, and the new runtime row has no owner:
+   - this node owns no packages;
+   - FE-LOCK owns only the 1288 archived keys;
+   - the coverage program builds its expected set from the archived lock, so it cannot see the row.
+
+   No unknown records this.
+4. **The coverage oracle does not enforce decomposition.** SUSPECTED, from reading the program; running it with `node` was refused by the gate. In the `PF-ST-COVERAGE.json:278` program, the start node becomes its own frontier (`if(payload&&!below)frontier.push`). Its pending check skips the start node (`n.id!==start`). So one evidence receipt on `PF-ST-NODE-POLICY` itself would pass `--leaves` with no descendants at all. The "no self-readback pass" claim in the validation plan holds only while no such receipt exists.
+
+**MINOR**
+- The crates are listed as `xtask` and `hylla-fe-api`, but no crate path is in scope and no reason is given.
+- No anchor for N1 at `.github/workflows/ci.yml:180`.
+- The twin's copied acceptance clause (`PF-ST-NODE-POLICY-plan-qa-proof.json:17`) has drifted from the target's current oracle text (`PF-ST-NODE-POLICY.json:29`).
+
+**UNKNOWN**
+- A web search reports Node 24.21.0 as a security release; the ledger's N1 row records `security=false` against 24.20.0. The advisory names must be recorded if it is selected. SUSPECTED; routed upward.
+
+**Process**
+- Graphify calls: 3.
+- Denied attempts: one `node -e` run of the coverage program (interpreter not on the allowlist), and two `rg` calls refused as "unparseable shell segment".
+- I did not read the falsification twin's record or evidence, to stay independent.
+- No instruction to prefer shell I/O arrived this session.
+
+Sources:
+- [pnpm package.json devEngines.runtime](https://pnpm.io/package_json)
+- [Node.js 24.21.0 (LTS)](https://nodejs.org/en/blog/release/v24.21.0)
