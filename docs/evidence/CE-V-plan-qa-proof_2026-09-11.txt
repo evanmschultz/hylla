@@ -1,0 +1,37 @@
+VERDICT: SUPPORTED · node CE-V-plan-qa-proof (plan-QA r1, target CE-V) · 0 BLOCKING, 3 MAJOR, 2 MINOR
+
+Graphify calls: 3 (`graph_stats`, `query_graph`, `get_node apply_cas`). Shell-I/O-preference instruction: **NONE received this session** — reporting its absence as required. One command refused by the persona gate (`[ -f ... ]` test loop); re-ran as `ls`. No writes anywhere; no cargo.
+
+ANCHORS — 13/13 re-derived exact, all at the recorded line:
+- `crates/hylla-storage-libsql/src/vector.rs:63` `fn vector_schema_sql(dim: NonZeroU32) -> String {` ✓
+- `crates/hylla-mcp/src/tools/enrich.rs:155` / `:161` / `:789` ✓ (`impl …EnrichmentSubmitStore for StorageAdapter<'_>`, `self.0.apply_cas(changes, expectation).await`, `match …submit_summary(&adapter, &scope, ctx, submission)`)
+- `crates/hylla-gdd/src/reingest.rs:248` ✓ (inside `pub fn reingest_node`, `existing.clone()` carries `enrichment` forward — the carry-forward claim is byte-true)
+- `crates/hylla-concept/src/mint.rs:147` ✓ (`content: Some(concept.summary…)`, `enrichment: None` at :152 — the CONCEPT-SUMMARY unknown is exactly as stated)
+- `crates/hylla-storage-libsql/src/promote.rs:302` ✓ `UPDATE nodes SET version_start = ?1`
+- `crates/hylla-mcp/src/tools/gdd.rs:4356` ✓ (one of 4 `promote_working` sites: 4356/4437/4493/6243)
+- `docs/MVP_DECISIONS_LOG.md:13117` ✓ DL-322 item 5 verbatim
+- `apply.rs:208 pub async fn apply_cas(` ✓ · `lib.rs:1223 LibsqlStorage::apply_cas(self, cs, expect)` ✓ · `runner.rs:221 Route::Bage(_) => {` / `:232 CodeBuilder::new(code_reader)` ✓
+
+SEAM REFS — 8/8 resolve to apt code: `builder/code.rs:118 pub async fn build_file` · `embedding.rs:1019 match node.core.embedding_eligibility()` · `pipeline.rs:1224 prepared.inputs()…input.text()` · `embedding.rs:773 pub fn lower_content_outcomes` · `ingest_checkpoint.rs:190 vector_validation?` · `pipeline.rs:1289 .apply_ingest_candidate(` · `gdd.rs:2526 reingest_intersection_working_set(`.
+
+PATHS — 19/21 exist; the two absent (`crates/hylla-cli/tests/serve_summary_vector.rs`, `serve_gdd_summary_vector.rs`) are declared NEW in `validation_plan` and carry no `anchor_state: existing`. Not a fabrication. Pattern file `crates/hylla-cli/tests/serve_audit_wired.rs` exists.
+
+RULING CONFORMANCE — DL-320 read in full (`docs/MVP_DECISIONS_LOG.md:13026-13063`) plus DL-319 (:12983-13024). Item 3 ("summaries ALWAYS embedded — deliberately fixed, not declared") backs guard 5's "no setting disables"; item 4 backs the labelled structural-only clause; DL-320:13030 preserves DL-319 item 5 ("code embeds its summary, never raw content") and item 6 (non-code embeds content AND summary) — acceptance 1 and 2 track them exactly. Guard 7's cross-cascade reservation checks out: `docs/cascades/38-2026-09-08-dogfood-assembly/DG-4.json` = "A full ingest enriches every eligible node", status pending. All three orchestrator-named rulings are present as UNKNOWNS and are decided nowhere in acceptance.
+
+CLAUSES DISCRIMINATE (not inert-satisfiable) — the load-bearing check:
+- Clause 1: `embedding.rs:1030-1042` currently plans `PlannedEmbedding::Direct{text: node.core.content}` or a `Locator` raw-byte read; `node.enrichment.summary` is never an input. A recording embedder today receives RAW CODE, so the oracle fails without real work.
+- Clause 2: `node_embeddings` PK is `(scope_kind, artifact_id, branch, node_id, version_start)` (`vector.rs:66-75`) — no purpose column, so one purpose DOES overwrite the other today. Fails without work.
+- Clause 3/4: real-binary stdio instrument is the correct tier per HYLLA §9 (not Playwright, not an in-process handler call); the record explicitly rejects handler-only tests.
+- GDD-PROMOTION-DL322-5 unknown is byte-supported end to end: `embedding_committed_compatible` (`embedding.rs:1168-1171`) returns false for working-band `version_start`, vector PK carries `version_start`, and `promote.rs:302` re-stamps it.
+- CE-V-CODE-DOCUMENT-BOUNDARY unknown is byte-accurate: `router.rs:42-50` routes everything non-DOC to `Route::Bage(Lang::for_path())`; `config.json`→`Lang::Json`, `notes.txt`→`Lang::Text` (asserted at `router.rs:72-81`), and `runner.rs:221-234` sends all of those to `CodeBuilder`.
+
+SIZING (re-derived from the record, planner-authored, explicitly labelled estimates — no builder diff exists to measure against): recorded `prod_symbols 45 / prod_loc 1490 / test_loc 1900 / prod_files 19`, with 4 `sizing_rederived` rows showing monotone growth 30→40→43→45 symbols, 950→1490 prod LOC. Stated, not labelled. As a SEGMENT this is an aggregate mandated to recurse; not a droplet sizing veto (DL-241/242).
+
+FINDINGS
+1. MAJOR — cross-segment shared files with no expressed serializer. `crates/hylla-ingest/src/pipeline.rs` appears in CE-V, CE-A, CE-D and CE-M `paths`; `embedding.rs` in CE-V and CE-A. Every segment carries `blocked_by: []`. Ordering exists only as prose in CE-V `validation_plan[1]`. Not BLOCKING — segments are planners, not builders — but the `blocked_by` obligation is OWED at leaf minting and must not be lost when CE-V recurses.
+2. MAJOR — guard 5's universal has no stated instrument tier. "No setting disables summary embedding" ranges over the settings surface; a leaf could satisfy it by ENUMERATING known settings, which supports the listed cases only. Owed: the dependent leaf must make it UNCONSTRUCTIBLE (no such config field / exhaustive match over the declaration type) or name its coverage limit.
+3. MAJOR — `crates/hylla-concept/src/mint.rs` is cited in `context_blocks` and in the CONCEPT-SUMMARY unknown but is absent from `paths`. Correct today (applicability is held), but if the ruling lands "covered", the dependent leaf must add it to its edit scope or the fix has nowhere to land.
+4. MINOR — acceptance clause 3 packs five observables into one string. Legitimate for a `kind=plan` segment that explicitly orders recursion ("Recurse separately for lifecycle, retirement and search"), but each must emerge as its own single-oracle leaf; one leaf inheriting clause 3 verbatim would breach DL-241.
+5. MINOR — `require_children_complete: true` with zero children; expected at round-1 segment QA, noted so CE-SEAL is not read as reachable.
+
+DECOMPOSABILITY: YES. Each ORACLE names a production entrypoint, a real writer and a readback observable that fails against today's bytes; the four seams give producer/consumer/wire coordinates that all resolve; three developer rulings stay named unknowns, none converted to a decision.

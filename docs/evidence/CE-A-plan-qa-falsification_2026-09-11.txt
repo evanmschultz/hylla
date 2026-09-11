@@ -1,0 +1,28 @@
+VERDICT: SUPPORTED
+
+No BLOCKING, MAJOR, or MINOR findings.
+
+The contract is falsifiable and decomposes into eight natural observable leaves:
+
+1. All-rejected candidate admission, with storage/head/checkpoint absence and a publishing positive control.
+2. Applied-checkpoint replay/finalization refusal.
+3. Completed-report refusal for all-rejected eligible input.
+4. Explicit structural-only admission versus implicit missing-runtime/summary/provider controls.
+5. Parsing-time split followed by model-cap refusal.
+6. CE-P source-coverage handoff.
+7. CE-V required-purpose completeness handoff.
+8. Provider-error mutation/reconciliation reporting.
+
+Current bytes support the stated defects: lowering admits a wholly rejected plan in [embedding.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/embedding.rs:2603), report validation accepts `embedded + rejected_over_cap == prepared_count` in [report.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/report.rs:770), and candidate application persists structure/outcomes/checkpoint before finalization publishes the head in [ingest_checkpoint.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-storage-libsql/src/ingest_checkpoint.rs:190). The replay branch in [pipeline.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/pipeline.rs:1188) is independently observable.
+
+Measured counts:
+
+- 6 acceptance clauses.
+- 6 paths: 5 production, 1 test; all exist.
+- 1 context anchor; resolves exactly.
+- 2 seams.
+- 4 unknown entries naming all 3 required developer rulings.
+- 0 children currently; the eight leaves must be cut before CE-SEAL.
+- Recorded sizing: 10 production symbols, 260 production LOC, 370 test LOC, 5 production files. The file count re-derives to 5; other values remain planning estimates.
+
+Graphify calls: 3. No cargo or writes performed. `git status --short` was clean.

@@ -1,0 +1,15 @@
+VERDICT: REFUTED
+
+- **BLOCKING — Declaration-admission test cannot grade actual declaration routes.** The proposed admission leaf runs only in `hylla-config` ([CE-D.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-D.json:110)), so it cannot observe settings persistence or ingest startup. Actual writes occur in the MCP and Tauri setters ([settings.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/tools/settings.rs:295), [settings_cmds.rs](/Users/evanschultz/Developer/hylla/hylla/main/app/src-tauri/src/settings_cmds.rs:517)). Those routes could omit compatibility validation while the helper and all valid-value/authority tests pass. Cut separate rejection/no-mutation leaves for actual Tauri and MCP global setters and rejection/no-ingest leaves for both effective per-ingest routes; keep tokenizer/provider backstop evidence separate.
+
+- **BLOCKING — The prescribed frontend test does not traverse the native Tauri host.** GraphPage uses transport auto-selection ([GraphPage.tsx](/Users/evanschultz/Developer/hylla/hylla/main/app/src/features/graph/GraphPage.tsx:35)); under Playwright/Vite that selects HTTP ([client.ts](/Users/evanschultz/Developer/hylla/hylla/main/app/src/lib/hylla/client.ts:562)) against the devserver started by [playwright.config.ts](/Users/evanschultz/Developer/hylla/hylla/main/app/playwright.config.ts:203). The native Tauri command is a separate path ([hylla.rs](/Users/evanschultz/Developer/hylla/hylla/main/app/src-tauri/src/hylla.rs:160)). Thus the proposed test at [CE-D.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-D.json:114) can pass while Tauri drops or ignores the override. Split frontend/UI transport and native-host forwarding into independently failing leaves.
+
+- **MAJOR — QA-record shape remains empty.** The grading record has no paths, validation, unknowns, seams, or context anchors and zero sizing ([QA record](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-D-plan-qa-falsification.json:14)). Its `comments` array is empty. Per DL-316 this is owed but is not the substantive refutation.
+
+Counts re-derived: 31 listed paths = 26 production/config + 5 test paths; the recorded `prod_files: 26` is correct. Two test paths are explicitly proposed and do not yet exist. All 7 CE-D anchors resolve. CE-D has 0 children. The 47 symbols / 980 production LOC / 1450 test LOC are forward estimates, not measurable deltas.
+
+Acceptance is only partially decomposed: persistence/resolution, four controls, authority, and retained knobs separate cleanly; actual-route admission and frontend-versus-native Tauri wiring do not.
+
+The three developer rulings remain unknown: build-surface code-vs-document classification; code embedding when no summary exists; and concept-summary applicability.
+
+Graphify calls: **4**. No cargo, sockets, writes, or falsifier mutations. Final `git status --short` shows four unrelated untracked `docs/evidence/CE-{A,M}-plan-qa-{falsification,proof}_2026-09-11.txt` files; this lens created none.
