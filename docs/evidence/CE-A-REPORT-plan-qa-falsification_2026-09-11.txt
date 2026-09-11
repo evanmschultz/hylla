@@ -1,0 +1,23 @@
+VERDICT: SUPPORTED
+
+No BLOCKING, MAJOR, or MINOR findings.
+
+The contract decomposes cleanly into two observable leaves:
+
+1. Completed-report constructor and adversarial wire deserialization reject eligible all-rejected results, while a complete embedded control round-trips. Existing validation only checks `embedded + rejected == prepared` in [report.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/report.rs:771), and deserialization re-enters that constructor at [report.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/report.rs:1101).
+2. Provider failure after dirty reconciliation returns the exact reconciliation result, paired with a clean control. The production error path already clones that result at [pipeline.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/pipeline.rs:1233); existing coverage tests only the clean case, while [pipeline.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/pipeline.rs:2725) supplies proven dirty-reconcile fixture mechanics.
+
+CE-M metadata and CE-P/CE-V coverage/purpose evidence are correctly prerequisites, not substitute observables. Admission and replay remain assigned to siblings. All three developer rulings remain explicitly named and undecided.
+
+Re-derived counts:
+
+- 6 acceptance clauses.
+- 3 paths: 2 production, 1 test; all exist.
+- 2 context anchors; both resolve.
+- 4 unknown entries, naming all 3 required rulings.
+- 0 children currently; the two leaves above remain to be created before CE-SEAL.
+- Recorded sizing: 4 symbols, 100 production LOC, 190 test LOC, 2 production files. File count re-derives to 2; LOC/symbol values remain estimates.
+- The target’s comment records the proposed filter selecting 0 tests and the current exact baseline selecting 1/1; I did not rerun cargo.
+- The graded QA record’s `comments` array is empty.
+
+Graphify calls: 3. No writes or cargo runs. No tracked diff exists; `git status --short` contains three pre-existing untracked `docs/evidence/CE-{D,P,V}-plan-qa-falsification-r2_2026-09-11.txt` files.
