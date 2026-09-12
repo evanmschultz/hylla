@@ -44,7 +44,56 @@ ORCHESTRATOR DISPOSITIONS for PF-S (2026-09-11), revised after both whole-tree s
    directory-prefix exemption would trade that property for a lane that already exists. Every
    `PF-TOOL-*` dispatch names its executing lane.
 
-STILL THE DEVELOPER'S: WHY-JSON-LOCK, RELEASE-HOSTED, Cosmos capture scope.
+7. THE WORKFLOW INSTRUMENT IS `gh act` (DL-324, dev-ruled 2026-09-12), and the five instrument keys are
+   disposed below on the research at `docs/evidence/PF_S_INSTRUMENT_OPTIONS_2026-09-12.md`, verified at
+   our pinned commits. Each disposition STATES ITS BOUNDARY; a local act run is never evidence that
+   hosted CI passes, nor the reverse.
+   - CHECKOUT-NO-BIND — CLOSED. act SKIPS `actions/checkout` by default and copies the worktree, so the
+     action's own code never runs; `--no-skip-checkout` makes it fetch for real. The no-bind route is
+     `git url.insteadOf` pointing at a LOCAL BARE REPO — verified by execution, no socket and no
+     network. `GITHUB_SERVER_URL=file://` is REFUTED by execution (WHATWG origin is `null`). Boundary:
+     checkout strips that config key in a temp COPY of global config on its submodule leg only.
+   - ACTION-CACHE-INSTRUMENT — CLOSED WITH A BOUND. Miss, hit and invalidation ARE observable: act
+     starts its own cache server and injects `ACTIONS_CACHE_URL`, and both `setup-node@v4` and
+     `rust-cache@v2` take their v1 branch on that variable alone. TWO BOUNDS, both stated in the
+     records: that server BINDS A LISTENING SOCKET, so the run belongs to the developer or an
+     explicitly authorized lane and NEVER to an agent (DL-324); and act emulates a service GitHub
+     retired 2025-04-15, so hosted `cache-mode` scoping is NOT covered by any local run.
+   - ACTION-ARTIFACT-INSTRUMENT — PARTLY CLOSED, AND ONE CLAUSE IS REFUTED. The byte round trip is
+     observable with `--artifact-server-path` (socket bind, same lane rule). **HASH MISMATCH IS NOT
+     OBSERVABLE UNDER act** — proven by absence with a positive control: act's proto carries no
+     `Digest` field, so the expected hash is undefined. **And even hosted, a mismatch is a
+     `core.warning`: the job STAYS GREEN.** Any acceptance asserting that a hash mismatch FAILS is
+     wrong at both levels and is repaired, not waived.
+   - ACTION-DRAFT-INSTRUMENT — CLOSED, and it also settles the boundary DL-323 left unruled: the
+     boundary is tauri-action's own. OMIT `tagName` and `releaseId` and it BUILDS and uploads nothing
+     ("skipping all uploads"). Containment for `action-gh-release` is `--env
+     GITHUB_API_URL=https://api.invalid`, honoured in the shipped dist. TWO TRAPS the records must
+     name: `-j publish-cli` drags in its whole `needs` closure, and **act AUTO-LOADS `./.secrets`**.
+   - T4-FALLBACK-OBSERVER — CLOSED. Fully observable locally: three independently forceable branches in
+     `install-action`'s `main.sh`, each with verbatim messages.
+8. CARGO-DIST-INSTALL AND PF-RUST-P-BINSTALL REST ON A FALSE PREMISE. Re-derived by the orchestrator:
+   **`binstall` appears NOWHERE in this repository** — `rg -i binstall .github/workflows/` returns
+   nothing, and the workflows use `taiki-e/install-action@v2`, whose fallback is INTERNAL to the action.
+   Every record asserting a "pinned cargo-binstall fallback" in OUR workflow describes configuration we
+   do not have, and is re-scoped to install-action's own branches or retired.
+9. THREE SIDE FINDINGS ROUTED AS REAL WORK, not noted and forgotten: five of nine action pins are at
+   least one MAJOR behind with no `WHY` (a §2 72h violation, and cascade 49 is the cascade that owns
+   pins); `ci.yml:22` and `release.yml:15` still point readers at `docs/DEPENDENCIES.md`, which DL-305
+   DELETED; and **six of eight `release.yml` matrix legs SILENTLY SKIP under act while the run still
+   reports green** — a false-green hazard that any act-based acceptance must exclude by naming the legs
+   it actually exercised.
+10. STILL OPEN after this pass: whether hosted sets `ACTIONS_CACHE_SERVICE_V2` today (answerable only
+   by an env-print on a hosted run), the `remote.<name>.url` insteadOf indirection, which exact tool
+   version triggers install-action's second fallback branch, and `-P macos-latest=-self-hosted`
+   behaviour. Recorded as named unknowns, not as closed.
+11. THE RESEARCH PASS EXECUTED NO ACTION. Four shell writes were denied by the permission hook and it
+   did not route around them, so every claim above is source-verified or probe-verified, and the
+   EXECUTED act runs for these instruments are still owed by the developer or an authorized lane.
+
+STILL THE DEVELOPER'S: nothing from this pass. DL-323 ruled WHY-JSON-LOCK, RELEASE-HOSTED and the
+Cosmos capture scope; DL-324 ruled the instrument; disposition 7 settles the tauri draft boundary from
+tauri-action's own behaviour rather than by ruling.
 STILL THE PLANNER'S (routed to the repair pass): I1 image suite and architecture, I2 signed archive
 URI, permitted action cache/artifact/draft instrumentation, cargo-dist install disposition, the
 exact-bump coverage dispatch owner, and the seal-sweep MAJORs on chain width and scratch-probe scope.
