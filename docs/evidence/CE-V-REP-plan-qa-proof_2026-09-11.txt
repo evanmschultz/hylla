@@ -1,0 +1,18 @@
+VERDICT: SUPPORTED (pass) · node CE-V-REP-plan-qa-proof · 0 BLOCKING, 2 MAJOR
+graphify calls: 2 (graph_stats; query_graph "vector embedding purpose schema node_embeddings primary key"). No shell-I/O-preference instruction received this session; none to refuse.
+NOT recorded (brief forbids all writes under docs/, incl. node.py) — orchestrator lands outcome.
+
+RE-DERIVED (bytes)
+- Anchors all resolve at stated lines: `crates/hylla-storage-libsql/src/vector.rs:63` `fn vector_schema_sql`; `crates/hylla-ingest/src/pipeline/checkpoint_digest.rs:101` `pub(crate) fn write_digest(`; `crates/hylla-storage-libsql/src/lib.rs:977` `pub async fn open_local`; `docs/MVP_DECISIONS_LOG.md:13045` DL-320 item 3.
+- Clause 1 control is REAL and discriminates: `vector.rs:74` `PRIMARY KEY (scope_kind, artifact_id, branch, node_id, version_start)` — no purpose column, so two purposes for one scoped node/version collide today.
+- Clause 3 control is REAL and discriminates: `checkpoint_digest.rs:111-112` sorts `ordered` by `node_id_cmp` alone and `reject_duplicate_writes` (`:674-683`) compares `node_id` only → two-purpose writes currently REJECT and permutation order is not total. `DIGEST_SCHEMA_VERSION` exists in `CanonicalEncoder::new` (`:129`), so explicit versioning has a real mechanism.
+- Clause 2 is ONE two-sided oracle, not an untestable bundle: "blanket refusal fails this same oracle" supplies the positive control against a refuse-everything impl, and injected-failure/restart supplies the negative against an always-serve impl. Both halves fail an inert change.
+- DL-320 read in full (13026-13063): GUARD 4 "no summary-embedding enable/disable field" tracks item 3; no clause decides the three open rulings (no-summary code, concept nodes, lockfile/workflow/Dockerfile routing) — they remain on siblings `CE-V`, `CE-V-NO-SUMMARY`, `CE-V-CONCEPT` (grep hits 5/2/1).
+- No children exist (`rg --no-ignore '"parent": "CE-V-REP"'` = 0). Acceptance decomposes into 3 observable leaves with distinct crates/filters in `validation_plan`; filters are honestly marked proposed-new.
+- Sizing stated AND re-derived: 18 prod_symbols / 580 prod_loc / 820 test_loc / 8 prod_files, with drift vs 15/480/600 recorded. `prod_files`=8 matches the 8 production paths (9th is the new test).
+
+MAJOR (owed, does not hold the seal — DL-316)
+1. `unknowns` omits the three open developer rulings the parent segment must keep NAMED; they are only implied by clause 5's "developer-ruling branch". Add them verbatim as unknowns. Record shape, not code.
+2. Clause 2 requires refusal observed over real-binary stdio serve, but `paths` lacks `crates/hylla-cli/src/cmd/serve.rs` (a `node_embeddings` reader) and any search-projection file. Survivable only because a store-open gate at `lib.rs:977` would propagate, and `unknowns` already names "repair ancestor and descendant paths before seal if the chosen mechanism needs additional production files."
+
+NOT a finding: `crates/hylla-cli/tests/serve_summary_vector.rs` absent — declared landing scope / proposed instrument.

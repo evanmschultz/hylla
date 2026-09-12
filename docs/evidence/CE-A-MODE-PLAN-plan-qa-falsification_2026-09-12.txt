@@ -1,0 +1,11 @@
+VERDICT: REFUTED
+
+- **BLOCKING — the prescribed falsifier cannot reach the CE-A consumer it claims to grade.** The target mutates the downstream “candidate consumer” and expects the missing-runtime control to take structural-only admission ([CE-A-MODE-PLAN.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-A-MODE-PLAN.json:53)). But CE-M owns mode admission, and current production flow rejects missing runtime at [pipeline.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/pipeline.rs:1125) and provider failure at line 1234, both before `apply_ingest_candidate` at line 1289. Consequently, CE-M alone can make every negative control pass while an inert or absent CE-A consumer survives. Repair by driving producer-valid candidate evidence and varying only explicit mode at the CE-A boundary, or retire this leaf and record CE-M ownership.
+
+- **MAJOR — decomposition and binding remain outstanding.** There are 0 direct children and 0 seams. The relevant CE-M runtime/state descendants remain plans rather than concrete producer builds, so no actual IDs or `blocked_by` serialization can yet be named. This is acknowledged record-shape debt, but must be completed before seal.
+
+DL-320 supports the intended policy: structural-only is valid only when explicitly selected and accompanied by honest node/artifact absence metadata; DL-319 otherwise still requires code-summary embedding, document content-and-summary embedding, and no content loss. The three developer rulings remain correctly undecided.
+
+Measured counts: 4 clauses (1 ORACLE, 3 GUARD); 2/2 paths exist; 3 context anchors (2 existing, 1 proposed); 4 validation entries; 2 unknown entries naming all 3 rulings; 0 blockers, seams, or children. The proposed test, `RequestedIngestMode`, and `AchievedCoverage`/`CoverageState` each have 0 source matches. Recorded sizing is `2/50/100/1`; only the single production file is presently measurable—the rest are estimates.
+
+Graphify calls: **3**. No Cargo or mutations. Final `git status --short` was clean.

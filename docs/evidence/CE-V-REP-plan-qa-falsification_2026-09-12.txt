@@ -1,0 +1,21 @@
+VERDICT: SUPPORTED
+
+No BLOCKING defect found. The repaired contract is substantively falsifiable:
+
+- The storage oracle fails today because `node_embeddings` is keyed only by scope/artifact/branch/node/version (`vector.rs:66-75`), and `EmbeddingWrite` has no purpose.
+- The migration oracle rejects both unsafe immediate availability and permanent refusal, while requiring restart and successful-recovery controls.
+- The checkpoint oracle covers ordering, purpose sensitivity, summary-byte sensitivity, and duplicate exact-purpose rejection. Current duplicate detection is node-only (`checkpoint_digest.rs:674-681`), so the control discriminates.
+
+MAJOR — Recursive decomposition remains outstanding. There are 0 direct children and 0 seams. The acceptance cleanly decomposes into three observable leaves—storage round-trip, legacy migration/availability, and checkpoint encoding—but none has been minted. Purpose type, migration version, recovery mechanism, error observable, build IDs, and dependency edges remain pre-seal work explicitly acknowledged by the record.
+
+MAJOR — The local unknown inventory omits the three required developer rulings:
+
+- lockfile/workflow/Dockerfile classification;
+- code-node behavior when no summary exists;
+- concept-node applicability.
+
+CE-V still records all three as unresolved, and CE-V-REP does not decide them, so this is record-shape debt rather than a substantive refutation.
+
+Counts re-derived: 5 acceptance clauses (3 ORACLE, 2 GUARD); 9 paths—8 existing production files and 1 explicitly proposed missing test; 5 crates; 4/4 anchors resolve; 2 validation entries; 2 recorded unknowns; 0 seams; 0 direct children. All three proposed test-symbol families currently have zero matches. Recorded `prod_files: 8` is correct; `18/580/820` remain planner estimates.
+
+Graphify calls: 4. No Cargo, writes, sockets, or mutations. Final `git status --short`: clean.

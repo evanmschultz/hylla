@@ -1,0 +1,21 @@
+VERDICT: SUPPORTED · node CE-A-MODE-PLAN-plan-qa-proof · 0 BLOCKING, 2 MAJOR, 1 MINOR
+graphify calls: 2 (`graph_stats`, `query_graph`). Read-only: no cargo, no writes, no `node.py`. No shell-I/O-preference directive received this session.
+
+ANCHORS — all re-derived exact
+- `crates/hylla-ingest/src/pipeline.rs:1125` = `if self.content_embedding.is_none() {` ✓ (file 2815 ln)
+- `crates/hylla-ingest/tests/embedding_pipeline.rs:131` = `async fn configured_pipeline_persists_vectors_and_reports_completed_counts()` ✓ (file 394 ln)
+- new-anchor test `ce_embedding_publication_admission_mode`: 0 hits in `crates/` ✓ genuinely absent, so `-E 'test(=…)'` selecting 0 / exit 4 is honest and the record labels it "missing future coverage, not passing validation" ✓. Filter is single-term — no DL literal-bar zero-selection defect.
+
+CONTRACT
+- ORACLE not unfailable: no declared structural-only MODE exists in code — only docstrings at `crates/hylla-cli/src/cmd/ingest.rs:160`, `crates/hylla-mcp/src/tools/ingest.rs:340`; zero `StructuralOnly` type. Publish-with-persisted-absence leg is unimplemented, so the test can fail. ✓
+- DL-320 item 4 (`docs/MVP_DECISIONS_LOG.md:13050-13057`) + DL-319 residue: record never redefines structural-only from runtime absence; matches "nodes and artifact metadata carry fields stating absence". ✓
+- Unknown #1 VERIFIED accurate: `CE-M-RUNTIME-ADMISSION`, `CE-M-STATE-NODE`, `CE-M-STATE-ARTIFACT` are all `kind=plan`, `status=pending` — no build ids exist to cite.
+- Three dev rulings held as unknowns in GUARD 3 + unknown #2, not decided. ✓ Sizing stated separately (2 sym / 50 prod / 100 test / 1 file); DL-241 — count alone no finding.
+- Plan-level `blocked_by: []` while siblings `CE-A-CANDIDATE-PLAN`/`CE-A-PURPOSE-PLAN` share `pipeline.rs` + `embedding_pipeline.rs` is intentional: GUARD 4 and validation_plan[4] defer edges to build mint. Not a finding.
+- Decomposes into observable leaves: one test, four paired legs; leaf mint gated by unknown #1, so no builder can emit wrong code from this record.
+
+MAJOR 1 — two of four oracle legs already shipped-covered and unnamed: `embedding_pipeline.rs:101 vectorless_pipeline_rejects_eligible_content_without_a_declaration` (asserts `MissingEmbeddingDeclaration` + `ArtifactNotFound`) and `:317 provider_failure_returns_typed_error_after_clean_reconcile_without_candidate_state`. Record names the CE-M producer-overlap hazard but not the already-shipped CE-D refusal at `pipeline.rs:1125-1130`. Owed: name both tests as existing coverage before mint.
+
+MAJOR 2 — falsifier direction partly non-discriminating: "make the embedding-enabled missing-runtime case take the structural-only admission branch" must bypass the SHIPPED refusal at `pipeline.rs:1125-1130`, not the new consumer discriminator. Owed: name the explicit-structural-only admission leg as the mutation direction.
+
+MINOR — GUARD 3 "use already available summaries" reads against the oracle's missing-summaries leg; resolvable (ingest generates no summaries; enrichment is agent-driven) but unstated.

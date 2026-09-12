@@ -1,0 +1,19 @@
+VERDICT: SUPPORTED
+
+No BLOCKING, MAJOR, or MINOR findings.
+
+The contract yields one coherent future build oracle. Current rejection lowering creates `RejectedOverCap` writes ([embedding.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/embedding.rs:841)), after which the pipeline currently applies the candidate ([pipeline.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/pipeline.rs:1289)). Candidate application stores an Applied checkpoint ([ingest_checkpoint.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-storage-libsql/src/ingest_checkpoint.rs:196)), while finalization publishes the artifact head and mapping. Thus reverting the future admission decision reaches and breaks the required storage assertions. The fitting control prevents constant rejection from passing.
+
+The plan has 0 plan/build children. That is consistent with its explicit pre-mint hold: CE-M-RUNTIME, CE-M-STATE, CE-V-INPUT, and CE-V-REP each currently have 0 descendant builds. Once those producers exist, the acceptance decomposes into one storage-observed candidate-admission leaf; its candidate, checkpoint, artifact-head, and mapping checks observe the same atomic publication boundary.
+
+Measured counts:
+
+- 4 clauses: 1 ORACLE, 3 GUARD.
+- 4 paths: 3 production, 1 test; all exist.
+- 3 anchors: 2 existing and exact, 1 correctly marked new.
+- 2 crates, 4 validation entries, 2 unknown entries, 0 seams, 0 blockers, 0 children.
+- Proposed exact test: 0 occurrences; positive-control test: 1 occurrence. The integration file currently contains 5 Tokio tests.
+- Recorded sizing: 4 production symbols, 100 production LOC, 160 test LOC, 3 production files. The file count re-derives; the remaining values are explicitly estimates.
+- All three developer rulings remain named and undecided.
+
+Graphify calls: 3. No cargo, writes, sockets, or mutations. Final `git status --short` is clean.

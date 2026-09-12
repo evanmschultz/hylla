@@ -1,0 +1,13 @@
+VERDICT: SUPPORTED
+
+No BLOCKING substantive defect found.
+
+- **MAJOR — decomposition remains unfinished.** `CE-A-REPLAY-DECODE` has 0 plan/build children and 0 seams despite `require_children_complete: true`. Producer build IDs, evidence carrier/version, diagnostic, and fixture remain unresolved. This is owed before CE-SEAL but is record-shape debt under DL-316, not a substantive refutation.
+- The contract is non-vacuous. The current pipeline checks only digest and payload version before returning through `decode_finalized_checkpoint`; that decoder merely decodes `result_receipt` ([pipeline.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/pipeline.rs:1188), [decoder](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/pipeline.rs:1342)). This bypasses provider execution and storage finalization, exactly as claimed.
+- The acceptance can become one current-version finalized-replay admission leaf: invalid all-rejected evidence must refuse at the decoder, while a complete control returns the retained receipt with zero added provider calls. Legacy-version, mode-authentication, coverage, and purpose production remain distinct upstream leaves. There are no children yet to assess for conformance.
+- All named paths, crates, and the existing decoder anchor resolve. The proposed test has 0 source matches. The decoder is 14 physical lines with 3 call sites. Record counts: 6 acceptance clauses, 3 validation entries, 5 unknowns, 2 paths, 2 crates, 0 seams, 0 children. Recorded sizing `2 symbols / 45 prod LOC / 140 test LOC / 1 prod file` remains an estimate.
+- All three required developer rulings remain explicitly undecided.
+
+Graphify calls: **2**, following the [Graphify skill](/Users/evanschultz/.codex/skills/graphify/SKILL.md). No cargo, writes, sockets, or mutations.
+
+Final `git status --short` is not clean: it contains 9 pre-existing/unrelated untracked `docs/evidence/*.txt` files. I did not create, modify, or revert them.

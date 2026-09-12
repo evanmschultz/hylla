@@ -1,0 +1,19 @@
+VERDICT: SUPPORTED (pass) · node CE-A-REPLAY-APPLIED-plan-qa-proof · 0 BLOCKING, 3 MAJOR · graphify calls: 3 (graph_stats, query_graph, get_neighbors)
+
+ANCHORS — all resolve exactly at cited lines (re-derived):
+- `crates/hylla-ingest/src/pipeline.rs:1199` = `Self::validate_checkpoint_payload(checkpoint)?;` VERIFIED
+- `crates/hylla-ingest/src/pipeline/checkpoint_digest.rs:84` = `pub(crate) fn request_digest(` VERIFIED
+- `crates/hylla-ingest/tests/embedding_pipeline.rs` exists, 5 tests; `ce_embedding_publication_replay_applied_evidence` absent (`rg -c` exit 1) — matches planner's "selected 0", so the instrument is new, not existing green coverage. VERIFIED
+
+ORACLE traceable to running code: Applied resume = pipeline.rs:1188-1212; provider embed call is at 1225, AFTER the resume return at 1211, so "publishes without another provider call" is structurally true, not asserted. Observables all reachable: `Storage::ingest_checkpoint` (hylla-storage/src/traits.rs:1443) for state-still-Applied; `list_artifacts`→`ArtifactMeta::latest_version` (traits.rs:1436, :44) for head/mapping; `TinyEmbedder.calls` already instrumented in the target test file (lines 244/301/365) for provider-count. Falsifier discriminates: `validate_checkpoint_payload` (pipeline.rs:1328-1340) checks ONLY `payload_version`, no mode/coverage/purpose — the named new assertion cannot pass against today's seam.
+GUARD 2's "Invalid Finalized retains prior publication": Finalized route returns at 1201 before any write; refusal at 1199 mutates nothing. VERIFIED.
+Tier discipline correct: GUARD 2/3 universals are declared GUARDS with a stated coverage limit (unknowns[4]: named entrypoint + fixture matrix, "does not prove absence of every possible storage writer bypass"). Limit is true — `validate_checkpoint_payload` covers all three in-pipeline routes (1199/1305/1390) but not other storage writers.
+DL-320/DL-319: no conflict. GUARD 3 (labelled structural-only needs persisted absence metadata) tracks DL-320 item 4; GUARD 2's "no structural-only relabeling" tracks its honesty-labelling clause; "positive vector count alone insufficient" tracks DL-161's eligible-content framing. The three dev rulings are named unknowns (unknowns[0]), never decided. VERIFIED.
+
+MAJOR-1 (highest value) INSTRUMENT/FIXTURE TIER MISMATCH. validation_plan pins `--test embedding_pipeline` (external integration crate) while also requiring "reproducing... digest identity before the new admission gate". The only two mechanisms for an authentic Applied row are unreachable from that file: `arm_test_stop_after_candidate_apply` is `#[cfg(test)]` and private (pipeline.rs:529-532, stop branch :1309-1316) and `request_digest` is `pub(crate)` with zero external callers (graphify neighbors). Without digest reproduction the fixture is rejected at pipeline.rs:1190 as `IngestDigestConflict` — the wrong error, never reaching the new gate. Not BLOCKING: GUARD 6 + unknowns[2] forbid minting until the fixture is frozen. Becomes BLOCKING if a leaf is minted against that exact command unresolved.
+MAJOR-2 Sibling serialization on pipeline.rs is prose-only in GUARD 5; `blocked_by` is `[]` and 50+ cascade-50 records name pipeline.rs. Edges owed at leaf mint.
+MAJOR-3 Sizing (3/70/170/2) is stated but is a plan estimate on a node with no children; `prod_files:2` vs 3 `paths` is consistent (third is a test file).
+
+Decomposition: no children yet; the contract does decompose into one storage-observed leaf plus the accept-vs-control pair, and GUARD 6 correctly gates minting on producer-ID/fixture resolution. No multi-oracle.
+
+Received NO instruction preferring shell I/O over the dedicated tools this session. One `cd`-prefixed command was refused by the allowlist; I re-ran with absolute paths rather than working around it. No writes anywhere, no cargo, no node.py.

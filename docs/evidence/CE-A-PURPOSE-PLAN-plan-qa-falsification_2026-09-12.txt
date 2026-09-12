@@ -1,0 +1,13 @@
+VERDICT: SUPPORTED
+
+No BLOCKING findings. The contract defines one observable admission leaf: a Markdown content vector succeeds, its required summary-purpose vector is missing, and publication is refused; the complete two-purpose control publishes. Bypassing only completeness would make that negative assertion fail, so the falsifier discriminates independently of the zero-success guard.
+
+- MAJOR — Decomposition remains incomplete. `CE-A-PURPOSE-PLAN`, `CE-V-INPUT`, and `CE-V-REP` each have 0 direct children. Consequently, no concrete producer IDs, typed obligation/result keys, seam, or `blocked_by` serialization exists. The lifecycle comment additionally requires serialization with actual CE-A/CE-M checkpoint producers. These are owed before leaf mint and seal, but are not substantive refutations under DL-316.
+
+- MAJOR — The required known Markdown fixture with an already available summary is not identified. The anchored positive control uses only `lib.rs` ([embedding_pipeline.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/tests/embedding_pipeline.rs:83)); a separate test fixture has Markdown but no established summary ([pipeline.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/tests/pipeline.rs:51)). Descendant planning must anchor the exact document and independently prove summary availability so the obligation cannot be derived vacuously from outcomes.
+
+The implementation surface is reachable: provider outcomes become writes before [`apply_ingest_candidate`](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/pipeline.rs:1289), leaving a pre-apply completeness boundary. This matches DL-320’s mandatory summary embedding and DL-319’s retained document content-plus-summary rule.
+
+Measured counts: 4 clauses (1 ORACLE, 3 GUARD); 3 existing paths; 1 crate; 3 anchors (2 resolving existing, 1 correctly new); 4 validation entries; 2 unknowns; 0 seams; 0 blockers; 0 children. Recorded sizing is 3 symbols, 75 production LOC, 110 test LOC, and 2 production files; only the 2-file count is presently concrete. The proposed test has 0 current matches. All three developer rulings remain isolated and undecided.
+
+Graphify calls: 3. No Cargo, writes, sockets, or mutations. Final `git status --short` is clean.
