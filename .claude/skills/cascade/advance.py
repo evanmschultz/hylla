@@ -1,0 +1,234 @@
+"""What should be dispatched RIGHT NOW, and for anything refuted, why — in one call.
+
+THE PROBLEM THIS SOLVES: the orchestrator learns an agent returned, then spends a large slice of
+its context re-deriving what that return unblocked and what the next step is. A lens refutes, and
+finding the finding costs another read. Meanwhile a node whose gate opened sits undispatched because
+nobody asked. Every one of those is the orchestrator doing by hand what the record already knows.
+
+So this answers three questions the records can answer mechanically:
+  - what is DISPATCHABLE now, by role, with the exact command
+  - what is REFUTED and therefore owes a repair, with the finding already extracted
+  - what is STUCK and why, so a stall is visible instead of silent
+
+IT NEVER WRITES. It reads records and prints work. `--emit` runs the codex dispatches it printed;
+everything needing a Claude-family agent is printed for the orchestrator, because this process
+cannot spawn one.
+
+WHY IT IS NOT A SCHEDULER: it has no memory between calls and makes no decision a reader cannot
+re-derive from the same records. A stale answer is therefore impossible — there is no state to go
+stale — and a wrong answer is a bug in a rule you can read here, not an opaque queue.
+"""
+
+import json
+import os
+import subprocess
+import sys
+
+SKILL = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(SKILL))
+
+
+def die(msg: str) -> None:
+    print(f"REFUSED: {msg}")
+    raise SystemExit(2)
+
+
+def load(d: str) -> dict:
+    """Every record in the directory, keyed by id.
+
+    A record that will not parse is FATAL, never skipped: a frontier computed over a silently
+    dropped node advertises work as absent that is merely unreadable, which is the failure this
+    file exists to prevent.
+    """
+    recs = {}
+    for f in sorted(os.listdir(d)):
+        if not f.endswith(".json"):
+            continue
+        p = os.path.join(d, f)
+        try:
+            with open(p, encoding="utf-8") as fh:
+                n = json.load(fh)
+        except Exception as e:
+            die(f"{p} will not parse ({e}). A frontier over a dropped record is a false answer.")
+            raise AssertionError("unreachable")
+        if "id" not in n:
+            die(f"{p} has no `id`.")
+        recs[n["id"]] = n
+    if not recs:
+        die(f"{d} holds no records.")
+    return recs
+
+
+def superseded(n: dict, recs: dict) -> bool:
+    return n.get("superseded_by") in recs
+
+
+def latest(recs: dict, target: str, kind: str):
+    """The live round of a twin: `-r2` when it exists, else the base. Returns (id, record)."""
+    for suffix in ("-r2", ""):
+        tid = f"{target}-plan-qa-{kind}{suffix}"
+        if tid in recs:
+            return tid, recs[tid]
+    return None, None
+
+
+def verdict_of(n: dict) -> str:
+    return ((n.get("outcome") or {}).get("verdict")) or "-"
+
+
+def findings(n: dict, limit: int = 1400) -> str:
+    """The refuting text, already extracted — so a repair dispatch does not cost another read."""
+    ev = (n.get("outcome") or {}).get("evidence") or []
+    body = max((e for e in ev if isinstance(e, str)), key=len, default="")
+    if not body:
+        for c in reversed(n.get("comments") or []):
+            if isinstance(c.get("body"), str) and len(c["body"]) > len(body):
+                body = c["body"]
+                break
+    body = body.strip()
+    return (body[:limit] + " …[truncated]") if len(body) > limit else body
+
+
+def classify(recs: dict) -> dict:
+    """Bucket every live node by the ONE action it owes. A node owes at most one."""
+    out = {k: [] for k in
+           ("lens_pair", "decompose", "repair", "capped", "builder", "build_qa", "stuck")}
+    seals = [n for n in recs.values() if n.get("kind") == "seal"]
+    seal_ok = bool(seals) and all(s.get("status") == "complete" for s in seals)
+
+    children = {}
+    for n in recs.values():
+        p = n.get("parent")
+        if p:
+            children.setdefault(p, []).append(n["id"])
+
+    for nid, n in sorted(recs.items()):
+        if superseded(n, recs) or n.get("status") in ("complete", "blocked"):
+            continue
+        kind = n.get("kind")
+
+        if kind == "plan":
+            pid, prec = latest(recs, nid, "proof")
+            fid, frec = latest(recs, nid, "falsification")
+            if not prec or not frec:
+                out["stuck"].append((nid, "plan node has no twin pair minted"))
+                continue
+            # A DISCHARGED refutation is terminal but SATISFIED — the finding was repaired at bytes
+            # past DL-237's cap, where no rerun is available. Treating it as outstanding reports a
+            # closed cap as open work and sends a planner at a node that owes nothing. This mirrors
+            # `check_nodes.rule_blocker_is_not_terminal`, which exempts the same shape.
+            ps = "complete" if prec.get("discharged") else prec.get("status")
+            fs = "complete" if frec.get("discharged") else frec.get("status")
+            if "failed" in (ps, fs):
+                bad_id, bad = (fid, frec) if fs == "failed" else (pid, prec)
+                at_cap = bool(bad_id) and bad_id.endswith("-r2")
+                (out["capped"] if at_cap else out["repair"]).append((nid, bad_id, findings(bad)))
+            elif ps == "complete" and fs == "complete":
+                if not children.get(nid):
+                    out["decompose"].append((nid, None, None))
+            elif "pending" in (ps, fs):
+                out["lens_pair"].append((nid, pid if ps == "pending" else None,
+                                         fid if fs == "pending" else None))
+
+        elif kind == "build":
+            blockers = n.get("blocked_by") or []
+            dead = [b for b in blockers
+                    if recs.get(b, {}).get("status") == "failed" and not recs.get(b, {}).get("discharged")]
+            if dead:
+                out["stuck"].append((nid, f"blocked by TERMINAL {', '.join(dead[:2])}"))
+                continue
+            unmet = [b for b in blockers if recs.get(b, {}).get("status") != "complete"]
+            if n.get("status") == "pending" and not unmet and seal_ok:
+                out["builder"].append((nid, None, None))
+    return out
+
+
+def report(d: str, emit: bool) -> int:
+    recs = load(d)
+    buckets = classify(recs)
+    name = os.path.basename(d.rstrip("/"))
+    rel = os.path.relpath(d, REPO) if d.startswith(REPO) else d
+
+    print(f"\n=== {name}  ({len(recs)} records)")
+    total = sum(len(v) for v in buckets.values())
+    if not total:
+        print("    nothing dispatchable and nothing stuck — the tree is at rest")
+        return 0
+
+    cmds = []
+    for nid, pid, fid in buckets["lens_pair"]:
+        print(f"  LENS PAIR   {nid}")
+        if fid:
+            cmds.append(("sol", nid, fid,
+                         f"brief.py {rel} --id {nid} --persona lens --codex"))
+        if pid:
+            print(f"      proof twin {pid} — Claude-family, dispatch via Agent tool")
+
+    for nid, _, _ in buckets["decompose"]:
+        print(f"  DECOMPOSE   {nid}  (twins green, zero children)")
+        cmds.append(("astra", nid, None, f"brief.py {rel} --id {nid} --persona planner --codex"))
+
+    for nid, bad_id, text in buckets["repair"]:
+        print(f"  REPAIR      {nid}  (round 1 refuted by {bad_id})")
+        if text:
+            first = text.splitlines()[0][:150]
+            print(f"      finding: {first}")
+        cmds.append(("astra", nid, None, f"brief.py {rel} --id {nid} --persona planner --codex"))
+
+    for nid, bad_id, text in buckets["capped"]:
+        print(f"  CAPPED      {nid}  ({bad_id} refuted at round 2 — DL-237 cap)")
+        print("      owes a DL-292 supersession or a recorded hold; NOT a third round")
+        if text:
+            print(f"      finding: {text.splitlines()[0][:150]}")
+
+    for nid, _, _ in buckets["builder"]:
+        print(f"  BUILD       {nid}  (seal passed, blockers complete)")
+
+    for nid, why in buckets["stuck"]:
+        print(f"  STUCK       {nid}  — {why}")
+
+    if not cmds:
+        return 0
+    if not emit:
+        print(f"\n{len(cmds)} codex dispatch(es) available; re-run with --emit to launch:")
+        for model, nid, _own, brief in cmds:
+            print(f"    {model:5} {nid:44} {brief}")  # noqa
+        return 0
+
+    scratch = os.environ.get("CASCADE_SCRATCH") or ""
+    if not os.path.isdir(scratch):
+        die("--emit needs CASCADE_SCRATCH set to an existing scratch directory. Refusing rather "
+            "than guessing a path: a brief written somewhere unintended is a dispatch nobody can audit.")
+    runner = os.path.join(SKILL, "run_sol.sh")
+    if not os.path.isfile(runner):
+        die(f"--emit needs {runner}, which is missing.")
+
+    print(f"\n--emit: launching {len(cmds)} codex dispatch(es)")
+    for model, nid, own, brief in cmds:
+        bf = os.path.join(scratch, f"adv_{nid}.txt")
+        rendered = subprocess.run([sys.executable, "-B", os.path.join(SKILL, "brief.py")]
+                                  + brief.split()[1:], capture_output=True, text=True, cwd=REPO)
+        if rendered.returncode != 0:
+            print(f"    SKIPPED {nid}: brief.py exited {rendered.returncode} — {rendered.stderr.strip()[:160]}")
+            continue
+        note = (f"Dispatched by advance.py. YOUR OWN node id is {own}." if own else
+                "Dispatched by advance.py.")
+        with open(bf, "w", encoding="utf-8") as fh:
+            fh.write(rendered.stdout + "\n\nORCHESTRATOR NOTE — not part of the graded record\n" + note + "\n")
+        effort = "high" if model == "sol" else "medium"
+        mdl = "gpt-5.6-sol" if model == "sol" else "gpt-6-astra"
+        subprocess.Popen([runner, mdl, effort, bf, os.path.join(scratch, f"adv_{nid}"), scratch],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=REPO)
+        print(f"    {model:5} {nid}")
+    return 0
+
+
+if __name__ == "__main__":
+    args = [a for a in sys.argv[1:] if a != "--emit"]
+    emit = "--emit" in sys.argv[1:]
+    if not args:
+        die("name a cascade directory: advance.py docs/cascades/<name> [--emit]")
+    for a in args:
+        if not os.path.isdir(a):
+            die(f"{a} is not a directory")
+        report(a, emit)
