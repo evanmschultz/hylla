@@ -91,6 +91,18 @@ ORCHESTRATOR DISPOSITIONS for PF-S (2026-09-11), revised after both whole-tree s
    did not route around them, so every claim above is source-verified or probe-verified, and the
    EXECUTED act runs for these instruments are still owed by the developer or an authorized lane.
 
+12. COVERAGE-DISPATCH — DISPOSED, and the workflow already supports it. Re-derived at bytes:
+   `.github/workflows/coverage.yml:19-23` triggers on `schedule` (cron 03:00) AND `workflow_dispatch`,
+   and its header records it as BLOCKING where it runs. So the exact-bump coverage run needs no new
+   trigger. THE OWNER IS THE ORCHESTRATOR, not a droplet and not the nightly schedule: after the pin
+   wave lands and §2.1 reports `GATE_RESULT: PASS` on a quiet tree, the orchestrator pushes, then
+   dispatches `coverage` against THAT EXACT SHA and watches the per-job conclusion. WHY not the
+   nightly: a scheduled run uses the default branch at 03:00, which is not necessarily the bump SHA,
+   so a green nightly is not evidence for the bump. WHY not a droplet: a builder cannot push, and
+   dispatching a hosted run is an outward action reserved to the orchestrator (HYLLA §6). Contributors
+   preview the same workflow locally with `gh act -W .github/workflows/coverage.yml` per DL-324, which
+   is a preview and NOT a substitute for the pinned hosted run.
+
 STILL THE DEVELOPER'S: nothing from this pass. DL-323 ruled WHY-JSON-LOCK, RELEASE-HOSTED and the
 Cosmos capture scope; DL-324 ruled the instrument; disposition 7 settles the tauri draft boundary from
 tauri-action's own behaviour rather than by ruling.
