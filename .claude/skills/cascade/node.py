@@ -953,14 +953,38 @@ def cmd_prune(a):
                 f"Pruning deletes only work that never started; a started node is repaired, "
                 f"superseded or discharged so its attempt stays readable.")
         doomed[nid] = (f, n)
-        for p in sorted(d.glob("*.json")):
-            t = json.loads(p.read_text(encoding="utf-8"))
-            if t.get("target_id") == nid and t.get("id") not in doomed:
-                # A twin that RAN is evidence about this node, and evidence outlives the plan
-                # it graded. Its presence also proves the node was worked, so the child above
-                # should already have been refused — this is the second lock on the same door.
+        # DESCEND. A faulted child may itself be a SUB-PLANNER that decomposed before its
+        # parent was refuted, so the wrong plan can have grandchildren and their QA pairs
+        # hanging off it. Taking only the named child leaves those attached to a retired
+        # parent: live-looking work nobody owns, which still blocks the seal and still reads
+        # as effort someone must spend. The unit is the SUBTREE.
+        frontier = [nid]
+        while frontier:
+            cur = frontier.pop()
+            for p in sorted(d.glob("*.json")):
+                t = json.loads(p.read_text(encoding="utf-8"))
+                if t.get("parent") != cur or t.get("id") in doomed:
+                    continue
+                if t.get("status") != "pending" or t.get("outcome"):
+                    die(f"{t.get('id')}, a descendant of {nid}, is {t.get('status')!r}"
+                        f"{' with an outcome' if t.get('outcome') else ''} — an agent has FIRED "
+                        f"inside this subtree. Prune retires only work that never started; "
+                        f"repair or supersede instead so that attempt stays readable.")
+                doomed[t["id"]] = (p, t)
+                frontier.append(t["id"])
+        # Every doomed node's OWN QA pair goes with it, at every depth. A pair left behind
+        # targets a retired node: it can never be graded, and it still blocks the seal — the
+        # orphan this verb exists to prevent.
+        for target_id in list(doomed):
+            for p in sorted(d.glob("*.json")):
+                t = json.loads(p.read_text(encoding="utf-8"))
+                if t.get("target_id") != target_id or t.get("id") in doomed:
+                    continue
+                # A twin that RAN is evidence about that node, and evidence outlives the plan
+                # it graded. Its presence also proves the node was worked, so the node itself
+                # should already have been refused — this is the second lock on one door.
                 if t.get("outcome") or t.get("status") != "pending":
-                    die(f"{nid}'s lens {t.get('id')} is {t.get('status')!r}"
+                    die(f"{target_id}'s lens {t.get('id')} is {t.get('status')!r}"
                         f"{' and carries a verdict' if t.get('outcome') else ''}. A graded or "
                         f"running lens is the record of work done; prune retires only pairs "
                         f"whose agents never fired.")
