@@ -23,8 +23,12 @@
 > `docs/MVP_EXECUTION_PLAN.md` (unit specs/tracks; wave framing superseded by handoff groups) ·
 > `docs/PLATFORM_VISION.md` (ratified rulings) · `docs/DEFERRED.md` (everything postponed +
 > why).
-> **DEPENDENCY STATE IS `Cargo.toml` + `Cargo.lock` AND NOTHING ELSE.** Do not create a prose pin
-> ledger (DL-305): a pin in prose is state in prose and drifts from the manifest. Deviation rationale — observed
+> **DEPENDENCY STATE IS THE MANIFESTS AND NOTHING ELSE: `Cargo.toml` + `Cargo.lock` for Cargo, and
+> `app/package.json` + the catalog in `app/pnpm-workspace.yaml` + `app/pnpm-lock.yaml` for the FE tree
+> (DL-323 item 1 — a held-back FE pin lives in the catalog, where a `WHY` comment can sit beside the
+> version that JSON cannot carry).** Do not create a prose pin
+> ledger (DL-305): a pin in prose is state in prose and drifts from the manifest — a catalog is a
+> MANIFEST, not prose. Deviation rationale — observed
 > failure, rejected alternatives, advisory/yank status, re-evaluation trigger — lives in
 > `docs/MVP_DECISIONS_LOG.md`, beside a `WHY` comment at the pin itself. Never re-create a successor.
 > `docs/archive/` is HISTORICAL — never cite it as current state (DL-203).
@@ -182,7 +186,10 @@ Decided, load-bearing every wave:
   loud if an original changed since the copy. Copy history retention is a DECLARED, DOCUMENTED setting.
   **⚠ THE MECHANISM BELOW IS WHAT SHIPS TODAY AND IT EDITS IN PLACE ON LIVE STATE — the defect DL-322
   corrects. DL-323 item 4 RULED which parts survive: KEEP-PART. KEPT — bage integration and the
-  xxHash64 anchor parity, locator conversion, the file-first coordinator with read-back verification,
+  xxHash64 anchor parity, locator conversion, the file-first coordinator with read-back verification
+  **kept only ON CONDITION its cleanup and partial-write reporting are corrected, including the
+  `applied_landed_disk` docstring that promises no disk change where bage can land bytes and then
+  fail clearing its WAL**,
   reingest's range/containment classification and its typed contained-arm error, the atomic rename
   ChangeSet, and node/edge CAS validation. REPLACED — the scaled-snapshot edit clock, in-place working
   writes, the band projection, `promote_working` as publication, the live restore/reopen/wipe
