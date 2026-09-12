@@ -493,6 +493,21 @@ cargo xtask ci           # the canonical local merge gate (fmt, clippy, tests, c
 cargo test               # fast-tier unit/integration tests
 ```
 
+**You also need the GitHub CLI with the `act` extension, and a container runtime.** Workflow changes
+are exercised locally against the real workflow files, not by pushing and watching:
+
+```sh
+gh extension install nektos/gh-act     # once; the invocation is `gh act`, not `act`
+gh act --list -W .github/workflows/ci.yml   # lists the jobs; needs no running daemon
+gh act -j lint -W .github/workflows/ci.yml  # runs one job; needs the container runtime up
+```
+
+Hosted CI runs three jobs and is strictly weaker than `cargo xtask ci`, so a green hosted run proves
+nothing about the tiers it does not run. Running the workflow locally is how a workflow change gets
+reviewed before it lands. Where `act` substitutes its own service for a hosted one, or cannot reach a
+path at all, that limit is stated where it matters: a local run is not evidence that hosted CI
+passes, and a hosted pass is not evidence the local run does.
+
 Storage tests run against a real embedded libsql store on a temp path — no Docker. Some tests use
 faithful test doubles and some provider tests are opt-in and need credentials; each covers a
 different property. `cargo xtask ci` reports a skipped tier (for example, coverage when
