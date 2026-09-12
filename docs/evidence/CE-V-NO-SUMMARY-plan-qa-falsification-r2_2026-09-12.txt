@@ -1,9 +1,0 @@
-VERDICT: REFUTED
-
-- **BLOCKING — automatic summary generation is prohibited but unobservable.** The contract forbids fabricated or automatically generated summaries ([CE-V-NO-SUMMARY.json:10](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-V-NO-SUMMARY.json:10)), yet its oracle records only embedder submissions ([CE-V-NO-SUMMARY.json:23](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-V-NO-SUMMARY.json:23)). A mutation can invoke a summary generator with raw code, discard its result, then perform the ruled refusal/omission; every stated assertion still passes. The current runtime exposes only its embedder ([embedding.rs:514](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/embedding.rs:514)), and the pipeline transcript begins at `guard_embed` ([pipeline.rs:1225](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/pipeline.rs:1225)). Require the paired oracle to record and assert zero summary-generation requests—including discarded/error-path calls.
-
-The acceptance therefore does not yet decompose into a fully discriminating executable leaf. With generation-call observation added, it can become one held end-to-end leaf. There are currently no direct work children to assess.
-
-Counts re-derived: 3 acceptance clauses; 3/3 paths exist; 1 crate; 4/4 exact anchors; 2 validation entries; 5 unknowns; 0 seams; 0 direct children; 1 target comment. The QA record’s own `comments` array has 0 entries. The proposed test prefix has 0 matches in two searches. `prod_files: 3` matches; other sizing values remain estimates.
-
-[Graphify skill](/Users/evanschultz/.codex/skills/graphify/SKILL.md) used: **3 calls**. No Cargo, writes, sockets, or mutations. Final `git status --short` was clean.

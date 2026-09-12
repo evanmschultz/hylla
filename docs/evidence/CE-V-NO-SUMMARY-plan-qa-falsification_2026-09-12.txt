@@ -1,9 +1,0 @@
-VERDICT: REFUTED
-
-- **BLOCKING — the oracle cannot detect a prohibited raw-code fallback.** Acceptance observes only the selected outcome and store publication state ([CE-V-NO-SUMMARY.json:23](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-V-NO-SUMMARY.json:23)). Yet current selection reads `NodeCore.content` ([embedding.rs:1030](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/embedding.rs:1030)), calls the provider before publication ([pipeline.rs:1223](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/pipeline.rs:1223)), then publishes later ([pipeline.rs:1289](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/pipeline.rs:1289)). An implementation could send raw code to the embedder, discard the result, and then produce the ruled outcome and store state. Both the no-summary assertion and supplied-summary control would pass despite violating the no-raw-code rule. Require a recording embedder and distinct raw-code sentinel on the no-summary execution, asserting raw code is never submitted—not merely never stored.
-
-The contract otherwise resolves: all 3 paths exist, the `hylla-ingest` crate exists, and the sole anchor resolves exactly. Its acceptance can decompose into one held executable leaf once that provider-input observation is added.
-
-Counts re-derived: 3 acceptance clauses; 3 production paths; 1 crate; 1 existing anchor; 2 validation entries; 2 unknowns; 0 seams; 0 direct children; 0 comments. Recorded `prod_files: 3` matches; remaining sizing values are planner estimates.
-
-Graphify calls: **3**. No Cargo, writes, sockets, or mutations. Final `git status --short` is unchanged from baseline, containing four pre-existing untracked `docs/evidence/CE-M-*-r2_2026-09-11.txt` files.
