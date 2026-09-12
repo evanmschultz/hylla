@@ -918,6 +918,17 @@ def cmd_prune(a):
     if verdict in SEALING or not verdict:
         die(f"--by-twin {a.by_twin} carries verdict {verdict!r}. Pruning is justified by a "
             f"REFUTATION; a passing or ungraded lens retires nothing.")
+    # PLAN-QA ONLY. A build-QA refutation means an agent RAN and its work needs FIXING, and the
+    # record of what it did is the only account of that attempt: the diff it justified, the
+    # tests it ran, the findings against it. Retiring on a build-QA verdict would delete the
+    # history of work that happened, which is not cleanup — it is losing the thing a repair
+    # round needs to read. Only a PLAN that was refuted before anything ran may be pruned.
+    phase = (twin.get("qa_phase") or "").strip().lower()
+    if phase != "plan" and "-plan-qa-" not in a.by_twin:
+        die(f"--by-twin {a.by_twin} is a {phase or 'build'}-phase lens. PRUNING IS PLAN-QA ONLY: "
+            f"a build-QA refutation means an agent ran and its work needs repair, and its record "
+            f"is the only account of that attempt. Repair it, supersede it, or discharge it — "
+            f"never prune it.")
     # A faulted child never travels alone: `create` mints its QA PAIR, and those twins
     # `blocked_by` it. Retiring the child alone is refused by the live-dependents guard, and
     # retiring it while they stand leaves two graded-looking nodes pointing at retired work —
@@ -932,12 +943,27 @@ def cmd_prune(a):
         if n.get("status") in ("complete", "failed"):
             die(f"{nid} is already {n.get('status')!r} — terminal, so pruning it would rewrite "
                 f"history rather than retire live work.")
+        # NOTHING MAY HAVE FIRED. `pending` plus no outcome is the whole test: the moment an
+        # agent starts, the node is the record of an attempt, and an attempt is repaired or
+        # superseded, never deleted. `in_progress` is a running agent whose output would be
+        # orphaned mid-flight.
+        if n.get("status") != "pending" or n.get("outcome"):
+            die(f"{nid} is {n.get('status')!r}"
+                f"{' with an outcome' if n.get('outcome') else ''} — an agent has FIRED on it. "
+                f"Pruning deletes only work that never started; a started node is repaired, "
+                f"superseded or discharged so its attempt stays readable.")
         doomed[nid] = (f, n)
         for p in sorted(d.glob("*.json")):
             t = json.loads(p.read_text(encoding="utf-8"))
             if t.get("target_id") == nid and t.get("id") not in doomed:
-                if t.get("status") in ("complete", "failed"):
-                    continue
+                # A twin that RAN is evidence about this node, and evidence outlives the plan
+                # it graded. Its presence also proves the node was worked, so the child above
+                # should already have been refused — this is the second lock on the same door.
+                if t.get("outcome") or t.get("status") != "pending":
+                    die(f"{nid}'s lens {t.get('id')} is {t.get('status')!r}"
+                        f"{' and carries a verdict' if t.get('outcome') else ''}. A graded or "
+                        f"running lens is the record of work done; prune retires only pairs "
+                        f"whose agents never fired.")
                 doomed[t["id"]] = (p, t)
     # Anything OUTSIDE the doomed set that waits on a doomed node would be stranded behind a
     # terminal blocker, so the edge is cut here and the cut is recorded. The seal is the usual
