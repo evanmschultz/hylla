@@ -918,7 +918,12 @@ def cmd_prune(a):
     if verdict in SEALING or not verdict:
         die(f"--by-twin {a.by_twin} carries verdict {verdict!r}. Pruning is justified by a "
             f"REFUTATION; a passing or ungraded lens retires nothing.")
-    retired = []
+    # A faulted child never travels alone: `create` mints its QA PAIR, and those twins
+    # `blocked_by` it. Retiring the child alone is refused by the live-dependents guard, and
+    # retiring it while they stand leaves two graded-looking nodes pointing at retired work —
+    # the clutter that makes a tree advertise effort nobody should spend. So the UNIT of
+    # pruning is the child PLUS its own twins.
+    doomed = {}
     for nid in a.ids:
         f, n = load(d, nid)
         if n.get("parent") != a.parent:
@@ -927,17 +932,47 @@ def cmd_prune(a):
         if n.get("status") in ("complete", "failed"):
             die(f"{nid} is already {n.get('status')!r} — terminal, so pruning it would rewrite "
                 f"history rather than retire live work.")
-        _refuse_terminal_with_live_dependents(d, nid, "failed")
+        doomed[nid] = (f, n)
+        for p in sorted(d.glob("*.json")):
+            t = json.loads(p.read_text(encoding="utf-8"))
+            if t.get("target_id") == nid and t.get("id") not in doomed:
+                if t.get("status") in ("complete", "failed"):
+                    continue
+                doomed[t["id"]] = (p, t)
+    # Anything OUTSIDE the doomed set that waits on a doomed node would be stranded behind a
+    # terminal blocker, so the edge is cut here and the cut is recorded. The seal is the usual
+    # holder: it blocks on every twin, including the twins of work now being retired.
+    released = []
+    for p in sorted(d.glob("*.json")):
+        t = json.loads(p.read_text(encoding="utf-8"))
+        if t.get("id") in doomed:
+            continue
+        edges = [b for b in (t.get("blocked_by") or []) if b in doomed]
+        if not edges:
+            continue
+        t["blocked_by"] = [b for b in t["blocked_by"] if b not in doomed]
+        t.setdefault("comments", []).append({
+            "ts": a.ts, "author": "cascade-prune",
+            "body": f"Released from {', '.join(sorted(edges))}: that work was RETIRED as faulted "
+                    f"under {a.by_twin}'s refutation of {a.parent}. A terminal blocker can never "
+                    f"start, so leaving the edge would strand this node forever."})
+        save(p, t)
+        released.append(t["id"])
+    retired = []
+    for nid, (f, n) in doomed.items():
         n["status"] = "failed"
         n.setdefault("comments", []).append({
             "ts": a.ts, "author": "cascade-prune",
-            "body": f"RETIRED as faulted work. {a.by_twin} refuted {a.parent}, and this child "
-                    f"is one the verdict named as wrong. Its siblings the verdict did NOT fault "
-                    f"stay live so the replacement planner does not restart from nothing. "
-                    f"Reason recorded by the orchestrator: {a.reason}"})
+            "body": f"RETIRED as faulted work. {a.by_twin} refuted {a.parent}, and this node "
+                    f"belongs to a child the verdict named as wrong. Siblings the verdict did "
+                    f"NOT fault stay live so the replacement planner does not restart from "
+                    f"nothing. Reason recorded by the orchestrator: {a.reason}"})
         save(f, n)
         retired.append(nid)
-    print(f"retired {len(retired)} faulted child(ren) of {a.parent}: {', '.join(retired)}")
+    print(f"retired {len(retired)} node(s) of {a.parent} — the faulted children and their own "
+          f"QA pairs: {', '.join(sorted(retired))}")
+    if released:
+        print(f"released {len(released)} node(s) that waited on them: {', '.join(sorted(released))}")
     print(f"justified by {a.by_twin} (verdict {verdict}); every sibling it did not fault is "
           f"untouched and still available to the replacement planner")
 
@@ -1583,7 +1618,11 @@ sh.add_argument("--comments", type=int, default=3,
                      "reported so a reader knows what was withheld")
 sh.set_defaults(fn=cmd_show)
 
-pr = common(sub.add_parser("prune"))
+# NOT `common`: this verb acts on a SET of children, so a single `--id` would read as the
+# thing being pruned and invite pruning the parent itself. `--parent` plus `--ids` says which
+# is which at every call site.
+pr = sub.add_parser("prune")
+pr.add_argument("dir")
 pr.add_argument("--parent", required=True, help="the refuted planner whose children these are")
 pr.add_argument("--by-twin", dest="by_twin", required=True,
                 help="the QA twin whose REFUTING verdict justifies the retirement")

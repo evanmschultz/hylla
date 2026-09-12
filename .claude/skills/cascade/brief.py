@@ -53,7 +53,15 @@ Line numbers in this brief are HINTS to RE-DERIVE, never facts."""
 # `node.py`, and the record IS the graded artifact. Handing it the lens clause told it not to plan,
 # so it returned prose the orchestrator then retyped, which is the ungraded transcription layer this
 # renderer exists to remove.
-WRITE_LENS = """DO NOT WRITE, CREATE OR MODIFY ANY FILE UNDER `docs/` — INCLUDING VIA `node.py`. Report your result as TEXT. You do not record your own outcome and you do not set your own status: a node that grades itself has no independent lens, and `complete` is terminal and cannot be repaired. The orchestrator lands your outcome."""
+WRITE_LENS = """YOU RECORD YOUR OWN VERDICT, IN YOUR OWN WORDS, INTO YOUR OWN NODE. Nothing is relayed, summarized or retyped by anyone else — pipe your verdict text straight in:
+
+    <your verdict text> | python3 -B {repo}/.claude/skills/cascade/node.py outcome {repo}/docs/cascades/<id> --id <YOUR OWN node id> --verdict supported|refuted --status complete|failed --ts <UTC> --evidence-stdin
+
+A REFUTING verdict takes `--status failed`, never `complete`: `complete` is terminal AND structurally unblocks everything waiting on you, so a refutation recorded that way opens the gate it exists to hold shut. The writer refuses that combination, refuses a second outcome on a node that already has one, and refuses empty stdin — a run that produced no verdict must never become a silent pass.
+
+READ what you need through the same tool rather than dumping whole records: `node.py show <dir> --id <node> [--fields a,b] [--comments N]` gives a node's contract and its most recent comments, so you can read the contract you grade and the findings already recorded against it without spending your context on an archive.
+
+WRITE NOTHING ELSE under `docs/`: only your own node's outcome, through `node.py`. You never grade a node other than your own target, never touch another record, and never edit the record you are grading."""
 
 WRITE_BUILDER = """DO NOT WRITE, CREATE OR MODIFY ANY CASCADE RECORD, and do not run `node.py`. You do not record your own outcome and you do not set your own status: a node that grades itself has no independent lens, and `complete` is terminal and cannot be repaired. The orchestrator lands your outcome. Your writes are CODE, inside the `paths` this record declares."""
 
