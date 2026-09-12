@@ -1,0 +1,20 @@
+VERDICT: SUPPORTED
+
+No BLOCKING, MAJOR, or MINOR findings.
+
+- Execution oracle: wrong mode routing, removed explicit intent, fabricated reports, and silent fallback fail against real `Cli` parsing, [`cmd::run`](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-cli/src/cmd/mod.rs:127), persisted receipt, and storage state.
+- Result-output oracle: request echo cannot substitute for runtime/storage state. It uses the real returned `Report::Ingest` and production [`Report::human`](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-cli/src/report.rs:76), with absent and present production controls.
+- Help oracle: independently renders actual long help and targets the structural possible-value description. The frozen span currently has zero source matches, so retaining the current description or deleting the future span fails.
+- The round-one combined presentation/help defect is repaired through three separate leaves and two sufficient production paths.
+
+Re-derived target counts: 7 acceptance clauses (3 ORACLE, 4 GUARD); 2 existing production paths; 1 crate; 7 context blocks (5 resolving, 2 proposed); 5 validation entries; 6 unknowns preserving all three developer holds; 2 seams; 0 direct children; all 3 proposed test symbols currently have zero matches. Sizing `5/130/300/2` remains explicitly estimated. The QA wrapper’s `comments` array is empty; the target record contains one superseding repair comment.
+
+Graphify calls: **4**. No Cargo, writes, sockets, or mutations.
+
+Final tracked/index diffs are empty. `git status --short` contains three untouched, concurrently created evidence files:
+
+```text
+?? docs/evidence/CE-M-FE-plan-qa-falsification-r2_2026-09-11.txt
+?? docs/evidence/CE-M-RUNTIME-plan-qa-falsification-r2_2026-09-11.txt
+?? docs/evidence/CE-M-STATE-plan-qa-falsification-r2_2026-09-11.txt
+```

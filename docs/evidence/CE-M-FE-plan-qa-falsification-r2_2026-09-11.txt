@@ -1,0 +1,20 @@
+VERDICT: REFUTED
+
+- BLOCKING — The Tauri production boundary still lacks a discriminating oracle. The prescribed host test executes `ingest_start_impl`, which sits behind the public `hylla_ingest_start` command ([hylla.rs](/Users/evanschultz/Developer/hylla/hylla/main/app/src-tauri/src/hylla.rs:160)). Browser E2E reaches HTTP `/ingest`; testing the helper does not exercise Tauri argument decoding or the command wrapper. A mutation that forces `Full` inside `hylla_ingest_start` before calling the helper would leave the helper test, HTTP GraphPage tests, and build guards green while desktop structural-only is broken. Require actual command-boundary coverage or an equivalent wrapper mutation that the host test must fail.
+
+- MAJOR — Recursion remains incomplete: `CE-M-FE` has zero direct children, and the exact host test command remains deferred. This is owed before seal but is record shape, not the substantive blocker.
+
+- MAJOR — Contrary to the orchestrator note, both the requested round-2 QA record and [CE-M-FE.json](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-M-FE.json:146) have empty `comments` arrays. The repaired body is present, but its claimed comment provenance is absent.
+
+Repaired-oracle discrimination:
+
+- GraphPage: supported—the selector-echo/dropped-result mutation must now fail.
+- Artifact: supported—production ingest/finalization and refreshed production readback make unchanged metadata publication fail.
+- Node: supported for its readback/render seam—unknown, explicit absence, summary, and embedding state are independently observable.
+- Host/Tauri: unsupported for the reason above.
+
+Measured: 9/9 production paths exist; 11/11 existing anchors resolve; proposed E2E file absent; title selections `0/0/0`; 24 Rust `IngestRequest` construction sites (`22 + 1 + 1`); three Playwright projects; sizing `14/330/520/9` remains an estimate.
+
+Graphify calls: 5. No cargo, writes, sockets, or mutations. Final `git status --short` and `git diff --stat` were clean.
+
+Skill used: `graphify` (production seam location and path analysis).

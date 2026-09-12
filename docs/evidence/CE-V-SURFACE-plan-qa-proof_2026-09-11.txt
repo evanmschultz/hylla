@@ -1,0 +1,24 @@
+VERDICT: SUPPORTED · node CE-V-SURFACE-plan-qa-proof · lens=Opus(proof) / planner=astra · 0 BLOCKING, 3 MAJOR, 1 MINOR
+graphify calls: 2 (`graph_stats`, `query_graph` surface/ingest subgraph). No writes, no cargo, no socket.
+No shell-I/O-preference instruction was received this session (reporting its ABSENCE as required).
+Self-disclosure: one sub-command was typed `rg -rn ... -c` (the forbidden `-r` form); output was empty and discarded — every claim below rests on `rg -n` / `Read`.
+
+RE-DERIVED, ALL RESOLVE
+- 3 `paths` exist: `crates/hylla-ingest/src/embedding.rs` (2624 L), `pipeline.rs` (2815 L), `crates/hylla-model/src/node.rs` (1274 L).
+- Anchor exact at re-derived line: `embedding.rs:1030` = `match node.core.content.as_ref() {`.
+- Seal edges real: `CE-SEAL.json:50-51` blocked_by both SURFACE twins → clause-3 "no plan behind the seal" holds for this node.
+- Proposed symbol genuinely new: `rg 'ce_surface_purpose_' crates/` → 0 hits / 458 files. Filter form `test(ce_surface_purpose_)` is legal single-term (not the literal-bar trap).
+- Sizing STATED: 4 sym / 130 prod / 200 test / 3 files; `prod_files=3` = the 3 paths. Re-derived consistent.
+
+ORACLE IS SUPPORTED BY RATIFIED INTENT AND DISCRIMINATES AGAINST CURRENT BYTES
+- DL-319:13007-13009 (item 5/6) + DL-320:13030-13031 ("everything not named here stands") = CODE embeds summary only; non-code chunks embed content AND summary. Clause 1's mapping is the ruling, not a planner decision; surface classification stays open in `unknowns[0]`. Correctly isolated.
+- Fixture models a real producer: surface nodes are `ci.Workflow` (gh_actions.rs:147), `build.Dockerfile` (dockerfile.rs:116), `build.Lockfile.<eco>` (lockfile.rs:242) — `locator: Some`, `content: None`, `enrichment: None`. `policy.rs:181-194` + `TIER2_ANALYSIS_SUBSTRATE_SUBTYPES` (policy.rs:118-128, 9 entries) exclude all three subtypes → production policy classifies them **Summarizable**, so "supplied-summary surface" is reachable.
+- The falsifier discriminates against SHIPPED behaviour, not a straw man: `node.rs:497-505` makes locator-bearing contentless nodes Eligible, and `embedding.rs:1035` routes them to `PlannedEmbedding::Locator` = RAW FILE BYTES today. A raw sentinel goes red under a CODE selection and green under the opposite one. Clause 1 cannot pass inert.
+- Decomposes into observable leaves: 3 per-surface selection observables, each with an opposite-selection falsifier; all three land in `embedding.rs`, so clause 3's shared-path serialization is the right and stated mechanism. No children exist yet — recursion is OWED, not defective.
+
+MAJOR (owed, does not hold the seal — DL-316)
+1. Lockfile surface has TWO node families and only one is in scope. Production `crates/hylla-deps/src/nav.rs:132-142` mints `deps.Package.<eco>` with `locator: None` AND `content: None` → embedding-INELIGIBLE (`node.rs:503` NoContent) yet enrichment-Summarizable, so DL-320:13045 obliges its summary vector. Clause 1's DOCUMENT arm ("distinct content and summary inputs") is UNSATISFIABLE for that family — there is no content. The two-branch design is not total over the surface it names. Name the family and scope the ruling to it before any builder.
+2. Kind set is open, not the three literals: `lockfile.rs:242` interpolates `format!("build.Lockfile.{}", ecosystem)`. A descendant test enumerating `build.Lockfile.cargo` would not range over the production ecosystem set (`ecosystem_for`, lockfile.rs:31-48). Require the leaf to derive cases from that production set.
+3. Conditional landing scope unnamed. If the ruling lands DOCUMENT and the producers must emit content or a doc marker, `crates/hylla-ingest/src/surfaces/{lockfile,gh_actions,dockerfile}.rs` and `surfaces/classify.rs` are NOT in `paths` — the CE-V `mint.rs` precedent (CE-V.json unknowns "MAJOR concept landing scope is conditional") is missing here.
+
+MINOR: `seams: []` on a segment whose clause-3 demands one seam per build; parent CE-V carries 4. `unknowns` (2) and `validation_plan` (2) are present and correct.

@@ -1,0 +1,21 @@
+VERDICT: SUPPORTED · node CE-V-CONCEPT-plan-qa-proof · 0 BLOCKING, 3 MAJOR, 2 MINOR
+graphify calls: 4 (graph_stats; query_graph concept/mint/embedding; get_neighbors `upsert()`; get_neighbors `concept_sense_node()`). Shell-I/O-preference instruction: NONE received this session. No writes anywhere; no node.py; no cargo.
+
+VERIFIED (re-derived bytes)
+- Anchor exact: `crates/hylla-concept/src/mint.rs:147` = `content: Some(concept.summary.to_string()),`; `:152` = `enrichment: None,`. Target claim "summary in core.content, enrichment None" holds.
+- Decides no open ruling. unknowns[0] names DEV-RULING-CONCEPT-SUMMARY; unknowns[1] holds landing scope. Agrees with parent `CE-V.json:59` and DL-320 item 3 at `docs/MVP_DECISIONS_LOG.md:13045`.
+- ORACLE is failable and two-branched: covered → positive real-route readback + refusal-without-partial-publication (the "refusal-only success" clause blocks an inert/refuse-everything pass); not-covered → explicit disposition, no no-op leaf. Decomposes to ≤1 build leaf + 1 disposition — observable.
+- Guard 3 correctly forbids silent implementation in an allowed-but-unrelated file.
+- No children yet; `require_children_complete:true` + guard 4 pre-seal recursion is consistent with the branch being undecomposed.
+
+MAJOR-1 (test tier structurally cannot reach the producer)
+`validation_plan[0]` = `cargo nextest run -p hylla-storage-libsql -E 'test(ce_concept_summary_applicability_)'`. Real producer is `crates/hylla-concept/src/handlers/submit.rs:252 submit_concepts` / `:272 submit_selected_concepts` → `mint.rs:135 concept_sense_node` (`pub(crate)`). `crates/hylla-storage-libsql/Cargo.toml` deps = hylla-model, hylla-storage only; the edge runs the OTHER way (`crates/hylla-concept/Cargo.toml:28` dev-deps hylla-storage-libsql). A `-p hylla-storage-libsql` test cannot call the public concept route, so the stated tier can only yield the helper-only test the same clause forbids. Owed: tier `-p hylla-concept` (real libsql already available via its dev-deps) or a hylla-cli stdio tier. Not BLOCKING — tier design is explicitly deferred to pre-seal and the dependent build is under dispatch hold.
+
+MAJOR-2 (publication seam unnamed)
+`context_blocks` and guard 3 name only `mint.rs`. The ChangeSet assembly where summary+purpose-vector must commit in one transaction is `handlers/submit.rs:517-520`. A guard-3 repair executed literally (add `mint.rs`) still misses it. Owed: guard 3 and the scope-repair sentence name `crates/hylla-concept/src/handlers/submit.rs` alongside `mint.rs`.
+
+MAJOR-3 (paths cover no producer)
+`paths` = 6 files across hylla-model / hylla-storage / hylla-storage-libsql; the covered branch cannot land in any of them. Consistent with guard 3's "not currently authorized", but the scope-expansion instruction must enumerate the two hylla-concept files, not one.
+
+MINOR-1: "scoped purpose vector" has no shipped referent — `crates/hylla-storage-libsql/src/vector.rs:66-74` PK is `(scope_kind, artifact_id, branch, node_id, version_start)`, no purpose column; `rg -i purpose --glob 'crates/**/*.rs'` yields only prose. Owner is CE-V / `CE-V-SUBMIT.json:11 status pending`. This node has `blocked_by: []` and no unknown naming that upstream dependency; cascade convention is edges-on-builds, so record-shape only.
+MINOR-2: sizing 5/180/240/6 is stated (prod vs test separated) but unlabelled as covered-branch-only; the not-covered branch is 0 prod LOC.

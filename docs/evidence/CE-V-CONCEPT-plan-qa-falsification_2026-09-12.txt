@@ -1,0 +1,15 @@
+VERDICT: SUPPORTED
+
+- **MAJOR — covered-branch scope remains intentionally incomplete.** The anchor in [mint.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-concept/src/mint.rs:135) only constructs the node. Real publication runs through [tools/concepts.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/tools/concepts.rs:625) → [handlers/submit.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-concept/src/handlers/submit.rs:491) → `Storage::apply_cas`. Those route files, crates, and a public test target are not yet scoped; the proposed `ce_concept_summary_applicability_` symbol has zero source hits. This is owed before seal, but the contract explicitly requires that repair before builder dispatch, so it is not BLOCKING under DL-316.
+
+The acceptance decomposes cleanly:
+
+- Covered ruling: one public concept-publication seam, with successful summary/vector readback and embedding-failure rollback controls.
+- Not-covered ruling: explicit applicability disposition, with no no-op implementation leaf.
+- No children exist yet, so this decomposition has not been recorded.
+
+Counts re-derived: 4 acceptance clauses; 6/6 existing production paths; 0 test paths; 3 crates; 1/1 resolving anchor; 2 validation entries; 2 unknowns; 0 seams; 0 children. `prod_files: 6` matches; symbol/LOC values remain planner estimates. The concept ruling remains unresolved, and the parent retains all three developer rulings as unknowns.
+
+Graphify calls: **1**. No Cargo, repository writes, or mutations.
+
+Final `git status --short` is not clean: four untracked `docs/evidence/CE-M-{CLI,FE,RUNTIME,STATE}-plan-qa-falsification-r2_2026-09-11.txt` files are present. This audit did not create, modify, or remove them.

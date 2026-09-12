@@ -1,0 +1,28 @@
+VERDICT: SUPPORTED · node CE-V-GDD-plan-qa-proof · 0 BLOCKING, 3 MAJOR, 2 MINOR · graphify calls: 3 (graph_stats, query_graph, get_node)
+
+ANCHORS RE-DERIVED — all 6 context_blocks resolve exactly
+- `crates/hylla-gdd/src/reingest.rs:248` `let mut node = existing.clone();` ✓ (in `reingest_node`, :243)
+- `crates/hylla-ingest/src/embedding.rs:1168` `fn embedding_committed_compatible(version_start: Snapshot) -> bool {` ✓
+- `crates/hylla-mcp/src/tools/gdd.rs:2534` `.advance_working_set(ops)` ✓
+- `crates/hylla-storage-libsql/src/advance.rs:1293` `pub async fn advance_working_set(` ✓
+- `crates/hylla-storage-libsql/src/promote.rs:302` `"UPDATE nodes SET version_start = ?1` ✓
+- `docs/MVP_DECISIONS_LOG.md:13117` DL-322 item 5 ✓
+
+OBJECTIVE CLAIMS vs BYTES
+- "gdd.rs calls advance_working_set, not apply_cas" VERIFIED: 15 call sites in gdd.rs; sole `apply_cas` occurrence is a comment, gdd.rs:2519.
+- "Do not pretend `embedding_committed_compatible` supports working-band" VERIFIED: embedding.rs:1170 `value < Snapshot::SCALE || is_committed()` → false for `N*SCALE+seq` (snapshot.rs:50,168).
+- Oracle targets a REAL observable: reingest preserves `enrichment` across edits (reingest.rs:20, test :1484-1496), while the embedding CAS write path REFUSES a working-band target — `vector.rs:1330-1335` `"embedding target is negative or a live working-band row"`, and `:1388-1397` for a working-band vector head. So a summary-bearing working-band node with no summary vector exists today = DL-320 item 3 gap (MVP_DECISIONS_LOG.md:13045-13049). Reverting the change restores that state → observable is real, not inert.
+- Oracle DISCRIMINATES both ways: refuse-all satisfies the negative arm but fails the stated positive control; handler-only fails the real-binary arm. Positive control present.
+- CE-SEAL edges VERIFIED: CE-SEAL.json:46-47 carry both CE-V-GDD twins; guard 3's claim is true.
+- Shadow residual VERIFIED at bytes: `crates/hylla-mcp/src/tools/shadow.rs:350-358` (copy) and `:575-583` (merge) construct nodes with `enrichment: node.enrichment` — routes genuinely unproven by this oracle; parent CE-V carries the precise residual.
+
+FINDINGS (none holds the seal — DL-316)
+- MAJOR (record shape): plan owns `vector.rs` yet names only `embedding_committed_compatible` as the working-band refusal. The independent, harder gates are `vector.rs:1330` and `:1388`. Any working-band publication must clear them; anchor both before seal or a builder designs against one of two barriers.
+- MAJOR (ordering, owed edge): "summary-purpose vector" is produced by CE-V-REP (CE-V-REP.json:33, validation_plan:69 "Producer precedes … CE-V-GDD build descendants"). CE-V-GDD's guards require children `blocked_by CE-V-GDD-RETIRE` only; the producer dependency lives solely in the sibling's prose. Today `node_embeddings` PK is `(scope_kind, artifact_id, branch, node_id, version_start)` with NO purpose column (vector.rs:66-75) — a carry-forward child minted without that edge can land a purpose-less vector.
+- MAJOR (decomposition owed): zero children, `require_children_complete: true`. Acceptance DOES decompose into ≥2 observables — (1) working-band summary+vector publication inside the real writer transaction, (2) atomicity under injected embedding failure — plus the real-binary stdio integration; the second carries its own falsifier, so one-oracle-per-build forces the split the objective already flags.
+- MINOR: `unknowns[1]` cites bare `shadow.rs:350-395`/`575-620`; real path is `crates/hylla-mcp/src/tools/shadow.rs` and the precise spans are `:350-358`/`:575-583`.
+- MINOR: `crates/hylla-cli/tests/serve_gdd_summary_vector.rs` is in `paths` (absent on disk — only `serve_audit_wired.rs` exists) but has no `anchor_state: "new"` context_block; marked new only in validation_plan prose.
+
+UNKNOWNS PRESERVED, not decided: SURFACE-KIND, CODE-NO-SUMMARY, CONCEPT-SUMMARY all named in unknowns[0]; GDD-PROMOTION-DL322-5 named in unknowns[0] and CE-V-PROMOTION.json:61. Working-band survival left open.
+
+PROCESS: no shell-I/O-preference instruction received this session. No writes, no cargo, no socket. One heredoc attempt was refused by the gate; nothing was written.

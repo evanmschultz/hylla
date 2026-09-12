@@ -1,0 +1,11 @@
+VERDICT: SUPPORTED
+
+- MAJOR — Pre-seal decomposition remains incomplete. There are zero children, zero seams, and all three proposed test patterns currently have zero source matches. The retirement child must also define its historical-vector observation because the existing `VectorIndex::top_k` is explicitly HEAD-only. This is owed planning structure, not a substantive blocker. [CE-V-LIFECYCLE.json:34](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-V-LIFECYCLE.json:34) [traits.rs:2391](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-storage/src/traits.rs:2391)
+
+- MAJOR — The unknowns omit all three required developer rulings: surface-node classification, code without a summary, and concept-summary applicability. They must remain explicitly named, although the proposed independent lifecycle, retirement, and search controls need not wait on them. [CE-V-LIFECYCLE.json:63](/Users/evanschultz/Developer/hylla/hylla/main/docs/cascades/50-2026-09-11-chunk-embed/CE-V-LIFECYCLE.json:63)
+
+The contract decomposes coherently into a lifecycle integration leaf, route-specific committed-retirement leaves, and a search leaf. The search leaf must use conflicting per-purpose distances to make the chosen aggregation rule—not merely deduplication—falsifiable.
+
+Counts re-derived: 5 acceptance clauses; 10 paths—9 existing production files and 1 explicitly proposed missing test; 6 crates; 2 resolving anchors; 2 validation entries; 2 unknowns; 0 seams; 0 direct children. Recorded `prod_files: 9` matches; other sizing values remain estimates. The QA record’s `comments` array is empty.
+
+Graphify calls: 3. No Cargo, writes, sockets, or mutations. Final `git status --short` contains only the four pre-existing untracked CE-M evidence files.

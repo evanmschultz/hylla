@@ -1,0 +1,19 @@
+VERDICT: SUPPORTED
+
+No BLOCKING, MAJOR, or MINOR findings.
+
+The contract decomposes into three independent observable leaves: lockfile, GitHub Actions workflow, and Dockerfile. Each can use a real walker-produced node, attach distinct raw/summary sentinels, traverse the production pipeline into a recording embedder, and demonstrate that the opposite classification fails. The lockfile fixture should grade `build.Lockfile.*`, not the accompanying contentless `deps.Package.*` nodes.
+
+Current code cannot pass inertly: all three surface outputs enter `plan_content_embeddings`, which currently selects raw content/locator bytes and ignores enrichment summaries ([embedding.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/embedding.rs:1030), [pipeline.rs](/Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-ingest/src/pipeline.rs:1138)).
+
+Re-derived counts:
+
+- 3 acceptance clauses; 3 existing production paths; 2 existing crates.
+- 1/1 exact anchor resolves.
+- 2 validation entries; 2 unknowns; 0 seams.
+- 0 direct plan/build children; the three-leaf decomposition remains owed before CE-SEAL.
+- Recorded sizing: 4 symbols, 130 production LOC, 200 test LOC, 3 production files; only the file count is presently measurable.
+- The graded record’s `comments` array is empty.
+- All three required developer rulings remain open in the ancestor contracts; this node neither decides nor blocks the other two.
+
+Graphify calls: 4. No Cargo, writes, sockets, or mutations. Final `git status --short` has no tracked changes and shows 10 unrelated untracked `docs/evidence/` files created before or concurrently with this review.
