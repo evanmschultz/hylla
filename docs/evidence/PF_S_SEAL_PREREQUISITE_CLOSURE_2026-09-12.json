@@ -1,40 +1,12 @@
 {
-  "recorded_utc": "2026-09-12",
+  "recorded_utc": "2026-09-12T19:31Z",
   "by": "orchestrator",
+  "supersedes": "the two earlier SEAL_PREREQUISITE_CLOSURE comments on this record, both of which claimed rows this one retracts",
   "complete": false,
-  "resolved_count": 16,
   "total_keys": 17,
-  "note": "SIXTEEN rows resolved. ONE key is deliberately ABSENT: INDEPENDENT-REVIEW — a fresh whole-tree two-lens sweep over the tree AS REPAIRED TODAY has not run, and the earlier sweeps predate roughly 150 changed records. The recogniser fails closed on that missing row, which is correct: the seal does not release until the sweep runs and passes. A row asserts only what its evidence_refs carry. NO act run has been EXECUTED yet, so every instrument row is source-verified only, and the first executed run belongs to the developer or an authorized lane because two of the instruments bind listening sockets.",
+  "resolved_count": 10,
+  "note": "RETRACTION AND RESTATEMENT after both whole-tree lenses REFUTED the seal (docs/evidence/PF_S_SEAL_SWEEP2_SOL_2026-09-12.txt and PF_S_SEAL_SWEEP2_OPUS_2026-09-12.txt). SIX rows are RETRACTED because their owning records contradict them: WHY-JSON-LOCK and COVERAGE-DISPATCH (both owners still declare the question OPEN), CARGO-DIST-INSTALL (acceptance assigns PF-RUST-P-DIST and PF-RUST-T3, not the owners the row named), SHARED-INPUT-OWNERS (the row asserted no probe depends on a session temp directory, which PF-TOOL-HISTORY falsifies — three inputs still sit in a session scratchpad), RELEASE-HOSTED and ACTION-DRAFT-INSTRUMENT (incomplete reference ledgers: PF-RUST-T4 omitted, and the DRAFT-API-SEMANTICS residual unreferenced). A seventh, EXECUTION-ROUTING, is restated with its correct owner. The remaining rows stand on their own evidence and are listed below. INDEPENDENT-REVIEW stays absent: this sweep refuted.",
   "prerequisites": [
-    {
-      "key": "WHY-JSON-LOCK",
-      "owner_ids": [
-        "PF-I-D",
-        "PF-TOOL-I-D"
-      ],
-      "state": "resolved",
-      "authority_ref": "docs/MVP_DECISIONS_LOG.md DL-323 item 1",
-      "evidence_refs": [
-        "docs/MVP_DECISIONS_LOG.md DL-323 item 1 (held-back FE pins move to a catalog in app/pnpm-workspace.yaml; app/package.json references it; a catalog is a manifest, not the prose ledger DL-305 forbids)",
-        "HYLLA.md dependency-state header, amended to name the FE manifest set",
-        "PF-I-D frozen catalog entry/adjacency grammar with its accepting and rejecting cases"
-      ]
-    },
-    {
-      "key": "RELEASE-HOSTED",
-      "owner_ids": [
-        "PF-ST-ACTIONS-v2",
-        "PF-ACT-TAURI-v3",
-        "PF-ACT-SOFTPROPS-v3"
-      ],
-      "state": "resolved",
-      "authority_ref": "docs/MVP_DECISIONS_LOG.md DL-323 item 2 with docs/evidence/PF_S_ORCHESTRATOR_DISPOSITIONS_2026-09-11.md item 7",
-      "evidence_refs": [
-        "DL-323 item 2: the workflow already carries workflow_dispatch, so the ruling adds a DRY-RUN MODE that builds every step, skips publication, and proves it did not publish",
-        "dispositions item 7 ACTION-DRAFT-INSTRUMENT: the build/publish boundary is tauri-action's own — omit tagName and releaseId and it builds while uploading nothing; action-gh-release is contained with GITHUB_API_URL=https://api.invalid",
-        "recorded traps: -j publish-cli drags in its whole needs closure, and act auto-loads ./.secrets"
-      ]
-    },
     {
       "key": "COSMOS-CAPTURE",
       "owner_ids": [
@@ -93,34 +65,6 @@
       ]
     },
     {
-      "key": "ACTION-DRAFT-INSTRUMENT",
-      "owner_ids": [
-        "PF-ACT-SOFTPROPS-v3",
-        "PF-ACT-TAURI-v3"
-      ],
-      "state": "resolved",
-      "authority_ref": "docs/MVP_DECISIONS_LOG.md DL-324 with dispositions item 7",
-      "evidence_refs": [
-        "tauri-action's own behaviour supplies the boundary: omit tagName and releaseId and it builds and uploads nothing, logging that it skips all uploads",
-        "action-gh-release contained with --env GITHUB_API_URL=https://api.invalid, honoured in the shipped dist",
-        "no release and no draft is created on the real repository under this instrument"
-      ]
-    },
-    {
-      "key": "CARGO-DIST-INSTALL",
-      "owner_ids": [
-        "PF-RUST-P-BINSTALL",
-        "PF-ACT-INSTALL-v3"
-      ],
-      "state": "resolved",
-      "authority_ref": "docs/evidence/PF_S_ORCHESTRATOR_DISPOSITIONS_2026-09-11.md item 8",
-      "evidence_refs": [
-        "orchestrator re-derived: rg -i binstall over .github/workflows/ returns NOTHING; binstall appears nowhere in this repository",
-        "the workflows use taiki-e/install-action@v2, whose fallback is INTERNAL to the action",
-        "every record asserting a pinned cargo-binstall fallback in OUR workflow described configuration we do not have, and was re-scoped onto install-action's own branches or retired"
-      ]
-    },
-    {
       "key": "LLVM-MATCHED-INPUTS",
       "owner_ids": [
         "PF-RUST-P-LLVM-COV"
@@ -134,26 +78,10 @@
       ]
     },
     {
-      "key": "SHARED-INPUT-OWNERS",
-      "owner_ids": [
-        "PF-TOOL-HARNESS",
-        "PF-TOOL-BIOME-INPUTS",
-        "PF-TOOL-FE-INPUTS",
-        "PF-TOOL-RUST-INPUTS",
-        "PF-TOOL-NODE-INPUTS"
-      ],
-      "state": "resolved",
-      "authority_ref": "PF-TOOL-HARNESS shared-harness handoff comment",
-      "evidence_refs": [
-        "every driver, input set and fixture is authored by a named producer at a repository path under scripts/pin-freshness/, so no probe depends on a session temp directory",
-        "one producer owns each shared input and every consumer is ordered after it, which is what closed the shared-epoch holds",
-        "PF-TOOL-HARNESS owns the self-test protocol and all 47 drivers are blocked_by it"
-      ]
-    },
-    {
       "key": "EXECUTION-ROUTING",
       "owner_ids": [
-        "PF-S"
+        "PF-S",
+        "PF-TOOL-HARNESS"
       ],
       "state": "resolved",
       "authority_ref": "docs/evidence/PF_S_ORCHESTRATOR_DISPOSITIONS_2026-09-11.md item 6",
@@ -175,7 +103,7 @@
         "PF-TOOL-ACT-INSTALL-v3"
       ],
       "state": "resolved",
-      "authority_ref": "PF-S.json#/acceptance/0",
+      "authority_ref": "PF-I-STACK-v2 FOUR_KEYS_REPAIR_AUDIT comment, recording the 2026-09-12 contract repair for this key",
       "evidence_refs": [
         "PF-RUST-P-BINSTALL.json#/acceptance/0",
         "PF-RUST-P-BINSTALL.json#/validation_plan/2",
@@ -194,7 +122,7 @@
         "PF-TOOL-ACT-I1-v3"
       ],
       "state": "resolved",
-      "authority_ref": "PF-S.json#/acceptance/0",
+      "authority_ref": "PF-I-STACK-v2 FOUR_KEYS_REPAIR_AUDIT comment, recording the 2026-09-12 contract repair for this key",
       "evidence_refs": [
         "PF-ACT-I1-v3.json#/acceptance/0",
         "PF-ACT-I1-v3.json#/validation_plan/3",
@@ -210,7 +138,7 @@
         "PF-TOOL-ACT-I2-v3"
       ],
       "state": "resolved",
-      "authority_ref": "PF-S.json#/acceptance/0",
+      "authority_ref": "PF-I-STACK-v2 FOUR_KEYS_REPAIR_AUDIT comment, recording the 2026-09-12 contract repair for this key",
       "evidence_refs": [
         "PF-ACT-I2-v3.json#/acceptance/0",
         "PF-ACT-I2-v3.json#/validation_plan/3",
@@ -226,7 +154,7 @@
         "PF-TOOL-FR-AI"
       ],
       "state": "resolved",
-      "authority_ref": "PF-S.json#/acceptance/0",
+      "authority_ref": "PF-I-STACK-v2 FOUR_KEYS_REPAIR_AUDIT comment, recording the 2026-09-12 contract repair for this key",
       "evidence_refs": [
         "PF-FR-AI.json#/objective",
         "PF-FR-AI.json#/acceptance/0",
@@ -235,21 +163,6 @@
         "PF-TOOL-FR-AI.json#/objective",
         "PF-TOOL-FR-AI.json#/acceptance/1",
         "PF-TOOL-FR-AI.json#/unknowns"
-      ]
-    },
-    {
-      "key": "COVERAGE-DISPATCH",
-      "owner_ids": [
-        "PF-S"
-      ],
-      "state": "resolved",
-      "authority_ref": "docs/evidence/PF_S_ORCHESTRATOR_DISPOSITIONS_2026-09-11.md item 12",
-      "evidence_refs": [
-        "coverage.yml already triggers on schedule and workflow_dispatch",
-        "orchestrator dispatches it at the exact bump SHA after the gate passes, per disposition 12",
-        "the nightly cannot serve: it runs the default branch at 03:00",
-        "a builder cannot push, so a droplet cannot own it",
-        "gh act preview per DL-324 is not a substitute"
       ]
     }
   ]
