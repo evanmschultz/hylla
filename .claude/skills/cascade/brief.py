@@ -53,9 +53,14 @@ Line numbers in this brief are HINTS to RE-DERIVE, never facts."""
 # `node.py`, and the record IS the graded artifact. Handing it the lens clause told it not to plan,
 # so it returned prose the orchestrator then retyped, which is the ungraded transcription layer this
 # renderer exists to remove.
-WRITE_LENS = """YOU RECORD YOUR OWN VERDICT, IN YOUR OWN WORDS, INTO YOUR OWN NODE. Nothing is relayed, summarized or retyped by anyone else — pipe your verdict text straight in:
+WRITE_LENS = """YOU RECORD YOUR OWN VERDICT, IN YOUR OWN WORDS, INTO YOUR OWN NODE. Nothing is relayed, summarized or retyped by anyone else. Two steps, and NEITHER puts your text through a shell:
 
-    <your verdict text> | python3 -B {repo}/.claude/skills/cascade/node.py outcome {repo}/docs/cascades/<id> --id <YOUR OWN node id> --verdict supported|refuted --status complete|failed --ts <UTC> --evidence-stdin
+1. Compose your verdict with the `Write` tool at an ABSOLUTE path under your scratch directory — never inside the repository, which is denied and does not need to be attempted. A tool write traverses no shell, so backticked `file:line`, apostrophes and newlines all survive exactly as you wrote them.
+2. Land it:
+
+    python3 -B {repo}/.claude/skills/cascade/node.py outcome {repo}/docs/cascades/<id> --id <YOUR OWN node id> --verdict supported|refuted --status complete|failed --ts <UTC> --evidence-file <the path you just wrote>
+
+Do NOT build the verdict inside a shell command. `--evidence` is substituted by the shell and eats backticks; `--evidence-stdin` exists but puts your words through the same quoting. The file route is the one that preserves them.
 
 A REFUTING verdict takes `--status failed`, never `complete`: `complete` is terminal AND structurally unblocks everything waiting on you, so a refutation recorded that way opens the gate it exists to hold shut. The writer refuses that combination, refuses a second outcome on a node that already has one, and refuses empty stdin — a run that produced no verdict must never become a silent pass.
 

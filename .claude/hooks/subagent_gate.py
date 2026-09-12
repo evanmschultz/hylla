@@ -698,6 +698,24 @@ WRITE_CONFINED_AGENTS = frozenset({
     "cas_fe_qa_proof", "cas_fe_qa_falsification",
 })
 
+# The file-writing TOOLS, as distinct from a shell write. A confined persona holding one of
+# these may use it ONLY outside the repository — see the handler. Named here so the set is
+# one list rather than a condition repeated at each call site.
+FILE_WRITE_TOOLS = frozenset({"Write", "Edit", "NotebookEdit"})
+
+
+def _under(p, root) -> bool:
+    """True when `p` is inside `root`, decided on RESOLVED paths.
+
+    A lexical compare is defeated by `..` and by a symlink pointing back into the tree, and
+    both are spellings a confined persona controls.
+    """
+    try:
+        return Path(os.path.realpath(str(p))) == Path(os.path.realpath(str(root))) or \
+            Path(os.path.realpath(str(root))) in Path(os.path.realpath(str(p))).parents
+    except OSError:
+        return True  # unreadable target -> treat as inside, so the refusal is the safe answer
+
 # The `cas_` personas that are deliberately NOT confined. Confinement is the
 # DEFAULT for the `cas_` namespace, so a persona added later is gated until it
 # is listed here rather than silently unrestricted. Scoped to the prefix: types
@@ -2463,7 +2481,42 @@ def main() -> int:
         cwd = hook_input.get("cwd") or cwd
         if hook_input.get("hook_event_name") != "PreToolUse":
             return 0
-        if hook_input.get("tool_name") != "Bash":
+        tool_name = str(hook_input.get("tool_name") or "")
+        if tool_name in FILE_WRITE_TOOLS:
+            # A LENS MUST BE ABLE TO HAND OVER ITS OWN WORDS. Its verdict is long, multi-line
+            # and full of backticked `file:line`, and the only route it had was a shell pipe —
+            # where the shell, not the lens, decides what survives quoting. That put the
+            # fidelity of a verdict at the mercy of an apostrophe. So these personas now hold
+            # `Write`, confined HERE to a scratch path: they compose the file with a tool that
+            # traverses no shell, then hand the path to `node.py --evidence-file`.
+            # THE REPO STAYS CLOSED TO THEM. A lens that could write under the repo could edit
+            # the contract it grades or author a record it must not author (DL-291), so this
+            # allows exactly one thing — a temp file outside the tree — and denies the rest.
+            if not (hook_input.get("agent_id") or hook_input.get("agent_type")):
+                return 0
+            atype = str(hook_input.get("agent_type") or "")
+            if atype not in WRITE_CONFINED_AGENTS:
+                return 0
+            target = str((hook_input.get("tool_input") or {}).get("file_path", ""))
+            if not target:
+                return deny(f"{tool_name} with no file_path: a write whose target this gate "
+                            f"cannot read is a write it cannot confine.")
+            p = Path(target)
+            if not p.is_absolute():
+                return deny(f"{tool_name} target {target!r} is relative, so where it lands "
+                            f"depends on a cwd this gate does not own. Pass an absolute path "
+                            f"under your scratch directory.")
+            resolved = Path(os.path.realpath(str(p.parent))) / p.name
+            if _under(resolved, REPO_ROOT):
+                return deny(
+                    f"{tool_name} into the repository is denied for a QA lens: you grade this "
+                    f"tree and must not be able to edit it, and a record is written only by "
+                    f"`node.py` (DL-291). Write your verdict to a file under your SCRATCH "
+                    f"directory instead, then land it with "
+                    f"`node.py outcome <dir> --id <your node> --verdict ... --status ... "
+                    f"--ts ... --evidence-file <that path>`.")
+            return 0
+        if tool_name != "Bash":
             return 0
         # Subagent detection: agent_id/agent_type present ONLY for subagents.
         if not (hook_input.get("agent_id") or hook_input.get("agent_type")):
