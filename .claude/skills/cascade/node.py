@@ -276,6 +276,7 @@ def cmd_create(a):
     crates, crate_pieces = _split(a.crates)
     _eaten("create --paths", paths, path_pieces)
     _eaten("create --crates", crates, crate_pieces)
+    _refuse_planning_down_before_green(d, a.parent, a.kind)
     # WITHOUT A CREATION STAMP A RECORD CANNOT BE RECONCILED AGAINST THE TREE. Records left version
     # control, so there is no history to recover the date from, and every other timestamp here only
     # appears once something HAPPENS to the node — a freshly planned droplet had no time anchor at
@@ -1264,6 +1265,55 @@ def _records(d: pathlib.Path) -> dict:
             die(f"id {nid!r} is in both {out[nid][0].name} and {f.name}")
         out[nid] = (f, n)
     return out
+
+
+def _refuse_planning_down_before_green(d: pathlib.Path, parent: str, kind: str) -> None:
+    """A planner may not spawn a SUB-PLANNER until its own plan-QA is green.
+
+    THE GATE THIS ENFORCES is methodology §3 step 1: both lenses pass before that node may
+    spawn its child PLANNERS. Unenforced, a planner decomposes while its own contract is still
+    being graded, and a refutation then lands on a plan that already has a subtree — work
+    minted against a contract nobody stands behind. Cleaning that up afterwards means deleting
+    records, and deleting records is how a tree quietly loses work that mattered.
+
+    THE GATE IS ON RECURSION, NOT ON OUTPUT. A planner's own DROPLETS are what it was
+    dispatched to produce and they carry no further decomposition, so they are minted freely;
+    it is planning DOWN another level that waits for the grade.
+
+    SATISFIED means both twins of the CURRENT round passed, or a terminal refutation was
+    discharged — that verb exists precisely because a repaired finding must be able to satisfy
+    a gate it once held shut.
+    """
+    if kind != "plan" or not parent:
+        return
+    pf = d / f"{parent}.json"
+    if not pf.exists():
+        return  # the missing-parent refusal belongs to _check_parent, which says it better
+    rounds = {}
+    for lens in ("proof", "falsification"):
+        best, best_n = None, -1
+        for p in d.glob(f"{parent}-plan-qa-{lens}*.json"):
+            m = re.search(r"-r(\d+)\.json$", p.name)
+            n = int(m.group(1)) if m else 1
+            if n > best_n:
+                best, best_n = p, n
+        rounds[lens] = best
+    for lens, p in rounds.items():
+        if p is None:
+            die(f"{parent} has no plan-QA {lens} lens, so its contract is ungraded and it may "
+                f"not plan down another level yet (methodology §3 step 1). Mint the pair, run "
+                f"both, and decompose once they pass.")
+        t = json.loads(p.read_text(encoding="utf-8"))
+        verdict = ((t.get("outcome") or {}).get("verdict") or "").strip().lower()
+        if t.get("discharged"):
+            continue
+        if t.get("status") != "complete" or verdict not in SEALING:
+            die(f"{parent}'s {lens} lens {t.get('id')} is {t.get('status')!r}"
+                f"{f' / {verdict}' if verdict else ' and ungraded'} — A PLANNER MAY NOT PLAN DOWN "
+                f"BEFORE ITS OWN LEVEL IS GREEN (methodology §3 step 1). Sub-planners minted now "
+                f"would hang off a contract that may be refuted, and retiring them later deletes "
+                f"records. Wait for the grade, or repair and rerun the lens first. Droplets this "
+                f"planner owns are not gated — only planning down another level is.")
 
 
 def cmd_discharge(a):
