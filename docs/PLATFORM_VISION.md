@@ -233,8 +233,10 @@ Full synthesis: session scratchpad; per-agent reports in workflow journal. Verdi
   worktree for code, graph branch + temp file copies for non-code), files-first merge, then ingest
   of the merged commit; normative home SPEC DES-160. The scaled-snapshot working band
   (`N*SCALE+seq`, in-place working-row updates, `hylla_gdd_commit` promotion recording git-hash
-  provenance only) is implementation state, not a settled requirement; whether it
-  survives inside the copy is OPEN (DL-322 item 5). Ingest MUST refuse on working rows (DL-234).
+  provenance only) is implementation state, not a settled requirement, and DL-323 item 4 ruled it OUT
+  of the copy: the copy uses ordinary versioned close/insert, while the edit-safety primitives —
+  bage anchor parity, the file-first coordinator, reingest classification and CAS validation — are
+  kept and extracted. Ingest MUST refuse on working rows (DL-234).
   External-commit detection = roadmap. Path change = new id + close old; old id persists ONLY if it
   reached a committed snapshot.
 - **R-C**: snapshots are never minted per edit on a live branch; contained-arm ambiguity = typed

@@ -103,9 +103,11 @@ Decided, load-bearing every wave:
   txn). **GDD WORKING band — the CURRENT in-place mechanism, NOT the settled GDD design:**
   `advance_working` / `advance_working_set` take `Vec<WorkingSetOp>` and UPDATE working rows in
   place, with their own validate-all-before-any-write + CAS contract, and carry no per-edit history.
-  GDD storage MUST serve the paired-copy model (DL-322, SPEC DES-160); whether this band and
-  `promote_working` survive inside the copy is OPEN (DL-322 item 5) and is decided on investigation,
-  not by this paragraph. Everything else on the trait is a NARROW TYPED operation, never a general
+  GDD storage MUST serve the paired-copy model (DL-322, SPEC DES-160), and **DL-323 item 4 RULED that
+  this band does NOT survive inside the copy: the edit clock becomes ordinary versioned close/insert on
+  the copy, and `promote_working` is retired as GDD publication.** Its CAS validation and
+  validate-all-before-any-write contract are KEPT and extracted; legacy decoding stays until migration
+  completes. Everything else on the trait is a NARROW TYPED operation, never a general
   write unit.
   **Reads cursor-drained by default.** Explicit `limit` = truncation only, and truncation is ALWAYS
   REPORTED. Search tools = thin projections over storage search capability. Nebula seam guard: no
@@ -179,8 +181,13 @@ Decided, load-bearing every wave:
   live graph, carrying over unchanged nodes' summaries by path id + content hash; non-code merge fails
   loud if an original changed since the copy. Copy history retention is a DECLARED, DOCUMENTED setting.
   **⚠ THE MECHANISM BELOW IS WHAT SHIPS TODAY AND IT EDITS IN PLACE ON LIVE STATE — the defect DL-322
-  corrects. Whether any of it survives inside the copy is OPEN (DL-322 item 5); do not read it as the
-  design.** GDD working states = scaled
+  corrects. DL-323 item 4 RULED which parts survive: KEEP-PART. KEPT — bage integration and the
+  xxHash64 anchor parity, locator conversion, the file-first coordinator with read-back verification,
+  reingest's range/containment classification and its typed contained-arm error, the atomic rename
+  ChangeSet, and node/edge CAS validation. REPLACED — the scaled-snapshot edit clock, in-place working
+  writes, the band projection, `promote_working` as publication, the live restore/reopen/wipe
+  lifecycle, band-keyed session and path inference, and the shadow graph merge. Read the paragraph
+  below as SHIPPED STATE, never as the design.** GDD working states = scaled
   i64 snapshots (`N*SCALE+seq`, SCALE~10^6; committed = integer×SCALE); working rows UPDATEd in
   place; CAS/ABA = advancing seq + region_hash; promotion = `hylla_gdd_commit` MCP tool (git commit
   runs THROUGH Hylla; **GDD promotion records git-hash PROVENANCE ONLY — the INGEST path records
@@ -988,7 +995,11 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   pan/zoom/select/expand nav at real corpus scale (thousands of nodes), NEVER empty/fixture
   states; research real React/WebGL graph stacks FIRST + pick best — right deps > small bundle
   (size-limit bump authorized); NEVER port the old Solid renderer. **Renderer RULED =
-  `@cosmos.gl/graph@3.3.0` GPU (DL-95/96).** Speed/size numbers here = DL-110/DL-111 measured
+  `@cosmos.gl/graph` GPU (DL-95/96), and DL-323 item 3 RULED the move to `3.4.1` — a ruling to bump,
+  NOT a landed pin: the shipped pin and the scale spec's expected version are what the bytes say, and
+  the candidate still owes its §2 freshness verification. The same ruling requires the scale-capture
+  spec to take the candidate version as input, compared against the retained 3.3.0 baseline on the
+  DL-104 fixture.** Speed/size numbers here = DL-110/DL-111 measured
   goals + regression telemetry, NEVER MVP acceptance, merge, or capability vetoes; the
   outstanding cold-interaction miss is governed by DL-111, not a veto. Perf claims require a
   PRESERVED raw capture against the live devserver's real declaration view — a claimed

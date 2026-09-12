@@ -206,8 +206,9 @@ detection (HYLLA §7's graphify exit condition), because graphify has communitie
   cross-artifact polysemous correctness may NOT be claimed until E8 lands.
 - **GDD** — edits on a PAIRED COPY only, never live state; user-declared grouping; files-first merge
   then ingest of the merged commit; declared copy-history retention (DL-322 — the normative home is
-  SPEC DES-160, INV-177, INV-181). Whether today's in-place working-band machinery survives inside the
-  copy is OPEN (DL-322 item 5) and needs its investigation. **Until the copy ships, ingest MUST refuse on
+  SPEC DES-160, INV-177, INV-181). DL-323 item 4 RULED the band lifecycle out of the copy and the
+  edit-safety primitives in (KEEP-PART, on the investigation at
+  `docs/evidence/GDD_WORKING_BAND_KEEP_OR_REPLACE_2026-09-11.md`). **Until the copy ships, ingest MUST refuse on
   working rows (DL-234); the shipped pipeline still DELETES them** (`reconcile_working_band`, called from
   `crates/hylla-ingest/src/pipeline.rs`) — never re-ingest an artifact with an open GDD session. Derive
   current conformance from the code. **GDD is for developing ANYTHING, not code that tolerates
