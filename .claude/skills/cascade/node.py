@@ -851,13 +851,95 @@ def cmd_outcome(a):
     for item in evidence:
         if BACKTICK_RUN.search(item):
             die("--evidence contains a backtick pair; a shell may already "
-                "have eaten its contents. Use --evidence-file.")
+                "have eaten its contents. Use --evidence-file or --evidence-stdin.")
     for path in (a.evidence_file or []):
         evidence.append(
             pathlib.Path(path).read_text(encoding="utf-8").rstrip("\n"))
+    # STDIN so the GRADING AGENT lands its own verdict. A lens holds no file-write tool and
+    # its verdict is full of backticked `file:line`, so the inline route eats them and the
+    # file route needs a file it cannot create — between them they force a human relay, and
+    # a relay is where a finding gets summarized into something its author did not say.
+    # A pipe traverses no shell word-splitting, so the bytes arrive as written.
+    if getattr(a, "evidence_stdin", False):
+        piped = sys.stdin.read().rstrip("\n")
+        if not piped.strip():
+            die("--evidence-stdin read nothing. A verdict that reached this writer empty is "
+                "a FAILED run, never a silent pass: re-run the lens and pipe its text.")
+        evidence.append(piped)
     n["outcome"] = {"verdict": a.verdict, "evidence": evidence, "ts": a.ts}
     n["status"] = a.status
     save(f, n)
+
+
+def cmd_show(a):
+    """Read a record WITHOUT reading its file — the only read path agents need.
+
+    WHY A READ VERB EXISTS AT ALL: a lens must see the contract it grades and the findings
+    already recorded against it, and without this it reaches for `jq` or reads the whole
+    file. A record carrying a long comment archive then costs the lens most of its context
+    before it has looked at one byte of source, and what it does read arrives shaped by
+    whatever query it improvised. Both failures are invisible in the verdict.
+
+    COMMENTS ARE TAIL-FIRST AND BOUNDED, because the useful ones are the recent ones and an
+    unbounded dump is the context bloat this verb exists to stop. `--comments 0` omits them.
+    """
+    _, n = load(pathlib.Path(a.dir), a.id)
+    fields = a.fields.split(",") if a.fields else [
+        "id", "kind", "structural_type", "status", "parent", "blocked_by", "title",
+        "objective", "acceptance", "validation_plan", "paths", "crates", "unknowns",
+        "seams", "context_blocks", "sizing", "outcome", "superseded_by"]
+    out = {k: n[k] for k in fields if k in n}
+    comments = n.get("comments") or []
+    if a.comments:
+        out["comments"] = comments[-a.comments:]
+    out["comments_total"] = len(comments)
+    print(json.dumps(out, indent=2, ensure_ascii=False))
+
+
+def cmd_prune(a):
+    """Retire the children a refuting lens FAULTED, and only those.
+
+    A refuted planner usually leaves real work standing beside the wrong work. Killing the
+    whole subtree throws away contracts the lens never faulted and makes the next planner
+    start from nothing; keeping all of it leaves the tree advertising work that must not
+    happen, which is worse than clutter — a builder can be dispatched at it.
+
+    So the caller names the ids, and every id must be traceable to the refutation: this verb
+    REQUIRES the twin whose verdict justifies the retirement, refuses a twin that did not
+    refute, and writes that twin's id into each child it retires. A retirement nobody can
+    trace back to a finding is indistinguishable from losing work by accident.
+    """
+    d = pathlib.Path(a.dir)
+    _, twin = load(d, a.by_twin)
+    if not str(twin.get("kind", "")).startswith("qa"):
+        die(f"--by-twin {a.by_twin} is kind {twin.get('kind')!r}, not a QA lens. Only a lens "
+            f"verdict justifies retiring planned work.")
+    verdict = ((twin.get("outcome") or {}).get("verdict") or "").strip().lower()
+    if verdict in SEALING or not verdict:
+        die(f"--by-twin {a.by_twin} carries verdict {verdict!r}. Pruning is justified by a "
+            f"REFUTATION; a passing or ungraded lens retires nothing.")
+    retired = []
+    for nid in a.ids:
+        f, n = load(d, nid)
+        if n.get("parent") != a.parent:
+            die(f"{nid} has parent {n.get('parent')!r}, not {a.parent!r}. This verb prunes a "
+                f"named planner's own children so a wrong id cannot reach across the tree.")
+        if n.get("status") in ("complete", "failed"):
+            die(f"{nid} is already {n.get('status')!r} — terminal, so pruning it would rewrite "
+                f"history rather than retire live work.")
+        _refuse_terminal_with_live_dependents(d, nid, "failed")
+        n["status"] = "failed"
+        n.setdefault("comments", []).append({
+            "ts": a.ts, "author": "cascade-prune",
+            "body": f"RETIRED as faulted work. {a.by_twin} refuted {a.parent}, and this child "
+                    f"is one the verdict named as wrong. Its siblings the verdict did NOT fault "
+                    f"stay live so the replacement planner does not restart from nothing. "
+                    f"Reason recorded by the orchestrator: {a.reason}"})
+        save(f, n)
+        retired.append(nid)
+    print(f"retired {len(retired)} faulted child(ren) of {a.parent}: {', '.join(retired)}")
+    print(f"justified by {a.by_twin} (verdict {verdict}); every sibling it did not fault is "
+          f"untouched and still available to the replacement planner")
 
 
 def _size_smells(a) -> list:
@@ -1489,7 +1571,26 @@ o.add_argument("--status", required=True)
 o.add_argument("--ts", required=True)
 o.add_argument("--evidence", action="append")
 o.add_argument("--evidence-file", dest="evidence_file", action="append")
+o.add_argument("--evidence-stdin", dest="evidence_stdin", action="store_true",
+               help="read the verdict text from stdin, so the grading agent lands its own "
+                    "words with no intermediate file and no shell substitution")
 o.set_defaults(fn=cmd_outcome)
+
+sh = common(sub.add_parser("show"))
+sh.add_argument("--fields", help="comma-separated field names; default is the contract set")
+sh.add_argument("--comments", type=int, default=3,
+                help="how many trailing comments to include (0 for none); the total is always "
+                     "reported so a reader knows what was withheld")
+sh.set_defaults(fn=cmd_show)
+
+pr = common(sub.add_parser("prune"))
+pr.add_argument("--parent", required=True, help="the refuted planner whose children these are")
+pr.add_argument("--by-twin", dest="by_twin", required=True,
+                help="the QA twin whose REFUTING verdict justifies the retirement")
+pr.add_argument("--ids", nargs="+", required=True, help="the faulted children, and only those")
+pr.add_argument("--reason", required=True)
+pr.add_argument("--ts", required=True)
+pr.set_defaults(fn=cmd_prune)
 
 z = common(sub.add_parser("sizing"))
 z.add_argument("--prod-symbols", dest="prod_symbols", type=int, required=True)

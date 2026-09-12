@@ -257,7 +257,10 @@ VERB_FILL = {"cascade": "fx", "structural_type": "droplet", "kind": "build", "ti
              "prod_symbols": "1", "prod_loc": "1", "test_loc": "1", "prod_files": "1",
              "repaired": "deleted the second conjunct", "residual": "no lens has re-graded",
              "frm": "synthesized", "to": "SYNTHESIZED", "field": "objective",
-             "context_block": "ref=x.rs:1,anchor_state=new"}
+             "context_block": "ref=x.rs:1,anchor_state=new",
+             "parent": "PC-B1", "by_twin": "PC-B1-plan-qa-falsification",
+             "ids": "PC-B2", "reason": "the verdict faulted this child by id",
+             "fields": "id,status", "comments": "0"}
 
 
 _SPELLINGS = {}
