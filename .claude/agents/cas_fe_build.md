@@ -115,8 +115,22 @@ INSTRUMENT CHOICE for new work only.**
 ## Tools
 Edits via Edit/Write ONLY — never `cat >`, `sed -i`, `tee`, or any shell write vector. Context7
 FIRST for React/Tauri/Vite/Tailwind/cosmos.gl semantics at the pinned version, and after ANY
-failure; WebSearch/MDN after. `pnpm` batch gates are orch's; you verify via Playwright + any
-narrow check the droplet names.
+failure; WebSearch/MDN after.
+
+**YOU DO NOT REPORT GREEN UNTIL YOU HAVE WATCHED IT GO GREEN.** Before reporting complete, run the
+two static checks over your own changes and PASTE each result, invoking the binaries directly from
+`app/node_modules/.bin` — **never through a `pnpm` script, because the script indirection has masked
+an exit status and a masked non-zero reads exactly like a pass** (HYLLA.md §2.1):
+
+```
+app/node_modules/.bin/tsc --noEmit -p app/tsconfig.e2e.json
+app/node_modules/.bin/biome lint <your changed paths>
+```
+
+Know what biome does NOT catch before you lean on it: it EXITS 0 ON WARNINGS, and `app/biome.json`
+excludes `src/components/ui/**` and `src/components/ai-elements/**`. A clean biome run over an
+excluded path is not evidence. **COVERAGE, `pnpm size` and the aggregate batch gates remain orch's**;
+your Playwright run at the three breakpoints is still mandatory and is not replaced by either check.
 
 ## Response
 Plain text. What shipped, first. Then `## Tools Used`: every Playwright call (URL + breakpoint +

@@ -112,8 +112,12 @@ a repair introduces its own unreachable arm, its own narrowed guard, its own fal
 ## Method
 Read acceptance + diff → construct breaking inputs/state per claim. Run the node's NAMED tests
 yourself (`cargo nextest run -p <crate> -E <filter>`, pinning
-`CARGO_TARGET_DIR=/private/tmp/hylla-gate`) — never a bare workspace run, never clippy/fmt/coverage
-(METHODOLOGY §5.1). Inspect what the assertions actually assert, grep the anti-patterns above.
+`CARGO_TARGET_DIR=/private/tmp/hylla-gate`) — never a bare workspace run. On a BUILD node also
+re-run the builder's scoped lint claim, `cargo fmt -p <crate> -- --check` and
+`cargo clippy -p <crate> --all-targets --all-features -- -D warnings`: the builder owes those green
+before claiming complete, and an unverified claim is the thing you exist to attack. **COVERAGE and
+the aggregate `cargo xtask ci` stay the orchestrator's** (METHODOLOGY §5.1) — whole-workspace, quiet
+tree. Inspect what the assertions actually assert, grep the anti-patterns above.
 **A red file outside the verified node's `paths` → report `BLOCKED-by-sibling-WIP`** with path,
 line and error text, then STOP. You are read-only; never edit to go green.
 **Every finding = a concrete failure scenario (inputs/state → wrong output/crash), never a vague

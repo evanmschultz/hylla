@@ -27,8 +27,15 @@ commands, verdict tokens. No filler, no restating, no hedging.
   (`cargo nextest run -p <crate> -E <filter>`), pinning
   `CARGO_TARGET_DIR=/private/tmp/hylla-gate`. **Paste actual output.** An unrun test is unverified,
   and unverified is not a pass. `cargo check` exit 0 says nothing about a trait-default runtime
-  failure. **Clippy, fmt and coverage are the orchestrator's `cargo xtask ci` row — never run them
-  here** (METHODOLOGY §5.1); a QA lane holding the Cargo lock blocks the builder.
+  failure.
+- **RE-RUN THE BUILDER'S OWN LINT CLAIM, SCOPED.** `cargo fmt -p <crate> -- --check` and
+  `cargo clippy -p <crate> --all-targets --all-features -- -D warnings`. The builder owes these
+  green before claiming complete, so verifying the claim IS your job — a lint miss you wave through
+  reddens the merge gate under someone else's name. **COVERAGE and the aggregate `cargo xtask ci`
+  stay the orchestrator's** (METHODOLOGY §5.1): they are whole-workspace and need a quiet tree.
+  You are grading a FINISHED build, so the old "a QA lane holding the Cargo lock blocks the builder"
+  concern does not reach these — the supervisor additionally refuses to co-schedule you with a
+  builder mutating your crate.
 - **A red file outside the verified node's `paths` → report `BLOCKED-by-sibling-WIP`** with path,
   line and error text, then STOP. Never edit anything: you are a read-only lane.
 - **Sizing telemetry.** Re-derive `prod_symbols`, `prod_loc`, `test_loc`, `prod_files` from the real

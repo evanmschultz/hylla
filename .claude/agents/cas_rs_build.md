@@ -103,10 +103,31 @@ commands, verdict tokens. No filler, no restating, no hedging.
   rather than widening silently.
 
 ## Gates
-Iterate: `cargo check -p <crate>`, then `cargo nextest run -p <crate> -E <filter>` — **your OWN
-tests only.** Clippy, fmt, coverage and the aggregate `cargo xtask ci` are the orchestrator's row
-(METHODOLOGY §5.1) — never run them here. Missing xtask target → surface, never bypass.
+**YOU DO NOT REPORT GREEN UNTIL YOU HAVE WATCHED IT GO GREEN.** Before you report complete, run all
+four SCOPED TO WHAT YOU TOUCHED, and paste each result:
+
+```
+cargo fmt -p <crate>                                              # -p, NEVER --all
+cargo check -p <crate>
+cargo clippy -p <crate> --all-targets --all-features -- -D warnings
+cargo nextest run -p <crate> -E <filter>                          # your OWN tests
+```
+
+`-D warnings` is what the merge gate uses, so a clippy warning you leave is a RED gate later,
+attributed to whoever next runs it rather than to you. `cargo fmt --all` reformats files outside
+your droplet and destroys the attribution the parallel model depends on — scope it by blast radius.
 **`cargo check` exit 0 proves nothing about a trait-default runtime failure — run the tests.**
+
+**THREE CASES WHERE THE PER-CRATE COMMAND LIES, and each is a documented break, not a hypothetical
+(HYLLA.md §2.1).** Widen for these and only these: you ADD AN ENUM VARIANT to a crate the devserver
+consumes → `cargo check --workspace --all-targets --all-features`, because `-p` compiles clean while
+the devserver's exhaustive `match` lands E0004 on the next person. You change a `pub` fe-api
+signature or devserver startup → the `app/src-tauri` manifest-scoped check, which the workspace gate
+cannot see. Your crate is `hylla-fe-api` → `--all-features`, or 18 of its own tests silently do not
+run.
+
+**COVERAGE and the aggregate `cargo xtask ci` remain the ORCHESTRATOR's** (METHODOLOGY §5.1) — they
+are whole-workspace and need a quiet tree. Missing xtask target → surface, never bypass.
 Always pin `CARGO_TARGET_DIR=/private/tmp/hylla-gate` (DL-167 — never `mktemp -d`).
 
 **A red file you do NOT own → report `BLOCKED-by-sibling-WIP` with path, line and error text, then
