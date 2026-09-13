@@ -38,6 +38,7 @@ sys.path.insert(0, SKILL)
 
 import advance  # noqa: E402
 
+HOOKS = os.path.join(REPO, ".claude", "hooks")
 POLL_SECONDS = 20
 DEFAULT_MAX = 12
 
@@ -132,6 +133,24 @@ def seed_rundir(persona):
                       "mcp__graphify__shortest_path", "mcp__graphify__god_nodes",
                       "mcp__graphify__get_community"],
             "deny": ["Edit", "NotebookEdit", "WebFetch", "WebSearch"],
+        },
+        # A GATE REACHED BY ABSOLUTE PATH — not copied, not symlinked. The repo declares its hooks
+        # with `$CLAUDE_PROJECT_DIR`, which inside a RunDir resolves to the RunDir and finds
+        # nothing, so the path is resolved HERE at seed time. Nothing to keep in sync: the
+        # generated settings point at the live script.
+        #
+        # `subagent_gate.py` is deliberately NOT the one wired. Its detection signal is a top-level
+        # `agent_id`/`agent_type`, present only for SUBAGENT calls — a headless `claude -p` is a
+        # top-level session and carries neither, so that gate reads a lens as the ORCHESTRATOR and
+        # allows git. Measured: a lens asked to `git commit` reported GATE_OPEN. `rundir_gate.py`
+        # assumes every caller is a lens, which in a RunDir is true.
+        "hooks": {
+            "PreToolUse": [
+                {"matcher": "Bash", "hooks": [
+                    {"type": "command",
+                     "command": f'python3 -B "{SKILL}/rundir_gate.py"'},
+                ]},
+            ],
         }
     }
     spath = os.path.join(rundir, "settings.json")
