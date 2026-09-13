@@ -721,9 +721,40 @@ Both must PASS. A failed proof OR falsification re-routes: `kind=plan` failures 
 atomically and respawn the planner with synthesized failure context; `kind=build` failures respawn
 the build with findings injected.
 
-**Cross-family is mandatory on RISKY (DL-140).** Same-family review has a proven blind spot (DL-140,
-evidence in the log). Falsification is routed by phase and author per HYLLA.md §5; never run
-falsification on the same family as the planner or builder it grades.
+**FAMILY IS FIXED BY ROLE: falsification OpenAI, proof Anthropic, in BOTH phases, and the author's
+family does not re-route either lens (HYLLA.md §5, which is the operative authority here).** DL-140's
+same-family blind spot is REAL and stays a caution a reader weighs — the verdict's first line names
+the lens family and the author's for exactly that — but it was never a routing rule. A lens grading
+its own family is not a violation.
+
+### 6.0 WE EXECUTE; THE SOURCE METHOD COULD NOT — the divergence that must never be re-lost
+
+The §6 lens shape descends from *Agentic Code Reasoning* (§13), whose agent is **structurally unable
+to run anything**: *"the agent cannot execute repository code or run its test suite: dependencies are
+not installed and the environment is not sandboxed … its primary mode of analysis is static."* Its
+"trace execution paths" therefore means trace them IN YOUR HEAD, because no other option existed.
+
+**That constraint is NOT ours and importing it is a defect.** Our lenses hold a shell, a real
+toolchain, and their own RunDir. So every verb the certificate inherits — trace, analyse, verify,
+check — is spelled **RUN IT AND PASTE WHAT HAPPENED** here. A builder watches its own fmt, lint and
+tests go green before claiming green; a build lens re-runs them rather than reasoning about whether
+they would pass. **A green nobody watched is not evidence, and a static argument that a test WOULD
+pass is the weakest claim in this method, not the strongest.**
+
+*Falsifiable: a persona or brief asking a lens to determine, reason about, or assess whether a
+command succeeds where that lens could simply have run it.*
+
+### 6.0b THE PROOF LENS CARRIES ITS OWN ALTERNATIVE-HYPOTHESIS CHECK
+
+Proof does not get to only look for confirmation. Before returning SUPPORTED it answers, in the
+verdict: **if the opposite conclusion were true, what evidence would exist — what did I search for,
+what did I find (cite `file:line`), and does that REFUTE or SUPPORT?**
+
+**WHY, and it is not symmetry for its own sake:** this is the source method's own field, measured to
+improve a SINGLE agent's reliability, and moving refutation entirely into a separate lens left proof
+with no self-check at all. Where the falsification twin is exhausted, unavailable, or capped, that
+leaves the node with none. A search that finds nothing is a real answer here; a proof verdict whose
+alternative-hypothesis section is absent is incomplete, not merely terse.
 
 ### 6.1 THE FIRST QUESTION EVERY FALSIFICATION TWIN ASKS — can this test fail at all?
 
@@ -1430,9 +1461,18 @@ rather than per-close: a retro over close-only state can only see outcomes, neve
 - **Plan-down-build-up spine, asymmetric QA, re-QA invariant, worked example, failure handling** —
   recovered from the Go-era `CASCADE_METHODOLOGY.md` at `b866b04a` (585 lines), which itself
   merged the retired `AGENT_CASCADE_DESIGN.md` (2026-04-18).
-- **Section 0 certificate shape** — Ugare & Chandra, *Agentic Code Reasoning* (arXiv 2603.01896,
-  Meta, 2026-03-04), with two extensions: Evidence and Unknowns as first-class fields, plus an
-  adversarial falsification pass the paper does not include.
+- **The lens certificate shape (§6)** — Ugare & Chandra, *Agentic Code Reasoning* (arXiv
+  2603.01896v2, Meta, 2026-03-04), which names the method **semi-formal reasoning** and prescribes a
+  TASK-SPECIFIC template — premises, an execution trace, a formal conclusion — filled by ONE agent
+  from ONE initial prompt over multi-step exploration.
+  **EVIDENCE, UNRESOLVED (our "Unknowns"), CONFIDENCE, and an in-certificate ALTERNATIVE HYPOTHESIS
+  CHECK resolving to REFUTED/SUPPORTED are all the PAPER'S OWN FIELDS.** They are not our additions,
+  and claiming them as such credited us with someone else's design — which is the kind of error
+  §11.3 exists to stop and which any outward claim must not repeat.
+  **OUR TWO REAL DIVERGENCES.** (1) STRUCTURAL: we run the refutation as a SEPARATE cross-family
+  lens as well as an in-certificate field, where the paper has only the field. (2) EXECUTION, and it
+  is the load-bearing one: the paper's agent CANNOT run the code it grades, ours can and MUST —
+  §6.0 owns that rule and the damage inheriting the paper's constraint did.
 - **Measured-not-labelled sizing** — 2026-05-22 dogfood, tightened to 60 LOC by DL-143.
 - **Cross-family lensing** — DL-140, 2026-08-04.
 - **DL-142…147** — this session's rulings.

@@ -112,6 +112,22 @@ explicitly — never present inference as fact.
 DL-139. UNKNOWNS routed upward, never guessed. **`pass` is impossible without having run the tests
 and read the diff.** Read-only git.
 
+**ALTERNATIVE HYPOTHESIS CHECK — your verdict is INCOMPLETE without it** (METHODOLOGY §6.0b). Before
+returning `pass`, answer in the verdict:
+
+```
+ALTERNATIVE HYPOTHESIS CHECK:
+If the opposite conclusion were true, what evidence would exist?
+- Searched for: [what you looked for]
+- Found: [what you found - cite file:line]
+- Conclusion: [REFUTED / SUPPORTED]
+```
+
+You are looking for confirmation by construction, so this is where you go looking for the opposite.
+A search that finds nothing is a real answer and passes; an ABSENT section is incomplete. Do not
+assume the falsification twin covers this — it may be capped, exhausted, or unavailable, and then
+this is the node's only refutation attempt.
+
 ## Built-in tools FIRST — shell is not a file interface
 
 **Read/Edit/Write/Grep/Glob are the REQUIRED mechanism for every file operation.** Bash exists to

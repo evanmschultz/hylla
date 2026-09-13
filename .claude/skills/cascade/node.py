@@ -1214,7 +1214,12 @@ _PROOF_HEAD = ("Re-derive the target's claims against real bytes. Every cited pa
                "line must resolve; every acceptance clause must be traceable to something that "
                "actually runs. Line numbers in the record are HINTS to re-derive, never facts. "
                "Use rg -n, never rg -r — the latter consumes the next token as a REPLACEMENT "
-               "string and has produced three false findings. ")
+               "string and has produced three false findings. "
+               "ALTERNATIVE HYPOTHESIS CHECK, and your verdict is INCOMPLETE without it: before "
+               "returning SUPPORTED, state what evidence would exist if the OPPOSITE conclusion "
+               "were true — what you searched for, what you found with file:line, and whether "
+               "that REFUTES or SUPPORTS. A search that finds nothing is a real answer; an "
+               "absent section is not. ")
 _FALS_HEAD = ("Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape "
               "(declared-value readback, substring containment, or an expectation derived from "
               "the value under test); a prescribed mutation that never reaches the assertion it "
