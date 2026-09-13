@@ -165,8 +165,12 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
         cycle += 1
         rows = plan_work(dirs, only)
         halting = [r for r in rows if r[1] in ("capped", "stuck")]
+        # KEYED BY (bucket, node), NOT node. A node that was dispatched as `lens_pair` and comes
+        # back REFUTED must be offered again as `repair` — that follow-up is the whole reason this
+        # loop exists. Keying on node alone marked it done forever and the supervisor reported
+        # "nothing actionable" while two fresh refutations sat unrepaired. Measured.
         actionable = [r for r in rows if r[1] in ("lens_pair", "repair", "decompose")
-                      and r[2] not in launched]
+                      and (r[1], r[2]) not in launched]
 
         state = {
             "cycle": cycle, "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -230,7 +234,7 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                         print(f"DRY lens-opus   {node}  ({persona})")
                     did = True
                 if did:
-                    launched.add(node)
+                    launched.add((bucket, node))
             else:
                 bp, err = render_brief(rel, node, ["--persona", "planner", "--codex"], scratch,
                                        "Supervised dispatch. If this node is genuinely atomic or its "
@@ -240,13 +244,13 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                                        launch_codex("gpt-6-astra", bp,
                                                     os.path.join(scratch, f"sup_{node}"), scratch),
                                        None, None))
-                    launched.add(node)
+                    launched.add((bucket, node))
                 elif err:
                     finished.append({"node": node, "result": f"brief failed: {err}"})
-                    launched.add(node)
+                    launched.add((bucket, node))
                 elif dry:
                     print(f"DRY {bucket:10} {node}")
-                    launched.add(node)
+                    launched.add((bucket, node))
 
         if dry:
             stop_reason = "dry run — nothing launched"
