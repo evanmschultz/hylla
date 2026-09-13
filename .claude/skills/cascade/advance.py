@@ -199,7 +199,13 @@ def classify(recs: dict) -> dict:
             # droplet, routine included, and the deterministic gate is a FLOOR that catches compile
             # and test failure and nothing else — it never substituted for the lens. Firing this
             # from the record rather than from someone noticing is the whole point of the loop.
-            elif n.get("status") == "complete":
+            # THE BUILDER IS DONE WHEN IT HAS A VERDICT, NOT WHEN THE NODE IS CLOSED — and the two
+            # are not the same state. `node.py` REFUSES to close a build whose build-QA twins have
+            # no verdict (DL-213), so waiting for `complete` here meant the twins could never be
+            # offered and the droplet sat at rest forever. The orchestrator records the builder's
+            # outcome at `in_progress`; the lenses then run; only then does the node close.
+            elif n.get("status") == "complete" or (
+                n.get("status") == "in_progress" and n.get("outcome")):
                 bpid, bprec = latest(recs, nid, "proof", "build")
                 bfid, bfrec = latest(recs, nid, "falsification", "build")
                 if not bprec or not bfrec:
