@@ -518,10 +518,21 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                         print(f"DRY lens-opus   {node}  ({persona})")
                     launched.add(("lens_opus", node))
             else:
+                # A REPAIR IS NOT A DECOMPOSITION, and the planner persona decomposes by default.
+                # Measured: three repairs dispatched on the generic planner note minted 59 children
+                # against a contract no lens had graded. The instruction has to be unconditional
+                # here — "if genuinely atomic" reads as permission to judge otherwise.
+                if bucket == "repair":
+                    note = ("Supervised REPAIR. Fix THIS record against the finding quoted above — "
+                            "`node.py replace`/`amend`/`block`/`unblock`/`anchor` on this node and "
+                            "nothing else. CREATE NO CHILDREN. Decomposing here mints work against "
+                            "a contract no lens has graded. If the finding cannot be repaired "
+                            "without new children, say so and STOP; that is the orchestrator's call.")
+                else:
+                    note = ("Supervised dispatch. If this node is genuinely atomic or its "
+                            "producers do not exist, create NO children and say so.")
                 bp, err = render_brief(rel, node, ["--persona", "planner", "--codex"], scratch,
-                                       "Supervised dispatch. If this node is genuinely atomic or its "
-                                       "producers do not exist, create NO children and say so.",
-                                       tag="plan")
+                                       note, tag="plan")
                 if bp and not dry:
                     running.append(Job(bucket, node, "astra",
                                        launch_codex("gpt-6-astra", bp,
