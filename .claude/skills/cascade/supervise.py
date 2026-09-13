@@ -180,11 +180,13 @@ def render_brief(cascade_rel, node, persona_flag, scratch, note):
     return path, None
 
 
-def plan_work(dirs, only):
+def plan_work(dirs, only, recs_by_dir):
     """The frontier across every cascade, as (cascade_dir, bucket, node, extra) rows."""
     rows = []
     for d in dirs:
-        buckets = advance.classify(advance.load(d))
+        recs = advance.load(d)
+        recs_by_dir[d] = recs
+        buckets = advance.classify(recs)
         for bucket in ("lens_pair", "repair", "decompose"):
             if only and bucket not in only:
                 continue
@@ -206,11 +208,12 @@ def write_status(path, state):
 
 def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
     running, launched, finished, stop_reason = [], set(), [], None
+    recs_by_dir = {}
     cycle = 0
 
     while True:
         cycle += 1
-        rows = plan_work(dirs, only)
+        rows = plan_work(dirs, only, recs_by_dir)
         halting = [r for r in rows if r[1] in ("capped", "stuck")]
         # KEYED BY (bucket, node), NOT node. A node that was dispatched as `lens_pair` and comes
         # back REFUTED must be offered again as `repair` — that follow-up is the whole reason this
@@ -281,7 +284,14 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                     elif dry:
                         print(f"DRY lens-sol    {node}")
                     launched.add(("lens_sol", node))
-                if pid and not fid:
+                # PHASE DECIDES WHETHER THE PAIR MUST SERIALIZE. The hazard is a mutator running
+                # beside something executing that crate's SUITE — measured on a BUILD droplet, where
+                # the proof twin was running `cargo nextest run -p hylla-config` and watched four of
+                # Sol's mutations land. At PLAN phase neither twin runs a suite and there is usually
+                # no code to mutate yet, so serializing there buys no safety and halves the pair's
+                # parallelism. Build-QA keeps the serializer; plan-QA does not need it.
+                target_is_build = recs_by_dir[d].get(node, {}).get("kind") == "build"
+                if pid and (not fid or not target_is_build):
                     persona = ("cas_fe_qa_proof" if "-FE" in node or "FE-" in node
                                else "cas_rs_qa_proof")
                     bp, err = render_brief(
