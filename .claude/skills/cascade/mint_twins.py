@@ -43,10 +43,14 @@ made = skipped = failed = 0
 # A phase grades the node kind that PRODUCED it: plan-QA grades planners, build-QA grades the
 # droplets a builder took. Filtering on "plan" alone left every build droplet lensless, which is
 # the DL-213 obligation silently unmet rather than reported.
-TARGET_KIND = {"plan": "plan", "build": "build"}[phase]
+# A SEAL IS A PLANNING-PHASE GATE AND OWES BOTH LENSES (DL-212, methodology §3 step 2), but no
+# tooling path minted them: this filter took `plan` only, and `retwin` refuses a non-lens. The seal
+# is the one dispatch that gates every builder in a cascade, so leaving it lensless is the most
+# expensive omission the set can have.
+TARGET_KIND = {"plan": ("plan", "seal"), "build": ("build",)}[phase]
 
 for nid, n in sorted(records.items()):
-    if n.get("kind") != TARGET_KIND:
+    if n.get("kind") not in TARGET_KIND:
         continue
     if only and nid not in only:
         continue

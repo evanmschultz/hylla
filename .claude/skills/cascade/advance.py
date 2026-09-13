@@ -161,8 +161,13 @@ def classify(recs: dict) -> dict:
             # A DISCHARGED REFUTATION IS TERMINAL BUT SATISFIED — the finding was repaired at bytes
             # past DL-237's cap, where no rerun exists. Reading it as unmet holds the seal shut
             # forever on work that is genuinely done.
+            # ITS OWN TWINS ARE NOT PREREQUISITES. `check_nodes` requires the seal to block on every
+            # plan-QA twin INCLUDING its own pair, so counting those as unmet makes a correctly
+            # wired seal permanently unready — it would wait on the lenses whose whole job is to
+            # grade it.
             if [b for b in blockers
-                if recs.get(b, {}).get("status") != "complete"
+                if not b.startswith(f"{nid}-")
+                and recs.get(b, {}).get("status") != "complete"
                 and not recs.get(b, {}).get("discharged")]:
                 continue  # planning still open; the seal is correctly waiting
             pid, prec = latest(recs, nid, "proof")
