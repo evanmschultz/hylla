@@ -26,6 +26,7 @@ IT NEVER WRITES A RECORD. Agents write their own outcomes; this only launches th
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -66,9 +67,10 @@ def persona_text(name: str) -> str:
 
 
 class Job:
-    def __init__(self, kind, node, family, proc, rundir, log):
+    def __init__(self, kind, node, family, proc, rundir, log, mutates=(), runs=()):
         self.kind, self.node, self.family = kind, node, family
         self.proc, self.rundir, self.log = proc, rundir, log
+        self.mutates, self.runs = frozenset(mutates), frozenset(runs)
         self.started = time.time()
 
     def done(self):
@@ -77,6 +79,46 @@ class Job:
     def row(self):
         return {"kind": self.kind, "node": self.node, "family": self.family,
                 "elapsed_s": round(time.time() - self.started), "rc": self.proc.poll()}
+
+
+_P_FLAG = re.compile(r"(?:^|\s)-p\s+([A-Za-z0-9_-]+)")
+_WORKSPACE = re.compile(r"--workspace\b|\bxtask\s+(?:ci|test|coverage|doctests)\b")
+# The whole workspace as one opaque crate: a job running it touches every lane, so it conflicts
+# with any mutator at all. A sentinel keeps that in the same set algebra as a named crate.
+ALL_CRATES = "\0workspace"
+
+
+def suite_crates(rec):
+    """Crates whose SUITE this node's validation_plan actually RUNS."""
+    plan = " ".join(str(c) for c in (rec.get("validation_plan") or []))
+    if _WORKSPACE.search(plan):
+        return {ALL_CRATES}
+    return set(_P_FLAG.findall(plan))
+
+
+def mutated_crates(rec):
+    """Crates this node WRITES. A lens writes nothing; only a build droplet mutates."""
+    if rec.get("kind") != "build":
+        return set()
+    return {c for c in (rec.get("crates") or []) if isinstance(c, str)}
+
+
+def crate_conflict(mutates, runs, jobs):
+    """The serializer CLAUDE.md §3 names: never co-schedule a builder MUTATING a crate with an
+    agent RUNNING that crate's suite.
+
+    THE HAZARD IS SEMANTIC, NOT THE BUILD LOCK. Cargo's lock only SLOWS concurrent crates, which
+    is why the constitution refuses to serialize on it — but a suite that compiles a half-written
+    tree reports a result about no version of the code, and it reads as a product defect. Two
+    MUTATORS on one crate are left alone: file overlap is the seal's rule, and ordering every
+    same-crate pair would serialize what the same constitution demands run wide.
+    """
+    def hits(a, b):
+        return bool(a & b) or (ALL_CRATES in a and b) or (ALL_CRATES in b and a)
+    for j in jobs:
+        if hits(mutates, j.runs) or hits(runs, j.mutates):
+            return j
+    return None
 
 
 def launch_codex(model, brief_path, out_prefix, scratch):
@@ -267,6 +309,8 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
     # falsifier mutation from a concurrent builder's WIP, so it would be a data-loss mechanism.
     baseline = tree_lines()
     cycle = 0
+    # Reported one cycle behind BY CONSTRUCTION: status is written before the dispatch loop runs.
+    deferred_last = []
 
     while True:
         cycle += 1
@@ -298,6 +342,9 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
             "actionable_now": [{"bucket": b, "node": n} for _d, b, n, _x in actionable][:40],
             "needs_human": [{"bucket": b, "node": n} for _d, b, n, _x in halting],
             "stop_reason": stop_reason,
+            # WHY SOMETHING ACTIONABLE DID NOT LAUNCH. Without this a crate-conflict deferral is
+            # indistinguishable from a stall, and the loop looks stuck while it is working.
+            "deferred_crate_conflict": deferred_last,
             "tree_drift": sorted(tree_lines() - baseline),
         }
         write_status(status_path, state)
@@ -313,8 +360,28 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
             continue
 
         slots = max_conc - len(running)
+        deferred = []
         for d, bucket, node, item in actionable[:max(0, slots)]:
             rel = os.path.relpath(d, REPO) if d.startswith(REPO) else d
+
+            # ADMISSION, BEFORE ANY LAUNCH. A builder MUTATING a crate must never run beside an
+            # agent EXECUTING that crate's suite (CLAUDE.md §3). Deferring here rather than
+            # ordering it in the plan is deliberate: a `blocked_by` would serialize the pair for
+            # the whole cascade, where the hazard lasts only as long as both are in flight.
+            # The row stays actionable and is offered again next cycle — nothing is dropped.
+            _rec = recs_by_dir[d].get(node, {})
+            if bucket == "builder":
+                _mut, _runs = mutated_crates(_rec), suite_crates(_rec)
+            elif bucket == "build_qa":
+                _mut, _runs = set(), suite_crates(_rec)  # a lens executes; it does not write
+            else:
+                _mut, _runs = set(), set()  # planners and plan lenses run no suite
+            _clash = crate_conflict(_mut, _runs, running)
+            if _clash:
+                deferred.append({"node": node, "bucket": bucket,
+                                 "behind": _clash.node, "behind_kind": _clash.kind})
+                continue
+
             if bucket == "build_qa":
                 # FAMILY IS FIXED BY ROLE, IN BOTH PHASES: falsification OpenAI, proof Anthropic.
                 # The author's family does NOT re-route either lens — Sol falsifying a droplet Sol
@@ -340,7 +407,8 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                         running.append(Job("build-qa-sol", node, "sol",
                                            launch_codex("gpt-5.6-sol", bp,
                                                         os.path.join(scratch, f"sup_{bfid}"),
-                                                        scratch), None, None))
+                                                        scratch), None, None,
+                                           mutates=_mut, runs=_runs))
                     elif err:
                         finished.append({"node": node, "result": f"build-qa sol brief failed: {err}"})
                     elif dry:
@@ -359,7 +427,8 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                     if bp and not dry:
                         log = os.path.join(scratch, f"sup_{bpid}.claude.json")
                         proc, rundir = launch_claude(persona, bp, log)
-                        running.append(Job("build-qa-opus", node, "opus", proc, rundir, log))
+                        running.append(Job("build-qa-opus", node, "opus", proc, rundir, log,
+                                           mutates=_mut, runs=_runs))
                     elif err:
                         finished.append({"node": node, "result": f"build-qa opus brief failed: {err}"})
                     elif dry:
@@ -437,7 +506,7 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                     running.append(Job(bucket, node, "astra",
                                        launch_codex("gpt-6-astra", bp,
                                                     os.path.join(scratch, f"sup_{node}"), scratch),
-                                       None, None))
+                                       None, None, mutates=_mut, runs=_runs))
                     launched.add((bucket, node))
                 elif err:
                     finished.append({"node": node, "result": f"brief failed: {err}"})
@@ -446,6 +515,7 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                     print(f"DRY {bucket:10} {node}")
                     launched.add((bucket, node))
 
+        deferred_last = deferred
         if dry:
             stop_reason = "dry run — nothing launched"
             continue
