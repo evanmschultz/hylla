@@ -169,7 +169,7 @@ disagreement is the signal. A REPAIR to an existing record goes through `node.py
 
 CODEX = """Lead with `VERDICT: SUPPORTED` or `VERDICT: REFUTED` on line one. Keep it short — earlier broad runs ran out of budget before reporting, so scope discipline beats breadth. Give each finding its own severity (BLOCKING / MAJOR / MINOR).
 
-Write access exists for cargo artifacts and for falsifier mutations you restore. REVERT EVERY MUTATION and confirm with `git status --short`."""
+You mutate NOTHING you do not restore in the same run. If you ran a falsifier mutation, revert it and confirm with `git status --short`."""
 
 
 def para(title, body):
@@ -220,6 +220,14 @@ def render(rec, persona, note, cascade_dir, codex=False):
         # The twin's own objective already opens with this preamble (twin_contract), so restating
         # it here would double it. Naming the lens is what the persona needs.
         out.append(para("YOUR ROLE", f"You are the {kind} lens. You are READ-ONLY on code."))
+    elif persona == "lens":
+        # RENDERING BY TARGET ID LEAVES A LENS WITH NO ROLE AT ALL. `kind` here is the TARGET's
+        # kind — `plan` — so the branch above cannot fire, and a dispatcher that renders
+        # `--id <target> --persona lens` produced a brief that never said "you are a lens", never
+        # said which lens, and carried none of the falsifier contract. Measured: every supervised
+        # Sol dispatch. It only looked fine because the caller's hand-written `--note` happened to
+        # carry the role, which is exactly the ungraded layer `brief.py` exists to remove.
+        out.append(para("YOUR ROLE", LENS_PREAMBLE["qa-falsification"]))
     if persona == "codex" or codex:
         out.append(para("REPORTING", CODEX))
 

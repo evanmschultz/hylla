@@ -199,6 +199,17 @@ def plan_work(dirs, only, recs_by_dir):
     return rows
 
 
+def tree_lines():
+    """`git status --short` as a set. Empty on any git failure — a drift check that cannot read
+    the tree must not invent drift."""
+    try:
+        r = subprocess.run(["git", "status", "--short"], capture_output=True, text=True,
+                           cwd=REPO, timeout=30)
+        return set(r.stdout.splitlines()) if r.returncode == 0 else set()
+    except Exception:
+        return set()
+
+
 def write_status(path, state):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -209,6 +220,14 @@ def write_status(path, state):
 def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
     running, launched, finished, stop_reason = [], set(), [], None
     recs_by_dir = {}
+    # ONE baseline, then a delta every poll. NOT per-job: up to --max-concurrent codex jobs share
+    # this one working tree, so a per-job before/after diff attributes every overlapping job's
+    # writes to all of them. And a per-job "after" snapshot dies with the supervisor — which is
+    # precisely the scenario that motivates the check. A baseline plus a per-cycle delta makes no
+    # attribution claim, and `write_status` lands atomically every cycle, so the last observation
+    # survives a kill. DETECTION IS THE CEILING ON PURPOSE: an auto-revert cannot tell a stranded
+    # falsifier mutation from a concurrent builder's WIP, so it would be a data-loss mechanism.
+    baseline = tree_lines()
     cycle = 0
 
     while True:
@@ -237,6 +256,7 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
             "actionable_now": [{"bucket": b, "node": n} for _d, b, n, _x in actionable][:40],
             "needs_human": [{"bucket": b, "node": n} for _d, b, n, _x in halting],
             "stop_reason": stop_reason,
+            "tree_drift": sorted(tree_lines() - baseline),
         }
         write_status(status_path, state)
 
