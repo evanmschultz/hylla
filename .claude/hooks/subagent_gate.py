@@ -1200,6 +1200,11 @@ EXEMPT_SUITES = (
     ".claude/skills/cascade/node_test.py",
     ".claude/hooks/subagent_gate_test.py",
     ".claude/hooks/agent_audit_test.py",
+    # LOWER authority than the four above, not more: pure in-process assertions over
+    # `supervise`'s crate-conflict predicates, with no write vector of any kind. Absent the
+    # pin, only the orchestrator can run it — the gate exempts every subagent from a suite it
+    # cannot name, so a QA lens whose validation_plan is this file is denied its own oracle.
+    ".claude/skills/cascade/supervise_test.py",
 )
 EXEMPT_SCRIPTS = (VALIDATOR, NODE_WRITER, RENDERER) + EXEMPT_SUITES
 # The command's own directory, from the hook payload. Set in main(). Resolves

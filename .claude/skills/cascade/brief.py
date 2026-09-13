@@ -115,7 +115,15 @@ BUILDER = """You hold `Edit`. Implement exactly this droplet and nothing adjacen
 
 You must RUN the falsifier named in the validation plan and OBSERVE it RED, then revert it. Paste the verbatim red output — a path to a results file is not evidence, because those directories are gitignored.
 
-**YOU DO NOT REPORT GREEN UNTIL YOU HAVE WATCHED IT GO GREEN.** Before you report complete, run — on the crates this droplet touched — `cargo fmt`, `cargo clippy --all-targets --all-features -D warnings`, and the validation_plan's own command, and PASTE each result. Reporting a green you inferred from a passing `cargo check` is the failure this clause exists to stop: a build-QA lens re-runs every one of these, so an unwatched claim costs a whole round rather than the minutes it would have taken you. A red you cannot clear is a BLOCKED report, which is a high-value return — never a green with a caveat.
+**YOU DO NOT REPORT GREEN UNTIL YOU HAVE WATCHED IT GO GREEN.** Before you report complete, run these on EACH crate this droplet touched, exactly as written, and PASTE each result:
+
+    cargo fmt -p <crate>
+    cargo clippy -p <crate> --all-targets --all-features -- -D warnings
+    <the validation_plan's own command>
+
+The `--` before `-D warnings` is REQUIRED — without it cargo consumes the flag itself and dies `error: unexpected argument '-D' found`, which looks like a broken droplet rather than a broken command. `-p` is equally required: at this workspace root a bare `cargo fmt` reformats every member, including files other builders hold open right now.
+
+Reporting a green you inferred from a passing `cargo check` is the failure this clause exists to stop: a build-QA lens re-runs every one of these, so an unwatched claim costs a whole round rather than the minutes it would have taken you. A red you cannot clear is a BLOCKED report, which is a high-value return — never a green with a caveat.
 
 If the droplet cannot be built as specified — no single observable serves the acceptance, an INERT change would satisfy it, the oracle is a suite rather than a named assertion, or the droplet cannot build and lint clean alone — STOP and report BLOCKED with the reason. BLOCKED is a high-value return, not a failure."""
 

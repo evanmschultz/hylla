@@ -727,19 +727,17 @@ same-family blind spot is REAL and stays a caution a reader weighs — the verdi
 the lens family and the author's for exactly that — but it was never a routing rule. A lens grading
 its own family is not a violation.
 
-### 6.0 WE EXECUTE; THE SOURCE METHOD COULD NOT — the divergence that must never be re-lost
+### 6.0 WE RUN IT — trace, analyse and verify all mean execute here
 
-The §6 lens shape descends from *Agentic Code Reasoning* (§13), whose agent is **structurally unable
-to run anything**: *"the agent cannot execute repository code or run its test suite: dependencies are
-not installed and the environment is not sandboxed … its primary mode of analysis is static."* Its
-"trace execution paths" therefore means trace them IN YOUR HEAD, because no other option existed.
+Our agents hold a shell, a real toolchain and their own RunDir, so every verb in a lens contract —
+trace, analyse, verify, check — means **run it and paste what happened**. A builder watches its own
+fmt, lint and tests go green before claiming green. A build lens re-runs them rather than reasoning
+about whether they would pass. A green nobody watched is not evidence.
 
-**That constraint is NOT ours and importing it is a defect.** Our lenses hold a shell, a real
-toolchain, and their own RunDir. So every verb the certificate inherits — trace, analyse, verify,
-check — is spelled **RUN IT AND PASTE WHAT HAPPENED** here. A builder watches its own fmt, lint and
-tests go green before claiming green; a build lens re-runs them rather than reasoning about whether
-they would pass. **A green nobody watched is not evidence, and a static argument that a test WOULD
-pass is the weakest claim in this method, not the strongest.**
+Worth knowing, because the field names in §6 come from a method where it was not true: the paper
+§13 cites works without execution — *"the agent cannot execute repository code or run its test
+suite"* — so its trace is a static one. Ours is not, and a contract that only asks a lens to reason
+about a command it could have run is underspecified.
 
 *Falsifiable: a persona or brief asking a lens to determine, reason about, or assess whether a
 command succeeds where that lens could simply have run it.*
@@ -914,9 +912,17 @@ targets where a named defect was recorded by one lens and the node closed on the
 
 **The rule: one lens refuting IS the verdict.** A refuted target is `failed` (DL-212, terminal) and
 earns a fix droplet; it does not become complete because the other lens agreed with something else.
-The two lenses usually are not even answering the same question — proof asks *does the code match
-the record*, falsification asks *can this be false* — so agreement on the first says nothing about
-the second. `check_nodes.py` fails on any target carrying both.
+The two lenses lead with different questions — proof asks *does the code match the record*,
+falsification asks *can this be false* — so agreement on the first says nothing about the second.
+`check_nodes.py` fails on any target carrying both.
+
+**THE RULE IS UNCHANGED BY §6.0b, AND THE OVERLAP IS DELIBERATE.** Proof now carries its own
+alternative-hypothesis check, so it has a REFUTATION CHANNEL of its own and the two lenses are no
+longer disjoint in what they can find. **A proof refutation is a refutation**: same verdict, same
+`failed`, same fix droplet, whether it arrived through conformance or through proof's own
+counter-search. Expect split verdicts to become MORE common, not less — that is the instrument
+working harder, not a checker gone noisy, and the resolution is still to fix the named defect rather
+than to take the sealing half.
 
 ### 6.4 A PRESCRIBED MUTATION MUST BE PROVEN TO REACH THE ASSERTION IT GRADES
 
@@ -1461,18 +1467,15 @@ rather than per-close: a retro over close-only state can only see outcomes, neve
 - **Plan-down-build-up spine, asymmetric QA, re-QA invariant, worked example, failure handling** —
   recovered from the Go-era `CASCADE_METHODOLOGY.md` at `b866b04a` (585 lines), which itself
   merged the retired `AGENT_CASCADE_DESIGN.md` (2026-04-18).
-- **The lens certificate shape (§6)** — Ugare & Chandra, *Agentic Code Reasoning* (arXiv
-  2603.01896v2, Meta, 2026-03-04), which names the method **semi-formal reasoning** and prescribes a
-  TASK-SPECIFIC template — premises, an execution trace, a formal conclusion — filled by ONE agent
-  from ONE initial prompt over multi-step exploration.
-  **EVIDENCE, UNRESOLVED (our "Unknowns"), CONFIDENCE, and an in-certificate ALTERNATIVE HYPOTHESIS
-  CHECK resolving to REFUTED/SUPPORTED are all the PAPER'S OWN FIELDS.** They are not our additions,
-  and claiming them as such credited us with someone else's design — which is the kind of error
-  §11.3 exists to stop and which any outward claim must not repeat.
-  **OUR TWO REAL DIVERGENCES.** (1) STRUCTURAL: we run the refutation as a SEPARATE cross-family
-  lens as well as an in-certificate field, where the paper has only the field. (2) EXECUTION, and it
-  is the load-bearing one: the paper's agent CANNOT run the code it grades, ours can and MUST —
-  §6.0 owns that rule and the damage inheriting the paper's constraint did.
+- **Lens certificate fields (§6)** — inspiration: Ugare & Chandra, *Agentic Code Reasoning* (arXiv
+  2603.01896v2, 2026-03-04), which calls its method semi-formal reasoning: a task-specific template
+  of premises, an execution trace and a formal conclusion. Splitting work across agents and personas
+  here predates it; reading it prompted a refinement to a split we already ran.
+  Field names we take from its reasoning templates: `EVIDENCE`, `UNRESOLVED` (our "Unknowns"),
+  `CONFIDENCE`, and an `ALTERNATIVE HYPOTHESIS CHECK` resolving to REFUTED/SUPPORTED.
+  Two differences worth stating, because they change what a verdict means here. We also run
+  refutation as a separate lens, where the paper keeps it as a field the same agent fills. And its
+  agent cannot execute the code it grades; ours can, so ours runs it (§6.0).
 - **Measured-not-labelled sizing** — 2026-05-22 dogfood, tightened to 60 LOC by DL-143.
 - **Cross-family lensing** — DL-140, 2026-08-04.
 - **DL-142…147** — this session's rulings.

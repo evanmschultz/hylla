@@ -81,7 +81,7 @@ class Job:
                 "elapsed_s": round(time.time() - self.started), "rc": self.proc.poll()}
 
 
-_P_FLAG = re.compile(r"(?:^|\s)-p\s+([A-Za-z0-9_-]+)")
+_P_FLAG = re.compile(r"(?:^|\s)(?:-p|--package)[\s=]+([A-Za-z0-9_-]+)")
 _WORKSPACE = re.compile(r"--workspace\b|\bxtask\s+(?:ci|test|coverage|doctests)\b")
 # The whole workspace as one opaque crate: a job running it touches every lane, so it conflicts
 # with any mutator at all. A sentinel keeps that in the same set algebra as a named crate.
@@ -89,11 +89,25 @@ ALL_CRATES = "\0workspace"
 
 
 def suite_crates(rec):
-    """Crates whose SUITE this node's validation_plan actually RUNS."""
-    plan = " ".join(str(c) for c in (rec.get("validation_plan") or []))
+    """Crates whose SUITE this node RUNS.
+
+    `validation_plan` ENTRIES ARE LARGELY PROSE IN THIS CORPUS, so scanning the joined text finds
+    `--workspace` inside a sentence that merely MENTIONS it and starves the node against every
+    mutator in the wave. Only an entry that STARTS with a cargo/pnpm invocation is read as a
+    command; the rest is narrative.
+
+    The node's declared `crates` is the FALLBACK, never the plan text alone: an FE plan, a
+    `--manifest-path` plan and a `--test`-only plan all name no `-p` while still running that
+    crate's suite, and reading `runs` as empty there is exactly the false green that co-schedules
+    a lens with a mutator.
+    """
+    cmds = [str(c) for c in (rec.get("validation_plan") or [])
+            if str(c).lstrip().startswith(("cargo ", "pnpm ", "env "))]
+    plan = " ".join(cmds)
     if _WORKSPACE.search(plan):
         return {ALL_CRATES}
-    return set(_P_FLAG.findall(plan))
+    return set(_P_FLAG.findall(plan)) or {c for c in (rec.get("crates") or [])
+                                          if isinstance(c, str)}
 
 
 def mutated_crates(rec):
@@ -373,7 +387,13 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
             if bucket == "builder":
                 _mut, _runs = mutated_crates(_rec), suite_crates(_rec)
             elif bucket == "build_qa":
-                _mut, _runs = set(), suite_crates(_rec)  # a lens executes; it does not write
+                # THE SOL FALSIFICATION LEG IS A WRITER. Its brief orders it to run a falsifier
+                # mutation, observe RED and restore — so treating every lens as read-only let a
+                # proof twin on a SIBLING node run that crate's suite against a half-mutated tree,
+                # which is the incident this guard exists to prevent. `item[2]` is the falsification
+                # id, and it is the leg that launches first when set.
+                _runs = suite_crates(_rec)
+                _mut = set(_rec.get("crates") or []) if item[2] else set()
             else:
                 _mut, _runs = set(), set()  # planners and plan lenses run no suite
             _clash = crate_conflict(_mut, _runs, running)

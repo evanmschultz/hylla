@@ -61,6 +61,36 @@ checks.append(("workspace run vs any mutator DEFERS", hit3 is not None))
 checks.append(("two mutators not serialized",
                crate_conflict({"hylla-model"}, set(), [job("B", mutates={"hylla-model"})]) is None))
 
+# --package is the same flag as -p, and a plan using it must not read as "runs nothing".
+checks.append(("--package spelling parsed",
+               suite_crates({"validation_plan": ["cargo nextest run --package hylla-model"]})
+               == {"hylla-model"}))
+checks.append(("-p=<crate> spelling parsed",
+               suite_crates({"validation_plan": ["cargo nextest run -p=hylla-model"]})
+               == {"hylla-model"}))
+
+# A plan naming NO -p still runs its crate's suite. Empty here is the false green that
+# co-schedules a lens with a mutator.
+checks.append(("plan with no -p falls back to declared crates",
+               suite_crates({"validation_plan": ["cargo nextest run --test wire_contract"],
+                             "crates": ["hylla-mcp"]}) == {"hylla-mcp"}))
+
+# PROSE MENTIONING --workspace IS NOT A WORKSPACE RUN. Starving a node against every mutator in
+# the wave because a sentence contains the word is the measured false positive.
+checks.append(("prose mentioning --workspace does not starve",
+               suite_crates({"validation_plan":
+                             ["Serialize `cargo check --workspace --all-features` across actors"],
+                             "crates": ["hylla-cli"]}) == {"hylla-cli"}))
+checks.append(("a real workspace command still means ALL",
+               suite_crates({"validation_plan": ["cargo check --workspace --all-targets"]})
+               == {ALL_CRATES}))
+
+# THE SOL BUILD-QA LENS MUTATES. A proof twin on a sibling node must not run that crate's suite
+# beside it.
+checks.append(("mutating build-qa lens blocks a sibling suite run",
+               crate_conflict(set(), {"hylla-config"},
+                              [job("SOL_A", mutates={"hylla-config"})]) is not None))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)
