@@ -177,6 +177,11 @@ def launch_claude(persona, prompt_path, log_path):
     # API billing. `--bare` is never passed for the same reason: it refuses OAuth outright.
     env.pop("ANTHROPIC_API_KEY", None)
     env.pop("ANTHROPIC_AUTH_TOKEN", None)
+    # A PROOF LENS THAT CANNOT RUN THE SUITE IS A READING LENS. DL-291 makes QA read-only on
+    # EDITING, not on EXECUTION — running a test mutates nothing. Pin the STANDING gate dir
+    # (DL-167: reused, never `mktemp -d`) so a lens running cargo cannot write the workspace
+    # `target/` out from under anyone.
+    env["CARGO_TARGET_DIR"] = env.get("CASCADE_GATE_DIR", "/private/tmp/hylla-gate")
     log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
         ["claude", "-p", open(prompt_path, encoding="utf-8").read(),
@@ -193,7 +198,7 @@ def launch_claude(persona, prompt_path, log_path):
     return proc, rundir
 
 
-def render_brief(cascade_rel, node, persona_flag, scratch, note):
+def render_brief(cascade_rel, node, persona_flag, scratch, note, tag="x"):
     # AN EMPTY SCRATCH WRITES INTO THE REPO. `os.path.join("", "sup_X.txt")` is `sup_X.txt`, i.e.
     # the CWD — measured: a `--dry-run` without CASCADE_SCRATCH left brief files loose in the repo
     # root, which the tree-drift observer then correctly flagged. Refuse instead of guessing.
@@ -204,7 +209,10 @@ def render_brief(cascade_rel, node, persona_flag, scratch, note):
                          capture_output=True, text=True, cwd=REPO)
     if out.returncode != 0:
         return None, out.stderr.strip()[:200]
-    path = os.path.join(scratch, f"sup_{node}.txt")
+    # TAGGED BY ROLE: a lens brief and a repair brief for the SAME node both landed on
+    # `sup_<node>.txt` and the second overwrote the first, destroying the audit trail
+    # for whichever dispatched earlier.
+    path = os.path.join(scratch, f"sup_{node}.{tag}.txt")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(out.stdout + "\n\nORCHESTRATOR NOTE — not part of the graded record\n" + note + "\n")
     return path, None
@@ -288,7 +296,10 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                     bp, err = render_brief(
                         rel, node, ["--persona", "lens", "--codex"], scratch,
                         f"Supervised BUILD-QA falsification. YOUR OWN node id is {bfid}. Read the "
-                        f"diff yourself — the builder's summary is a claim, not evidence.")
+                        f"diff yourself — the builder's summary is a claim, not evidence. "
+                        f"RUN the droplet's validation_plan command and paste its VERBATIM output; "
+                        f"then run your falsifier mutation, observe it RED, and restore it.",
+                        tag="bqfals")
                     if bp and not dry:
                         running.append(Job("build-qa-sol", node, "sol",
                                            launch_codex("gpt-5.6-sol", bp,
@@ -306,7 +317,10 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                         f"Supervised BUILD-QA proof. YOUR OWN node id is {bpid}. Read the diff "
                         f"yourself — the builder's summary is a claim, not evidence. Write your "
                         f"verdict with the Write tool under {scratch}, then land it with "
-                        f"node.py outcome --evidence-file.")
+                        f"node.py outcome --evidence-file. RUN the droplet's validation_plan "
+                        f"command yourself and paste its VERBATIM output — a green you did not "
+                        f"watch is not evidence. CARGO_TARGET_DIR is already pinned for you.",
+                        tag="bqproof")
                     if bp and not dry:
                         log = os.path.join(scratch, f"sup_{bpid}.claude.json")
                         proc, rundir = launch_claude(persona, bp, log)
@@ -363,7 +377,10 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                     bp, err = render_brief(
                         rel, node, ["--persona", "lens", "--codex"], scratch,
                         f"Supervised BUILD-QA falsification. YOUR OWN node id is {bfid}. Read the "
-                        f"diff yourself — the builder's summary is a claim, not evidence.")
+                        f"diff yourself — the builder's summary is a claim, not evidence. "
+                        f"RUN the droplet's validation_plan command and paste its VERBATIM output; "
+                        f"then run your falsifier mutation, observe it RED, and restore it.",
+                        tag="bqfals")
                     if bp and not dry:
                         running.append(Job("build-qa-sol", node, "sol",
                                            launch_codex("gpt-5.6-sol", bp,
@@ -381,7 +398,10 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                         f"Supervised BUILD-QA proof. YOUR OWN node id is {bpid}. Read the diff "
                         f"yourself — the builder's summary is a claim, not evidence. Write your "
                         f"verdict with the Write tool under {scratch}, then land it with "
-                        f"node.py outcome --evidence-file.")
+                        f"node.py outcome --evidence-file. RUN the droplet's validation_plan "
+                        f"command yourself and paste its VERBATIM output — a green you did not "
+                        f"watch is not evidence. CARGO_TARGET_DIR is already pinned for you.",
+                        tag="bqproof")
                     if bp and not dry:
                         log = os.path.join(scratch, f"sup_{bpid}.claude.json")
                         proc, rundir = launch_claude(persona, bp, log)
@@ -411,7 +431,8 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                 # is None on the next cycle and only the proof half remains.
                 if fid:
                     bp, err = render_brief(rel, node, ["--persona", "lens", "--codex"], scratch,
-                                           f"Supervised dispatch. YOUR OWN node id is {fid}.")
+                                           f"Supervised dispatch. YOUR OWN node id is {fid}.",
+                                           tag="fals")
                     if bp and not dry:
                         running.append(Job("lens-sol", node, "sol",
                                            launch_codex("gpt-5.6-sol", bp,
@@ -437,7 +458,8 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                         f"Supervised dispatch. You are the PLAN-QA PROOF twin. YOUR OWN node id is "
                         f"{pid}. Write your verdict with the Write tool to a file under "
                         f"{scratch}, then land it with node.py outcome --evidence-file. "
-                        f"Return only the verdict token, your node id and the evidence path.")
+                        f"Return only the verdict token, your node id and the evidence path.",
+                        tag="proof")
                     if bp and not dry:
                         log = os.path.join(scratch, f"sup_{pid}.claude.json")
                         proc, rundir = launch_claude(persona, bp, log)
@@ -450,7 +472,8 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
             else:
                 bp, err = render_brief(rel, node, ["--persona", "planner", "--codex"], scratch,
                                        "Supervised dispatch. If this node is genuinely atomic or its "
-                                       "producers do not exist, create NO children and say so.")
+                                       "producers do not exist, create NO children and say so.",
+                                       tag="plan")
                 if bp and not dry:
                     running.append(Job(bucket, node, "astra",
                                        launch_codex("gpt-6-astra", bp,
