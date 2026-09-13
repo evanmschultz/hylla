@@ -85,12 +85,67 @@ def launch_codex(model, brief_path, out_prefix, scratch):
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=REPO)
 
 
-def launch_claude(persona, prompt_path, log_path):
-    """Headless Claude in a throwaway RunDir, persona injected, API key stripped."""
+def seed_rundir(persona):
+    """A RunDir seeded the way SPEC §1.1.30/§14.1 says a spawned agent gets one.
+
+    OWN settings.json + OWN lagom-gated MCP config in a short-lived tmp dir — not the caller's
+    environment with flags bolted on. Doing it this way is the point: it is the isolation model the
+    product owes, exercised on ourselves, so the parts that do not work are found here rather than
+    after Hylla ships them.
+
+    THE PERMISSION SET IS A DECLARATION, NOT A CLI ARGUMENT. A RunDir loads none of the repo's
+    settings or hooks, so `subagent_gate.py` does not protect this process and pinned authority has
+    to be explicit. Read-only git; no `Edit`; `node.py` is the sole record write path and refuses a
+    direct `.json` write itself.
+
+    MCP IS NARROWED TO GRAPHIFY AND PAIRED WITH `--strict-mcp-config`. That is the lagom gate: the
+    agent gets the one server its contract requires and cannot reach the researcher, and HYLLA §7's
+    graphify-first rule becomes SATISFIABLE — without it a lens has no graphify tool at all and
+    correctly reports its own result void.
+    """
     rundir = tempfile.mkdtemp(prefix="cas-run-")
     sysprompt = os.path.join(rundir, "persona.md")
     with open(sysprompt, "w", encoding="utf-8") as fh:
         fh.write(persona_text(persona))
+
+    settings = {
+        "permissions": {
+            # THE MCP TOOLS MUST BE NAMED IN THE DECLARATION TOO. Loading a server and being allowed
+            # to CALL it are separate: measured, graphify loaded in the RunDir and the first call
+            # came back "the tool is loaded, but the call was blocked because permission wasn't
+            # granted". An unnamed MCP tool is a silent denial, which reads as an absent capability.
+            "allow": ["Read", "Grep", "Glob", "Write",
+                      "Bash(python3 *)", "Bash(rg *)", "Bash(jq *)", "Bash(graphify *)",
+                      "Bash(git diff*)", "Bash(git status*)", "Bash(git log*)", "Bash(git show*)",
+                      "mcp__graphify", "mcp__graphify__graph_stats", "mcp__graphify__query_graph",
+                      "mcp__graphify__get_node", "mcp__graphify__get_neighbors",
+                      "mcp__graphify__shortest_path", "mcp__graphify__god_nodes",
+                      "mcp__graphify__get_community"],
+            "deny": ["Edit", "NotebookEdit", "WebFetch", "WebSearch",
+                     "Bash(git add*)", "Bash(git commit*)", "Bash(git push*)",
+                     "Bash(git checkout*)", "Bash(git reset*)", "Bash(git rebase*)",
+                     "Bash(git merge*)", "Bash(git stash*)", "Bash(git restore*)",
+                     "Bash(cargo *)", "Bash(sed *)", "Bash(awk *)", "Bash(tee *)"],
+        }
+    }
+    spath = os.path.join(rundir, "settings.json")
+    with open(spath, "w", encoding="utf-8") as fh:
+        json.dump(settings, fh, indent=2)
+
+    graph = os.environ.get("GRAPHIFY_GRAPH_JSON",
+                           os.path.join(REPO, "graphify-out", "graph.json"))
+    mcp = {"mcpServers": {"graphify": {"type": "stdio", "command": "uv",
+                                       "args": ["run", "--with", "graphifyy", "--with", "mcp",
+                                                "-m", "graphify.serve", graph]}}}
+    mpath = os.path.join(rundir, "mcp.json")
+    with open(mpath, "w", encoding="utf-8") as fh:
+        json.dump(mcp, fh, indent=2)
+    return rundir, sysprompt, spath, mpath
+
+
+def launch_claude(persona, prompt_path, log_path):
+    """Headless Claude in a seeded RunDir, persona injected, inherited credentials stripped."""
+    rundir, sysprompt, spath, mpath = seed_rundir(persona)
     env = dict(os.environ)
     # BOTH, per the documented precedence: /login ranks LAST, below ANTHROPIC_AUTH_TOKEN and
     # ANTHROPIC_API_KEY, and under `-p` a present key is used with NO approval prompt — silently on
@@ -103,20 +158,12 @@ def launch_claude(persona, prompt_path, log_path):
          "--model", "opus", "--output-format", "json",
          "--append-system-prompt-file", sysprompt,
          "--add-dir", REPO,
-         # THE ALLOWLIST IS THE BOUNDARY HERE, and that is deliberate. A tmp RunDir loads none of the
-         # repo's settings or hooks, so `subagent_gate.py` is NOT protecting this process — pinned
-         # authority has to be explicit. Read-only git only; no Edit; `Write` reaches scratch and the
-         # repo is refused by `node.py` itself, which is the sole record write path. Without an
-         # allowlist every Bash call needs approval, and under `-p` a prompt IS a denial: measured,
-         # a lens got `pwd` and nothing else, then correctly reported BLOCKED.
-         "--allowedTools",
-         "Read", "Grep", "Glob", "Write",
-         "Bash(python3 *)", "Bash(rg *)", "Bash(jq *)", "Bash(graphify *)",
-         "Bash(git diff*)", "Bash(git status*)", "Bash(git log*)", "Bash(git show*)",
-         "--disallowedTools",
-         "Edit", "NotebookEdit",
-         "Bash(git add*)", "Bash(git commit*)", "Bash(git push*)", "Bash(git checkout*)",
-         "Bash(git reset*)", "Bash(git rebase*)", "Bash(git merge*)", "Bash(git stash*)"],
+         # The RunDir's OWN declaration carries the permission set and the one MCP server this
+         # persona is entitled to. `--strict-mcp-config` is the gate: no other MCP configuration is
+         # consulted, so the researcher is unreachable by construction rather than by denial.
+         "--settings", spath,
+         "--mcp-config", mpath,
+         "--strict-mcp-config"],
         stdout=log, stderr=subprocess.STDOUT, cwd=rundir, env=env)
     return proc, rundir
 
