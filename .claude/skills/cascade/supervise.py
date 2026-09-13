@@ -92,13 +92,31 @@ def launch_claude(persona, prompt_path, log_path):
     with open(sysprompt, "w", encoding="utf-8") as fh:
         fh.write(persona_text(persona))
     env = dict(os.environ)
+    # BOTH, per the documented precedence: /login ranks LAST, below ANTHROPIC_AUTH_TOKEN and
+    # ANTHROPIC_API_KEY, and under `-p` a present key is used with NO approval prompt — silently on
+    # API billing. `--bare` is never passed for the same reason: it refuses OAuth outright.
     env.pop("ANTHROPIC_API_KEY", None)
+    env.pop("ANTHROPIC_AUTH_TOKEN", None)
     log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
         ["claude", "-p", open(prompt_path, encoding="utf-8").read(),
          "--model", "opus", "--output-format", "json",
          "--append-system-prompt-file", sysprompt,
-         "--add-dir", REPO],
+         "--add-dir", REPO,
+         # THE ALLOWLIST IS THE BOUNDARY HERE, and that is deliberate. A tmp RunDir loads none of the
+         # repo's settings or hooks, so `subagent_gate.py` is NOT protecting this process — pinned
+         # authority has to be explicit. Read-only git only; no Edit; `Write` reaches scratch and the
+         # repo is refused by `node.py` itself, which is the sole record write path. Without an
+         # allowlist every Bash call needs approval, and under `-p` a prompt IS a denial: measured,
+         # a lens got `pwd` and nothing else, then correctly reported BLOCKED.
+         "--allowedTools",
+         "Read", "Grep", "Glob", "Write",
+         "Bash(python3 *)", "Bash(rg *)", "Bash(jq *)", "Bash(graphify *)",
+         "Bash(git diff*)", "Bash(git status*)", "Bash(git log*)", "Bash(git show*)",
+         "--disallowedTools",
+         "Edit", "NotebookEdit",
+         "Bash(git add*)", "Bash(git commit*)", "Bash(git push*)", "Bash(git checkout*)",
+         "Bash(git reset*)", "Bash(git rebase*)", "Bash(git merge*)", "Bash(git stash*)"],
         stdout=log, stderr=subprocess.STDOUT, cwd=rundir, env=env)
     return proc, rundir
 
