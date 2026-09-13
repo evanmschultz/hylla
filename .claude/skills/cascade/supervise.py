@@ -194,6 +194,11 @@ def launch_claude(persona, prompt_path, log_path):
 
 
 def render_brief(cascade_rel, node, persona_flag, scratch, note):
+    # AN EMPTY SCRATCH WRITES INTO THE REPO. `os.path.join("", "sup_X.txt")` is `sup_X.txt`, i.e.
+    # the CWD — measured: a `--dry-run` without CASCADE_SCRATCH left brief files loose in the repo
+    # root, which the tree-drift observer then correctly flagged. Refuse instead of guessing.
+    if not scratch or not os.path.isdir(scratch):
+        return None, "no scratch directory; refusing to write a brief into the repo"
     out = subprocess.run([sys.executable, "-B", os.path.join(SKILL, "brief.py"),
                           cascade_rel, "--id", node] + persona_flag,
                          capture_output=True, text=True, cwd=REPO)
