@@ -66,10 +66,14 @@ def superseded(n: dict, recs: dict) -> bool:
     return n.get("superseded_by") in recs
 
 
-def latest(recs: dict, target: str, kind: str):
-    """The live round of a twin: `-r2` when it exists, else the base. Returns (id, record)."""
+def latest(recs: dict, target: str, kind: str, phase: str = "plan"):
+    """The live round of a twin: `-r2` when it exists, else the base. Returns (id, record).
+
+    IDS ARE PHASE-SCOPED (§4.6): a planner gets FOUR twins over its life — `-plan-qa-*` and
+    `-build-qa-*`. Reading only the plan pair is why build-QA was invisible to this classifier.
+    """
     for suffix in ("-r2", ""):
-        tid = f"{target}-plan-qa-{kind}{suffix}"
+        tid = f"{target}-{phase}-qa-{kind}{suffix}"
         if tid in recs:
             return tid, recs[tid]
     return None, None
@@ -143,6 +147,25 @@ def classify(recs: dict) -> dict:
             unmet = [b for b in blockers if recs.get(b, {}).get("status") != "complete"]
             if n.get("status") == "pending" and not unmet and seal_ok:
                 out["builder"].append((nid, None, None))
+            # A BUILD THAT IS DONE OWES ITS TWINS, AUTOMATICALLY. DL-213 puts droplet QA on EVERY
+            # droplet, routine included, and the deterministic gate is a FLOOR that catches compile
+            # and test failure and nothing else — it never substituted for the lens. Firing this
+            # from the record rather than from someone noticing is the whole point of the loop.
+            elif n.get("status") == "complete":
+                bpid, bprec = latest(recs, nid, "proof", "build")
+                bfid, bfrec = latest(recs, nid, "falsification", "build")
+                if not bprec or not bfrec:
+                    out["stuck"].append((nid, "build complete but no build-QA pair minted"))
+                elif "failed" in (bprec.get("status"), bfrec.get("status")):
+                    bad_id, bad = ((bfid, bfrec) if bfrec.get("status") == "failed"
+                                   else (bpid, bprec))
+                    at_cap = bool(bad_id) and bad_id.endswith("-r2")
+                    (out["capped"] if at_cap else out["repair"]).append(
+                        (nid, bad_id, findings(bad)))
+                elif "pending" in (bprec.get("status"), bfrec.get("status")):
+                    out["build_qa"].append((nid,
+                                            bpid if bprec.get("status") == "pending" else None,
+                                            bfid if bfrec.get("status") == "pending" else None))
     return out
 
 
@@ -191,6 +214,12 @@ def report(d: str, emit: bool, only: set) -> int:
         print("      owes a DL-292 supersession or a recorded hold; NOT a third round")
         if text:
             print(f"      finding: {text.splitlines()[0][:150]}")
+
+    for nid, bpid, bfid in buckets["build_qa"]:
+        print(f"  BUILD-QA    {nid}  (build complete, twins owed)")
+        for tid in (bpid, bfid):
+            if tid:
+                print(f"      {tid} — Opus, dispatch via Agent tool or supervise.py")
 
     for nid, _, _ in buckets["builder"]:
         print(f"  BUILD       {nid}  (seal passed, blockers complete)")

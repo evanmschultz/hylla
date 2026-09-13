@@ -212,7 +212,7 @@ def plan_work(dirs, only, recs_by_dir):
         recs = advance.load(d)
         recs_by_dir[d] = recs
         buckets = advance.classify(recs)
-        for bucket in ("lens_pair", "repair", "decompose"):
+        for bucket in ("lens_pair", "repair", "decompose", "build_qa"):
             if only and bucket not in only:
                 continue
             for item in buckets[bucket]:
@@ -267,11 +267,40 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
             # A lens PAIR is two halves launched in different cycles (Sol first, proof after), so it
             # stays actionable until BOTH are marked. Marking the pair after the Sol half alone would
             # strand the proof twin forever, which is the same class of bug as keying by node.
-            if bucket == "lens_pair":
+            if bucket == "build_qa":
+                # BOTH build-QA twins are OPUS, so they run in PARALLEL and need no serializer.
+                # DL-318 makes the BUILDER Sol, and DL-140 forbids reviewing a build with the
+                # builder's own family — so the falsification lens routes to Opus here, which holds
+                # no `Edit`. One writer is what made the plan-phase pair a hazard; this pair has
+                # none. The cost is a reading falsifier rather than an executing one, which DL-318
+                # accepted when it made Sol the builder.
+                _nid, bpid, bfid = item
+                fe = "-FE" in node or "FE-" in node
+                for tid, persona in ((bpid, "cas_fe_qa_proof" if fe else "cas_rs_qa_proof"),
+                                     (bfid, "cas_fe_qa_falsification" if fe
+                                      else "cas_rs_qa_falsification")):
+                    if not tid:
+                        continue
+                    bp, err = render_brief(
+                        rel, node, ["--persona", "lens"], scratch,
+                        f"Supervised BUILD-QA dispatch. YOUR OWN node id is {tid}. Read the diff "
+                        f"yourself — the builder's summary is a claim, not evidence. Write your "
+                        f"verdict with the Write tool under {scratch}, then land it with "
+                        f"node.py outcome --evidence-file.")
+                    if bp and not dry:
+                        log = os.path.join(scratch, f"sup_{tid}.claude.json")
+                        proc, rundir = launch_claude(persona, bp, log)
+                        running.append(Job("build-qa", node, "opus", proc, rundir, log))
+                    elif err:
+                        finished.append({"node": node, "result": f"build-qa brief failed: {err}"})
+                    elif dry:
+                        print(f"DRY build-qa    {node}  ({persona})")
+                launched.add((bucket, node))
+            elif bucket == "lens_pair":
                 return ("lens_sol", nid) not in launched or ("lens_opus", nid) not in launched
             return (bucket, nid) not in launched
 
-        actionable = [r for r in rows if r[1] in ("lens_pair", "repair", "decompose")
+        actionable = [r for r in rows if r[1] in ("lens_pair", "repair", "decompose", "build_qa")
                       and pending_work(r[1], r[2])]
 
         state = {
@@ -298,7 +327,36 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
         slots = max_conc - len(running)
         for d, bucket, node, item in actionable[:max(0, slots)]:
             rel = os.path.relpath(d, REPO) if d.startswith(REPO) else d
-            if bucket == "lens_pair":
+            if bucket == "build_qa":
+                # BOTH build-QA twins are OPUS, so they run in PARALLEL and need no serializer.
+                # DL-318 makes the BUILDER Sol, and DL-140 forbids reviewing a build with the
+                # builder's own family — so the falsification lens routes to Opus here, which holds
+                # no `Edit`. One writer is what made the plan-phase pair a hazard; this pair has
+                # none. The cost is a reading falsifier rather than an executing one, which DL-318
+                # accepted when it made Sol the builder.
+                _nid, bpid, bfid = item
+                fe = "-FE" in node or "FE-" in node
+                for tid, persona in ((bpid, "cas_fe_qa_proof" if fe else "cas_rs_qa_proof"),
+                                     (bfid, "cas_fe_qa_falsification" if fe
+                                      else "cas_rs_qa_falsification")):
+                    if not tid:
+                        continue
+                    bp, err = render_brief(
+                        rel, node, ["--persona", "lens"], scratch,
+                        f"Supervised BUILD-QA dispatch. YOUR OWN node id is {tid}. Read the diff "
+                        f"yourself — the builder's summary is a claim, not evidence. Write your "
+                        f"verdict with the Write tool under {scratch}, then land it with "
+                        f"node.py outcome --evidence-file.")
+                    if bp and not dry:
+                        log = os.path.join(scratch, f"sup_{tid}.claude.json")
+                        proc, rundir = launch_claude(persona, bp, log)
+                        running.append(Job("build-qa", node, "opus", proc, rundir, log))
+                    elif err:
+                        finished.append({"node": node, "result": f"build-qa brief failed: {err}"})
+                    elif dry:
+                        print(f"DRY build-qa    {node}  ({persona})")
+                launched.add((bucket, node))
+            elif bucket == "lens_pair":
                 _nid, pid, fid = item
                 # BOTH twins are dispatched, and a node needing only ONE still counts as launched.
                 # Marking it either way is load-bearing: `launched` is the only thing stopping the
