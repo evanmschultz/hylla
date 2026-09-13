@@ -544,6 +544,29 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                     elif dry:
                         print(f"DRY lens-opus   {node}  ({persona})")
                     launched.add(("lens_opus", node))
+            # A REFUTED BUILD NEEDS CODE FIXED, NOT A RECORD REWRITTEN (methodology §6: a
+            # `kind=build` failure respawns the BUILD with findings injected). Routing it to the
+            # planner persona sends someone to edit the contract while the defect sits in the
+            # bytes — and the planner cannot fix code, so the finding would survive the repair.
+            elif bucket == "repair" and _rec.get("kind") == "build":
+                bp, err = render_brief(
+                    rel, node, ["--persona", "builder", "--codex"], scratch,
+                    "Supervised BUILD REPAIR. A build-QA lens REFUTED this droplet; its finding is "
+                    "quoted above. Fix the CODE so the finding no longer holds, inside this "
+                    "record's declared paths and nowhere else. Do NOT edit the record. If the "
+                    "finding is wrong, say why and report BLOCKED rather than working around it.",
+                    tag="buildfix")
+                if bp and not dry:
+                    running.append(Job("build-repair", node, "sol",
+                                       launch_codex("gpt-5.6-sol", bp,
+                                                    os.path.join(scratch, f"sup_{node}-bf"), scratch),
+                                       None, None, mutates=_mut, runs=_runs))
+                elif err:
+                    finished.append({"node": node, "result": f"build-repair brief failed: {err}"})
+                elif dry:
+                    print(f"DRY build-repair {node}")
+                launched.add((bucket, node))
+
             else:
                 # A REPAIR IS NOT A DECOMPOSITION, and the planner persona decomposes by default.
                 # Measured: three repairs dispatched on the generic planner note minted 59 children
@@ -555,6 +578,9 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                             "nothing else. CREATE NO CHILDREN. Decomposing here mints work against "
                             "a contract no lens has graded. If the finding cannot be repaired "
                             "without new children, say so and STOP; that is the orchestrator's call.")
+                elif bucket == "decompose":
+                    note = ("Supervised dispatch. If this node is genuinely atomic or its "
+                            "producers do not exist, create NO children and say so.")
                 else:
                     note = ("Supervised dispatch. If this node is genuinely atomic or its "
                             "producers do not exist, create NO children and say so.")
