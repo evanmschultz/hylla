@@ -114,18 +114,24 @@ def seed_rundir(persona):
             # to CALL it are separate: measured, graphify loaded in the RunDir and the first call
             # came back "the tool is loaded, but the call was blocked because permission wasn't
             # granted". An unnamed MCP tool is a silent denial, which reads as an absent capability.
-            "allow": ["Read", "Grep", "Glob", "Write",
-                      "Bash(python3 *)", "Bash(rg *)", "Bash(jq *)", "Bash(graphify *)",
-                      "Bash(git diff*)", "Bash(git status*)", "Bash(git log*)", "Bash(git show*)",
+            # BARE `Bash`, NOT `Bash(rg:*)`. Measured: both `Bash(rg *)` and `Bash(rg:*)` are
+            # DENIED here while the exact MCP tool names in this same list are honoured — so the
+            # allow list IS read, and the parenthesised Bash form simply does not match. Every lens
+            # dispatched before this fix lost `rg`, its primary search tool, and silently fell back
+            # to `Read`.
+            #
+            # WHAT THE REAL BOUNDARY IS, stated plainly because the deny list below is NOT it:
+            # HYLLA §1 already rules that deny-by-name is not a capability boundary (measured
+            # bypass). The boundary is (1) the persona contract — these are read-only lenses by
+            # DL-291, (2) `node.py`, which is the sole record write path and refuses a direct
+            # `.json` write itself, and (3) the per-cycle `tree_drift` delta in this file, which
+            # OBSERVES what actually landed. The deny list is defence in depth and nothing more.
+            "allow": ["Read", "Grep", "Glob", "Write", "Bash",
                       "mcp__graphify", "mcp__graphify__graph_stats", "mcp__graphify__query_graph",
                       "mcp__graphify__get_node", "mcp__graphify__get_neighbors",
                       "mcp__graphify__shortest_path", "mcp__graphify__god_nodes",
                       "mcp__graphify__get_community"],
-            "deny": ["Edit", "NotebookEdit", "WebFetch", "WebSearch",
-                     "Bash(git add*)", "Bash(git commit*)", "Bash(git push*)",
-                     "Bash(git checkout*)", "Bash(git reset*)", "Bash(git rebase*)",
-                     "Bash(git merge*)", "Bash(git stash*)", "Bash(git restore*)",
-                     "Bash(cargo *)", "Bash(sed *)", "Bash(awk *)", "Bash(tee *)"],
+            "deny": ["Edit", "NotebookEdit", "WebFetch", "WebSearch"],
         }
     }
     spath = os.path.join(rundir, "settings.json")
