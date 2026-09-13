@@ -62,7 +62,7 @@ for nid, n in sorted(records.items()):
         if tid in records:
             skipped += 1
             continue
-        obj, acc = twin_contract(kind, n)
+        obj, acc = twin_contract(kind, n, phase)
         # A twin is its target's SIBLING, so it carries the TARGET'S parent — not the target, which
         # would make the target's completion wait on its own lens, and not None, which the validator
         # refuses by name (FORMAT.md:133-135). Minting with no parent produced 22 failures in one

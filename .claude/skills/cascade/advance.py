@@ -45,7 +45,10 @@ def load(d: str) -> dict:
     """
     recs = {}
     for f in sorted(os.listdir(d)):
-        if not f.endswith(".json"):
+        # `os.listdir` RETURNS DOTFILES; `node.py`'s `glob("*.json")` does not. The supervisor
+        # writes `.supervise-status.json` into the cascade dir by default, so without this the
+        # frontier reader refuses the whole cascade the moment anyone supervises it.
+        if not f.endswith(".json") or f.startswith("."):
             continue
         p = os.path.join(d, f)
         try:
@@ -110,9 +113,14 @@ def classify(recs: dict) -> dict:
             children.setdefault(p, []).append(n["id"])
 
     for nid, n in sorted(recs.items()):
-        if superseded(n, recs) or n.get("status") in ("complete", "blocked"):
-            continue
         kind = n.get("kind")
+        # A COMPLETE BUILD IS NOT FINISHED WORK — IT OWES ITS TWINS (DL-213), and that is the one
+        # exception this guard must carry. Skipping every `complete` node made the build-QA arm
+        # below unreachable, so a builder's green ended the droplet and no lens ever read the diff.
+        if superseded(n, recs) or n.get("status") == "blocked":
+            continue
+        if n.get("status") == "complete" and kind != "build":
+            continue
 
         if kind == "plan":
             pid, prec = latest(recs, nid, "proof")
@@ -217,9 +225,11 @@ def report(d: str, emit: bool, only: set) -> int:
 
     for nid, bpid, bfid in buckets["build_qa"]:
         print(f"  BUILD-QA    {nid}  (build complete, twins owed)")
-        for tid in (bpid, bfid):
+        # FAMILY IS FIXED BY ROLE, IN BOTH PHASES: proof Anthropic, falsification OpenAI. The
+        # author's family does not re-route either lens.
+        for tid, fam in ((bpid, "Opus"), (bfid, "Sol")):
             if tid:
-                print(f"      {tid} — Opus, dispatch via Agent tool or supervise.py")
+                print(f"      {tid} — {fam}, dispatch via supervise.py")
 
     for nid, _, _ in buckets["builder"]:
         print(f"  BUILD       {nid}  (seal passed, blockers complete)")

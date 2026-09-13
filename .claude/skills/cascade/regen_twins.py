@@ -25,7 +25,7 @@ NODE = HERE / "node.py"
 # the split. node.py builds its parser at import and parses argv only under __main__, so this
 # import runs no command; the RECORD is still written only through the subprocess below.
 sys.path.insert(0, str(HERE))
-from node import LENS_PREAMBLE as KINDS, twin_contract  # noqa: E402
+from node import BUILD_PREAMBLE, LENS_PREAMBLE as KINDS, twin_contract  # noqa: E402
 
 # A DEFAULT here is a bulk rewrite of a directory the caller never named, and the success line
 # cannot tell that run from the intended one. The only safe target is the stated one.
@@ -63,8 +63,11 @@ for nid, path in sorted(recs.items()):
     # that never declared one the OTHER lens's instructions, silently. twin_contract refuses a
     # kind it holds no preamble for, so an unknown one stops the run rather than minting a
     # brief-less twin.
-    want_obj, want_acc = twin_contract(r["kind"], t)
-    base = KINDS[r["kind"]]
+    phase = r.get("qa_phase") or "plan"
+    want_obj, want_acc = twin_contract(r["kind"], t, phase)
+    # The BUILD table or the PLAN one — comparing a build twin against the plan preamble reports
+    # drift on every pass and rewrites a twin that is already correct.
+    base = (BUILD_PREAMBLE if phase == "build" else KINDS)[r["kind"]]
     # A null objective is a real record shape, and `.get(k, "")` returns the None it stored:
     # the endswith below would then die on an AttributeError naming neither the twin nor the
     # field. The TARGET's null is refused by twin_contract above, so `t["objective"]` is safe.

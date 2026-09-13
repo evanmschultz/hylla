@@ -280,57 +280,11 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
             # A lens PAIR is two halves launched in different cycles (Sol first, proof after), so it
             # stays actionable until BOTH are marked. Marking the pair after the Sol half alone would
             # strand the proof twin forever, which is the same class of bug as keying by node.
+            # A BUILD PAIR IS ALSO TWO HALVES IN DIFFERENT CYCLES, for the same reason.
             if bucket == "build_qa":
-                # FAMILY IS FIXED BY ROLE, IN BOTH PHASES: falsification OpenAI, proof Anthropic.
-                # The author's family does NOT re-route either lens — Sol falsifying a droplet Sol
-                # built is correct and is the default. An earlier version routed build-QA
-                # falsification to Opus "because Sol built it"; that was an inference from DL-140's
-                # blind-spot measurement, not a ruling, and it is repealed.
-                #
-                # So this pair HAS a writer again (Sol), and the build-phase serializer applies:
-                # Sol first, proof twin after, because build-QA runs the crate's suite and a
-                # mutation landing mid-run is what nearly produced a false BLOCKING once already.
-                _nid, bpid, bfid = item
-                fe = "-FE" in node or "FE-" in node
-                if bfid:
-                    bp, err = render_brief(
-                        rel, node, ["--persona", "lens", "--codex"], scratch,
-                        f"Supervised BUILD-QA falsification. YOUR OWN node id is {bfid}. Read the "
-                        f"diff yourself — the builder's summary is a claim, not evidence. "
-                        f"RUN the droplet's validation_plan command and paste its VERBATIM output; "
-                        f"then run your falsifier mutation, observe it RED, and restore it.",
-                        tag="bqfals")
-                    if bp and not dry:
-                        running.append(Job("build-qa-sol", node, "sol",
-                                           launch_codex("gpt-5.6-sol", bp,
-                                                        os.path.join(scratch, f"sup_{bfid}"),
-                                                        scratch), None, None))
-                    elif err:
-                        finished.append({"node": node, "result": f"build-qa sol brief failed: {err}"})
-                    elif dry:
-                        print(f"DRY build-qa-sol  {node}")
-                    launched.add(("build_qa_sol", node))
-                elif bpid:
-                    persona = "cas_fe_qa_proof" if fe else "cas_rs_qa_proof"
-                    bp, err = render_brief(
-                        rel, node, ["--persona", "lens"], scratch,
-                        f"Supervised BUILD-QA proof. YOUR OWN node id is {bpid}. Read the diff "
-                        f"yourself — the builder's summary is a claim, not evidence. Write your "
-                        f"verdict with the Write tool under {scratch}, then land it with "
-                        f"node.py outcome --evidence-file. RUN the droplet's validation_plan "
-                        f"command yourself and paste its VERBATIM output — a green you did not "
-                        f"watch is not evidence. CARGO_TARGET_DIR is already pinned for you.",
-                        tag="bqproof")
-                    if bp and not dry:
-                        log = os.path.join(scratch, f"sup_{bpid}.claude.json")
-                        proc, rundir = launch_claude(persona, bp, log)
-                        running.append(Job("build-qa-opus", node, "opus", proc, rundir, log))
-                    elif err:
-                        finished.append({"node": node, "result": f"build-qa opus brief failed: {err}"})
-                    elif dry:
-                        print(f"DRY build-qa-opus {node}  ({persona})")
-                    launched.add(("build_qa_opus", node))
-            elif bucket == "lens_pair":
+                return (("build_qa_sol", nid) not in launched
+                        or ("build_qa_opus", nid) not in launched)
+            if bucket == "lens_pair":
                 return ("lens_sol", nid) not in launched or ("lens_opus", nid) not in launched
             return (bucket, nid) not in launched
 
@@ -375,11 +329,12 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                 fe = "-FE" in node or "FE-" in node
                 if bfid:
                     bp, err = render_brief(
-                        rel, node, ["--persona", "lens", "--codex"], scratch,
-                        f"Supervised BUILD-QA falsification. YOUR OWN node id is {bfid}. Read the "
-                        f"diff yourself — the builder's summary is a claim, not evidence. "
-                        f"RUN the droplet's validation_plan command and paste its VERBATIM output; "
-                        f"then run your falsifier mutation, observe it RED, and restore it.",
+                        rel, node, ["--persona", "lens", "--codex",
+                                    "--lens-kind", "qa-falsification",
+                                    "--qa-phase", "build"], scratch,
+                        f"Supervised BUILD-QA falsification. YOUR OWN node id is {bfid}. "
+                        f"After the three steps your role states, run your falsifier mutation, "
+                        f"observe it RED, and restore it.",
                         tag="bqfals")
                     if bp and not dry:
                         running.append(Job("build-qa-sol", node, "sol",
@@ -394,13 +349,12 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                 elif bpid:
                     persona = "cas_fe_qa_proof" if fe else "cas_rs_qa_proof"
                     bp, err = render_brief(
-                        rel, node, ["--persona", "lens"], scratch,
-                        f"Supervised BUILD-QA proof. YOUR OWN node id is {bpid}. Read the diff "
-                        f"yourself — the builder's summary is a claim, not evidence. Write your "
+                        rel, node, ["--persona", "lens",
+                                    "--lens-kind", "qa-proof",
+                                    "--qa-phase", "build"], scratch,
+                        f"Supervised BUILD-QA proof. YOUR OWN node id is {bpid}. Write your "
                         f"verdict with the Write tool under {scratch}, then land it with "
-                        f"node.py outcome --evidence-file. RUN the droplet's validation_plan "
-                        f"command yourself and paste its VERBATIM output — a green you did not "
-                        f"watch is not evidence. CARGO_TARGET_DIR is already pinned for you.",
+                        f"node.py outcome --evidence-file. CARGO_TARGET_DIR is already pinned.",
                         tag="bqproof")
                     if bp and not dry:
                         log = os.path.join(scratch, f"sup_{bpid}.claude.json")
@@ -430,7 +384,10 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                 # `pending`, so `fid` stays set and the proof half is skipped. Once Sol lands, `fid`
                 # is None on the next cycle and only the proof half remains.
                 if fid:
-                    bp, err = render_brief(rel, node, ["--persona", "lens", "--codex"], scratch,
+                    bp, err = render_brief(rel, node,
+                                           ["--persona", "lens", "--codex",
+                                            "--lens-kind", "qa-falsification",
+                                            "--qa-phase", "plan"], scratch,
                                            f"Supervised dispatch. YOUR OWN node id is {fid}.",
                                            tag="fals")
                     if bp and not dry:
@@ -454,7 +411,9 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                     persona = ("cas_fe_qa_proof" if "-FE" in node or "FE-" in node
                                else "cas_rs_qa_proof")
                     bp, err = render_brief(
-                        rel, node, ["--persona", "lens"], scratch,
+                        rel, node, ["--persona", "lens",
+                                    "--lens-kind", "qa-proof",
+                                    "--qa-phase", "plan"], scratch,
                         f"Supervised dispatch. You are the PLAN-QA PROOF twin. YOUR OWN node id is "
                         f"{pid}. Write your verdict with the Write tool to a file under "
                         f"{scratch}, then land it with node.py outcome --evidence-file. "

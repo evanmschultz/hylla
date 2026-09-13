@@ -334,7 +334,7 @@ def _mint_twins_for(d: pathlib.Path, n: dict) -> None:
         tid = f"{n['id']}-{phase}-qa-{lens}"
         if (d / f"{tid}.json").exists():
             continue
-        obj, acc = twin_contract(kind, n)
+        obj, acc = twin_contract(kind, n, phase)
         twin = {
             "id": tid, "cascade": n.get("cascade"),
             # A twin is its target's SIBLING, so it carries the TARGET'S parent — not the target,
@@ -1196,38 +1196,59 @@ MAX_ROUND = 2
 # DL-316's bar is spelled out in BOTH preambles rather than shared through a name, because a guard
 # test requires each to be a plain constant — and because the defect it closes was exactly a
 # constraint that reached one lens of a pair and not the other.
-PROOF = ("Re-derive the target's claims against real bytes. Every cited path, symbol and line "
-         "must resolve; every acceptance clause must be traceable to something that actually "
-         "runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never "
-         "rg -r — the latter consumes the next token as a REPLACEMENT string and has produced "
-         "three false findings. DL-316 — ONLY SUBSTANCE BLOCKS. A BLOCKING must name a defect that "
-         "would make the CODE wrong, an acceptance no test can fail, a falsifier that cannot "
-         "discriminate, or a claim the codebase does not support. A gap in the RECORD'S OWN SHAPE "
-         "— absent or wrong sizing, empty unknowns, a wrong flag, a missing anchor — is MAJOR: "
-         "report it, it is owed, but it does NOT hold the seal. Ask: if this were left exactly as "
-         "it is and a builder ran, would the resulting code be wrong, or would the test grading it "
-         "be unable to fail? Yes is BLOCKING; no is MAJOR.")
-FALS = ("Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape "
-        "(declared-value readback, substring containment, or an expectation derived from the "
-        "value under test); a prescribed mutation that never reaches the assertion it grades; a "
-        "clause describing an outcome no test can observe; a fabricated path or symbol; "
-        "acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; "
-        "acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; "
-        "a crate whose acceptance names an unreachable surface. Re-derive the measured counts and "
-        "REPORT them, but never refute on a count alone. DL-316 — ONLY SUBSTANCE BLOCKS. A "
-        "BLOCKING must name a defect that would make the CODE wrong, an acceptance no test can "
-        "fail, a falsifier that cannot discriminate, or a claim the codebase does not support. A "
-        "gap in the RECORD'S OWN SHAPE — absent or wrong sizing, empty unknowns, a wrong flag, a "
-        "missing anchor — is MAJOR: report it, it is owed, but it does NOT hold the seal. Ask: if "
-        "this were left exactly as it is and a builder ran, would the resulting code be wrong, or "
-        "would the test grading it be unable to fail? Yes is BLOCKING; no is MAJOR.")
+_SUBSTANCE = ("DL-316 — ONLY SUBSTANCE BLOCKS. A BLOCKING must name a defect that would make the "
+              "CODE wrong, an acceptance no test can fail, a falsifier that cannot discriminate, "
+              "or a claim the codebase does not support. A gap in the RECORD'S OWN SHAPE — absent "
+              "or wrong sizing, empty unknowns, a wrong flag, a missing anchor — is MAJOR: report "
+              "it, it is owed, but it does NOT hold the seal. ")
+# THE CLOSING QUESTION IS THE PHASE. A plan lens grades a contract nobody has executed; a build
+# lens grades code that exists. Handing the build lens the hypothetical re-grades the plan and
+# leaves the diff ungraded, which is the whole defect this split exists to close.
+_ASK_PLAN = ("Ask: if this were left exactly as it is and a builder ran, would the resulting code "
+             "be wrong, or would the test grading it be unable to fail? Yes is BLOCKING; no is "
+             "MAJOR.")
+_ASK_BUILD = ("Ask: is the code that EXISTS wrong, did planned work not land, or is the suite "
+              "that grades it unable to fail? Yes is BLOCKING; no is MAJOR.")
+
+_PROOF_HEAD = ("Re-derive the target's claims against real bytes. Every cited path, symbol and "
+               "line must resolve; every acceptance clause must be traceable to something that "
+               "actually runs. Line numbers in the record are HINTS to re-derive, never facts. "
+               "Use rg -n, never rg -r — the latter consumes the next token as a REPLACEMENT "
+               "string and has produced three false findings. ")
+_FALS_HEAD = ("Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape "
+              "(declared-value readback, substring containment, or an expectation derived from "
+              "the value under test); a prescribed mutation that never reaches the assertion it "
+              "grades; a clause describing an outcome no test can observe; a fabricated path or "
+              "symbol; acceptance clauses no SINGLE observable serves, which is two droplets "
+              "wearing one id; acceptance an INERT change satisfies; a droplet that cannot build "
+              "and lint clean alone; a crate whose acceptance names an unreachable surface. "
+              "Re-derive the measured counts and REPORT them, but never refute on a count alone. ")
+
+PROOF = _PROOF_HEAD + _SUBSTANCE + _ASK_PLAN
+FALS = _FALS_HEAD + _SUBSTANCE + _ASK_PLAN
+
+# WHAT A BUILD LENS OWES BEYOND ITS PLAN COUNTERPART, and it is the whole job: the builder has
+# already claimed green, and a lens that only re-reads the record grades the claim with the claim.
+BUILD_COMMON = (
+    "THE BUILDER'S GREEN IS A CLAIM, NEVER EVIDENCE. Three things, in this order, and the third "
+    "is not optional. (1) READ `git diff` for this droplet's `paths` and reconcile every hunk "
+    "against what the record PLANNED: work that was planned and is absent did not happen, and "
+    "work outside the declared scope is unplanned work nobody graded. (2) Hunt what planning and "
+    "plan-QA MISSED — you are reading real code they only described. (3) RUN the validation_plan "
+    "verbatim, plus `cargo fmt --check` and clippy over the touched crates, and PASTE the output "
+    "you watched. A green you did not watch is not evidence. Only when all three hold do you "
+    "return SUPPORTED. "
+)
+BUILD_PROOF = BUILD_COMMON + _PROOF_HEAD + _SUBSTANCE + _ASK_BUILD
+BUILD_FALS = BUILD_COMMON + _FALS_HEAD + _SUBSTANCE + _ASK_BUILD
 LENS_PREAMBLE = {"qa-proof": PROOF, "qa-falsification": FALS}
+BUILD_PREAMBLE = {"qa-proof": BUILD_PROOF, "qa-falsification": BUILD_FALS}
 # DERIVED, never listed twice: a kind this writer accepts as a lens but cannot build a contract
 # for would mint a twin with no brief.
 QA_KINDS = set(LENS_PREAMBLE)
 
 
-def twin_contract(kind: str, target: dict) -> tuple:
+def twin_contract(kind: str, target: dict, phase: str = "plan") -> tuple:
     """The objective and acceptance a QA twin of <kind> MUST carry for <target> AS IT STANDS.
 
     A twin authored at mint time and never refreshed grades the plan as it was, not as it is:
@@ -1242,7 +1263,8 @@ def twin_contract(kind: str, target: dict) -> tuple:
         die(f"target {target.get('id')!r} carries no objective — a lens's brief is derived "
             f"from it, and a twin minted without one grades nothing")
     acc = target.get("acceptance") or ["(target declared none - that is itself a finding)"]
-    return f"{LENS_PREAMBLE[kind]} TARGET OBJECTIVE: {obj}", list(acc)
+    table = BUILD_PREAMBLE if phase == "build" else LENS_PREAMBLE
+    return f"{table[kind]} TARGET OBJECTIVE: {obj}", list(acc)
 
 
 def _records(d: pathlib.Path) -> dict:
@@ -1428,7 +1450,8 @@ def cmd_rerun(a):
     new["comments"] = []
     new["outcome"] = None
     new.pop("sizing_rederived", None)
-    new["objective"], new["acceptance"] = twin_contract(old.get("kind"), tgt)
+    new["objective"], new["acceptance"] = twin_contract(
+        old.get("kind"), tgt, old.get("qa_phase") or "plan")
     # A plan lens waits on nothing — its target is already on disk, and an edge back to it
     # makes the seal's own pair a 2-cycle. A build lens is the opposite: the edge to its
     # target is what stops the lens dispatching before the work exists.

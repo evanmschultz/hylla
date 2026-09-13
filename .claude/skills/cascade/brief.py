@@ -28,7 +28,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 # denial reads it as "planners may not write records" and hands back an unapplied repair.
 REPO_ROOT = HERE.parent.parent.parent
 sys.path.insert(0, str(HERE))
-from node import LENS_PREAMBLE  # noqa: E402
+from node import BUILD_PREAMBLE, LENS_PREAMBLE  # noqa: E402
 
 # Every spawn carries these, and they are NOT negotiable per dispatch. Each has a measured cause:
 # a builder graded itself complete before its twins ran and the state is terminal; a lens wrote
@@ -115,6 +115,8 @@ BUILDER = """You hold `Edit`. Implement exactly this droplet and nothing adjacen
 
 You must RUN the falsifier named in the validation plan and OBSERVE it RED, then revert it. Paste the verbatim red output — a path to a results file is not evidence, because those directories are gitignored.
 
+**YOU DO NOT REPORT GREEN UNTIL YOU HAVE WATCHED IT GO GREEN.** Before you report complete, run — on the crates this droplet touched — `cargo fmt`, `cargo clippy --all-targets --all-features -D warnings`, and the validation_plan's own command, and PASTE each result. Reporting a green you inferred from a passing `cargo check` is the failure this clause exists to stop: a build-QA lens re-runs every one of these, so an unwatched claim costs a whole round rather than the minutes it would have taken you. A red you cannot clear is a BLOCKED report, which is a high-value return — never a green with a caveat.
+
 If the droplet cannot be built as specified — no single observable serves the acceptance, an INERT change would satisfy it, the oracle is a suite rather than a named assertion, or the droplet cannot build and lint clean alone — STOP and report BLOCKED with the reason. BLOCKED is a high-value return, not a failure."""
 
 # Sol holds -s workspace-write unconditionally (cargo cannot run without it), so a read-only
@@ -184,7 +186,8 @@ def enumerate_field(rec, key, title):
     return f"\n{title}\n{lines}\n"
 
 
-def render(rec, persona, note, cascade_dir, codex=False):
+def render(rec, persona, note, cascade_dir, codex=False,
+           lens_kind="qa-falsification", qa_phase="plan"):
     kind = rec.get("kind") or ""
     obj = rec.get("objective")
     if not obj:
@@ -227,7 +230,14 @@ def render(rec, persona, note, cascade_dir, codex=False):
         # said which lens, and carried none of the falsifier contract. Measured: every supervised
         # Sol dispatch. It only looked fine because the caller's hand-written `--note` happened to
         # carry the role, which is exactly the ungraded layer `brief.py` exists to remove.
-        out.append(para("YOUR ROLE", LENS_PREAMBLE["qa-falsification"]))
+        #
+        # AND THE LENS AND PHASE MUST BE DECLARED, not defaulted. A fixed
+        # `LENS_PREAMBLE["qa-falsification"]` here handed the PROOF twin the falsifier's contract
+        # and handed every BUILD twin a question about whether a builder SHOULD run — past tense
+        # is the whole difference, and a build lens reading it re-grades the plan instead of the
+        # diff.
+        table = BUILD_PREAMBLE if qa_phase == "build" else LENS_PREAMBLE
+        out.append(para("YOUR ROLE", table[lens_kind]))
     if persona == "codex" or codex:
         out.append(para("REPORTING", CODEX))
 
@@ -275,6 +285,12 @@ if __name__ == "__main__":
                          "carry. Stamped as NOT part of the graded record. If you find yourself "
                          "restating acceptance here, fix the record instead.")
     ap.add_argument("--note-file")
+    # WHICH LENS AND WHICH PHASE, when the brief is rendered by TARGET id. Rendering the twin's own
+    # id carries both in the record; rendering the target's does not, and a default silently hands
+    # the proof twin the falsifier's contract.
+    ap.add_argument("--lens-kind", default="qa-falsification",
+                    choices=sorted(LENS_PREAMBLE))
+    ap.add_argument("--qa-phase", default="plan", choices=("plan", "build"))
     a = ap.parse_args()
 
     d = pathlib.Path(a.dir)
@@ -288,4 +304,5 @@ if __name__ == "__main__":
     if persona == "auto":
         k = rec.get("kind") or ""
         persona = "lens" if k.startswith("qa") else "planner" if k == "plan" else "builder"
-    sys.stdout.write(render(rec, persona, note, a.dir, codex=a.codex))
+    sys.stdout.write(render(rec, persona, note, a.dir, codex=a.codex,
+                            lens_kind=a.lens_kind, qa_phase=a.qa_phase))
