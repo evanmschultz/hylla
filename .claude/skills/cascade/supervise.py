@@ -281,7 +281,10 @@ def plan_work(dirs, only, recs_by_dir):
         recs = advance.load(d)
         recs_by_dir[d] = recs
         buckets = advance.classify(recs)
-        for bucket in ("lens_pair", "repair", "decompose", "build_qa"):
+        # `builder` and `seal` belong here for the same reason as the rest: a bucket the frontier
+        # reports but this loop never emits is invisible to the dispatcher, and the supervisor then
+        # reports "tree at rest" over a droplet that is ready to build.
+        for bucket in ("lens_pair", "repair", "decompose", "build_qa", "builder", "seal"):
             if only and bucket not in only:
                 continue
             for item in buckets[bucket]:
@@ -346,7 +349,8 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                 return ("lens_sol", nid) not in launched or ("lens_opus", nid) not in launched
             return (bucket, nid) not in launched
 
-        actionable = [r for r in rows if r[1] in ("lens_pair", "repair", "decompose", "build_qa")
+        actionable = [r for r in rows
+                      if r[1] in ("lens_pair", "repair", "decompose", "build_qa", "builder")
                       and pending_work(r[1], r[2])]
 
         state = {
@@ -402,7 +406,30 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                                  "behind": _clash.node, "behind_kind": _clash.kind})
                 continue
 
-            if bucket == "build_qa":
+            # THE BUILDER BUCKET WAS NEVER DISPATCHABLE. `builder` was absent from the actionable
+            # filter, so a cascade whose seal had passed reported "tree at rest" with a droplet
+            # sitting ready — the supervisor could plan, lens and grade, and could not BUILD.
+            # Family is fixed by ROLE (HYLLA.md §5): the builder is Sol through `codex exec`,
+            # rendered `--persona builder --codex`, because a codex builder writes through
+            # `apply_patch` and holds no Edit.
+            if bucket == "builder":
+                bp, err = render_brief(
+                    rel, node, ["--persona", "builder", "--codex"], scratch,
+                    "Supervised BUILD. Implement this droplet and nothing adjacent. Report BLOCKED "
+                    "rather than widening scope to go green — BLOCKED is a high-value return.",
+                    tag="build")
+                if bp and not dry:
+                    running.append(Job("builder", node, "sol",
+                                       launch_codex("gpt-5.6-sol", bp,
+                                                    os.path.join(scratch, f"sup_{node}-b"), scratch),
+                                       None, None, mutates=_mut, runs=_runs))
+                elif err:
+                    finished.append({"node": node, "result": f"builder brief failed: {err}"})
+                elif dry:
+                    print(f"DRY builder    {node}")
+                launched.add(("builder", node))
+
+            elif bucket == "build_qa":
                 # FAMILY IS FIXED BY ROLE, IN BOTH PHASES: falsification OpenAI, proof Anthropic.
                 # The author's family does NOT re-route either lens — Sol falsifying a droplet Sol
                 # built is correct and is the default. An earlier version routed build-QA
