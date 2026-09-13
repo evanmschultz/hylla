@@ -21,9 +21,13 @@ adversarial one, and is worth having for exactly that.
 """
 
 import json
+import os
 import re
 import shlex
 import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+FILE_TOOLS = frozenset({"Write", "Edit", "NotebookEdit"})
 
 READ_ONLY_GIT = frozenset({
     "diff", "status", "log", "show", "blame", "describe", "rev-parse", "rev-list",
@@ -51,7 +55,24 @@ def main() -> None:
     if not raw.strip():
         deny("rundir_gate: empty hook payload — refusing rather than guessing what was asked")
     payload = json.loads(raw)
-    if payload.get("tool_name") != "Bash":
+    tool = payload.get("tool_name")
+
+    # A LENS WRITES TO SCRATCH AND NOWHERE ELSE. `Write` has to stay allowed — the verdict is a
+    # file — but an allowed `Write` reaches any path, INCLUDING this gate and the hooks that
+    # declare it. Denying `Edit` by name does not cover that, and a gate a lens can overwrite is
+    # not a gate. Cascade records have their own reason: `node.py` is the sole write path, so a
+    # direct `.json` write is refused there too and would be laundering it to come through here.
+    if tool in FILE_TOOLS:
+        target = (payload.get("tool_input") or {}).get("file_path") or ""
+        if target:
+            resolved = os.path.realpath(os.path.expanduser(target))
+            if resolved.startswith(os.path.realpath(REPO) + os.sep):
+                deny(f"rundir_gate: {tool} targets {target}, inside the repository. A lens writes "
+                     f"its verdict to its scratch directory and records it through `node.py` — "
+                     f"nothing in the tree is yours to write.")
+        return
+
+    if tool != "Bash":
         return
     cmd = (payload.get("tool_input") or {}).get("command") or ""
     if not cmd.strip():

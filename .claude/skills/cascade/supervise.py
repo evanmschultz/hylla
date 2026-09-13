@@ -146,7 +146,7 @@ def seed_rundir(persona):
         # assumes every caller is a lens, which in a RunDir is true.
         "hooks": {
             "PreToolUse": [
-                {"matcher": "Bash", "hooks": [
+                {"matcher": "Bash|Write|Edit|NotebookEdit", "hooks": [
                     {"type": "command",
                      "command": f'python3 -B "{SKILL}/rundir_gate.py"'},
                 ]},
@@ -273,34 +273,49 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
             # stays actionable until BOTH are marked. Marking the pair after the Sol half alone would
             # strand the proof twin forever, which is the same class of bug as keying by node.
             if bucket == "build_qa":
-                # BOTH build-QA twins are OPUS, so they run in PARALLEL and need no serializer.
-                # DL-318 makes the BUILDER Sol, and DL-140 forbids reviewing a build with the
-                # builder's own family — so the falsification lens routes to Opus here, which holds
-                # no `Edit`. One writer is what made the plan-phase pair a hazard; this pair has
-                # none. The cost is a reading falsifier rather than an executing one, which DL-318
-                # accepted when it made Sol the builder.
+                # FAMILY IS FIXED BY ROLE, IN BOTH PHASES: falsification OpenAI, proof Anthropic.
+                # The author's family does NOT re-route either lens — Sol falsifying a droplet Sol
+                # built is correct and is the default. An earlier version routed build-QA
+                # falsification to Opus "because Sol built it"; that was an inference from DL-140's
+                # blind-spot measurement, not a ruling, and it is repealed.
+                #
+                # So this pair HAS a writer again (Sol), and the build-phase serializer applies:
+                # Sol first, proof twin after, because build-QA runs the crate's suite and a
+                # mutation landing mid-run is what nearly produced a false BLOCKING once already.
                 _nid, bpid, bfid = item
                 fe = "-FE" in node or "FE-" in node
-                for tid, persona in ((bpid, "cas_fe_qa_proof" if fe else "cas_rs_qa_proof"),
-                                     (bfid, "cas_fe_qa_falsification" if fe
-                                      else "cas_rs_qa_falsification")):
-                    if not tid:
-                        continue
+                if bfid:
+                    bp, err = render_brief(
+                        rel, node, ["--persona", "lens", "--codex"], scratch,
+                        f"Supervised BUILD-QA falsification. YOUR OWN node id is {bfid}. Read the "
+                        f"diff yourself — the builder's summary is a claim, not evidence.")
+                    if bp and not dry:
+                        running.append(Job("build-qa-sol", node, "sol",
+                                           launch_codex("gpt-5.6-sol", bp,
+                                                        os.path.join(scratch, f"sup_{bfid}"),
+                                                        scratch), None, None))
+                    elif err:
+                        finished.append({"node": node, "result": f"build-qa sol brief failed: {err}"})
+                    elif dry:
+                        print(f"DRY build-qa-sol  {node}")
+                    launched.add(("build_qa_sol", node))
+                elif bpid:
+                    persona = "cas_fe_qa_proof" if fe else "cas_rs_qa_proof"
                     bp, err = render_brief(
                         rel, node, ["--persona", "lens"], scratch,
-                        f"Supervised BUILD-QA dispatch. YOUR OWN node id is {tid}. Read the diff "
+                        f"Supervised BUILD-QA proof. YOUR OWN node id is {bpid}. Read the diff "
                         f"yourself — the builder's summary is a claim, not evidence. Write your "
                         f"verdict with the Write tool under {scratch}, then land it with "
                         f"node.py outcome --evidence-file.")
                     if bp and not dry:
-                        log = os.path.join(scratch, f"sup_{tid}.claude.json")
+                        log = os.path.join(scratch, f"sup_{bpid}.claude.json")
                         proc, rundir = launch_claude(persona, bp, log)
-                        running.append(Job("build-qa", node, "opus", proc, rundir, log))
+                        running.append(Job("build-qa-opus", node, "opus", proc, rundir, log))
                     elif err:
-                        finished.append({"node": node, "result": f"build-qa brief failed: {err}"})
+                        finished.append({"node": node, "result": f"build-qa opus brief failed: {err}"})
                     elif dry:
-                        print(f"DRY build-qa    {node}  ({persona})")
-                launched.add((bucket, node))
+                        print(f"DRY build-qa-opus {node}  ({persona})")
+                    launched.add(("build_qa_opus", node))
             elif bucket == "lens_pair":
                 return ("lens_sol", nid) not in launched or ("lens_opus", nid) not in launched
             return (bucket, nid) not in launched
@@ -333,34 +348,49 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
         for d, bucket, node, item in actionable[:max(0, slots)]:
             rel = os.path.relpath(d, REPO) if d.startswith(REPO) else d
             if bucket == "build_qa":
-                # BOTH build-QA twins are OPUS, so they run in PARALLEL and need no serializer.
-                # DL-318 makes the BUILDER Sol, and DL-140 forbids reviewing a build with the
-                # builder's own family — so the falsification lens routes to Opus here, which holds
-                # no `Edit`. One writer is what made the plan-phase pair a hazard; this pair has
-                # none. The cost is a reading falsifier rather than an executing one, which DL-318
-                # accepted when it made Sol the builder.
+                # FAMILY IS FIXED BY ROLE, IN BOTH PHASES: falsification OpenAI, proof Anthropic.
+                # The author's family does NOT re-route either lens — Sol falsifying a droplet Sol
+                # built is correct and is the default. An earlier version routed build-QA
+                # falsification to Opus "because Sol built it"; that was an inference from DL-140's
+                # blind-spot measurement, not a ruling, and it is repealed.
+                #
+                # So this pair HAS a writer again (Sol), and the build-phase serializer applies:
+                # Sol first, proof twin after, because build-QA runs the crate's suite and a
+                # mutation landing mid-run is what nearly produced a false BLOCKING once already.
                 _nid, bpid, bfid = item
                 fe = "-FE" in node or "FE-" in node
-                for tid, persona in ((bpid, "cas_fe_qa_proof" if fe else "cas_rs_qa_proof"),
-                                     (bfid, "cas_fe_qa_falsification" if fe
-                                      else "cas_rs_qa_falsification")):
-                    if not tid:
-                        continue
+                if bfid:
+                    bp, err = render_brief(
+                        rel, node, ["--persona", "lens", "--codex"], scratch,
+                        f"Supervised BUILD-QA falsification. YOUR OWN node id is {bfid}. Read the "
+                        f"diff yourself — the builder's summary is a claim, not evidence.")
+                    if bp and not dry:
+                        running.append(Job("build-qa-sol", node, "sol",
+                                           launch_codex("gpt-5.6-sol", bp,
+                                                        os.path.join(scratch, f"sup_{bfid}"),
+                                                        scratch), None, None))
+                    elif err:
+                        finished.append({"node": node, "result": f"build-qa sol brief failed: {err}"})
+                    elif dry:
+                        print(f"DRY build-qa-sol  {node}")
+                    launched.add(("build_qa_sol", node))
+                elif bpid:
+                    persona = "cas_fe_qa_proof" if fe else "cas_rs_qa_proof"
                     bp, err = render_brief(
                         rel, node, ["--persona", "lens"], scratch,
-                        f"Supervised BUILD-QA dispatch. YOUR OWN node id is {tid}. Read the diff "
+                        f"Supervised BUILD-QA proof. YOUR OWN node id is {bpid}. Read the diff "
                         f"yourself — the builder's summary is a claim, not evidence. Write your "
                         f"verdict with the Write tool under {scratch}, then land it with "
                         f"node.py outcome --evidence-file.")
                     if bp and not dry:
-                        log = os.path.join(scratch, f"sup_{tid}.claude.json")
+                        log = os.path.join(scratch, f"sup_{bpid}.claude.json")
                         proc, rundir = launch_claude(persona, bp, log)
-                        running.append(Job("build-qa", node, "opus", proc, rundir, log))
+                        running.append(Job("build-qa-opus", node, "opus", proc, rundir, log))
                     elif err:
-                        finished.append({"node": node, "result": f"build-qa brief failed: {err}"})
+                        finished.append({"node": node, "result": f"build-qa opus brief failed: {err}"})
                     elif dry:
-                        print(f"DRY build-qa    {node}  ({persona})")
-                launched.add((bucket, node))
+                        print(f"DRY build-qa-opus {node}  ({persona})")
+                    launched.add(("build_qa_opus", node))
             elif bucket == "lens_pair":
                 _nid, pid, fid = item
                 # BOTH twins are dispatched, and a node needing only ONE still counts as launched.
