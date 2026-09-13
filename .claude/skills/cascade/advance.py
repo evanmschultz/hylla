@@ -102,7 +102,7 @@ def findings(n: dict, limit: int = 1400) -> str:
 def classify(recs: dict) -> dict:
     """Bucket every live node by the ONE action it owes. A node owes at most one."""
     out = {k: [] for k in
-           ("lens_pair", "decompose", "repair", "capped", "builder", "build_qa", "stuck")}
+           ("seal", "lens_pair", "decompose", "repair", "capped", "builder", "build_qa", "stuck")}
     seals = [n for n in recs.values() if n.get("kind") == "seal"]
     seal_ok = bool(seals) and all(s.get("status") == "complete" for s in seals)
 
@@ -141,6 +141,41 @@ def classify(recs: dict) -> dict:
             elif ps == "complete" and fs == "complete":
                 if not children.get(nid):
                     out["decompose"].append((nid, None, None))
+            elif "pending" in (ps, fs):
+                out["lens_pair"].append((nid, pid if ps == "pending" else None,
+                                         fid if fs == "pending" else None))
+
+        # A PENDING SEAL IS THE MOST CONSEQUENTIAL DISPATCH IN THE METHOD (DL-212) AND WAS INVISIBLE
+        # HERE. Seals were read only to compute `seal_ok`, never classified, so a cascade with
+        # planning complete and its seal unrun reported "the tree is at rest" — which reads as
+        # finished and is the opposite of the truth: it is the one thing standing between the tree
+        # and every builder in it.
+        elif kind == "seal":
+            blockers = n.get("blocked_by") or []
+            dead = [b for b in blockers
+                    if recs.get(b, {}).get("status") == "failed"
+                    and not recs.get(b, {}).get("discharged")]
+            if dead:
+                out["stuck"].append((nid, f"seal blocked by TERMINAL {', '.join(dead[:2])}"))
+                continue
+            # A DISCHARGED REFUTATION IS TERMINAL BUT SATISFIED — the finding was repaired at bytes
+            # past DL-237's cap, where no rerun exists. Reading it as unmet holds the seal shut
+            # forever on work that is genuinely done.
+            if [b for b in blockers
+                if recs.get(b, {}).get("status") != "complete"
+                and not recs.get(b, {}).get("discharged")]:
+                continue  # planning still open; the seal is correctly waiting
+            pid, prec = latest(recs, nid, "proof")
+            fid, frec = latest(recs, nid, "falsification")
+            if not prec or not frec:
+                out["seal"].append((nid, None, None))
+                continue
+            ps = "complete" if prec.get("discharged") else prec.get("status")
+            fs = "complete" if frec.get("discharged") else frec.get("status")
+            if "failed" in (ps, fs):
+                bad_id, bad = (fid, frec) if fs == "failed" else (pid, prec)
+                at_cap = bool(bad_id) and bad_id.endswith("-r2")
+                (out["capped"] if at_cap else out["repair"]).append((nid, bad_id, findings(bad)))
             elif "pending" in (ps, fs):
                 out["lens_pair"].append((nid, pid if ps == "pending" else None,
                                          fid if fs == "pending" else None))
@@ -222,6 +257,11 @@ def report(d: str, emit: bool, only: set) -> int:
         print("      owes a DL-292 supersession or a recorded hold; NOT a third round")
         if text:
             print(f"      finding: {text.splitlines()[0][:150]}")
+
+    for nid, _p, _f in buckets["seal"]:
+        print(f"  SEAL        {nid}  (planning complete, blockers satisfied — THE DL-212 BARRIER)")
+        print("      mint its twin pair and run the whole-tree sweep; NO builder dispatches "
+              "anywhere in this cascade until both lenses pass")
 
     for nid, bpid, bfid in buckets["build_qa"]:
         print(f"  BUILD-QA    {nid}  (build complete, twins owed)")

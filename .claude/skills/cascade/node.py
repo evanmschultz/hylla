@@ -1280,6 +1280,10 @@ def _records(d: pathlib.Path) -> dict:
     """
     out = {}
     for f in sorted(d.glob("*.json")):
+        # Not a record: the supervisor's `.supervise-status.json` lives here so a human can watch a
+        # live run, and a dot-prefixed name is the convention that keeps it out of the tree.
+        if f.name.startswith("."):
+            continue
         try:
             n = json.loads(f.read_text())
         except json.JSONDecodeError as e:

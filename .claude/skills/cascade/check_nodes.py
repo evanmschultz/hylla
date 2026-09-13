@@ -85,6 +85,11 @@ def rule_intake_qa_binding(nid, n):
 
 
 for f in sorted(d.glob("*.json")):
+    # A DOT-PREFIXED FILE IS NOT A RECORD. The supervisor writes `.supervise-status.json` into the
+    # cascade dir so a human can look inside a live run; read as a record it reports "no id" and
+    # reddens a tree that is fine.
+    if f.name.startswith("."):
+        continue
     try:
         n = json.loads(f.read_text())
     except Exception as e:
