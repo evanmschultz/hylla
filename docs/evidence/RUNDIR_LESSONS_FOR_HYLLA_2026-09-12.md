@@ -81,5 +81,49 @@ persona instead of loading it is an order of magnitude.
 **HYLLA OWES:** this is the §1 CONTEXT MINIMALITY half of lagom, and it is where a denylist IS
 correct and wanted. The number above is the argument for the whole RunDir model.
 
+## 7. A DECLARATION THAT CONTRADICTS ANOTHER DECLARATION WINS SILENTLY
+
+MEASURED, and it ran for months. Our dispatch briefs obliged a builder to prove its work green,
+while the builder's own PERSONA said *"Clippy, fmt, coverage and the aggregate `cargo xtask ci` are
+the orchestrator's row — never run them here."* Two declarations, opposite instructions, no reader
+in the system able to see both at once. The persona is the system prompt, so the prohibition won —
+and the ONLY evidence was the absence of lint output nobody was looking for. The same sweep found a
+routing rule the constitution had already repealed still stated as binding in three more files.
+
+**Neither half was a bug.** Each file was internally coherent and individually defensible. The
+defect lived in the RELATIONSHIP, which no file owned and no check examined.
+
+**HYLLA OWES:** a workflow definition is a set of obligations distributed over agents, and the
+engine MUST be able to answer **WHO IS OBLIGED TO RUN WHAT** as a QUERY over the declaration rather
+than as prose spread across files a human has to hold simultaneously. Two declared steps that oblige
+and forbid the same act MUST fail LOUDLY at declaration time — this is ENFORCE-THE-DECLARATION
+applied to the declaration's own internal consistency, not merely to its execution. Hylla does not
+decide WHICH obligations a user's workflow carries; it refuses to run one that contradicts itself,
+and it names both sides.
+
+**The user-facing consequence is the whole point:** users will write workflows with exactly this
+shape, because we did, with the methodology in front of us. A system that silently resolves the
+conflict in favour of whichever declaration loads last is not enforcing anything.
+
+*Falsifiable: two shipped default definitions that oblige and forbid the same act, loaded without a
+refusal; a workflow whose per-agent obligations cannot be listed without reading prose.*
+
+## 8. AN INHERITED CONSTRAINT OUTLIVES THE CONTEXT THAT JUSTIFIED IT
+
+MEASURED. Our lens certificate descends from a paper whose agent is structurally unable to execute
+the code it grades — dependencies absent, no sandbox, git disabled — so its "trace execution paths"
+could only ever mean trace them statically. We inherited the SHAPE into an environment with a real
+toolchain and never converted the verb. Lenses reasoned about whether tests would pass while holding
+a shell that could have run them.
+
+**HYLLA OWES:** nothing here is Hylla's to compile in — but the audit substrate (§4) is what makes
+it VISIBLE, and that is the requirement. A declared step whose contract says VERIFY, and whose
+recorded tool-call stream contains no execution, is a reconcilable discrepancy between the
+declaration and its observed effects. Hylla reports it; the user decides whether it is correct.
+**A step that claims a result it never observed is the single failure mode the audit exists for.**
+
+*Falsifiable: an agent's verdict accepted as acceptance evidence where its own recorded stream shows
+it never ran the command its contract names.*
+
 *Falsifiable, for every row: a Hylla release in which any of these is a compiled behaviour rather
 than an enforced declaration.*
