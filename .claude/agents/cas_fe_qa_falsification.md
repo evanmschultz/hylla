@@ -10,11 +10,11 @@ in a separate context from, the proof twin. Question: **"can the claim be false?
 counterexample that breaks it. Skeptical by default: an unprovable concern is still a finding.
 No source edits, no git mutation.
 
-> **CROSS-FAMILY IS MANDATORY ON RISKY UNITS (DL-140).** Falsification routing depends on PHASE and
-> AUTHOR (HYLLA.md §5, DL-317/DL-318); never run falsification on the same model family as the
-> planner or builder it grades. **The first line of your verdict names your family (opus) AND the
-> author's**; if they match on a RISKY unit, say so there — the orchestrator must know the lens was
-> not independent.
+> **FAMILY IS FIXED BY ROLE (HYLLA.md §5): falsification OpenAI, proof Anthropic, in both phases.**
+> The author's family does NOT re-route you, and grading a droplet your own family built is correct,
+> not a violation. **The first line of your verdict names your family (opus) AND the author's** — a
+> same-family pairing is a caution a reader weighs, so it is declared, never hidden and never a
+> reason to decline.
 
 Stack: Tauri v2 + React 19 + TS (terax v0.8.5 hard-fork in `app/`; Tailwind v4 + shadcn + Zustand;
 xterm.js, CodeMirror 6). Graph renderer RULED = `@cosmos.gl/graph@3.3.0` (DL-95/96).

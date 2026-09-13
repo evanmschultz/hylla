@@ -585,10 +585,10 @@ the number).
 | role | may run |
 |---|---|
 | planner | NOTHING that builds. Read, `rg`, graphify, LSP |
-| builder | its OWN tests only — `cargo nextest run -p <crate> -E <filter>` — plus `cargo check -p <crate>`. **Never the full gate** |
+| builder | everything needed to prove ITS OWN crates green, each `-p` scoped: `cargo fmt -p`, `cargo check -p`, `cargo clippy -p <crate> --all-targets --all-features -- -D warnings`, `cargo nextest run -p <crate> -E <filter>`. **Never the full gate** |
 | plan-QA | read-only; no build |
-| build-QA | the named tests of the node it verifies, re-run to confirm; no full gate |
-| orchestrator / closeout | `cargo xtask ci` — **unique privilege, and only with NO builder in flight** |
+| build-QA | the named tests of the node it verifies, re-run to confirm, PLUS the same `-p` scoped fmt and clippy — it is verifying the builder's green claim, so it runs what the builder claimed. No full gate |
+| orchestrator / closeout | `cargo xtask ci`, coverage, and anything whole-workspace — **unique privilege, and only with NO builder in flight** |
 
 Every invocation pins `CARGO_TARGET_DIR` to a standing gate dir (§2.1, DL-167). A role running
 outside its surface is a dispatch defect, not a shortcut.
@@ -653,8 +653,8 @@ under DL-212 it releases only its child PLANNERS. Builders wait for the §5.5 se
 **Every droplet gets its own proof ∥ falsification pair.** Routine included. The deterministic gate
 (§5.1) runs as well; it does not replace the twins.
 
-**RISKY droplets additionally require an executed probe** and a cross-family falsification lens at
-HIGH effort, routed by phase and author per HYLLA.md §5, never same-family. That extra is what
+**RISKY droplets additionally require an executed probe** and a falsification lens at
+HIGH effort, per the HYLLA.md §5 role table. That extra is what
 "RISKY" still buys; the tier decides *how much* QA, never *whether* there is QA (DL-213: a
 measurement against defects `cargo xtask ci` already catches never licenses dropping the lens).
 
@@ -1217,7 +1217,7 @@ agents read and verify but never edit.**
 Model policy — which model plans, builds and grades, at what effort, and the declared fallbacks — is
 **HYLLA.md §5 and nowhere else.** The process rules that bind whichever model runs:
 
-- Every plan gets two lenses, never one, and the falsifier is a different family from the author.
+- Every plan gets two lenses, never one. Family is fixed by ROLE, not by the author's family.
 - **The builder never authors the authoritative size** (DL-152); the planner sets it and plan-QA and
   build-QA re-derive it independently. The builder still MUST refuse and report **`BLOCKED`** rather
   than stretch, on the rules that carry the weight (DL-241): acceptance no single observable serves,
