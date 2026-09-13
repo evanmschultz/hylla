@@ -25,7 +25,10 @@ import subprocess
 import sys
 
 SKILL = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.dirname(os.path.dirname(SKILL))
+# .claude/skills/cascade -> .claude/skills -> .claude -> repo root. THREE levels: two lands on
+# `.claude`, where `docs/cascades` does not exist, and every dispatch dies "no node" — a failure
+# that looks like a missing record rather than a wrong cwd.
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(SKILL)))
 
 
 def die(msg: str) -> None:
@@ -143,7 +146,7 @@ def classify(recs: dict) -> dict:
     return out
 
 
-def report(d: str, emit: bool) -> int:
+def report(d: str, emit: bool, only: set) -> int:
     recs = load(d)
     buckets = classify(recs)
     name = os.path.basename(d.rstrip("/"))
@@ -156,6 +159,14 @@ def report(d: str, emit: bool) -> int:
         return 0
 
     cmds = []
+    # WHY A FILTER EXISTS: `decompose` fires on "twins green, zero children", which the records can
+    # answer — but a node may be green AND correctly unable to decompose because the producers its
+    # acceptance names have no build descendants yet. Those planners refuse, honestly, and a blanket
+    # emit re-runs every one of them. Measured: 27 decomposers dispatched, 27 correct refusals, zero
+    # children. Filter to the bucket you actually mean.
+    if only:
+        buckets = {k: (v if k in only else []) for k, v in buckets.items()}
+
     for nid, pid, fid in buckets["lens_pair"]:
         print(f"  LENS PAIR   {nid}")
         if fid:
@@ -224,11 +235,19 @@ def report(d: str, emit: bool) -> int:
 
 
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if a != "--emit"]
-    emit = "--emit" in sys.argv[1:]
+    argv = sys.argv[1:]
+    emit = "--emit" in argv
+    only = set()
+    if "--only" in argv:
+        i = argv.index("--only")
+        if i + 1 >= len(argv):
+            die("--only needs a bucket name: lens_pair, decompose, repair, capped, builder, stuck")
+        only = set(argv[i + 1].split(","))
+        argv = argv[:i] + argv[i + 2:]
+    args = [a for a in argv if a != "--emit"]
     if not args:
         die("name a cascade directory: advance.py docs/cascades/<name> [--emit]")
     for a in args:
         if not os.path.isdir(a):
             die(f"{a} is not a directory")
-        report(a, emit)
+        report(a, emit, only)
