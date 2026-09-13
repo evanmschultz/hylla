@@ -216,8 +216,16 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
         # back REFUTED must be offered again as `repair` — that follow-up is the whole reason this
         # loop exists. Keying on node alone marked it done forever and the supervisor reported
         # "nothing actionable" while two fresh refutations sat unrepaired. Measured.
+        def pending_work(bucket, nid):
+            # A lens PAIR is two halves launched in different cycles (Sol first, proof after), so it
+            # stays actionable until BOTH are marked. Marking the pair after the Sol half alone would
+            # strand the proof twin forever, which is the same class of bug as keying by node.
+            if bucket == "lens_pair":
+                return ("lens_sol", nid) not in launched or ("lens_opus", nid) not in launched
+            return (bucket, nid) not in launched
+
         actionable = [r for r in rows if r[1] in ("lens_pair", "repair", "decompose")
-                      and (r[1], r[2]) not in launched]
+                      and pending_work(r[1], r[2])]
 
         state = {
             "cycle": cycle, "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -248,7 +256,18 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                 # Marking it either way is load-bearing: `launched` is the only thing stopping the
                 # loop re-offering a node forever, so a branch that dispatches nothing and records
                 # nothing spins. Measured — the proof-only case did exactly that.
-                did = False
+                # SOL FIRST, PROOF TWIN AFTER — never together on one node. Sol reaches the tree
+                # through `codex exec` with `-s workspace-write` and its brief tells it to execute
+                # falsifier MUTATIONS and restore them; the Opus persona holds no Edit and is
+                # read-only by DL-291. So the pair contains exactly one writer, and HYLLA §5's
+                # "never co-schedule a mutator with something running that suite" binds the LENSES,
+                # not just builders. Measured 2026-09-08: co-scheduled on hylla-config, the proof
+                # twin observed four mutations land over six minutes and was one step from a false
+                # BLOCKING against correct work.
+                #
+                # The serialization needs no extra state: while Sol is unfinished its twin is still
+                # `pending`, so `fid` stays set and the proof half is skipped. Once Sol lands, `fid`
+                # is None on the next cycle and only the proof half remains.
                 if fid:
                     bp, err = render_brief(rel, node, ["--persona", "lens", "--codex"], scratch,
                                            f"Supervised dispatch. YOUR OWN node id is {fid}.")
@@ -261,8 +280,8 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                         finished.append({"node": node, "result": f"sol brief failed: {err}"})
                     elif dry:
                         print(f"DRY lens-sol    {node}")
-                    did = True
-                if pid:
+                    launched.add(("lens_sol", node))
+                if pid and not fid:
                     persona = ("cas_fe_qa_proof" if "-FE" in node or "FE-" in node
                                else "cas_rs_qa_proof")
                     bp, err = render_brief(
@@ -279,9 +298,7 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                         finished.append({"node": node, "result": f"opus brief failed: {err}"})
                     elif dry:
                         print(f"DRY lens-opus   {node}  ({persona})")
-                    did = True
-                if did:
-                    launched.add((bucket, node))
+                    launched.add(("lens_opus", node))
             else:
                 bp, err = render_brief(rel, node, ["--persona", "planner", "--codex"], scratch,
                                        "Supervised dispatch. If this node is genuinely atomic or its "
