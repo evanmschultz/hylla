@@ -1240,8 +1240,10 @@ BUILD_COMMON = (
     "against what the record PLANNED: work that was planned and is absent did not happen, and "
     "work outside the declared scope is unplanned work nobody graded. (2) Hunt what planning and "
     "plan-QA MISSED — you are reading real code they only described. (3) RUN the validation_plan "
-    "verbatim, plus `cargo fmt --check` and clippy over the touched crates, and PASTE the output "
-    "you watched. A green you did not watch is not evidence. Only when all three hold do you "
+    "verbatim, plus `cargo fmt --check`, clippy, AND THE FULL `cargo nextest run -p <crate> "
+    "--all-features` over every touched crate — a new module can break an existing crate-wide test "
+    "the focused command never selects — and PASTE the output you watched. A green you did not "
+    "watch is not evidence. Only when all three hold do you "
     "return SUPPORTED. "
 )
 BUILD_PROOF = BUILD_COMMON + _PROOF_HEAD + _SUBSTANCE + _ASK_BUILD

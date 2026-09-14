@@ -119,7 +119,13 @@ You must RUN the falsifier named in the validation plan and OBSERVE it RED, then
 
     cargo fmt -p <crate>
     cargo clippy -p <crate> --all-targets --all-features -- -D warnings
+    cargo nextest run -p <crate> --all-features
     <the validation_plan's own command>
+
+**THE WHOLE CRATE SUITE, NOT JUST YOUR OWN TEST.** A new module can break an EXISTING crate-wide test that
+your focused command never selects — measured: a droplet adding five tool modules passed its own oracle,
+clippy and both build-QA lenses while `cargo nextest run -p hylla-mcp` was red on the module-header table
+test.
 
 The `--` before `-D warnings` is REQUIRED — without it cargo consumes the flag itself and dies `error: unexpected argument '-D' found`, which looks like a broken droplet rather than a broken command. `-p` is equally required: at this workspace root a bare `cargo fmt` reformats every member, including files other builders hold open right now.
 
