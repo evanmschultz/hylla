@@ -1,6 +1,7 @@
 pub mod hylla;
 pub mod modules;
 pub mod settings_cmds;
+pub mod settings_groups;
 pub mod trust;
 
 use modules::{agent, fs, git, history, lsp, net, pty, secrets, shell, theme, workspace};
@@ -344,6 +345,10 @@ pub fn run() {
             settings_cmds::hylla_prompt_upsert,
             settings_cmds::hylla_prompt_get,
             settings_cmds::hylla_prompt_delete,
+            settings_groups::hylla_group_create,
+            settings_groups::hylla_group_get,
+            settings_groups::hylla_group_list,
+            settings_groups::hylla_group_delete,
             settings_cmds::hylla_model_settings_list,
             settings_cmds::hylla_model_settings_upsert,
             settings_cmds::hylla_model_settings_delete,
