@@ -191,6 +191,23 @@ def refutation_block(recs, twin_id):
             f"is in scope.\n----- BEGIN VERDICT -----\n{body}\n----- END VERDICT -----")
 
 
+def pending_work(bucket, nid, item, launched):
+    """Whether a frontier row still owes a dispatch in THIS supervisor run.
+
+    A lens or build-QA PAIR is two halves launched in different cycles, so it stays actionable while
+    EITHER still-pending half is unlaunched. A half whose twin is no longer pending (its id is None
+    in the row) is not owed: it may have run in an EARLIER supervisor run, whose keys this run never
+    saw, and demanding its key relaunched the other half every cycle.
+    """
+    if bucket in ("build_qa", "lens_pair"):
+        sol, opus = (("build_qa_sol", "build_qa_opus") if bucket == "build_qa"
+                     else ("lens_sol", "lens_opus"))
+        _n, pid, fid = item
+        return bool((fid and (sol, nid) not in launched)
+                    or (pid and (opus, nid) not in launched))
+    return (bucket, nid) not in launched
+
+
 def first_leg_waiting(node, job_kind, second_key, running, launched, finished):
     """The serialized pair's first leg is already launched: never launch it again.
 
@@ -455,21 +472,9 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
         # back REFUTED must be offered again as `repair` — that follow-up is the whole reason this
         # loop exists. Keying on node alone marked it done forever and the supervisor reported
         # "nothing actionable" while two fresh refutations sat unrepaired. Measured.
-        def pending_work(bucket, nid):
-            # A lens PAIR is two halves launched in different cycles (Sol first, proof after), so it
-            # stays actionable until BOTH are marked. Marking the pair after the Sol half alone would
-            # strand the proof twin forever, which is the same class of bug as keying by node.
-            # A BUILD PAIR IS ALSO TWO HALVES IN DIFFERENT CYCLES, for the same reason.
-            if bucket == "build_qa":
-                return (("build_qa_sol", nid) not in launched
-                        or ("build_qa_opus", nid) not in launched)
-            if bucket == "lens_pair":
-                return ("lens_sol", nid) not in launched or ("lens_opus", nid) not in launched
-            return (bucket, nid) not in launched
-
         actionable = [r for r in rows
                       if r[1] in ("lens_pair", "repair", "decompose", "build_qa", "builder")
-                      and pending_work(r[1], r[2])]
+                      and pending_work(r[1], r[2], r[3], launched)]
 
         state = {
             "cycle": cycle, "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -586,7 +591,7 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                     elif dry:
                         print(f"DRY build-qa-sol  {node}")
                     launched.add(("build_qa_sol", node))
-                elif bpid:
+                elif bpid and ("build_qa_opus", node) not in launched:
                     persona = "cas_fe_qa_proof" if fe else "cas_rs_qa_proof"
                     bp, err = render_brief(
                         rel, node, ["--persona", "lens",
@@ -650,7 +655,10 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                 # no code to mutate yet, so serializing there buys no safety and halves the pair's
                 # parallelism. Build-QA keeps the serializer; plan-QA does not need it.
                 target_is_build = recs_by_dir[d].get(node, {}).get("kind") == "build"
-                if pid and (not fid or not target_is_build):
+                # GATED ON `launched` LIKE THE FIRST LEG: when the Sol half ran in an EARLIER
+                # supervisor run, `lens_sol` is absent from this run's set, so the pair never
+                # counts as fully launched and an ungated proof leg relaunched every cycle.
+                if pid and (not fid or not target_is_build) and ("lens_opus", node) not in launched:
                     persona = ("cas_fe_qa_proof" if "-FE" in node or "FE-" in node
                                else "cas_rs_qa_proof")
                     bp, err = render_brief(
@@ -717,11 +725,19 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                             "orchestrator's call. Report per finding: owner, field, before, after."
                             + refutation_block(recs_by_dir[d], item[1]))
                 elif bucket == "decompose":
-                    note = ("Supervised dispatch. If this node is genuinely atomic or its "
-                            "producers do not exist, create NO children and say so.")
+                    # "PRODUCERS DO NOT EXIST" WAS READ AS "THE CHILDREN I WOULD CREATE DO NOT EXIST
+                    # YET" and a cascade root decomposed to zero children. Decomposing IS creating
+                    # the children, research nodes included; the only no-child answer is a node
+                    # that is itself one atomic droplet, or a named external blocker.
+                    note = ("Supervised DECOMPOSE. Your job is to CREATE this node's children now, "
+                            "research and probe nodes included — they do not need to exist first, "
+                            "creating them is the task. Create no children ONLY if this node is "
+                            "itself a single atomic unit of work, or if a dependency OUTSIDE this "
+                            "cascade must land first; in either case name it exactly and STOP.")
                 else:
-                    note = ("Supervised dispatch. If this node is genuinely atomic or its "
-                            "producers do not exist, create NO children and say so.")
+                    note = ("Supervised dispatch. Create this node's children now; create none ONLY "
+                            "if it is itself one atomic unit or an external dependency outside this "
+                            "cascade must land first, and name that exactly.")
                 bp, err = render_brief(rel, node, ["--persona", "planner", "--codex"], scratch,
                                        note, tag="plan")
                 if bp and not dry:

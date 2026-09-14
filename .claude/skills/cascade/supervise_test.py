@@ -180,6 +180,17 @@ capped = {("lens_sol", "PB"), ("repair", "PB")}
 forget_graded_round("PB", ["PB-plan-qa-proof-r2: REFUSED refusing to mint"], capped)
 checks.append(("refused rerun keeps the keys", capped == {("lens_sol", "PB"), ("repair", "PB")}))
 
+# A HALF THAT RAN IN AN EARLIER RUN IS NOT OWED; a launched proof leg is not owed again.
+from supervise import pending_work  # noqa: E402
+
+checks.append(("proof-only row owed until its proof leg launches",
+               pending_work("lens_pair", "N", ("N", "N-plan-qa-proof", None), set())))
+checks.append(("proof-only row not owed once proof launched, sol key absent",
+               not pending_work("lens_pair", "N", ("N", "N-plan-qa-proof", None),
+                                {("lens_opus", "N")})))
+checks.append(("pair with both halves pending owed until both launched",
+               pending_work("lens_pair", "N", ("N", "p", "f"), {("lens_sol", "N")})))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)

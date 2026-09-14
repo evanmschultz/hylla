@@ -76,6 +76,26 @@ checks.append(("seal behind another node's failed lens stays stuck",
                                             twin("P", "falsification", "failed")))["stuck"]]
                == ["S"]))
 
+# A SEAL WAITS WHILE ANY LIVE PLANNER HAS NO CHILDREN.
+def plan(nid, parent=None):
+    return {"id": nid, "kind": "plan", "structural_type": "cascade", "status": "pending",
+            "parent": parent, "blocked_by": []}
+
+
+def sealed_over(*nodes):
+    s = seal("S", "pending")
+    s["blocked_by"] = ["P-plan-qa-proof", "P-plan-qa-falsification"]
+    return recs(s, plan("P"), twin("P", "proof", "complete"),
+                twin("P", "falsification", "complete"), *nodes)
+
+
+checks.append(("seal not offered over a childless planner",
+               all(r[0] != "S" for r in classify(sealed_over())["lens_pair"] + classify(sealed_over())["seal"])))
+leaf = build("D")
+leaf["parent"] = "P"
+checks.append(("seal offered once the planner has a child",
+               ("S", None, None) in classify(sealed_over(leaf))["seal"]))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)

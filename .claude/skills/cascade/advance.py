@@ -183,6 +183,14 @@ def classify(recs: dict) -> dict:
                 and recs.get(b, {}).get("status") != "complete"
                 and not recs.get(b, {}).get("discharged")]:
                 continue  # planning still open; the seal is correctly waiting
+            # A PLANNER WITH NO CHILDREN HAS NOT PLANNED. Its twins can all be complete while the
+            # tree below it is empty, and a sweep over that tree grades nothing — measured: a
+            # cascade root decomposed to zero children and its seal ran both lenses anyway.
+            if [p for p in recs.values()
+                if p.get("kind") == "plan" and not superseded(p, recs)
+                and p.get("status") not in ("complete", "failed")
+                and not children.get(p["id"])]:
+                continue
             pid, prec = latest(recs, nid, "proof")
             fid, frec = latest(recs, nid, "falsification")
             if not prec or not frec:
