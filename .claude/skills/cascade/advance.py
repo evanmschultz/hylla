@@ -99,12 +99,22 @@ def findings(n: dict, limit: int = 1400) -> str:
     return (body[:limit] + " …[truncated]") if len(body) > limit else body
 
 
+def seals_passed(recs: dict) -> bool:
+    """True when every LIVE seal is complete; a cascade with no live seal has not passed.
+
+    A SUPERSEDED SEAL IS NOT A BARRIER. Supersession retires it to `failed`, which is never
+    `complete`, so counting it held every builder shut forever behind its successor however that
+    successor graded — the seal could only ever be replaced, never passed.
+    """
+    live = [n for n in recs.values() if n.get("kind") == "seal" and not n.get("superseded_by")]
+    return bool(live) and all(s.get("status") == "complete" for s in live)
+
+
 def classify(recs: dict) -> dict:
     """Bucket every live node by the ONE action it owes. A node owes at most one."""
     out = {k: [] for k in
            ("seal", "lens_pair", "decompose", "repair", "capped", "builder", "build_qa", "stuck")}
-    seals = [n for n in recs.values() if n.get("kind") == "seal"]
-    seal_ok = bool(seals) and all(s.get("status") == "complete" for s in seals)
+    seal_ok = seals_passed(recs)
 
     children = {}
     for n in recs.values():

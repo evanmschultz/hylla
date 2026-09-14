@@ -11,6 +11,9 @@ import json
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from advance import seals_passed  # noqa: E402
+
 BASE = "docs/cascades"
 want = sys.argv[1] if len(sys.argv) > 1 else ""
 
@@ -27,8 +30,8 @@ for d in sorted(os.listdir(BASE)):
             except Exception:
                 pass
 
-    seals = [n for n in recs.values() if n.get("kind") == "seal"]
-    seal_ok = all(s.get("status") == "complete" for s in seals) if seals else False
+    seals = [n for n in recs.values() if n.get("kind") == "seal" and not n.get("superseded_by")]
+    seal_ok = seals_passed(recs)
 
     ready = []
     for nid, n in sorted(recs.items()):
