@@ -147,11 +147,13 @@ jobs:
 
             - name: Install pnpm
               uses: pnpm/action-setup@v4
+              with:
+                  package_json_file: app/package.json
 
             - name: Install Node.js
               uses: actions/setup-node@v4
               with:
-                  node-version: 22
+                  node-version: 26.8.2
                   cache: pnpm
                   cache-dependency-path: app/pnpm-lock.yaml
 

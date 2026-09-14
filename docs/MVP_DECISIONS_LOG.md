@@ -13193,3 +13193,17 @@ A composite (a shipped or user-declared workflow definition built from the node 
 **A COMPOSITE DEFINITION CARRIES A DECLARED RESULT.** Validation refuses a declaration naming no node in the body, loudly. The lowered reference's output IS that declared result, so a downstream selector with a named field reads the field. Shipped composites, `judge` included, declare their result like any user composite. **No compiled unwrapping rule exists**, for single-leaf bodies or any other shape: that would be a behaviour the declaration does not state, which §1's first rule forbids.
 
 *Falsifiable: a composite without a declared result accepted; a downstream named-field selector over a composite output reading null where the declared result carries the field; any lowering path that selects an inner output by position or shape rather than by declaration.*
+
+## DL-327 · NEWEST MAJOR PAST 72 HOURS, NO LTS WAIT — pnpm 12 AND NODE 26 — AND THE DEVELOPER'S MACHINE FOLLOWS THE PINS (dev-ruled 2026-09-14)
+
+Asked to choose between pnpm 12.4.1 (the `latest` tag, the Rust implementation where new development happens, README still labelled experimental) and 11.26.0 (the TypeScript line maintained for bug fixes), and between Node 26.8.2 (Current, LTS on 2026-10-28) and 24.21.0 (LTS), the developer ruled: *"1. Newest 12 2. Newest 26, don't wait."* and *"Obviously we do newest that is more than 72 hours old. And if my system is behind that, please update that as well."*
+
+**THE RULE §2 ALREADY STATES IS APPLIED TO THE NEWEST MAJOR:** the pin is the newest release more than 72 hours old on the newest major line. A maintenance line is not "current", an upstream "experimental" label does not by itself hold a pin back, and a line's LTS date is not a reason to wait. Whether the newest major actually works here is answered by the gate on the real bump (DL-325), and a failure is fixed at the cause or held back with a `WHY` at the pin and an entry here.
+
+**APPLIED THE SAME DAY:** `app/package.json` `packageManager` is `pnpm@12.4.1` with the registry sha512; both `ci.yml` and `release.yml` select Node `26.8.2`, and `release.yml`'s pnpm setup reads `app/package.json` (it previously named no version source). This bump is also a SECURITY PATCH: pnpm 11.9.0 was inside GHSA-vq4v-j7r6-jq4m, GHSA-c59q-g84q-2gj5 and GHSA-vx52-2968-3vc6, all fixed at 11.11.0.
+
+**THE DEVELOPER'S MACHINE IS IN SCOPE AND IS UPDATED, not merely reported on**, when it is behind a pin — this ruling is the explicit authority §11's "that is the developer's shell" note otherwise withholds. The corepack default pnpm on the developer's machine was moved to 12.4.1; Node was already 26.8.2.
+
+**THE RESPONSE-AUTHORITY COLLECTION LIVES ON EACH WAIT NODE.** Asked where the user-declared set of principals permitted to answer a suspended wait is declared — on the wait node, on the workflow definition, or in a settings relation — the developer took the recommendation: on each wait node. It is pinned with the definition the run suspended under, so the permitted set cannot change during a suspension, and different waits in one workflow may name different sets.
+
+*Falsifiable: a pin on a maintenance line while a newer major has a release past 72 hours, with no `WHY` and no entry here; a pin held for an LTS date; the developer's machine left behind a pin after this ruling; a response-authority set read from anywhere but the suspended run's pinned wait node.*
