@@ -191,6 +191,21 @@ checks.append(("proof-only row not owed once proof launched, sol key absent",
 checks.append(("pair with both halves pending owed until both launched",
                pending_work("lens_pair", "N", ("N", "p", "f"), {("lens_sol", "N")})))
 
+# A BUILDER REPORT IS LANDED ONLY WHEN IT SAYS SUPPORTED; the last agent message is the report.
+from supervise import last_agent_message, land_builder_outcome  # noqa: E402
+
+with tempfile.TemporaryDirectory() as tmp:
+    cap = os.path.join(tmp, "cap.jsonl")
+    with open(cap, "w") as fh:
+        fh.write('{"type":"item.completed","item":{"type":"agent_message","text":"planning"}}\n')
+        fh.write('{"type":"item.completed","item":{"type":"agent_message","text":"VERDICT: BLOCKED\\nwhy"}}\n')
+    checks.append(("last agent message is the report", last_agent_message(cap).startswith("VERDICT: BLOCKED")))
+    checks.append(("a BLOCKED builder report is never landed",
+                   land_builder_outcome(tmp, "N", cap, tmp).startswith("not landed")))
+    checks.append(("an empty capture is never landed",
+                   land_builder_outcome(tmp, "N", os.path.join(tmp, "missing.jsonl"), tmp)
+                   .startswith("not landed")))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)

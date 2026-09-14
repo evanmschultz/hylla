@@ -74,6 +74,7 @@ class Job:
         self.mutates, self.runs = frozenset(mutates), frozenset(runs)
         self.started = time.time()
         self.regrade: tuple | None = None
+        self.land_build: tuple | None = None
 
     def done(self):
         return self.proc.poll() is not None
@@ -228,6 +229,60 @@ def sibling_lens(twin_id):
     if "-qa-proof" in twin_id:
         return twin_id.replace("-qa-proof", "-qa-falsification")
     return twin_id.replace("-qa-falsification", "-qa-proof")
+
+
+def last_agent_message(jsonl_path):
+    """The final agent text in a codex capture; the earlier ones narrate the plan."""
+    last = ""
+    try:
+        with open(jsonl_path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                item = ev.get("item") or {}
+                if ev.get("type") == "item.completed" and isinstance(item.get("text"), str):
+                    last = item["text"]
+    except OSError:
+        return ""
+    return last
+
+
+def land_builder_outcome(cascade_dir, node, jsonl_path, scratch):
+    """Record a finished Sol builder's report on its droplet and mint its build-QA pair.
+
+    A codex builder cannot write records, and nothing else did: the droplet stayed `pending` with no
+    outcome, so build-QA never fired and the loop reported "tree at rest" over finished code —
+    measured on HG3-GATE. Only a report whose first line says SUPPORTED is landed; anything else
+    (BLOCKED, an empty capture) is left for the orchestrator, because landing it as done would send
+    lenses at work the builder itself said is not finished.
+    """
+    text = last_agent_message(jsonl_path).strip()
+    first = text.splitlines()[0] if text else ""
+    if "VERDICT: SUPPORTED" not in first:
+        return f"not landed: builder first line {first[:80]!r}"
+    ev = os.path.join(scratch, f"sup_{node}-b.report.txt")
+    with open(ev, "w", encoding="utf-8") as fh:
+        fh.write(text + "\n")
+    node_py = [sys.executable, "-B", os.path.join(SKILL, "node.py")]
+    ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    # A supervisor that dies here takes every running agent's reaping with it, so a bad cascade dir
+    # is a reported stop, never an exit.
+    try:
+        cascade = advance.load(cascade_dir)[node]["cascade"]
+    except (SystemExit, KeyError) as e:
+        return f"landing stopped: cannot read {node} in {cascade_dir}: {e}"
+    steps = [node_py + ["set", cascade_dir, "--id", node, "--field", "status", "--value", "in_progress"],
+             node_py + ["outcome", cascade_dir, "--id", node, "--verdict", "supported",
+                        "--status", "in_progress", "--ts", ts, "--evidence-file", ev],
+             [sys.executable, "-B", os.path.join(SKILL, "mint_twins.py"), cascade_dir,
+              cascade, "build", node]]
+    for argv in steps:
+        r = subprocess.run(argv, capture_output=True, text=True, cwd=REPO)
+        if r.returncode:
+            return f"landing stopped: {(r.stdout + r.stderr).strip()[-160:]}"
+    return "landed outcome and minted build-QA pair"
 
 
 def regrade_after_repair(cascade_dir, twin_id):
@@ -546,10 +601,12 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                     "rather than widening scope to go green — BLOCKED is a high-value return.",
                     tag="build")
                 if bp and not dry:
-                    running.append(Job("builder", node, "sol",
-                                       launch_codex("gpt-5.6-sol", bp,
-                                                    os.path.join(scratch, f"sup_{node}-b"), scratch),
-                                       None, None, mutates=_mut, runs=_runs))
+                    job = Job("builder", node, "sol",
+                              launch_codex("gpt-5.6-sol", bp,
+                                           os.path.join(scratch, f"sup_{node}-b"), scratch),
+                              None, None, mutates=_mut, runs=_runs)
+                    job.land_build = (d, node, os.path.join(scratch, f"sup_{node}-b.jsonl"), scratch)
+                    running.append(job)
                 elif err:
                     finished.append({"node": node, "result": f"builder brief failed: {err}"})
                 elif dry:
@@ -771,6 +828,8 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
             if j.done():
                 row = {"node": j.node, "kind": j.kind, "rc": j.proc.returncode,
                        "elapsed_s": round(time.time() - j.started)}
+                if getattr(j, "land_build", None) and j.proc.returncode == 0:
+                    row["landed"] = land_builder_outcome(*j.land_build)
                 if getattr(j, "regrade", None) and j.proc.returncode == 0:
                     row["regrade"] = regrade_after_repair(*j.regrade)
                     forget_graded_round(j.node, row["regrade"], launched)
