@@ -1737,9 +1737,19 @@ def _regen_const(name: str, src: str = None) -> str:
         raise AssertionError(
             f"node.py binds {name} {len(hits)} times; expected exactly 1")
     stmt = hits[0]
-    plain = (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
-             and isinstance(stmt.targets[0], ast.Name)
-             and isinstance(stmt.value, ast.Constant))
+    single_name = (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                   and isinstance(stmt.targets[0], ast.Name))
+    # A preamble COMPOSED from other module constants (`FALS = _FALS_HEAD + _SUBSTANCE + ...`) is
+    # still one binding the emitters read; its value is what the imported module computes, which is
+    # exactly what `node.py rerun` and regen_twins.py use. Only the single-name shape is required.
+    if (single_name and not isinstance(stmt.value, ast.Constant)
+            and (src is None or src == NODE.read_text())):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_node_for_regen_const", NODE)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return getattr(mod, name)
+    plain = single_name and isinstance(stmt.value, ast.Constant)
     if not plain:
         # A withitem and a comprehension carry no lineno, and an AttributeError here would
         # replace the drift report with a suite crash.
