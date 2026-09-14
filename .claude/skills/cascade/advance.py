@@ -131,6 +131,11 @@ def classify(recs: dict) -> dict:
             continue
         if n.get("status") == "complete" and kind != "build":
             continue
+        # A FAILED planner or seal is TERMINAL: it can never be repaired in place, so offering it a
+        # repair sends a planner at history — measured on a cascade whose retired GI-A/GI-B/GI-C trees
+        # were queued for repair beside their live successors.
+        if n.get("status") == "failed" and kind in ("plan", "seal"):
+            continue
 
         if kind == "plan":
             pid, prec = latest(recs, nid, "proof")

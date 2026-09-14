@@ -123,6 +123,17 @@ wk = classify(fresh_planner(kid))
 checks.append(("decomposed planner gets its lens pair",
                ("Q", "Q-plan-qa-proof", "Q-plan-qa-falsification") in wk["lens_pair"]))
 
+# A FAILED (TERMINAL) PLANNER IS NEVER OFFERED A REPAIR.
+dead = plan("Z")
+dead["status"] = "failed"
+dz = classify(recs(dead, twin("Z", "proof", "failed"), twin("Z", "falsification", "failed")))
+checks.append(("failed planner is offered no repair", all(r[0] != "Z" for r in dz["repair"] + dz["capped"])))
+# NEGATIVE CONTROL: a pending planner with a failed round-one lens is still offered its repair.
+live_bad = classify(recs(plan("Y"), build("YK") | {"parent": "Y"}, twin("Y", "proof", "complete"),
+                         twin("Y", "falsification", "failed")))
+checks.append(("pending planner with a refuted lens still gets its repair",
+               [r[:2] for r in live_bad["repair"]] == [("Y", "Y-plan-qa-falsification")]))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)
