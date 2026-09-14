@@ -62,6 +62,20 @@ checks.append(("droplet refuted at plan-QA routes to repair with the plan lens i
 checks.append(("droplet without a plan pair owes no lens_pair",
                classify(recs(seal("S", "pending"), build("D")))["lens_pair"] == []))
 
+# A SEAL REFUTED BY ITS OWN LENS OWES A REPAIR, NOT A HUMAN.
+refuted_seal = seal("S", "pending")
+refuted_seal["blocked_by"] = ["S-plan-qa-proof", "S-plan-qa-falsification"]
+own = recs(refuted_seal, twin("S", "proof", "complete"), twin("S", "falsification", "failed"))
+checks.append(("seal refuted by its own lens routes to repair",
+               [r[:2] for r in classify(own)["repair"]] == [("S", "S-plan-qa-falsification")]))
+# NEGATIVE CONTROL: a seal behind someone ELSE's undischarged failed lens is still stuck.
+other_dead = seal("S", "pending")
+other_dead["blocked_by"] = ["P-plan-qa-falsification"]
+checks.append(("seal behind another node's failed lens stays stuck",
+               [s[0] for s in classify(recs(other_dead,
+                                            twin("P", "falsification", "failed")))["stuck"]]
+               == ["S"]))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)

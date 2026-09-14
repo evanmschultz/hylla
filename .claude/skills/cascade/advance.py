@@ -162,8 +162,11 @@ def classify(recs: dict) -> dict:
         # and every builder in it.
         elif kind == "seal":
             blockers = n.get("blocked_by") or []
+            # ITS OWN REFUTED LENS IS NOT A DEAD BLOCKER — it is the seal's repair signal, handled
+            # below. Counting it here parked a refuted seal as `stuck` and no repair was offered.
             dead = [b for b in blockers
-                    if recs.get(b, {}).get("status") == "failed"
+                    if not b.startswith(f"{nid}-")
+                    and recs.get(b, {}).get("status") == "failed"
                     and not recs.get(b, {}).get("discharged")]
             if dead:
                 out["stuck"].append((nid, f"seal blocked by TERMINAL {', '.join(dead[:2])}"))
