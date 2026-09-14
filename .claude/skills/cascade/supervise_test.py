@@ -170,6 +170,16 @@ first_leg_waiting("N", "lens-sol", "lens_opus", [JobStub("OTHER", "lens-sol")], 
 checks.append(("ended first leg with no outcome closes the pair and says so",
                ("lens_opus", "N") in launched_set and len(fin) == 1))
 
+# A MINTED NEXT ROUND IS OFFERED AGAIN; a refused one is not.
+from supervise import forget_graded_round  # noqa: E402
+
+keys = {("lens_sol", "PB"), ("lens_opus", "PB"), ("repair", "PB"), ("lens_sol", "OTHER")}
+forget_graded_round("PB", ["PB-plan-qa-proof: OK REPOINTED PB-SEAL"], keys)
+checks.append(("minted round releases that node's keys only", keys == {("lens_sol", "OTHER")}))
+capped = {("lens_sol", "PB"), ("repair", "PB")}
+forget_graded_round("PB", ["PB-plan-qa-proof-r2: REFUSED refusing to mint"], capped)
+checks.append(("refused rerun keeps the keys", capped == {("lens_sol", "PB"), ("repair", "PB")}))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)

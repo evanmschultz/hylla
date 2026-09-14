@@ -236,6 +236,19 @@ def regrade_after_repair(cascade_dir, twin_id):
     return out
 
 
+def forget_graded_round(node, regrade_lines, launched):
+    """A minted next round is NEW work, so the node's lens and repair keys are released.
+
+    `launched` is keyed by node, and it still held round one's keys: the fresh round-two twins sat
+    `pending` while the loop reported "tree at rest" — measured on a repaired cascade root. Released
+    only when a rerun actually minted something; a refused rerun (the cap) leaves the keys alone.
+    """
+    if not any(line.split(": ", 1)[-1].startswith("OK") for line in regrade_lines):
+        return
+    for key in ("lens_sol", "lens_opus", "build_qa_sol", "build_qa_opus", "repair"):
+        launched.discard((key, node))
+
+
 def launch_codex(model, brief_path, out_prefix, scratch):
     runner = os.path.join(SKILL, "run_sol.sh")
     return subprocess.Popen([runner, model, "high" if model.startswith("gpt-5") else "medium",
@@ -740,6 +753,7 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                        "elapsed_s": round(time.time() - j.started)}
                 if getattr(j, "regrade", None) and j.proc.returncode == 0:
                     row["regrade"] = regrade_after_repair(*j.regrade)
+                    forget_graded_round(j.node, row["regrade"], launched)
                 finished.append(row)
                 if j.rundir and os.path.isdir(j.rundir):
                     shutil.rmtree(j.rundir, ignore_errors=True)
