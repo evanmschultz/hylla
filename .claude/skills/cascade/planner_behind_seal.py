@@ -14,6 +14,10 @@ seal = sys.argv[2]
 
 recs = {}
 for f in sorted(d.glob("*.json")):
+    # A dot-prefixed file is not a record: the supervisor writes `.supervise-status.json` beside
+    # the tree, and reading it died on a missing `id` — a crashing instrument the seal can't pass.
+    if f.name.startswith("."):
+        continue
     n = json.loads(f.read_text())
     recs[n["id"]] = n
 
