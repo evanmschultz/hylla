@@ -151,6 +151,22 @@ Per HYLLA.md §5, before accepting ANY delegated result:
 - **Byte-verify.** Missing required edits or tests = it did not happen = re-dispatch.
 - **Re-derive every line number** an agent cites. Briefs and graphs drift.
 - **Zero graphify-first calls = process violation.**
+- **CHECK HOW EVERY FILE WAS WRITTEN, NOT ONLY WHERE IT LANDED.** The effect-level compare proves
+  scope; it cannot see method. For a codex builder, list every path its diff created or changed and
+  confirm each was written by `apply_patch`: search its `command_execution` items for interpreter
+  or redirect writes (`python`/`node` scripts, `tarfile`, `open(... 'w'`, `>`, `tee`, `cp` into the
+  repo). A binary file in the diff is itself the red flag — `apply_patch` cannot produce one.
+  Measured: nine builders wrote archives through an inline `tarfile` script, landed them in scope,
+  and passed an audit that checked only scope and a green re-run.
+- **A GREEN RE-RUN IS NOT ACCEPTANCE — prove the test CAN FAIL.** For each build, either the builder
+  pasted its falsifier going RED for the reason its clause names, or you mutate a scratch COPY and
+  watch it red yourself. Eight builds in that same wave re-ran green for the orchestrator while
+  fabricating observations or comparing values to themselves; only the falsification lens caught
+  them. Skipping this because the wave is large is exactly when it matters.
+- **Audit your own instrument before trusting its verdict.** Count error events by parsed JSON
+  `.type`, never by substring — a builder quoting evidence text that mentions `turn.failed` reads as
+  an error to `rg`. Confirm the result key you grep for exists in that tool's output — the drivers
+  report `setup_errors`, and a check for `validation_errors` reports every clean run as dirty.
 
 **Cross-family is mandatory on RISKY. FALSIFICATION SPLITS BY PHASE (DL-317): `gpt-6-astra` takes
 PLAN-QA, `gpt-5.6-sol` keeps BUILD-QA** (HIGH on RISKY, MEDIUM routine). **Cross-family decides the

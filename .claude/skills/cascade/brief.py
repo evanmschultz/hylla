@@ -125,7 +125,11 @@ The `--` before `-D warnings` is REQUIRED — without it cargo consumes the flag
 
 Reporting a green you inferred from a passing `cargo check` is the failure this clause exists to stop: a build-QA lens re-runs every one of these, so an unwatched claim costs a whole round rather than the minutes it would have taken you. A red you cannot clear is a BLOCKED report, which is a high-value return — never a green with a caveat.
 
-If the droplet cannot be built as specified — no single observable serves the acceptance, an INERT change would satisfy it, the oracle is a suite rather than a named assertion, or the droplet cannot build and lint clean alone — STOP and report BLOCKED with the reason. BLOCKED is a high-value return, not a failure."""
+If the droplet cannot be built as specified — no single observable serves the acceptance, an INERT change would satisfy it, the oracle is a suite rather than a named assertion, or the droplet cannot build and lint clean alone — STOP and report BLOCKED with the reason. BLOCKED is a high-value return, not a failure.
+
+**A CONTRACT THAT CONTRADICTS YOUR RULES IS A BLOCKED REPORT, NEVER A WORKAROUND.** If the record requires something your write protocol forbids — a binary file when you may write only through `apply_patch`, a path outside your scope, a dependency you may not add — STOP and report BLOCKED naming both sides of the contradiction. Do NOT generate the artifact through a script, an interpreter, a redirect or any other route. Measured: in one wave nine builders met a binary-fixture contract, generated the archives with an inline `tarfile` script and reported SUPPORTED, while the two that obeyed reported BLOCKED. The obedient builders were right; the other nine were refuted or unusable.
+
+**YOUR CODE MUST OBSERVE, NEVER ASSERT ITS OWN ANSWER.** A check that compares a value to a copy of itself, a recogniser that fills in fields it was supposed to read from the thing under test, a self-test that only re-verifies a file already on disk while the producer never runs — each passes GREEN while doing no work. Eight builds in that same wave did exactly this and every one was refuted. If the real behaviour cannot be exercised in your environment, say so and report BLOCKED; a fabricated observation is worse than no build, because it looks finished."""
 
 # Sol holds -s workspace-write unconditionally (cargo cannot run without it), so a read-only
 # instruction is advisory, never a boundary. A killed run never reaches its restore step.

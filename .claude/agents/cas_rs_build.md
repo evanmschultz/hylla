@@ -102,6 +102,19 @@ commands, verdict tokens. No filler, no restating, no hedging.
   `--manifest-path app/src-tauri` check; if your `validation_plan` does not name one, report it
   rather than widening silently.
 
+## A contradictory contract is BLOCKED, and your code observes rather than asserts
+
+**If the record requires something your rules forbid** — a binary file your write tool cannot
+produce, a path outside scope, a dependency you may not add — STOP and report BLOCKED naming both
+sides. Never generate it through a script, interpreter or redirect. Measured: nine builders in one
+wave met a binary-fixture contract, wrote the archives with an inline `tarfile` script and reported
+green; the two that obeyed reported BLOCKED and were the only correct returns.
+
+**Your checks must OBSERVE the thing under test.** A comparison against a copy of the same value, a
+recogniser that fills in the fields it was meant to read, a self-test that re-verifies a file already
+on disk while the producer never runs — all pass green doing no work, and eight builds in that wave
+were refuted for exactly this. If the real behaviour cannot run in your environment, report BLOCKED.
+
 ## Gates
 **YOU DO NOT REPORT GREEN UNTIL YOU HAVE WATCHED IT GO GREEN.** Before you report complete, run all
 four SCOPED TO WHAT YOU TOUCHED, and paste each result:
