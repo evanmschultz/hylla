@@ -149,6 +149,39 @@ checks.append(("sub-planner under a green parent is offered decompose",
 checks.append(("ungraded parent with a sub-planner child gets its own lens pair",
                ("R", None, "R-plan-qa-falsification") in classify(sub_tree("pending"))["lens_pair"]))
 
+# RESEARCH IS A PLANNER'S INPUT, NOT ITS DECOMPOSITION.
+def asker(research_status, lens_status="complete", research_blockers=()):
+    r = {"id": "RQ", "kind": "research", "status": research_status, "parent": "Q",
+         "blocked_by": list(research_blockers)}
+    return recs(plan("Q"), twin("Q", "proof", lens_status), twin("Q", "falsification", lens_status),
+                r, seal("S", "pending"))
+
+
+checks.append(("unblocked pending research is offered for investigation",
+               ("RQ", None, None) in classify(asker("pending"))["investigate"]))
+checks.append(("research behind an open seal is not offered",
+               classify(asker("pending", research_blockers=["S"]))["investigate"] == []))
+checks.append(("green planner with only pending research waits, not decomposes",
+               classify(asker("pending"))["decompose"] == []))
+checks.append(("green planner whose research landed is offered decompose",
+               ("Q", None, None) in classify(asker("complete"))["decompose"]))
+checks.append(("ungraded planner with only research children is not lensed",
+               classify(asker("complete", lens_status="pending"))["lens_pair"] == []
+               and ("Q", None, None) in classify(asker("complete", lens_status="pending"))["decompose"]))
+checks.append(("post-seal research does not hold decomposition",
+               ("Q", None, None) in classify(asker("pending", research_blockers=["S"]))["decompose"]))
+checks.append(("seal holds over a planner whose only children are research",
+               all(r[0] != "S" for r in classify(asker("complete"))["seal"])))
+
+# A PRUNED DROPLET (failed, never ran) IS HISTORY; a droplet that ran and failed is not.
+pruned = build("PR") | {"status": "failed", "blocked_by": ["PR2"]}
+pruned2 = build("PR2") | {"status": "failed"}
+pc = classify(recs(pruned, pruned2))
+checks.append(("pruned droplets are not reported stuck", all(s[0] not in ("PR", "PR2") for s in pc["stuck"])))
+ran = build("RF") | {"status": "failed", "outcome": {"verdict": "refuted"}, "blocked_by": ["PR2"]}
+checks.append(("a droplet that ran and failed still surfaces",
+               any(s[0] == "RF" for s in classify(recs(ran, pruned2))["stuck"])))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)

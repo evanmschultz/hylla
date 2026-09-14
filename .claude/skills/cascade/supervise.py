@@ -374,8 +374,12 @@ def seed_rundir(persona):
                       "mcp__graphify", "mcp__graphify__graph_stats", "mcp__graphify__query_graph",
                       "mcp__graphify__get_node", "mcp__graphify__get_neighbors",
                       "mcp__graphify__shortest_path", "mcp__graphify__god_nodes",
-                      "mcp__graphify__get_community"],
-            "deny": ["Edit", "NotebookEdit", "WebFetch", "WebSearch"],
+                      "mcp__graphify__get_community"]
+                     # Research verifies external claims against PRIMARY sources; without the web
+                     # it can only restate what the tree already believes.
+                     + (["WebFetch", "WebSearch"] if persona == "cas_research" else []),
+            "deny": ["Edit", "NotebookEdit"]
+                    + ([] if persona == "cas_research" else ["WebFetch", "WebSearch"]),
         },
         # A GATE REACHED BY ABSOLUTE PATH — not copied, not symlinked. The repo declares its hooks
         # with `$CLAUDE_PROJECT_DIR`, which inside a RunDir resolves to the RunDir and finds
@@ -471,7 +475,8 @@ def plan_work(dirs, only, recs_by_dir):
         # `builder` and `seal` belong here for the same reason as the rest: a bucket the frontier
         # reports but this loop never emits is invisible to the dispatcher, and the supervisor then
         # reports "tree at rest" over a droplet that is ready to build.
-        for bucket in ("lens_pair", "repair", "decompose", "build_qa", "builder", "seal"):
+        for bucket in ("lens_pair", "repair", "decompose", "build_qa", "builder", "investigate",
+                       "seal"):
             if only and bucket not in only:
                 continue
             for item in buckets[bucket]:
@@ -528,7 +533,8 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
         # loop exists. Keying on node alone marked it done forever and the supervisor reported
         # "nothing actionable" while two fresh refutations sat unrepaired. Measured.
         actionable = [r for r in rows
-                      if r[1] in ("lens_pair", "repair", "decompose", "build_qa", "builder")
+                      if r[1] in ("lens_pair", "repair", "decompose", "build_qa", "builder",
+                                  "investigate")
                       and pending_work(r[1], r[2], r[3], launched)]
 
         state = {
@@ -580,6 +586,8 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                 # id, and it is the leg that launches first when set.
                 _runs = suite_crates(_rec)
                 _mut = set(_rec.get("crates") or []) if item[2] else set()
+            elif bucket == "investigate":
+                _mut, _runs = set(), suite_crates(_rec)  # a probe may execute the suites it names
             else:
                 _mut, _runs = set(), set()  # planners and plan lenses run no suite
             _clash = crate_conflict(_mut, _runs, running)
@@ -612,6 +620,28 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                 elif dry:
                     print(f"DRY builder    {node}")
                 launched.add(("builder", node))
+
+            elif bucket == "investigate":
+                # Research, probe, audit and everything-else are Opus by the role table (HYLLA §5);
+                # the persona file carries the role, so the brief supplies only the contract.
+                persona = advance.INVESTIGATE[_rec.get("kind")]
+                bp, err = render_brief(
+                    rel, node, ["--persona", "codex"], scratch,
+                    f"Supervised {_rec.get('kind').upper()}. YOUR OWN node id is {node}. Answer "
+                    f"exactly what this record asks, with evidence. Write your report with the Write "
+                    f"tool under {scratch}, then land it on YOUR node only with `node.py outcome "
+                    f"--evidence-file`. Create no nodes and edit no other record.",
+                    tag="inv")
+                if bp and not dry:
+                    log = os.path.join(scratch, f"sup_{node}.claude.json")
+                    proc, rundir = launch_claude(persona, bp, log)
+                    running.append(Job("investigate", node, "opus", proc, rundir, log,
+                                       mutates=set(), runs=suite_crates(_rec)))
+                elif err:
+                    finished.append({"node": node, "result": f"investigate brief failed: {err}"})
+                elif dry:
+                    print(f"DRY investigate {node}  ({persona})")
+                launched.add(("investigate", node))
 
             elif bucket == "build_qa":
                 # FAMILY IS FIXED BY ROLE, IN BOTH PHASES: falsification OpenAI, proof Anthropic.

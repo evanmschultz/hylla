@@ -99,6 +99,9 @@ def findings(n: dict, limit: int = 1400) -> str:
     return (body[:limit] + " …[truncated]") if len(body) > limit else body
 
 
+INVESTIGATE = {"research": "cas_research", "probe": "cas_probe", "audit": "cas_audit"}
+
+
 def parent_plan_green(recs: dict, n: dict) -> bool:
     """A sub-planner decomposes only once the planner above it passed plan-QA (methodology §3 step 1).
 
@@ -129,13 +132,26 @@ def seals_passed(recs: dict) -> bool:
 def classify(recs: dict) -> dict:
     """Bucket every live node by the ONE action it owes. A node owes at most one."""
     out = {k: [] for k in
-           ("seal", "lens_pair", "decompose", "repair", "capped", "builder", "build_qa", "stuck")}
+           ("seal", "lens_pair", "decompose", "repair", "capped", "builder", "build_qa", "investigate",
+            "stuck")}
     seal_ok = seals_passed(recs)
 
-    children = {}
+    def open_blockers(node):
+        return [b for b in (node.get("blocked_by") or [])
+                if recs.get(b, {}).get("status") != "complete" and not recs.get(b, {}).get("discharged")]
+
+    # A PLANNER'S DECOMPOSITION IS ITS PLAN AND BUILD CHILDREN. Research, probe and audit children are
+    # its INPUTS: counting them made a planner that had only asked its questions read as decomposed,
+    # so it never decomposed and its lenses graded an empty plan green — measured on two cascade roots.
+    children, asking = {}, {}
     for n in recs.values():
         p = n.get("parent")
-        if p:
+        if not p or superseded(n, recs) or str(n.get("kind", "")).startswith("qa"):
+            continue
+        if n.get("kind") in INVESTIGATE:
+            if n.get("status") in ("pending", "in_progress") and not open_blockers(n):
+                asking.setdefault(p, []).append(n["id"])
+        else:
             children.setdefault(p, []).append(n["id"])
 
     for nid, n in sorted(recs.items()):
@@ -151,6 +167,10 @@ def classify(recs: dict) -> dict:
         # repair sends a planner at history — measured on a cascade whose retired GI-A/GI-B/GI-C trees
         # were queued for repair beside their live successors.
         if n.get("status") == "failed" and kind in ("plan", "seal"):
+            continue
+        # A FAILED DROPLET THAT NEVER RAN WAS PRUNED — retired with its refuted planner. Reporting it
+        # stuck behind its equally retired siblings asks a human about history.
+        if n.get("status") == "failed" and kind == "build" and not n.get("outcome"):
             continue
 
         if kind == "plan":
@@ -176,7 +196,8 @@ def classify(recs: dict) -> dict:
                 waiting = [b for b in (n.get("blocked_by") or [])
                            if recs.get(b, {}).get("status") != "complete"
                            and not recs.get(b, {}).get("discharged")]
-                if not children.get(nid) and not waiting and parent_plan_green(recs, n):
+                if (not children.get(nid) and not waiting and not asking.get(nid)
+                        and parent_plan_green(recs, n)):
                     out["decompose"].append((nid, None, None))
             elif "pending" in (ps, fs):
                 # A PLANNER DECOMPOSES BEFORE ITS LENSES GRADE IT. Plan-QA grades the decomposition
@@ -187,7 +208,8 @@ def classify(recs: dict) -> dict:
                 waiting = [b for b in (n.get("blocked_by") or [])
                            if recs.get(b, {}).get("status") != "complete"
                            and not recs.get(b, {}).get("discharged")]
-                if not children.get(nid) and not waiting and parent_plan_green(recs, n):
+                if (not children.get(nid) and not waiting and not asking.get(nid)
+                        and parent_plan_green(recs, n)):
                     out["decompose"].append((nid, None, None))
                 elif children.get(nid):
                     out["lens_pair"].append((nid, pid if ps == "pending" else None,
@@ -243,6 +265,17 @@ def classify(recs: dict) -> dict:
             elif "pending" in (ps, fs):
                 out["lens_pair"].append((nid, pid if ps == "pending" else None,
                                          fid if fs == "pending" else None))
+
+        # RESEARCH, PROBE AND AUDIT NODES WERE NEVER DISPATCHED. Planners are told to mint them, the
+        # planner above waits on them, and no bucket offered them — measured: two green cascade roots
+        # sat at rest behind their own unrun research. Post-seal ones carry the seal as a blocker.
+        elif kind in INVESTIGATE:
+            dead = [b for b in (n.get("blocked_by") or [])
+                    if recs.get(b, {}).get("status") == "failed" and not recs.get(b, {}).get("discharged")]
+            if dead:
+                out["stuck"].append((nid, f"blocked by TERMINAL {', '.join(dead[:2])}"))
+            elif n.get("status") == "pending" and not open_blockers(n):
+                out["investigate"].append((nid, None, None))
 
         elif kind == "build":
             blockers = n.get("blocked_by") or []
@@ -369,6 +402,9 @@ def report(d: str, emit: bool, only: set) -> int:
     for nid, _, _ in buckets["builder"]:
         print(f"  BUILD       {nid}  (seal passed, blockers complete)")
 
+    for nid, _, _ in buckets["investigate"]:
+        print(f"  INVESTIGATE {nid}  ({recs[nid].get('kind')}, blockers complete)")
+
     for nid, why in buckets["stuck"]:
         print(f"  STUCK       {nid}  — {why}")
 
@@ -415,7 +451,8 @@ if __name__ == "__main__":
     if "--only" in argv:
         i = argv.index("--only")
         if i + 1 >= len(argv):
-            die("--only needs a bucket name: lens_pair, decompose, repair, capped, builder, stuck")
+            die("--only needs a bucket name: lens_pair, decompose, repair, capped, builder, "
+                "investigate, stuck")
         only = set(argv[i + 1].split(","))
         argv = argv[:i] + argv[i + 2:]
     args = [a for a in argv if a != "--emit"]
