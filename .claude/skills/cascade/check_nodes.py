@@ -624,7 +624,9 @@ def rule_blocker_is_not_terminal(nid, n):
     # nothing. Firing here demands a replacement rerun for work that was correctly abandoned.
     # A DISCHARGED refutation is terminal but SATISFIED: the finding was repaired at bytes past
     # DL-237's cap, where no rerun is available, so blocking on it strands nothing.
-    if n.get("status") == "failed":
+    # A COMPLETE node likewise never waits to start: its edge to a failed record is history, and
+    # whether it completed out of order is rule_complete_never_precedes_its_blocker's to say.
+    if n.get("status") in ("failed", "complete"):
         return
     for dep in n.get("blocked_by", []):
         if dep in nodes and nodes[dep].get("discharged"):

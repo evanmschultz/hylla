@@ -2121,6 +2121,16 @@ RESULTS = [
                                           "residual": "no lens has re-graded the tree"}))),
                     complete("PC-SEAL.json")(d)),
          needle="seal is COMPLETE while"),
+    # A COMPLETE NODE WAS NEVER WAITING TO START, so "can never start" is false about it. Its edge to
+    # a failed record is history (a finished twin bound to the superseded target it graded), and the
+    # ordering defect, if any, is the complete-before-blocker rule's to report — which still fires.
+    case("[TERMINAL] a complete node over a failed blocker is not called unstartable", "RED",
+         lambda d: (edit(d, "PC-plan-qa-falsification.json", lambda n: (
+             n.__setitem__("status", "failed"),
+             n.__setitem__("outcome", {"verdict": "refuted", "ts": "2026-09-09",
+                                       "evidence": "fixture: lens refuted"}))),
+                    complete("PC-SEAL.json")(d)),
+         absent="is FAILED and therefore terminal"),
 ]
 
 print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")
