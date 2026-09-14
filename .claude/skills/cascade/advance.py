@@ -214,8 +214,16 @@ def classify(recs: dict) -> dict:
                     bad_id, bad = ((bfid, bfrec) if bfrec.get("status") == "failed"
                                    else (bpid, bprec))
                     at_cap = bool(bad_id) and bad_id.endswith("-r2")
-                    (out["capped"] if at_cap else out["repair"]).append(
-                        (nid, bad_id, findings(bad)))
+                    if at_cap:
+                        out["capped"].append((nid, bad_id, findings(bad)))
+                    # A BUILD REPAIR DISPATCHES A BUILDER, SO IT OBEYS THE SEAL EXACTLY AS A BUILD DOES.
+                    # Offering it while a seal is open lets a builder through the repair door ahead of
+                    # the DL-212 barrier — and after a post-seal replan it rebuilds against a contract
+                    # the new seal has not certified.
+                    elif seal_ok:
+                        out["repair"].append((nid, bad_id, findings(bad)))
+                    else:
+                        out["stuck"].append((nid, "build repair held — a seal in this cascade is open"))
                 elif "pending" in (bprec.get("status"), bfrec.get("status")):
                     out["build_qa"].append((nid,
                                             bpid if bprec.get("status") == "pending" else None,
