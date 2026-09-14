@@ -73,6 +73,7 @@ class Job:
         self.proc, self.rundir, self.log = proc, rundir, log
         self.mutates, self.runs = frozenset(mutates), frozenset(runs)
         self.started = time.time()
+        self.regrade: tuple | None = None
 
     def done(self):
         return self.proc.poll() is not None
@@ -172,6 +173,52 @@ class Interrupted(Exception):
 
 def _raise_interrupted(signum, _frame):
     raise Interrupted(signal.Signals(signum).name)
+
+
+def refutation_block(recs, twin_id):
+    """The refuting lens's id and its FULL verdict, for a repair brief.
+
+    A repair briefed with "the finding quoted above" and no finding repaired whatever it could see —
+    measured: it fixed a MINOR from an old comment and reported SUPPORTED over the BLOCKING it was
+    sent for. Never truncated: the BLOCKING lines sit after the lens's preamble, past any prefix.
+    """
+    twin = recs.get(twin_id or "") or {}
+    ev = (twin.get("outcome") or {}).get("evidence") or []
+    body = max((e for e in ev if isinstance(e, str)), key=len, default="").strip()
+    if not body:
+        body = "(the lens recorded no evidence text — read its record before repairing anything)"
+    return (f"\n\nREFUTING LENS: {twin_id}. Its full verdict follows; every BLOCKING and MAJOR in it "
+            f"is in scope.\n----- BEGIN VERDICT -----\n{body}\n----- END VERDICT -----")
+
+
+def sibling_lens(twin_id):
+    """The other lens of the same target and phase, at the same round spelling."""
+    if "-qa-proof" in twin_id:
+        return twin_id.replace("-qa-proof", "-qa-falsification")
+    return twin_id.replace("-qa-falsification", "-qa-proof")
+
+
+def regrade_after_repair(cascade_dir, twin_id):
+    """After a repair lands, mint the next round of the refuting lens — and of its SEALING sibling.
+
+    A repair that ends with nothing regraded leaves the refutation terminal, so the tree sits at
+    rest over work that may now be correct; measured, the loop stopped there and reported a human
+    was needed. The sibling reruns too because a split verdict's standing half graded bytes the
+    repair replaced (node.py rerun admits `complete` for exactly that). `rerun` owns the DL-237 cap
+    and refuses past it, and that refusal is reported, never retried.
+    """
+    recs = advance.load(cascade_dir)
+    out = []
+    for tid in (twin_id, sibling_lens(twin_id)):
+        rec = recs.get(tid)
+        if not rec or rec.get("superseded_by") or rec.get("status") not in ("failed", "complete"):
+            continue
+        r = subprocess.run([sys.executable, "-B", os.path.join(SKILL, "node.py"), "rerun",
+                            cascade_dir, "--id", tid], capture_output=True, text=True, cwd=REPO)
+        lines = (r.stdout + r.stderr).strip().splitlines()
+        out.append(f"{tid}: {'OK' if r.returncode == 0 else 'REFUSED'} "
+                   f"{lines[-1] if lines else ''}"[:240])
+    return out
 
 
 def launch_codex(model, brief_path, out_prefix, scratch):
@@ -601,15 +648,18 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                 bp, err = render_brief(
                     rel, node, ["--persona", "builder", "--codex"], scratch,
                     "Supervised BUILD REPAIR. A build-QA lens REFUTED this droplet; its finding is "
-                    "quoted above. Fix the CODE so the finding no longer holds, inside this "
+                    "quoted below. Fix the CODE so the finding no longer holds, inside this "
                     "record's declared paths and nowhere else. Do NOT edit the record. If the "
-                    "finding is wrong, say why and report BLOCKED rather than working around it.",
+                    "finding is wrong, say why and report BLOCKED rather than working around it."
+                    + refutation_block(recs_by_dir[d], item[1]),
                     tag="buildfix")
                 if bp and not dry:
-                    running.append(Job("build-repair", node, "sol",
-                                       launch_codex("gpt-5.6-sol", bp,
-                                                    os.path.join(scratch, f"sup_{node}-bf"), scratch),
-                                       None, None, mutates=_mut, runs=_runs))
+                    job = Job("build-repair", node, "sol",
+                              launch_codex("gpt-5.6-sol", bp,
+                                           os.path.join(scratch, f"sup_{node}-bf"), scratch),
+                              None, None, mutates=_mut, runs=_runs)
+                    job.regrade = (d, item[1])
+                    running.append(job)
                 elif err:
                     finished.append({"node": node, "result": f"build-repair brief failed: {err}"})
                 elif dry:
@@ -621,12 +671,18 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                 # Measured: three repairs dispatched on the generic planner note minted 59 children
                 # against a contract no lens had graded. The instruction has to be unconditional
                 # here — "if genuinely atomic" reads as permission to judge otherwise.
+                # A PLAN FINDING OFTEN LIVES IN A CHILD'S BYTES, so in-place edits reach this node's
+                # EXISTING children too. Measured three times: a repair confined to the parent left
+                # every child-level BLOCKING standing and reported SUPPORTED over it.
                 if bucket == "repair":
-                    note = ("Supervised REPAIR. Fix THIS record against the finding quoted above — "
-                            "`node.py replace`/`amend`/`block`/`unblock`/`anchor` on this node and "
-                            "nothing else. CREATE NO CHILDREN. Decomposing here mints work against "
-                            "a contract no lens has graded. If the finding cannot be repaired "
-                            "without new children, say so and STOP; that is the orchestrator's call.")
+                    note = ("Supervised REPAIR. Fix every finding quoted below on the record that "
+                            "OWNS it — this node or one of its EXISTING children — with "
+                            "`node.py replace`/`amend`/`block`/`unblock`/`anchor`, or state per "
+                            "finding why it is wrong, with bytes. CREATE NO NEW NODES. Decomposing "
+                            "here mints work against a contract no lens has graded. If a finding "
+                            "cannot be repaired without a new node, say so and STOP; that is the "
+                            "orchestrator's call. Report per finding: owner, field, before, after."
+                            + refutation_block(recs_by_dir[d], item[1]))
                 elif bucket == "decompose":
                     note = ("Supervised dispatch. If this node is genuinely atomic or its "
                             "producers do not exist, create NO children and say so.")
@@ -636,10 +692,13 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                 bp, err = render_brief(rel, node, ["--persona", "planner", "--codex"], scratch,
                                        note, tag="plan")
                 if bp and not dry:
-                    running.append(Job(bucket, node, "astra",
-                                       launch_codex("gpt-6-astra", bp,
-                                                    os.path.join(scratch, f"sup_{node}"), scratch),
-                                       None, None, mutates=_mut, runs=_runs))
+                    job = Job(bucket, node, "astra",
+                              launch_codex("gpt-6-astra", bp,
+                                           os.path.join(scratch, f"sup_{node}"), scratch),
+                              None, None, mutates=_mut, runs=_runs)
+                    if bucket == "repair":
+                        job.regrade = (d, item[1])
+                    running.append(job)
                     launched.add((bucket, node))
                 elif err:
                     finished.append({"node": node, "result": f"brief failed: {err}"})
@@ -657,8 +716,11 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
         still = []
         for j in running:
             if j.done():
-                finished.append({"node": j.node, "kind": j.kind, "rc": j.proc.returncode,
-                                 "elapsed_s": round(time.time() - j.started)})
+                row = {"node": j.node, "kind": j.kind, "rc": j.proc.returncode,
+                       "elapsed_s": round(time.time() - j.started)}
+                if getattr(j, "regrade", None) and j.proc.returncode == 0:
+                    row["regrade"] = regrade_after_repair(*j.regrade)
+                finished.append(row)
                 if j.rundir and os.path.isdir(j.rundir):
                     shutil.rmtree(j.rundir, ignore_errors=True)
             else:

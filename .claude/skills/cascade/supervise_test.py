@@ -137,6 +137,23 @@ with tempfile.TemporaryDirectory() as tmp:
     if alive(target_gc):
         os.kill(target_gc, signal.SIGKILL)
 
+# A REPAIR BRIEF CARRIES THE WHOLE REFUTATION. The BLOCKING lines sit after the lens preamble, so
+# the observable is a marker placed past any plausible prefix cut.
+from supervise import refutation_block, sibling_lens  # noqa: E402
+
+long_verdict = "VERDICT: REFUTED\n" + ("preamble line\n" * 400) + "BLOCKING 1 - the tail marker"
+blk = refutation_block({"T-plan-qa-proof": {"outcome": {"evidence": [long_verdict]}}},
+                       "T-plan-qa-proof")
+checks.append(("repair brief carries the refuting lens id", "REFUTING LENS: T-plan-qa-proof" in blk))
+checks.append(("repair brief carries the verdict tail, untruncated",
+               "BLOCKING 1 - the tail marker" in blk))
+checks.append(("missing evidence is said, never silently blank",
+               "recorded no evidence" in refutation_block({}, "X-plan-qa-proof")))
+checks.append(("sibling of a proof round-2 lens",
+               sibling_lens("A-plan-qa-proof-r2") == "A-plan-qa-falsification-r2"))
+checks.append(("sibling of a falsification lens",
+               sibling_lens("A-build-qa-falsification") == "A-build-qa-proof"))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)
