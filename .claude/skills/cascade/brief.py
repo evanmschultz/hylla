@@ -174,6 +174,15 @@ verify before writing it.
 Two droplets that would run the same test command are NOT parallel work — they are serial work you
 have not ordered yet, so give one a `blocked_by` (§2.3).
 
+**BEFORE YOU PLAN ANY TOOLING, ASK WHETHER THE REAL CHANGE UNDER THE EXISTING GATE ALREADY ANSWERS
+THE QUESTION (HYLLA.md §3, "seek the simplest solution").** If making the change in the repo and
+running the tests and gates the repo already has would show whether it works, plan THAT: the change,
+then the existing gate. Do NOT plan a harness, driver, fixture recipe, candidate archive, or an
+isolated re-implementation that tests the thing outside the repo — it tests the wrong thing, and it
+grows its own contracts to review. Measured: a version-bump goal became 57 harness droplets and never
+bumped a version. New tooling is justified only when you can name the property the existing gate
+CANNOT see, and that name goes in the child's objective.
+
 **RUN IT. A REASON IS AN ARGUMENT; A RED IS EVIDENCE.** Before you write an acceptance clause whose
 oracle already exists in the tree, COPY the target to a scratch directory OUTSIDE the repository,
 mutate the COPY, run the clause's own command against it, and PASTE the red — then say what it went

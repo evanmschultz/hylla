@@ -169,6 +169,12 @@ dependency.
    PRECONDITION is collateral, not detection — the clause died at setup and never ran. Two
    falsifiers that are the same mutation are one.
 
+   **BEFORE PLANNING ANY TOOLING, ASK WHETHER THE REAL CHANGE UNDER THE EXISTING GATE ALREADY ANSWERS
+   THE QUESTION (HYLLA.md §3).** If so, plan the change plus the existing gate — never a harness,
+   driver, fixture recipe, candidate archive or isolated re-implementation that tests the thing
+   outside the repo. New tooling needs a named property the existing gate cannot see, stated in the
+   child's objective.
+
    **RUN IT. A REASON IS AN ARGUMENT; A RED IS EVIDENCE.** Where the clause's oracle already exists,
    COPY the target to a scratch dir OUTSIDE the repository, mutate the COPY, run the clause's own
    command against it, and PASTE the red — then say what it went red ON, because a mutant that reds
