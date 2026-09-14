@@ -75,11 +75,14 @@ def latest(recs: dict, target: str, kind: str, phase: str = "plan"):
     IDS ARE PHASE-SCOPED (§4.6): a planner gets FOUR twins over its life — `-plan-qa-*` and
     `-build-qa-*`. Reading only the plan pair is why build-QA was invisible to this classifier.
     """
-    for suffix in ("-r2", ""):
-        tid = f"{target}-{phase}-qa-{kind}{suffix}"
-        if tid in recs:
-            return tid, recs[tid]
-    return None, None
+    # BUILD-QA HAS NO ROUND CAP (node.py mints `-r3` and beyond), so the live round is the HIGHEST.
+    base = f"{target}-{phase}-qa-{kind}"
+    rounds = [(int(t[len(base) + 2:]), t) for t in recs
+              if t.startswith(base + "-r") and t[len(base) + 2:].isdigit()]
+    if rounds:
+        tid = max(rounds)[1]
+        return tid, recs[tid]
+    return (base, recs[base]) if base in recs else (None, None)
 
 
 def verdict_of(n: dict) -> str:
@@ -322,14 +325,13 @@ def classify(recs: dict) -> dict:
                 elif "failed" in (bprec.get("status"), bfrec.get("status")):
                     bad_id, bad = ((bfid, bfrec) if bfrec.get("status") == "failed"
                                    else (bpid, bprec))
-                    at_cap = bool(bad_id) and bad_id.endswith("-r2")
-                    if at_cap:
-                        out["capped"].append((nid, bad_id, findings(bad)))
+                    # NO CAP HERE: DL-237 and DL-292 rule on PLAN rounds only, and node.py mints a third
+                    # build-QA round. Capping it parked a repairable droplet as needing a human.
                     # A BUILD REPAIR DISPATCHES A BUILDER, SO IT OBEYS THE SEAL EXACTLY AS A BUILD DOES.
                     # Offering it while a seal is open lets a builder through the repair door ahead of
                     # the DL-212 barrier — and after a post-seal replan it rebuilds against a contract
                     # the new seal has not certified.
-                    elif seal_ok:
+                    if seal_ok:
                         out["repair"].append((nid, bad_id, findings(bad)))
                     else:
                         out["stuck"].append((nid, "build repair held — a seal in this cascade is open"))

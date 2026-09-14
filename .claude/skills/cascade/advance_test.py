@@ -182,6 +182,28 @@ ran = build("RF") | {"status": "failed", "outcome": {"verdict": "refuted"}, "blo
 checks.append(("a droplet that ran and failed still surfaces",
                any(s[0] == "RF" for s in classify(recs(ran, pruned2))["stuck"])))
 
+# BUILD-QA HAS NO CAP, and its live round is the highest one minted.
+def built(fals_rounds):
+    b = build("BD") | {"status": "in_progress", "outcome": {"verdict": "supported"}}
+    nodes = [seal("S", "complete"), b, twin("BD", "proof", "complete", phase="build")]
+    for i, st in enumerate(fals_rounds):
+        t = twin("BD", "falsification", st, phase="build")
+        if i:
+            t["id"] += f"-r{i + 1}"
+        nodes.append(t)
+    return classify(recs(*nodes))
+
+
+r2 = built(["failed", "failed"])
+checks.append(("build-QA refuted at round 2 routes to repair, not capped",
+               [r[:2] for r in r2["repair"]] == [("BD", "BD-build-qa-falsification-r2")] and r2["capped"] == []))
+r3 = built(["failed", "failed", "pending"])
+checks.append(("a pending third build-QA round is offered as build_qa",
+               ("BD", None, "BD-build-qa-falsification-r3") in r3["build_qa"] and r3["repair"] == []))
+checks.append(("round 10 outranks round 9 numerically",
+               ("BD", None, "BD-build-qa-falsification-r10")
+               in built(["failed"] * 9 + ["pending"])["build_qa"]))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)
