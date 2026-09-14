@@ -722,7 +722,11 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                             "finding why it is wrong, with bytes. CREATE NO NEW NODES. Decomposing "
                             "here mints work against a contract no lens has graded. If a finding "
                             "cannot be repaired without a new node, say so and STOP; that is the "
-                            "orchestrator's call. Report per finding: owner, field, before, after."
+                            "orchestrator's call. NEVER repair a finding by adding another assertion "
+                            "or case to an existing oracle: a clause with its own falsifier is a second "
+                            "oracle (DL-241), and folding it into one test is the defect the next lens "
+                            "refutes. Keep one oracle; state the rest as GUARDS or say a split is needed. "
+                            "Report per finding: owner, field, before, after."
                             + refutation_block(recs_by_dir[d], item[1]))
                 elif bucket == "decompose":
                     # "PRODUCERS DO NOT EXIST" WAS READ AS "THE CHILDREN I WOULD CREATE DO NOT EXIST
