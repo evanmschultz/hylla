@@ -74,6 +74,14 @@ argv = ["python3", "-B", NODE, "create", str(d),
         "--acceptance",
         "GUARD: Every plan-QA twin in the tree is ordered before this node, including any twin "
         "minted after this record was written.",
+        # A DISCHARGE IS A CLAIM THAT A REPAIR LANDED, and past the DL-237 cap nothing else
+        # re-grades it — so the seal is where that claim gets tested, or the barrier opens over
+        # a repair nobody checked. Three seal lenses in one cascade refuted on exactly this.
+        "--acceptance",
+        "GUARD: For every DISCHARGED refutation in the tree, this sweep re-grades the repaired "
+        "finding against current bytes and reports, per discharge, whether the finding still "
+        "holds. A discharge whose finding still holds is a finding against this seal, however the "
+        "checker treats the discharged blocker.",
         "--validation-plan",
         f"python3 -B .claude/skills/cascade/check_nodes.py {d} must report RESULT: GREEN",
         "--validation-plan",
