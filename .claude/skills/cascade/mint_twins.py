@@ -54,7 +54,12 @@ made = skipped = failed = 0
 TARGET_KIND = {"plan": ("plan", "seal"), "build": ("build",)}[phase]
 
 for nid, n in sorted(records.items()):
-    if n.get("kind") not in TARGET_KIND:
+    # A DROPLET CONTRACT MINTED AFTER ITS PLANNER WAS GRADED HAS NEVER HAD A LENS. Its planner's
+    # pass predates it and a third planner round is capped (DL-237), so without this the seal is
+    # asked to open over a contract nobody reviewed. Only an EXPLICITLY NAMED droplet qualifies:
+    # a sweep minting plan-QA for every droplet would bury the ones actually owed a verdict.
+    named_droplet = phase == "plan" and nid in only and n.get("kind") == "build"
+    if n.get("kind") not in TARGET_KIND and not named_droplet:
         continue
     if only and nid not in only:
         continue

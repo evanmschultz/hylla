@@ -43,6 +43,25 @@ checks.append(("no seal at all is not a pass", not seals_passed(recs(build("B"))
 checks.append(("un-superseded failed seal still holds",
                not seals_passed(recs(seal("S1", "failed"), seal("S2", "complete")))))
 
+# A DROPLET OWING PLAN-QA IS OFFERED ITS LENS PAIR; the seal blocks on that pair, so leaving it
+# unoffered holds every builder with nothing dispatching.
+def twin(target, lens, status, phase="plan"):
+    return {"id": f"{target}-{phase}-qa-{lens}", "kind": f"qa-{lens}", "status": status,
+            "target_id": target, "qa_phase": phase, "blocked_by": []}
+
+
+owing = recs(seal("S", "pending"), build("D"), twin("D", "proof", "pending"),
+             twin("D", "falsification", "pending"))
+checks.append(("droplet plan-QA pair offered as lens_pair",
+               ("D", "D-plan-qa-proof", "D-plan-qa-falsification") in classify(owing)["lens_pair"]))
+refuted = recs(seal("S", "pending"), build("D"), twin("D", "proof", "complete"),
+               twin("D", "falsification", "failed"))
+checks.append(("droplet refuted at plan-QA routes to repair with the plan lens id",
+               [r[:2] for r in classify(refuted)["repair"]] == [("D", "D-plan-qa-falsification")]))
+# NEGATIVE CONTROL: a droplet with no plan pair is not invented a lens.
+checks.append(("droplet without a plan pair owes no lens_pair",
+               classify(recs(seal("S", "pending"), build("D")))["lens_pair"] == []))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)

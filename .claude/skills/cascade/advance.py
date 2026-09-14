@@ -202,6 +202,23 @@ def classify(recs: dict) -> dict:
             if dead:
                 out["stuck"].append((nid, f"blocked by TERMINAL {', '.join(dead[:2])}"))
                 continue
+            # A DROPLET CAN OWE PLAN-QA TOO: one minted after its planner was graded gets its own
+            # pair (mint_twins names it explicitly). The seal blocks on that pair, so an unoffered
+            # pair would hold every builder in the cascade with nothing dispatching the lens.
+            dpid, dprec = latest(recs, nid, "proof")
+            dfid, dfrec = latest(recs, nid, "falsification")
+            if n.get("status") == "pending" and dprec and dfrec:
+                dps = "complete" if dprec.get("discharged") else dprec.get("status")
+                dfs = "complete" if dfrec.get("discharged") else dfrec.get("status")
+                if "failed" in (dps, dfs):
+                    bad_id, bad = (dfid, dfrec) if dfs == "failed" else (dpid, dprec)
+                    at_cap = bool(bad_id) and bad_id.endswith("-r2")
+                    (out["capped"] if at_cap else out["repair"]).append((nid, bad_id, findings(bad)))
+                    continue
+                if "pending" in (dps, dfs):
+                    out["lens_pair"].append((nid, dpid if dps == "pending" else None,
+                                             dfid if dfs == "pending" else None))
+                    continue
             unmet = [b for b in blockers if recs.get(b, {}).get("status") != "complete"]
             if n.get("status") == "pending" and not unmet and seal_ok:
                 out["builder"].append((nid, None, None))

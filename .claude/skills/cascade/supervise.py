@@ -595,7 +595,9 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
             # `kind=build` failure respawns the BUILD with findings injected). Routing it to the
             # planner persona sends someone to edit the contract while the defect sits in the
             # bytes — and the planner cannot fix code, so the finding would survive the repair.
-            elif bucket == "repair" and _rec.get("kind") == "build":
+            # KEYED ON THE REFUTING LENS'S PHASE, NOT THE TARGET'S KIND: a droplet refuted at
+            # PLAN-QA has a defective contract and no code yet, so it goes to the planner below.
+            elif bucket == "repair" and _rec.get("kind") == "build" and "-build-qa-" in (item[1] or ""):
                 bp, err = render_brief(
                     rel, node, ["--persona", "builder", "--codex"], scratch,
                     "Supervised BUILD REPAIR. A build-QA lens REFUTED this droplet; its finding is "
