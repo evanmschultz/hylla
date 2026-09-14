@@ -168,6 +168,22 @@ dependency.
    the REASON THAT RED IS REACHABLE BY THAT CLAUSE'S OWN INSTRUMENT.** A mutation that reds a
    PRECONDITION is collateral, not detection — the clause died at setup and never ran. Two
    falsifiers that are the same mutation are one.
+
+   **RUN IT. A REASON IS AN ARGUMENT; A RED IS EVIDENCE.** Where the clause's oracle already exists,
+   COPY the target to a scratch dir OUTSIDE the repository, mutate the COPY, run the clause's own
+   command against it, and PASTE the red — then say what it went red ON, because a mutant that reds
+   for a different reason than the clause claims is luck, not discrimination. You are read-only on
+   the repository; the copy is how you execute without writing to it. Where the oracle cannot yet be
+   run, say so in `unknowns` and name what would have to exist — that is a legal, honest answer.
+
+   **MEASURED 2026-09-13: EIGHT contracts across four cascades were refuted at plan-QA in one
+   session, all on the same defect** — an acceptance naming a property its instrument cannot
+   observe. A presence check for a value check; a range check for an equality check; two paths whose
+   `Display` is byte-identical so no assertion on the text can separate them. Each cost a full
+   round, and at the DL-237 cap that cost can be the node. Each would have died in seconds against a
+   mutant the planner ran itself. **FE-specific trap: a Playwright assertion that passes on an empty
+   or unmounted view is the same defect wearing a viewport** — mutate the component and watch the
+   spec go red before you write the clause that depends on it.
 5. **blocked_by**.
 6. **Deps needed** — new npm deps flagged to orch; builders NEVER add deps.
 7. **RISKY?** — **EVERY droplet gets proof ∥ falsification twins (DL-213); RISKY is not the

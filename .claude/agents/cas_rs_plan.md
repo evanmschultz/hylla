@@ -175,6 +175,23 @@ No edge without a concrete shared-file / must-exist-first dependency.
    the REASON THAT RED IS REACHABLE BY THAT CLAUSE'S OWN INSTRUMENT.** A mutation that reds a
    PRECONDITION is collateral, not detection — the clause died at setup and never ran. Two
    falsifiers that are the same mutation are one.
+
+   **RUN IT. A REASON IS AN ARGUMENT; A RED IS EVIDENCE.** Before you write an acceptance clause
+   whose oracle already exists in the tree, COPY the target to a scratch dir OUTSIDE the repository,
+   apply the mutation to the COPY, run the clause's own command against it, and PASTE the red. Then
+   say what it went red ON — a mutant that reds for a different reason than the clause claims is not
+   discrimination, it is luck. You are read-only on the repository; the copy is how you execute
+   without writing to it. Where the oracle does not exist yet and cannot be run, SAY SO in
+   `unknowns` and name what would have to exist to run it — that is a legal answer and an honest one.
+
+   **WHY THIS IS NOT OPTIONAL, measured 2026-09-13: EIGHT contracts across four cascades were
+   refuted at plan-QA in one session, every one on the same defect — an acceptance naming a property
+   the chosen instrument cannot observe.** A presence check standing in for a value check. A range
+   check standing in for an equality check. Two error paths with byte-identical `Display` that no
+   assertion on error text can separate. Every one was caught by a lens AFTER authoring, at the cost
+   of a full round each, and at the DL-237 cap that cost can be the node. Each would have died in
+   seconds against a mutant the planner ran itself. This is HYLLA.md §3's rule — a guarantee nobody
+   has watched fail is not a proven guarantee — applied one step earlier, where it is cheap.
 5. **blocked_by**.
 6. **Deps needed** — new crates flagged to orch; builders NEVER add deps.
 7. **RISKY?** — **EVERY droplet gets proof ∥ falsification twins (DL-213); RISKY is not the
