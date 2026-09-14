@@ -13171,3 +13171,25 @@ Asked how a GitHub Action's real behaviour could be observed without publishing 
 **ONE STANDING CONSTRAINT SURVIVES THIS RULING.** Agents in this repository MUST NOT bind a listening socket (it raises an OS privacy prompt the developer did not ask for). Where act stands up its own artifact or cache server, that run belongs to the DEVELOPER or to an explicitly authorized lane, not to an agent acting on its own; an agent that needs one STOPS and says what it needed it for.
 
 *Falsifiable: a workflow change accepted with no local act run and no named hosted observation; a record or doc spelling the invocation `act` when only `gh act` exists here; a claim that an act run proves hosted CI green, or the reverse; an agent binding a listening socket to run one; a contributing doc that omits the prerequisite.*
+
+## DL-325 · A VERSION BUMP IS TESTED BY BUMPING IT AND RUNNING THE REAL GATE — NEVER BY A HARNESS THAT TESTS THE CANDIDATE OUTSIDE THE REPO (dev-ruled 2026-09-14)
+
+Cascade 49 decomposed "bring every pin current under the 72h rule" into dozens of per-pin verification droplets — drivers, fixtures, recipes and candidate archives that exercised each new version in isolation — and never bumped a version. The developer asked: *"If we find versions that are newer than what we have but more than 72 hours old so they are safe, then why wouldn't we simply bump the versions for our repo and then be done with it? The tests would be on the proper thing and it wouldn't require this insane workaround."* and then ruled *"Go"* on the re-cut.
+
+**THE METHOD, PER PIN:** research verifies the candidate from the primary source (release date past 72h, not yanked, no advisory) and records it with the date; the ORCHESTRATOR bumps the manifest, workflow or toolchain file; the repository's EXISTING gate is the test — §2.1 `GATE_RESULT: PASS` including the Tauri and e2e steps, a local `gh act` run of any changed workflow (DL-324), then hosted CI on the exact SHA with its annotations read.
+
+**DL-323 ITEM 3 SURVIVES THIS RULING.** The Cosmos bump to `3.4.1` with a capture spec taking the version as input, compared against the retained `3.3.0` baseline on the DL-104 fixture, is not a harness in the sense banned here: it measures a property the default gate cannot see, because `graph-scale.spec.ts` skips unless the devserver runs with `--db` on that fixture (§2.1). It is owed by cascade 51, not by the retired cascade 49. A pin whose bump breaks something is fixed at the cause or held back with a `WHY` at the pin and a dated entry here. **No harness, driver, fixture, recipe, candidate archive or isolated re-implementation of a pin's behaviour is built:** it tests the wrong thing and grows contracts of its own to review. Cascade 49 is retired as history; cascade 51 carries the work.
+
+**THE GENERAL LESSON, now a planner rule in the rendered brief and both planner personas:** before planning any tooling, ask whether making the real change and running the existing gate already answers the question. New tooling must name a property the existing gate cannot see.
+
+*Falsifiable: a pin-bump cascade building a verification harness; a bump accepted without the §2.1 gate on the combined tree; a planner creating tooling whose objective names no property the existing gate cannot observe.*
+
+## DL-326 · A COMPOSITE DECLARES ITS RESULT; LOWERING NEVER GUESSES WHICH INNER OUTPUT IS "THE" OUTPUT (dev-ruled 2026-09-14)
+
+A composite (a shipped or user-declared workflow definition built from the node primitives, e.g. `judge`) is lowered into a `Parallel` wrapping its body, so its output arrives keyed by body-local node id and a downstream selector naming a field reads the wrapper and silently gets `null`. Asked to choose between (A) the composite declaring which body node — or field of it — is its result, validated against the body and lowered through the existing primitives, and (B) automatically unwrapping a single-leaf body, the developer ruled **A**.
+
+**A RULING, NOT SHIPPED STATE.** At this ruling `CompositeDef` carries only `name`, `schema_version` and `body` under `deny_unknown_fields`, and `judge.json` declares no result; the work is owned by cascade 44 (hardcode conformance). The contract below is what the code MUST become.
+
+**A COMPOSITE DEFINITION CARRIES A DECLARED RESULT.** Validation refuses a declaration naming no node in the body, loudly. The lowered reference's output IS that declared result, so a downstream selector with a named field reads the field. Shipped composites, `judge` included, declare their result like any user composite. **No compiled unwrapping rule exists**, for single-leaf bodies or any other shape: that would be a behaviour the declaration does not state, which §1's first rule forbids.
+
+*Falsifiable: a composite without a declared result accepted; a downstream named-field selector over a composite output reading null where the declared result carries the field; any lowering path that selects an inner output by position or shape rather than by declaration.*
