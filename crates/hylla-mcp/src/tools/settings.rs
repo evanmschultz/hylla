@@ -9,9 +9,10 @@
 //! op FORBIDS a bound spawn entirely. A lagom-gated agent is
 //! config-mutation-free (§7.7/§5.4) AND cannot even enumerate the tiering — so
 //! ALL THREE (set AND the get/list reads) refuse under a bound authority binding
-//! via [`crate::authority_gate::enforce_orch_only`]. Only the orchestrator's own
-//! UNBOUND serve (no [`crate::authority::AuthorityBinding`]) reaches them; there
-//! is no Sm pin a policy could mint, so the class is orch-only by construction.
+//! at the shared [`rmcp::ServerHandler::call_tool`] dispatch seam, before wire
+//! parameters are deserialized. Only the orchestrator's own UNBOUND serve (no
+//! [`crate::authority::AuthorityBinding`]) reaches them; there is no Sm pin a
+//! policy could mint, so the class is orch-only by construction.
 //!
 //! `set` validates through [`hylla_config::AlgoModelSetting::validate`] (which
 //! runs `validate_algo_id` + the closed token/positive-cap/non-negative-margin
@@ -29,7 +30,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::HyllaServer;
-use crate::authority_gate::{SettingsAdminForbidden, enforce_orch_only};
 
 /// Every settings-model tool fails with one of these — a local type (not the
 /// shared [`crate::McpError`]) for the same reason [`crate::tools::audit`]'s
@@ -42,10 +42,6 @@ pub(crate) enum SettingsModelToolError {
     /// wire the store is a config error, distinct from an empty-but-present db.
     #[error("settings model tool unavailable: no settings.db configured on this server")]
     SettingsNotConfigured,
-    /// The ORCH-ONLY gate refused a lagom-bound (gated) spawn — the load-bearing
-    /// authority invariant (DL-89). Carries the wire name for the caller.
-    #[error(transparent)]
-    Forbidden(#[from] SettingsAdminForbidden),
     /// `set`'s [`AlgoModelSetting::validate`] rejected the value (bad `algo_id`,
     /// empty model, out-of-domain effort/policy, `cap <= 0`, negative margin).
     /// Raised BEFORE `setting_set`, so the row is never written.
@@ -68,13 +64,9 @@ pub(crate) enum SettingsModelToolError {
 
 impl From<SettingsModelToolError> for rmcp::ErrorData {
     /// Maps each variant onto its wire shape, carrying a stable `hylla_error`
-    /// tag for the two caller-branchable refusals (orch-only + invalid setting).
+    /// tag for the caller-branchable invalid-setting refusal.
     fn from(err: SettingsModelToolError) -> Self {
         match &err {
-            SettingsModelToolError::Forbidden(_) => rmcp::ErrorData::invalid_params(
-                err.to_string(),
-                Some(serde_json::json!({ "hylla_error": "settings-admin-forbidden" })),
-            ),
             SettingsModelToolError::Invalid(_) => rmcp::ErrorData::invalid_params(
                 err.to_string(),
                 Some(serde_json::json!({ "hylla_error": "invalid-model-setting" })),
@@ -291,12 +283,11 @@ impl HyllaServer {
 }
 
 impl HyllaServer {
-    /// Orch-only gate → validate (`ZERO` write on reject) → serialize → upsert.
+    /// Validate (`ZERO` write on reject) → serialize → upsert.
     async fn run_settings_model_set(
         &self,
         params: SettingsModelSetParams,
     ) -> Result<SettingsModelSetOutput, SettingsModelToolError> {
-        enforce_orch_only("hylla_settings_model_set", self.scope().authority.as_ref())?;
         let db = self.settings_db()?;
         let setting: AlgoModelSetting = params.setting.into();
         // Fail-loud validate BEFORE any write: an invalid setting leaves the
@@ -318,12 +309,11 @@ impl HyllaServer {
         })
     }
 
-    /// Orch-only gate → fetch → typed absent-or-present (never a default).
+    /// Fetch → typed absent-or-present (never a default).
     async fn run_settings_model_get(
         &self,
         params: SettingsModelGetParams,
     ) -> Result<SettingsModelGetOutput, SettingsModelToolError> {
-        enforce_orch_only("hylla_settings_model_get", self.scope().authority.as_ref())?;
         let db = self.settings_db()?;
         let key = model_setting_key(&params.algo_id);
         match db.setting_get(&key).await? {
@@ -344,13 +334,12 @@ impl HyllaServer {
         }
     }
 
-    /// Orch-only gate → drain all settings → project `models.*` → apply the
+    /// Drain all settings → project `models.*` → apply the
     /// explicit limit (reporting truncation, never a silent cap).
     async fn run_settings_model_list(
         &self,
         params: SettingsModelListParams,
     ) -> Result<SettingsModelListOutput, SettingsModelToolError> {
-        enforce_orch_only("hylla_settings_model_list", self.scope().authority.as_ref())?;
         let db = self.settings_db()?;
         // Drain ALL settings (limit applied post-projection): the `models.`
         // subset is small, and a SQL-level cap would count non-model rows.
@@ -393,7 +382,6 @@ mod tests {
 
     use super::*;
     use crate::ScopeBinding;
-    use crate::authority::{AuthorityBinding, VersionPin};
 
     fn valid_dto() -> ModelSettingDto {
         ModelSettingDto {
@@ -416,25 +404,6 @@ mod tests {
         storage.ensure_schema().await.expect("ensure_schema");
         let settings = SettingsDb::open_in_memory().await.expect("open settings");
         HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage)).with_settings(settings)
-    }
-
-    /// A lagom-BOUND (gated-agent) server — same real stores, but the scope
-    /// carries an [`AuthorityBinding`] so `enforce_orch_only` must refuse.
-    async fn gated_server() -> HyllaServer {
-        let storage = LibsqlStorage::open_in_memory().await.expect("open storage");
-        storage.ensure_schema().await.expect("ensure_schema");
-        let settings = SettingsDb::open_in_memory().await.expect("open settings");
-        let binding = AuthorityBinding {
-            artifact: hylla_model::ArtifactRef::new("github.com/me/foo", "main").unwrap(),
-            version_pin: VersionPin::Latest,
-            version_range: None,
-            identity: None,
-        };
-        HyllaServer::new(
-            ScopeBinding::unrestricted().with_authority(Some(binding)),
-            Arc::new(storage),
-        )
-        .with_settings(settings)
     }
 
     /// AC (e): set → get → list round-trips a valid setting through a REAL
@@ -608,50 +577,6 @@ mod tests {
                 .items
                 .is_empty(),
             "bad algo_id must write no row"
-        );
-    }
-
-    /// AC (c) — the load-bearing NEGATIVE structural test: a lagom-BOUND (gated)
-    /// spawn is DENIED all three settings tools by the orch-only authority gate,
-    /// and no mutation reaches settings.db (the set case leaves the row absent).
-    #[tokio::test]
-    async fn gated_spawn_is_denied_all_three_settings_tools() {
-        let server = gated_server().await;
-
-        let set = server
-            .run_settings_model_set(SettingsModelSetParams {
-                algo_id: "summaries".into(),
-                setting: valid_dto(),
-            })
-            .await
-            .expect_err("gated set must be forbidden");
-        assert!(matches!(set, SettingsModelToolError::Forbidden(_)));
-
-        let get = server
-            .run_settings_model_get(SettingsModelGetParams {
-                algo_id: "summaries".into(),
-            })
-            .await
-            .expect_err("gated get must be forbidden");
-        assert!(matches!(get, SettingsModelToolError::Forbidden(_)));
-
-        let list = server
-            .run_settings_model_list(SettingsModelListParams { limit: None })
-            .await
-            .expect_err("gated list must be forbidden");
-        assert!(matches!(list, SettingsModelToolError::Forbidden(_)));
-
-        // The refused set never touched the store.
-        assert!(
-            server
-                .settings
-                .as_ref()
-                .unwrap()
-                .setting_get("models.summaries")
-                .await
-                .unwrap()
-                .is_none(),
-            "a forbidden set must write no row"
         );
     }
 

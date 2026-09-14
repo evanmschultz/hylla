@@ -558,10 +558,11 @@ pub(crate) struct SettingsAdminForbidden {
 /// unbound) → `Ok(())`. `binding == Some(_)` = ANY lagom-pinned spawn (a
 /// gated internal/workflow agent) → refused [`SettingsAdminForbidden`].
 ///
-/// Structural, not policy-configurable: there is no Sm pin dimension a lagom
-/// policy could widen to grant this, so the class is orch-only BY CONSTRUCTION —
-/// a gated agent cannot self-grant settings-admin authority no matter how its
-/// policy is minted (§7.7/§5.4).
+/// Structural and explicitly NON-WIDENABLE by policy: there is no Sm pin
+/// dimension a lagom policy could grant. The shared MCP dispatcher applies this
+/// predicate to every registry-classified Sm call, so the class is orch-only BY
+/// CONSTRUCTION and a gated agent cannot self-grant settings-admin authority no
+/// matter how its policy is minted (§7.7/§5.4).
 ///
 /// # Errors
 /// [`SettingsAdminForbidden`] naming `wire_name` when a bound spawn calls the tool.

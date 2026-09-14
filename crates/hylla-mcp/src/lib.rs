@@ -699,6 +699,22 @@ impl rmcp::ServerHandler for HyllaServer {
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
         self.scope().check_tool(request.name.as_ref())?;
+        if registry::find(request.name.as_ref())
+            .is_some_and(|spec| spec.authority == AuthorityClass::Sm)
+        {
+            authority_gate::enforce_orch_only(
+                request.name.as_ref(),
+                self.scope().authority.as_ref(),
+            )
+            .map_err(|err| {
+                rmcp::ErrorData::invalid_params(
+                    err.to_string(),
+                    Some(serde_json::json!({
+                        "hylla_error": "settings-admin-forbidden",
+                    })),
+                )
+            })?;
+        }
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         Self::combined_tool_router().call(tcc).await
     }

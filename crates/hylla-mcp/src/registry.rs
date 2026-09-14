@@ -655,12 +655,10 @@ mod tests {
     }
 
     /// EM4B INVENTORY LOCK: the set of `AuthorityClass::Sm` (orch-only
-    /// settings-admin) tools IS exactly the `hylla_settings_model_*` family —
-    /// every entry MUST route [`crate::authority_gate::enforce_orch_only`] before
-    /// touching settings.db. Derived FROM the registry class then pinned against
-    /// the expected set: a NEW Sm tool added without wiring the orch-only gate
-    /// (or an existing tool mis-classed Sm) fails this LOUD, closing the
-    /// gated-agent-can-mint-config bypass class (the WgS-lock analog for Sm).
+    /// settings-admin) tools IS exactly the `hylla_settings_model_*` family.
+    /// The shared dispatcher enforces Sm; this expected-name list detects
+    /// inventory/classification drift only and deliberately does NOT prove
+    /// dispatch wiring or handler placement.
     #[test]
     fn sm_family_is_exactly_the_orch_only_settings_admin_set() {
         let sm: std::collections::BTreeSet<&str> = REGISTRY
@@ -677,8 +675,8 @@ mod tests {
         .collect();
         assert_eq!(
             sm, expected,
-            "Sm orch-only surface drifted — every entry MUST call enforce_orch_only \
-             (EM4B gate-bypass lock)"
+            "Sm orch-only inventory drifted — update the expected-name lock only when the \
+             registry's non-widenable settings-admin surface intentionally changes"
         );
     }
 
