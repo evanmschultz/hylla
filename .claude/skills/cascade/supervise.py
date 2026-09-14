@@ -28,6 +28,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -135,11 +136,50 @@ def crate_conflict(mutates, runs, jobs):
     return None
 
 
+REAP_GRACE_SECONDS = 10
+
+
+def reap(jobs, grace=REAP_GRACE_SECONDS):
+    """Signal every unfinished job's WHOLE process group; return the nodes reaped.
+
+    THE CHILD IS NEVER THE AGENT. `run_sol.sh` execs nothing — it is a shell holding `codex`, which
+    holds the tool shells running cargo — so signalling the pid alone kills the wrapper and orphans
+    the agent, which then keeps writing records nobody is watching. Every launch therefore starts
+    its own session, making pgid == pid, and the group is what gets the signal. TERM first so a
+    builder can restore a falsifier mutation; KILL only after the grace window.
+    """
+    live = [j for j in jobs if not j.done()]
+    for j in live:
+        try:
+            os.killpg(j.proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.time() + grace
+    while time.time() < deadline and any(not j.done() for j in live):
+        time.sleep(0.2)
+    for j in live:
+        try:
+            os.killpg(j.proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        j.proc.wait()
+    return [j.node for j in live]
+
+
+class Interrupted(Exception):
+    pass
+
+
+def _raise_interrupted(signum, _frame):
+    raise Interrupted(signal.Signals(signum).name)
+
+
 def launch_codex(model, brief_path, out_prefix, scratch):
     runner = os.path.join(SKILL, "run_sol.sh")
     return subprocess.Popen([runner, model, "high" if model.startswith("gpt-5") else "medium",
                              brief_path, out_prefix, scratch],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=REPO)
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=REPO,
+                            start_new_session=True)
 
 
 def seed_rundir(persona):
@@ -250,7 +290,7 @@ def launch_claude(persona, prompt_path, log_path):
          "--settings", spath,
          "--mcp-config", mpath,
          "--strict-mcp-config"],
-        stdout=log, stderr=subprocess.STDOUT, cwd=rundir, env=env)
+        stdout=log, stderr=subprocess.STDOUT, cwd=rundir, env=env, start_new_session=True)
     return proc, rundir
 
 
@@ -314,8 +354,11 @@ def write_status(path, state):
     os.replace(tmp, path)
 
 
-def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
-    running, launched, finished, stop_reason = [], set(), [], None
+def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
+    # `running` IS THE CALLER'S LIST and is mutated in place, never rebound: the signal path reaps
+    # from that same object, and a rebound local would hand it a stale, empty list.
+    launched, finished, stop_reason = set(), [], None
+    state = {}
     recs_by_dir = {}
     # ONE baseline, then a delta every poll. NOT per-job: up to --max-concurrent codex jobs share
     # this one working tree, so a per-job before/after diff attributes every overlapping job's
@@ -373,11 +416,15 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
             stop_reason = ("nothing running and nothing actionable — "
                            + (f"{len(halting)} item(s) need a human" if halting else "tree at rest"))
             continue
-        if max_cycles and cycle > max_cycles:
-            stop_reason = f"reached --max-cycles {max_cycles}"
+        # THE CYCLE CAP STOPS LAUNCHING, NEVER RUNNING WORK. Breaking with jobs in flight orphans
+        # them mid-write — measured: a builder died between its mutation and its restore. So the
+        # cap drains: nothing new starts, and the loop exits once the last job reports.
+        draining = bool(max_cycles and cycle > max_cycles)
+        if draining and not running:
+            stop_reason = f"reached --max-cycles {max_cycles}; drained"
             continue
 
-        slots = max_conc - len(running)
+        slots = 0 if draining else max_conc - len(running)
         deferred = []
         for d, bucket, node, item in actionable[:max(0, slots)]:
             rel = os.path.relpath(d, REPO) if d.startswith(REPO) else d
@@ -614,9 +661,37 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
                     shutil.rmtree(j.rundir, ignore_errors=True)
             else:
                 still.append(j)
-        running = still
+        running[:] = still
 
     write_status(status_path, state)
+    return state, stop_reason
+
+
+def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
+    """Run the loop; on SIGTERM/SIGINT reap every job's process group before exiting.
+
+    Without the handler a killed supervisor leaves its codex agents running headless, still
+    writing records, with nothing left to observe or audit them.
+    """
+    jobs = []
+    for s in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(s, _raise_interrupted)
+    try:
+        state, stop_reason = _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles,
+                                   jobs)
+    except Interrupted as e:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        reaped = reap(jobs)
+        print(f"\nINTERRUPTED by {e}: reaped {len(reaped)} job group(s): {', '.join(reaped)}")
+        try:
+            with open(status_path, encoding="utf-8") as fh:
+                state = json.load(fh)
+        except (OSError, ValueError):
+            state = {}
+        state.update({"stop_reason": f"interrupted by {e}", "reaped": reaped, "running": []})
+        write_status(status_path, state)
+        return 130
     print(f"\nSTOPPED: {stop_reason}")
     print(f"status: {status_path}")
     for h in state["needs_human"]:

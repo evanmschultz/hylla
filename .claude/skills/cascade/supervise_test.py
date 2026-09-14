@@ -91,6 +91,52 @@ checks.append(("mutating build-qa lens blocks a sibling suite run",
                crate_conflict(set(), {"hylla-config"},
                               [job("SOL_A", mutates={"hylla-config"})]) is not None))
 
+# REAP TAKES THE WHOLE GROUP. The wrapper is never the agent, so a reap that kills only the pid
+# leaves the grandchild — the thing actually writing — alive. The grandchild's pid is the observable.
+import os, signal, subprocess, tempfile, time  # noqa: E402
+from supervise import reap  # noqa: E402
+
+
+class RealJob(Job):
+    def __init__(self, node, proc):
+        super().__init__("x", node, "sol", proc, None, None)
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def grandchild_job(node, pidfile, session):
+    proc = subprocess.Popen(["/bin/sh", "-c", f"sleep 300 & echo $! > {pidfile}; wait"],
+                            start_new_session=session, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(50):
+        if os.path.exists(pidfile) and open(pidfile).read().strip():
+            break
+        time.sleep(0.1)
+    return RealJob(node, proc), int(open(pidfile).read().strip())
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    target, target_gc = grandchild_job("TARGET", os.path.join(tmp, "t.pid"), True)
+    bystander, bystander_gc = grandchild_job("BYSTANDER", os.path.join(tmp, "b.pid"), True)
+    reaped = reap([target], grace=2)
+    time.sleep(0.3)
+    checks.append(("reap kills the grandchild, not just the wrapper",
+                   reaped == ["TARGET"] and not alive(target_gc)))
+    # NEGATIVE CONTROL: a reap that killed everything would pass the check above.
+    checks.append(("reap leaves an unlisted job's group alone", alive(bystander_gc)))
+    checks.append(("reap skips a finished job", reap([target], grace=1) == []))
+    os.killpg(bystander.proc.pid, signal.SIGKILL)
+    bystander.proc.wait()
+    # A red run leaves the target's grandchild behind; the suite must not leak it either way.
+    if alive(target_gc):
+        os.kill(target_gc, signal.SIGKILL)
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)
