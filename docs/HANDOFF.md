@@ -71,7 +71,8 @@ shipped work. **The developer holds the intent.** A closed node owns nothing. Th
 lost their only record in the closure and need FRESH nodes built from the rulings below, never revived
 from the old records: the `MD-4` short-`Duration` fix, the `EV-CASDRIFT`/`MD-27y` typed-error split,
 and TOPOLOGICAL community detection (HYLLA §7's graphify-parity gate, formerly cascade 16).
-Cascades 31-43 (minus 38) are under astra audit for close-or-keep:
+Cascades 31-43 are held by the developer except 37, 38, 39 and 41, which are in triage on the
+developer's ruling recorded on each root (PG, DG-v2, HD, GI); earlier close-or-keep audits:
 `docs/evidence/OLD_CASCADE_AUDIT_G31*_2026-09-11.md`.
 
 ### CONCURRENT CASCADES MUST MERGE CLEAN (dev-ruled 2026-09-11) — `docs/CASCADE_METHODOLOGY.md` §2.1b
@@ -216,8 +217,9 @@ detection (HYLLA §7's graphify exit condition), because graphify has communitie
   Markdown a first-class case.
 - **Embeddings, chunking and ingest modes** — three ingest modes with FULL the default (DL-296);
   labelled structural-only kept in MVP (DL-320 item 4); a user-declared CHARACTER split size, global
-  and per ingest, through Tauri AND MCP; oversized units split into `_N` nodes; code embeds its
-  summary, never raw content; every summary is embedded (DL-319, DL-320). Normative home: SPEC
+  and per ingest, through Tauri AND MCP; oversized units split into `_N` nodes; code embeds by
+  declared mode — its summary in full mode, its content in enrichment mode (DL-328); every summary is
+  embedded (DL-319, DL-320). Normative home: SPEC
   DES-120, INV-110, INV-111. Derive what the code does today from the code.
 - **A uuid on every row of every Hylla database** — corpus, settings and audit — plus deterministic
   path ids on code and content (DL-321; normative home SPEC DES-100).
@@ -260,20 +262,32 @@ half-finished cascade cannot make a push unsafe, because none of that state is p
 
 Read the cascade roots for detail; this is the map only.
 
-- **`44-hardcode-conformance` (`HC`)** — close the HYLLA §1 violations: composites, the MAST taxonomy,
-  hook kinds, events, kanban columns as user-editable DEFINITIONS rather than compiled variants.
-  `HC-R3` carries the composite-store chain and now also owns the HC-1 capability regression below.
-- **`45-workflow-autonomy` (`WA-v2`)** — events, the causal activation join, suspend/resume, retry.
-  Re-cut under DL-292 after both falsification rounds refuted; `WA-SEAL` was superseded by
-  `WA-SEAL-v2` because `complete` is terminal even for a seal.
-- **`46-harness-generation` (`HG`)** — summary and concept generation route through the harness and
-  the user declares the route. `HG2` re-cut to `HG2-v2` under DL-292.
+**CROSS-CASCADE MERGE ORDER (recorded on `HC-SEAL-v3` and `WA-SEAL-v4`, methodology §2.1b):**
+`46 -> 44 -> 45 -> 48`; `47` and `50` after `44`; `50` after `45`, and after `48` for the CK-B2 files
+on `CE-D-SEED`, `CE-D-UI-GLOBAL`, `CE-D-TAURI-GLOBAL` and `CE-D-TAURI-GLOBAL-REJECT`. A later cascade branches from
+`main` only after the earlier one merges and re-derives its shared-file anchors first. Seal state is
+read from each cascade's seal record, never from this list.
+
+- **`46-harness-generation` (`HG2-v2`)** — summary and concept generation route through the harness and
+  the user declares the route. First in the merge order; builders dispatch.
+- **`44-hardcode-conformance` (`HC`)** — close the HYLLA §1 violations: composites (declared results,
+  DL-326), the MAST taxonomy, hook kinds, events, kanban columns as user-editable DEFINITIONS. Seal
+  held until cascade 46 merges.
+- **`45-workflow-autonomy` (`WA-v2`)** — events, the causal activation join, suspend/resume, retry,
+  response authority on wait nodes (DL-327). Builders held by the merge order and by cascade 38's DG-2d.
 - **`47-summary-fidelity` (`SF`)** — prompts direct the agent to derive behaviour from CODE, not from
   docstrings; a `DocsFidelity` field makes a lying docstring queryable.
 - **`48-composite-key` (`CK`)** — NUL-safe reads, an NFC-then-exact typed key, a DDL-shape guard.
-- **`38-dogfood-assembly` (`DG-v2`)** — admission, spawner composition, run routes, the audit key.
-- **`49-pin-freshness` (`PF`)** — GitHub Actions, Rust toolchain, Node, pnpm and the FE tree current
-  under the 72h rule (§4 below).
+  Re-planned against cascade 44's real callers after 44 merges.
+- **`50-chunk-embed` (`CE-v2`)** — declared chunk size, `_N` nodes, embedding by declared mode (DL-328).
+- **`51-pin-bumps` (`PB`)** — pins current under the 72h rule by bumping and running the real gate
+  (DL-325, DL-327); replaces the retired cascade 49.
+- **New 2026-09-14 from the ownership audit, planning:** `52-lsp-ingest` (`LI`, DL-250), `53-node-ids`
+  (`NI`, DL-217/DL-321), `54-community-detection` (`CD`), `55-concept-refine` (`CR`, E7b/E7c/E8),
+  `56-search-and-ruled-defects` (`SD`).
+- **In triage on the developer's ruling:** `37-prompt-groups` (`PG`), `38-dogfood-assembly` (`DG-v2`),
+  `39-harness-declaration` (`HD`), `41-gdd-isolation` (`GI`, re-scoped to DL-322's paired copy). The
+  rest of 31–43 are held by the developer.
 
 **THE HIGHEST-VALUE OPEN DEFECT, byte-verified twice:** `HC-1` shipped a **capability regression**.
 Before `80923418`, `{"kind":"judge",…}` was declarable over HTTP and IPC. At HEAD neither `judge` nor
@@ -303,7 +317,8 @@ cargo deps** — never older than we have a written reason for, never younger th
 explicit named security patch as the only exception. The developer's own machine is in scope: a
 toolchain that drifts from CI produces failures that reproduce nowhere.
 
-**Owned by cascade `49-2026-09-11-pin-freshness` (root `PF`)** — do not let it sit, because the next
+**Owned by cascade `51-2026-09-14-pin-bumps` (root `PB`)**, which replaced the retired cascade 49
+(DL-325). pnpm 12.4.1 and Node 26.8.2 already landed as a security bump (DL-327) — do not let the rest sit, because the next
 forced runtime bump breaks a build on someone else's schedule rather than ours. The eventual product answer is `docs/DEFERRED.md` **RM38**, a
 declared user-triggered staleness check for GDD projects — roadmap, and deliberately not MVP.
 

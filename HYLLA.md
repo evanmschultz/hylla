@@ -74,8 +74,9 @@ Decided, load-bearing every wave:
   they keep them — THEY decide. Our defaults strip that bloat from spawned-agent context.
   **Lagom is dual-purpose AND cross-harness**: authority gating (narrow-only merge) plus per-agent
   settings/instruction TRANSLATION between harnesses (Claude Code ↔ Codex ↔ any grouping), with the
-  translations themselves user-definable (DL-158 — the translation half is unbuilt; HANDOFF §4b).
-  *The open conformance defects against this rule are inventoried in `docs/HANDOFF.md`.*
+  translations themselves user-definable (DL-158 — the translation half is unbuilt; HANDOFF carries no entry, so derive its state from the code).
+  *The open conformance defects against this rule are inventoried in `docs/HANDOFF.md`, except the
+  translation half above, whose state is derived from the code.*
 - **Provider-not-decider CORE (SPEC §1.1.20, amended 2026-07-12).** Core crates supply grounded
   graph context; skills return graph-group + findings + `suggested_next` + UNKNOWNS — NEVER
   verdicts. HARNESS LAYER (workflow engine, harness runner, fusion, audit) = separate crates ON
@@ -99,7 +100,7 @@ Decided, load-bearing every wave:
   `hylla_enrichment_ready` (ready-NOW per-node feed, never level batches), containment-scoped
   child-completeness gate. Enrichment agent-driven by default (§1.1.24). **ALL summary and concept
   GENERATION MUST run as spawned harness agents; `ChatModel` MUST NOT be the generation path, and
-  MCP sampling is neither the default nor a fast path (DL-193).** Conformance state: HANDOFF §4b.
+  MCP sampling is neither the default nor a fast path (DL-193).** Conformance state: HANDOFF §1.
 - **Storage = ONE trait, ONE adapter: embedded libsql.** Two bands, each with its own general
   write unit. **COMMITTED band:** `apply(ChangeSet)` — the only general committed-band write unit —
   plus `apply_cas` (typed guarded intents, incl. exact concept mutation CAS) and `promote_working`
@@ -274,7 +275,7 @@ Decided, load-bearing every wave:
   serialization, naming the offending VARIABLES only, and the refusal MUST carry a permanent
   never-`#[ignore]`d on-disk CI lock. **Deserializers remain an exfiltration surface and parse
   boundaries outside `hylla-settings` are UNAUDITED (DL-169).** Provenance: DL-164. Erase scope,
-  conformance and the bounded residuals: `docs/HANDOFF.md` §4b.
+  conformance and the bounded residuals: derive from the code; `docs/HANDOFF.md` carries no entry.
   Embeddings = own openai-compat adapter (user-configured); everything customizable.
 - **Agent tool-call audit (SPEC §1.1.31, §14.5)**: every hylla-spawned agent's full tool-call stream
   → durable `audit.db` (third db, distinct from corpus + settings), settable retention window,
@@ -288,7 +289,7 @@ Decided, load-bearing every wave:
   ingest = atomic apply + run journal → wipe+redo; enrichment = per-node durable completion → ready
   feed re-emits ONLY incomplete nodes on restart (never re-spend tokens on done summaries).
   **All three legs are REQUIRED contracts. All three are MET, each with an executed restart proof;
-  conformance per leg is in `docs/HANDOFF.md` §4b.** Enrichment's completion is a PERSISTED NODE
+  conformance per leg is derived from the code and each leg's restart proof; `docs/HANDOFF.md` carries no entry.** Enrichment's completion is a PERSISTED NODE
   FIELD, not a side store: the ready predicate reads `node.enrichment` from the committed band, so a
   restart re-offers only unsummarized nodes. **A keyword grep is not a conformance oracle in either
   direction** — do not argue this leg's state from the presence OR absence of `durable`/`resume`.
@@ -311,8 +312,11 @@ Decided, load-bearing every wave:
   USER-DECLARED size in CHARACTERS, set in settings.db through BOTH Tauri and MCP, globally AND per
   ingest — never a compiled limit. A size the embedding model cannot take is a LOUD failure, never a
   clamp. An oversized unit splits into NEW nodes carrying the same deterministic path id enumerated
-  `_N`; the split size IS node parsing size, so edges attach to those nodes. **CODE embeds its SUMMARY,
-  never its raw content. NON-CODE content embeds each chunk's CONTENT AND its SUMMARY. A SUMMARY IS
+  `_N`; the split size IS node parsing size, so edges attach to those nodes. **In FULL mode CODE embeds
+  its SUMMARY, never its raw content; in ENRICHMENT mode (no summaries by declaration) code embeds its
+  own content; STRUCTURAL mode embeds nothing and says so (DL-328). A code node in a mode that promised a summary
+  and carrying none HARD-FAILS naming the node — never degrades, never generates a summary inside
+  ingest. NON-CODE content embeds each chunk's CONTENT AND its SUMMARY when one exists. A SUMMARY IS
   ALWAYS EMBEDDED — a deliberate, developer-ruled fixed rule.** No eligible byte may be absent from
   every node. **Structural-only ingest is an MVP mode only when honestly LABELLED**: nodes and artifact
   metadata state that embeddings and summaries are absent, and docs and tool docstrings say so.
@@ -325,8 +329,8 @@ Decided, load-bearing every wave:
   every EMBEDDING-ENABLED ingest a MISSING declaration is invalid input, rejected BEFORE publication;
   an explicitly declared structural-only ingest instead MUST label its nodes and artifact metadata as
   carrying no embeddings and no summaries (DL-320 item 4). Outside that labelled mode, an oversized
-  unit SPLITS losslessly into `_N` nodes rather than being rejected (DL-320 item 2), code embeds its
-  summary and non-code chunks embed content and summary (DL-319), and an embedding-enabled ingest
+  unit SPLITS losslessly into `_N` nodes rather than being rejected (DL-320 item 2), code embeds by
+  declared mode (DL-328) and non-code chunks embed content and their summary when one exists (DL-319), and an embedding-enabled ingest
   containing eligible content MUST HARD-FAIL rather than publish a wholly vector-less result.
   **Contentless nodes and zero-eligible ingests may legitimately produce zero embedding rows** — the
   invariant is about eligible content, never a raw row count.

@@ -13207,3 +13207,16 @@ Asked to choose between pnpm 12.4.1 (the `latest` tag, the Rust implementation w
 **THE RESPONSE-AUTHORITY COLLECTION LIVES ON EACH WAIT NODE.** Asked where the user-declared set of principals permitted to answer a suspended wait is declared — on the wait node, on the workflow definition, or in a settings relation — the developer took the recommendation: on each wait node. It is pinned with the definition the run suspended under, so the permitted set cannot change during a suspension, and different waits in one workflow may name different sets.
 
 *Falsifiable: a pin on a maintenance line while a newer major has a release past 72 hours, with no `WHY` and no entry here; a pin held for an LTS date; the developer's machine left behind a pin after this ruling; a response-authority set read from anywhere but the suspended run's pinned wait node.*
+
+## DL-328 · WHAT A CODE NODE EMBEDS FOLLOWS THE DECLARED INGEST MODE — AMENDS DL-319's UNCONDITIONAL "CODE EMBEDS ITS SUMMARY" (dev-ruled 2026-09-12, recorded 2026-09-14)
+
+The developer resolved DEV-RULING-CODE-NO-SUMMARY on 2026-09-12 (`docs/evidence/CE_DEV_RULINGS_RESOLVED_2026-09-12.md`, "DEV-RULING-CODE-NO-SUMMARY — RESOLVED"): **there are THREE declared ingest modes — structural; enrichment (embeddings, no summaries); and full (embeddings and summaries) — and the embedding target follows what the ingestion call demands, failing loudly on anything that breaks.** That record noted the amendment below as owed and not yet applied; this entry applies it.
+
+**SUPERSEDES** the unconditional clause in DL-319 item 5 and its restatement in DL-320 ("code embeds its summary and never its raw content"), which now read as scoped:
+- **full mode:** a code node embeds its SUMMARY, never its raw content.
+- **enrichment mode:** no summaries exist by declaration, so a code node embeds its own CONTENT.
+- **structural mode:** nothing is embedded, and nodes plus artifact metadata say so (DL-320 item 4).
+
+A code node reaching an embedding-enabled path in a mode that PROMISED it a summary, and carrying none, is a broken invariant: it HARD-FAILS naming the node, never silently degrades, never generates a summary inside ingest, and never publishes a vector-less node while claiming to be embedding-enabled. **Unchanged:** non-code chunks embed content and summary; a summary is ALWAYS embedded whenever one exists (DL-320 item 3), which by the separate 2026-09-12 DEV-RULING-CONCEPT-SUMMARY resolution covers the concept representation by provenance.
+
+*Falsifiable: an enrichment-mode ingest refusing a code node for lacking a summary; a full-mode code node embedding raw content, or publishing without its summary; a structural-mode node carrying a vector or unlabelled.*
