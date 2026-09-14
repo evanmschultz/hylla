@@ -158,8 +158,19 @@ def classify(recs: dict) -> dict:
                 if not children.get(nid) and not waiting:
                     out["decompose"].append((nid, None, None))
             elif "pending" in (ps, fs):
-                out["lens_pair"].append((nid, pid if ps == "pending" else None,
-                                         fid if fs == "pending" else None))
+                # A PLANNER DECOMPOSES BEFORE ITS LENSES GRADE IT. Plan-QA grades the decomposition
+                # and gates only planning a further level down (methodology §3 step 1; node.py's
+                # create gate refuses child PLANNERS, never droplets). Lensing a childless planner
+                # grades a plan nobody has made — measured: five new cascade roots each refuted twice
+                # on "zero droplets" and capped without ever being decomposed.
+                waiting = [b for b in (n.get("blocked_by") or [])
+                           if recs.get(b, {}).get("status") != "complete"
+                           and not recs.get(b, {}).get("discharged")]
+                if not children.get(nid) and not waiting:
+                    out["decompose"].append((nid, None, None))
+                elif children.get(nid):
+                    out["lens_pair"].append((nid, pid if ps == "pending" else None,
+                                             fid if fs == "pending" else None))
 
         # A PENDING SEAL IS THE MOST CONSEQUENTIAL DISPATCH IN THE METHOD (DL-212) AND WAS INVISIBLE
         # HERE. Seals were read only to compute `seal_ok`, never classified, so a cascade with

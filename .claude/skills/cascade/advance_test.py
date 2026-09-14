@@ -109,6 +109,20 @@ checks.append(("planner blocked on pending research not offered decompose",
 checks.append(("unblocked graded planner offered decompose",
                ("Q", None, None) in classify(graded_planner([]))["decompose"]))
 
+# A CHILDLESS PLANNER DECOMPOSES BEFORE ITS LENSES RUN; one with children gets its lens pair.
+def fresh_planner(*extra):
+    return recs(plan("Q"), twin("Q", "proof", "pending"), twin("Q", "falsification", "pending"), *extra)
+
+
+fp = classify(fresh_planner())
+checks.append(("childless planner with pending lenses is offered decompose, not lenses",
+               ("Q", None, None) in fp["decompose"] and fp["lens_pair"] == []))
+kid = build("K")
+kid["parent"] = "Q"
+wk = classify(fresh_planner(kid))
+checks.append(("decomposed planner gets its lens pair",
+               ("Q", "Q-plan-qa-proof", "Q-plan-qa-falsification") in wk["lens_pair"]))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)
