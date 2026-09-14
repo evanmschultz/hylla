@@ -174,6 +174,24 @@ verify before writing it.
 Two droplets that would run the same test command are NOT parallel work — they are serial work you
 have not ordered yet, so give one a `blocked_by` (§2.3).
 
+**RUN IT. A REASON IS AN ARGUMENT; A RED IS EVIDENCE.** Before you write an acceptance clause whose
+oracle already exists in the tree, COPY the target to a scratch directory OUTSIDE the repository,
+mutate the COPY, run the clause's own command against it, and PASTE the red — then say what it went
+red ON, because a mutant that reds for a different reason than the clause claims is luck, not
+discrimination. You are read-only on the repository; the copy is how you execute without writing to
+it. Where the oracle cannot run yet, say so in `unknowns` and name what must exist first.
+
+**AND RUN EVERY TEST SELECTION ONCE BEFORE WRITING IT DOWN.** Quote every nextest `-E` expression, and
+record the count it actually selected. A command that selects zero tests reports `Starting 0 tests`
+and reads exactly like a pass. The filter bar is literal: `test(a|b)` selects zero, and the union is
+`test(a) + test(b)`.
+
+**Measured across one session: every refuted contract failed on one of these two defects** — an
+acceptance naming a property its instrument cannot observe (a presence check for a value check, a
+range check for an equality check, two error paths with identical text), or a validation command that
+selects zero tests. Each cost a full plan-QA round, and at the two-round cap that can cost the node.
+Each dies in seconds against a mutant or a selection count you run yourself.
+
 **EVERY CHILD CARRIES `--parent`, AND OMITTING IT IS NOT COSMETIC.** A droplet minted with no parent
 is INVISIBLE to its segment's `require_children_complete` join — the segment then completes while
 every leaf is still pending. Pass sizing through `create`'s `--prod-symbols/--prod-loc/--test-loc/
