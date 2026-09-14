@@ -1805,6 +1805,11 @@ RESULTS = [
     case("[N45] two live builders sharing a file are flagged", "RED",
          _share("PC-B1", "PC-B2"),
          needle="PC-B1 and PC-B2: both build 'crates/hylla-model/src/lib.rs' with NO blocker"),
+    # A BLOCKED builder never dispatches, so it contends for no file with a live one.
+    case("[N45] a blocked builder sharing a file with a live one is not flagged", "RED",
+         lambda d: (_share("PC-B1", "PC-B2")(d),
+                    edit(d, "PC-B1.json", lambda n: n.__setitem__("status", "blocked"))),
+         absent="PC-B1 and PC-B2: both build 'crates/hylla-model/src/lib.rs' with NO blocker"),
     # ONE FINISHED SIDE IS STILL A COLLISION: the live one can be dispatched onto bytes the
     # finished one already wrote, with nothing ordering it behind that work. The second needle
     # pins the twin-PAIR family alive on the same fixture — a filter reaching the twin collector

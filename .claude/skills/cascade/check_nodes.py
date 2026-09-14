@@ -811,7 +811,10 @@ def rule_collect_file_owners(_nid, _n):
     # A `failed` droplet is TERMINAL and will never dispatch, so it cannot contend for a file. It
     # also cannot be ordered against: blocking a live node on a failed one is separately refused as
     # unstartable, and the two rules together make a superseded droplet's file scope unsatisfiable.
-    if _n.get("status") == "failed":
+    # `blocked` is a human's decision that the node cannot proceed as written; the dispatcher never
+    # offers it, so it contends for no file. Counting it made every retired-by-block decomposition
+    # collide with the re-cut that replaced it — 44 false collisions in one cascade.
+    if _n.get("status") in ("failed", "blocked"):
         return
     for _path in (_n.get("paths") or []):
         _shares.setdefault(_path, []).append(_nid)
