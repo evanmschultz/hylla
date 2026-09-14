@@ -96,6 +96,19 @@ leaf["parent"] = "P"
 checks.append(("seal offered once the planner has a child",
                ("S", None, None) in classify(sealed_over(leaf))["seal"]))
 
+# A PLANNER WAITING ON RESEARCH IS NOT OFFERED FOR DECOMPOSITION.
+def graded_planner(blockers):
+    p = plan("Q")
+    p["blocked_by"] = blockers
+    return recs(p, twin("Q", "proof", "complete"), twin("Q", "falsification", "complete"),
+                {"id": "R", "kind": "research", "status": "pending", "blocked_by": []})
+
+
+checks.append(("planner blocked on pending research not offered decompose",
+               classify(graded_planner(["R"]))["decompose"] == []))
+checks.append(("unblocked graded planner offered decompose",
+               ("Q", None, None) in classify(graded_planner([]))["decompose"]))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)

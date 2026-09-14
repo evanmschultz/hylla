@@ -149,7 +149,13 @@ def classify(recs: dict) -> dict:
                 at_cap = bool(bad_id) and bad_id.endswith("-r2")
                 (out["capped"] if at_cap else out["repair"]).append((nid, bad_id, findings(bad)))
             elif ps == "complete" and fs == "complete":
-                if not children.get(nid):
+                # A PLANNER BLOCKED ON RESEARCH OR A PROBE DECOMPOSES ONLY AFTER IT LANDS. Offering it
+                # early makes it plan without the facts it waits for, and the seal's childless-planner
+                # hold lifts at its FIRST child, so an early partial decomposition is never redone.
+                waiting = [b for b in (n.get("blocked_by") or [])
+                           if recs.get(b, {}).get("status") != "complete"
+                           and not recs.get(b, {}).get("discharged")]
+                if not children.get(nid) and not waiting:
                     out["decompose"].append((nid, None, None))
             elif "pending" in (ps, fs):
                 out["lens_pair"].append((nid, pid if ps == "pending" else None,
