@@ -48,7 +48,10 @@ def write(nid: str, verb: str, *rest: str) -> None:
         raise SystemExit(r.returncode)
 
 
-recs = {json.loads(p.read_text())["id"]: p for p in D.glob("*.json")}
+# A dot-prefixed file is not a record: the supervisor writes `.supervise-status.json` into the
+# cascade dir so a human can watch a live run, and reading it here dies on a missing `id`.
+recs = {json.loads(p.read_text())["id"]: p
+        for p in D.glob("*.json") if not p.name.startswith(".")}
 refreshed = stale = 0
 for nid, path in sorted(recs.items()):
     r = json.loads(path.read_text())

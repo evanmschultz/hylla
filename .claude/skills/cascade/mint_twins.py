@@ -36,6 +36,10 @@ only = set(filter(None, (sys.argv[4] if len(sys.argv) > 4 else "").split(",")))
 
 records = {}
 for f in sorted(d.glob("*.json")):
+    # Not a record: the supervisor's `.supervise-status.json` lives alongside the tree so a human
+    # can watch a live run, and it carries no `id`.
+    if f.name.startswith("."):
+        continue
     n = json.loads(f.read_text())
     records[n["id"]] = n
 
