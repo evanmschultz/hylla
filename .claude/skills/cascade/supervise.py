@@ -9,7 +9,7 @@ WHY IT EXISTS: measured this session — a builder was dispatched before its pla
 because nobody was watching the moment the twins landed, and no mechanism connected the two events.
 That is not an attention failure, it is a missing listener. This is the listener.
 
-LOOK INSIDE IT WHILE IT RUNS: it rewrites `--status` (default `<dir>/.supervise-status.json`) every
+LOOK INSIDE IT WHILE IT RUNS: it rewrites `$CASCADE_SCRATCH/supervise-status-<pid>.json` (path printed at start) every
 poll, holding the live roster, what finished, what it launched and why it stopped. Read that file;
 never tail the transcripts, which are large by design.
 
@@ -889,7 +889,6 @@ if __name__ == "__main__":
             return v
         return default
 
-    status = take("--status")
     maxc = int(take("--max-concurrent", str(DEFAULT_MAX)))
     cycles = int(take("--max-cycles", "0"))
     onlyv = take("--only")
@@ -904,6 +903,8 @@ if __name__ == "__main__":
     scratch = os.environ.get("CASCADE_SCRATCH") or ""
     if not dry and not os.path.isdir(scratch):
         die("CASCADE_SCRATCH must name an existing directory (briefs and captures land there)")
-    if not status:
-        status = os.path.join(argv[0], ".supervise-status.json")
+    # SCRATCH, NEVER THE CASCADE DIR, AND NEVER A CALLER-NAMED PATH: a status file beside the records
+    # is a second writer into the one directory only node.py may write.
+    status = os.path.join(scratch or ".", f"supervise-status-{os.getpid()}.json")
+    print(f"status: {status}", flush=True)
     raise SystemExit(supervise(argv, scratch, status, maxc, only, dry, cycles))

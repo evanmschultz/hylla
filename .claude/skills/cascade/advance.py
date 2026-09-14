@@ -99,6 +99,22 @@ def findings(n: dict, limit: int = 1400) -> str:
     return (body[:limit] + " …[truncated]") if len(body) > limit else body
 
 
+def parent_plan_green(recs: dict, n: dict) -> bool:
+    """A sub-planner decomposes only once the planner above it passed plan-QA (methodology §3 step 1).
+
+    Mirrors node.py's create gate, which refuses the children such a dispatch would mint; offering
+    the decomposition early spends a planner on a guaranteed refusal.
+    """
+    g = recs.get(n.get("parent") or "")
+    if not g or g.get("kind") != "plan" or g.get("status") == "complete" or superseded(g, recs):
+        return True
+    for lens in ("proof", "falsification"):
+        _, t = latest(recs, g["id"], lens)
+        if not t or not (t.get("discharged") or t.get("status") == "complete"):
+            return False
+    return True
+
+
 def seals_passed(recs: dict) -> bool:
     """True when every LIVE seal is complete; a cascade with no live seal has not passed.
 
@@ -160,7 +176,7 @@ def classify(recs: dict) -> dict:
                 waiting = [b for b in (n.get("blocked_by") or [])
                            if recs.get(b, {}).get("status") != "complete"
                            and not recs.get(b, {}).get("discharged")]
-                if not children.get(nid) and not waiting:
+                if not children.get(nid) and not waiting and parent_plan_green(recs, n):
                     out["decompose"].append((nid, None, None))
             elif "pending" in (ps, fs):
                 # A PLANNER DECOMPOSES BEFORE ITS LENSES GRADE IT. Plan-QA grades the decomposition
@@ -171,7 +187,7 @@ def classify(recs: dict) -> dict:
                 waiting = [b for b in (n.get("blocked_by") or [])
                            if recs.get(b, {}).get("status") != "complete"
                            and not recs.get(b, {}).get("discharged")]
-                if not children.get(nid) and not waiting:
+                if not children.get(nid) and not waiting and parent_plan_green(recs, n):
                     out["decompose"].append((nid, None, None))
                 elif children.get(nid):
                     out["lens_pair"].append((nid, pid if ps == "pending" else None,

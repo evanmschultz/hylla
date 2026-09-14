@@ -92,7 +92,7 @@ Read those there. What you must ACT on here:
 ## 3. Gates — in this order. Steps 1-2 are the PLANNING phase; 3 onward may not start until 2 passes.
 
 1. **Plan-QA on EVERY planner node.** Spawn `cas_*_qa_proof` ∥ `cas_*_qa_falsification`, both
-   `blocked_by` the plan. **Both must pass before that node may spawn its child PLANNERS.** This
+   `blocked_by` the plan. **Both must pass before that node's child PLANNERS decompose** (their records are part of the graded decomposition). This
    serializes only THAT branch's decomposition depth — siblings keep decomposing.
 2. **THE SEAL — whole-tree sweep, UNCONDITIONAL at any depth (DL-212, §5.5).** When planning reaches
    the leaves tree-wide, run the whole-tree pass: acyclic blocker graph · no two sibling droplets

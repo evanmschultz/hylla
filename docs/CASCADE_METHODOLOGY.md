@@ -641,8 +641,10 @@ property worth keeping.
 
 *Falsifiable: any `qa-*` node whose `parent` appears in its own `blocked_by`.*
 
-**Descent gate — governs PLANNING DEPTH ONLY (DL-212).** A planner cannot spawn its child planners
-until both its plan-QA twins pass. **This serializes only THAT branch's decomposition depth** —
+**Descent gate — governs PLANNING DEPTH ONLY (DL-212).** A planner's child planners cannot
+decompose until both its plan-QA twins pass. Their RECORDS are part of the decomposition those twins
+grade, so the planner mints them before the grade; refusing the records deadlocks the lenses on a
+decomposition that cannot exist. **This serializes only THAT branch's decomposition depth** —
 sibling branches decompose and plan-QA fully in parallel (§2).
 
 **It no longer authorizes a build.** Green plan-QA on a node used to release that node's builders;

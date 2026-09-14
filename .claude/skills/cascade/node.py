@@ -1301,27 +1301,39 @@ def _records(d: pathlib.Path) -> dict:
 
 
 def _refuse_planning_down_before_green(d: pathlib.Path, parent: str, kind: str) -> None:
-    """A planner may not spawn a SUB-PLANNER until its own plan-QA is green.
+    """A SUB-PLANNER may not decompose until the planner above it is green at plan-QA.
 
-    THE GATE THIS ENFORCES is methodology §3 step 1: both lenses pass before that node may
-    spawn its child PLANNERS. Unenforced, a planner decomposes while its own contract is still
-    being graded, and a refutation then lands on a plan that already has a subtree — work
-    minted against a contract nobody stands behind. Cleaning that up afterwards means deleting
-    records, and deleting records is how a tree quietly loses work that mattered.
+    THE GATE THIS ENFORCES is methodology §3 step 1: both lenses pass before that node's child
+    planners run. Unenforced, a sub-planner builds a subtree under a contract still being graded,
+    and a refutation then lands on work minted against a contract nobody stands behind.
 
-    THE GATE IS ON RECURSION, NOT ON OUTPUT. A planner's own DROPLETS are what it was
-    dispatched to produce and they carry no further decomposition, so they are minted freely;
-    it is planning DOWN another level that waits for the grade.
+    THE GATE IS ON RECURSION, NOT ON OUTPUT. A planner's own children — droplets AND sub-planner
+    records — ARE its decomposition, the thing its plan-QA grades, so they are minted freely.
+    Refusing sub-planner records until the grade deadlocks: the lenses grade a decomposition that
+    cannot exist, refute it for missing owners, and cap. Measured on six cascade roots at once.
+    What waits for the grade is a sub-planner gaining children of its own.
 
     SATISFIED means both twins of the CURRENT round passed, or a terminal refutation was
     discharged — that verb exists precisely because a repaired finding must be able to satisfy
     a gate it once held shut.
     """
-    if kind != "plan" or not parent:
+    if kind.startswith("qa") or not parent:
         return
-    pf = d / f"{parent}.json"
+    def rec_file(nid):
+        return d / f"{'cascade' if (d / 'cascade.json').exists() and _is_root(d, nid) else nid}.json"
+
+    pf = rec_file(parent)
     if not pf.exists():
         return  # the missing-parent refusal belongs to _check_parent, which says it better
+    sub = json.loads(pf.read_text(encoding="utf-8"))
+    grand = sub.get("parent")
+    gf = rec_file(grand) if grand else None
+    if sub.get("kind") != "plan" or not gf or not gf.exists():
+        return
+    g = json.loads(gf.read_text(encoding="utf-8"))
+    if g.get("kind") != "plan" or g.get("status") == "complete" or g.get("superseded_by"):
+        return
+    parent = grand
     rounds = {}
     for lens in ("proof", "falsification"):
         best, best_n = None, -1
@@ -1342,11 +1354,11 @@ def _refuse_planning_down_before_green(d: pathlib.Path, parent: str, kind: str) 
             continue
         if t.get("status") != "complete" or verdict not in SEALING:
             die(f"{parent}'s {lens} lens {t.get('id')} is {t.get('status')!r}"
-                f"{f' / {verdict}' if verdict else ' and ungraded'} — A PLANNER MAY NOT PLAN DOWN "
-                f"BEFORE ITS OWN LEVEL IS GREEN (methodology §3 step 1). Sub-planners minted now "
-                f"would hang off a contract that may be refuted, and retiring them later deletes "
-                f"records. Wait for the grade, or repair and rerun the lens first. Droplets this "
-                f"planner owns are not gated — only planning down another level is.")
+                f"{f' / {verdict}' if verdict else ' and ungraded'} — A SUB-PLANNER MAY NOT DECOMPOSE "
+                f"BEFORE THE LEVEL ABOVE IT IS GREEN (methodology §3 step 1). Children minted now "
+                f"would hang off a contract that may be refuted. Wait for {parent}'s grade, or "
+                f"repair and rerun its lens first. {parent}'s own children, sub-planner records "
+                f"included, are not gated — they are the decomposition its lenses grade.")
 
 
 def cmd_discharge(a):

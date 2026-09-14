@@ -665,7 +665,7 @@ RESULTS = [
          needle="PC-B1: build droplet is not transitively blocked_by the seal"),
     # A TERMINAL droplet cannot dispatch, so the scheduling hazard this rule protects against is
     # false of it. Firing there demands that finished work be re-ordered behind a seal minted after
-    # it ran. Measured: five droplets that completed on 2026-09-08/09 behind a COMPLETE seal were
+    # it ran. Measured: five droplets that completed on 2026-09-08 and 2026-09-09 behind a COMPLETE seal were
     # reported as barrier violations after a seal supersession two days later.
     case("[RB/GA] a COMPLETE builder off the seal's set is not a scheduling hazard", "RED",
          lambda d: (edit(d, "PC-B1.json",

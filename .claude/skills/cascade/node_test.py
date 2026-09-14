@@ -2700,6 +2700,35 @@ R = [
              # ordering one behind its target closes a cycle through the barrier.
              and node(d, f"PC-AM-plan-qa-{lens}")["blocked_by"] == []
              for lens in ("proof", "falsification"))),
+    # --- DESCENT GATE. A planner's sub-planner RECORDS are its graded decomposition; what waits for
+    # the grade is a sub-planner gaining children. ---
+    case("a sub-planner under an UNGRADED parent refuses children", "REFUSE",
+         "create", "--id", "PC-SUBKID", "--cascade", "fx", "--parent", "PC-SUB",
+         "--structural-type", "droplet", "--kind", "build", "--title", "grandchild",
+         "--objective", "a child of a sub-planner whose parent is ungraded",
+         "--acceptance", "placeholder",
+         pre=[("create", "--id", "PC-SUB", "--cascade", "fx", "--parent", "PC",
+               "--structural-type", "segment", "--kind", "plan", "--title", "sub-planner",
+               "--objective", "a sub-planner minted before its parent's grade",
+               "--acceptance", "placeholder")],
+         out_has="MAY NOT DECOMPOSE", out_lacks="Traceback"),
+    case("a sub-planner under a GREEN parent may decompose", "OK",
+         "create", "--id", "PC-SUBKID", "--cascade", "fx", "--parent", "PC-SUB",
+         "--structural-type", "droplet", "--kind", "build", "--title", "grandchild",
+         "--objective", "a child of a sub-planner whose parent passed plan-QA",
+         "--acceptance", "placeholder",
+         pre=[("create", "--id", "PC-SUB", "--cascade", "fx", "--parent", "PC",
+               "--structural-type", "segment", "--kind", "plan", "--title", "sub-planner",
+               "--objective", "a sub-planner minted before its parent's grade",
+               "--acceptance", "placeholder"),
+              ("set", "--id", "PC-plan-qa-proof", "--field", "status", "--value", "in_progress"),
+              ("outcome", "--id", "PC-plan-qa-proof", "--verdict", "supported",
+               "--status", "complete", "--ts", "2026-09-14"),
+              ("set", "--id", "PC-plan-qa-falsification", "--field", "status",
+               "--value", "in_progress"),
+              ("outcome", "--id", "PC-plan-qa-falsification", "--verdict", "supported",
+               "--status", "complete", "--ts", "2026-09-14")],
+         after=lambda d: node(d, "PC-SUBKID")["parent"] == "PC-SUB"),
     # The BUILD phase orders the pair, because the falsification lens executes mutations against the
     # same tree the proof lens observes.
     case("create orders a build node's pair behind the target and the proof twin", "OK",

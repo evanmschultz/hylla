@@ -134,6 +134,21 @@ live_bad = classify(recs(plan("Y"), build("YK") | {"parent": "Y"}, twin("Y", "pr
 checks.append(("pending planner with a refuted lens still gets its repair",
                [r[:2] for r in live_bad["repair"]] == [("Y", "Y-plan-qa-falsification")]))
 
+# A SUB-PLANNER WAITS FOR ITS PARENT PLANNER'S GRADE BEFORE DECOMPOSING.
+def sub_tree(parent_lens_status):
+    root = plan("R")
+    sub = plan("C", parent="R")
+    return recs(root, sub, twin("R", "proof", "complete"), twin("R", "falsification", parent_lens_status),
+                twin("C", "proof", "pending"), twin("C", "falsification", "pending"))
+
+
+checks.append(("sub-planner under an ungraded parent is not offered decompose",
+               all(r[0] != "C" for r in classify(sub_tree("pending"))["decompose"])))
+checks.append(("sub-planner under a green parent is offered decompose",
+               ("C", None, None) in classify(sub_tree("complete"))["decompose"]))
+checks.append(("ungraded parent with a sub-planner child gets its own lens pair",
+               ("R", None, "R-plan-qa-falsification") in classify(sub_tree("pending"))["lens_pair"]))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)
