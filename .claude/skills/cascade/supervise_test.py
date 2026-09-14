@@ -154,6 +154,22 @@ checks.append(("sibling of a proof round-2 lens",
 checks.append(("sibling of a falsification lens",
                sibling_lens("A-build-qa-falsification") == "A-build-qa-proof"))
 
+# A LAUNCHED FIRST LEG IS NEVER RELAUNCHED; one that ended without landing closes the pair.
+from supervise import first_leg_waiting  # noqa: E402
+
+class JobStub:
+    def __init__(self, node, kind):
+        self.node, self.kind = node, kind
+
+
+launched_set, fin = {("lens_sol", "N")}, []
+first_leg_waiting("N", "lens-sol", "lens_opus", [JobStub("N", "lens-sol")], launched_set, fin)
+checks.append(("running first leg: nothing closed, nothing reported",
+               ("lens_opus", "N") not in launched_set and fin == []))
+first_leg_waiting("N", "lens-sol", "lens_opus", [JobStub("OTHER", "lens-sol")], launched_set, fin)
+checks.append(("ended first leg with no outcome closes the pair and says so",
+               ("lens_opus", "N") in launched_set and len(fin) == 1))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)

@@ -191,6 +191,21 @@ def refutation_block(recs, twin_id):
             f"is in scope.\n----- BEGIN VERDICT -----\n{body}\n----- END VERDICT -----")
 
 
+def first_leg_waiting(node, job_kind, second_key, running, launched, finished):
+    """The serialized pair's first leg is already launched: never launch it again.
+
+    Its twin stays `pending` until the leg lands an outcome, so re-reading "pending" as "not yet
+    dispatched" relaunched it every cycle — measured, three concurrent lenses on one twin. If the
+    leg is no longer running and still landed nothing, the pair is closed as a reported failure
+    rather than offered forever, which would spin a loop that never reaches "at rest".
+    """
+    if any(j.node == node and j.kind == job_kind for j in running):
+        return
+    finished.append({"node": node, "kind": job_kind,
+                     "result": "first leg ended without landing an outcome; pair not re-offered"})
+    launched.add((second_key, node))
+
+
 def sibling_lens(twin_id):
     """The other lens of the same target and phase, at the same round spelling."""
     if "-qa-proof" in twin_id:
@@ -535,7 +550,10 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                 # mutation landing mid-run is what nearly produced a false BLOCKING once already.
                 _nid, bpid, bfid = item
                 fe = "-FE" in node or "FE-" in node
-                if bfid:
+                if bfid and ("build_qa_sol", node) in launched:
+                    first_leg_waiting(node, "build-qa-sol", "build_qa_opus", running, launched,
+                                      finished)
+                elif bfid:
                     bp, err = render_brief(
                         rel, node, ["--persona", "lens", "--codex",
                                     "--lens-kind", "qa-falsification",
@@ -593,7 +611,9 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                 # The serialization needs no extra state: while Sol is unfinished its twin is still
                 # `pending`, so `fid` stays set and the proof half is skipped. Once Sol lands, `fid`
                 # is None on the next cycle and only the proof half remains.
-                if fid:
+                if fid and ("lens_sol", node) in launched:
+                    first_leg_waiting(node, "lens-sol", "lens_opus", running, launched, finished)
+                elif fid:
                     bp, err = render_brief(rel, node,
                                            ["--persona", "lens", "--codex",
                                             "--lens-kind", "qa-falsification",
