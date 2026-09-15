@@ -285,6 +285,24 @@ def land_builder_outcome(cascade_dir, node, jsonl_path, scratch):
     return "landed outcome and minted build-QA pair"
 
 
+def claim(cascade_dir, nid):
+    """Move a node the launched agent will land an outcome on from `pending` to `in_progress`.
+
+    node.py refuses `pending -> complete`, and an agent told to write its outcome only cannot also
+    move its own status. Measured: five Opus agents finished their work and landed nothing.
+    """
+    try:
+        status = advance.load(cascade_dir)[nid].get("status")
+    except (SystemExit, KeyError) as e:
+        return f"claim stopped: cannot read {nid}: {e}"
+    if status != "pending":
+        return None
+    r = subprocess.run([sys.executable, "-B", os.path.join(SKILL, "node.py"), "set", cascade_dir,
+                        "--id", nid, "--field", "status", "--value", "in_progress"],
+                       capture_output=True, text=True, cwd=REPO)
+    return None if r.returncode == 0 else f"claim refused: {(r.stdout + r.stderr).strip()[-160:]}"
+
+
 def regrade_after_repair(cascade_dir, twin_id):
     """After a repair lands, mint the next round of the refuting lens — and of its SEALING sibling.
 
@@ -442,8 +460,16 @@ def seed_rundir(persona):
     return rundir, sysprompt, spath, mpath
 
 
-def launch_claude(persona, prompt_path, log_path):
-    """Headless Claude in a seeded RunDir, persona injected, inherited credentials stripped."""
+def launch_claude(persona, prompt_path, log_path, claim_on=None):
+    """Headless Claude in a seeded RunDir, persona injected, inherited credentials stripped.
+
+    `claim_on=(cascade_dir, node_id)` names the record the agent lands its outcome on; it is moved to
+    `in_progress` first, so the landing is a legal transition.
+    """
+    if claim_on:
+        err = claim(*claim_on)
+        if err:
+            print(f"WARN {err}", flush=True)
     rundir, sysprompt, spath, mpath = seed_rundir(persona)
     env = dict(os.environ)
     # BOTH, per the documented precedence: /login ranks LAST, below ANTHROPIC_AUTH_TOKEN and
@@ -667,7 +693,7 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                     tag="inv")
                 if bp and not dry:
                     log = os.path.join(scratch, f"sup_{node}.claude.json")
-                    proc, rundir = launch_claude(persona, bp, log)
+                    proc, rundir = launch_claude(persona, bp, log, claim_on=(d, node))
                     running.append(Job("investigate", node, "opus", proc, rundir, log,
                                        mutates=set(), runs=suite_crates(_rec)))
                 elif err:
@@ -703,7 +729,7 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                         tag="bqfals")
                     if bp and not dry and fb:
                         log = os.path.join(scratch, f"sup_{bfid}.claude.json")
-                        proc, rundir = launch_claude(fb, bp, log)
+                        proc, rundir = launch_claude(fb, bp, log, claim_on=(d, bfid))
                         running.append(Job("build-qa-sol", node, "opus", proc, rundir, log,
                                            mutates=set(), runs=_runs))
                     elif bp and not dry:
@@ -729,7 +755,7 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                         tag="bqproof")
                     if bp and not dry:
                         log = os.path.join(scratch, f"sup_{bpid}.claude.json")
-                        proc, rundir = launch_claude(persona, bp, log)
+                        proc, rundir = launch_claude(persona, bp, log, claim_on=(d, bpid))
                         running.append(Job("build-qa-opus", node, "opus", proc, rundir, log,
                                            mutates=_mut, runs=_runs))
                     elif err:
@@ -766,7 +792,7 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                                            tag="fals")
                     if bp and not dry and fb:
                         log = os.path.join(scratch, f"sup_{fid}.claude.json")
-                        proc, rundir = launch_claude(fb, bp, log)
+                        proc, rundir = launch_claude(fb, bp, log, claim_on=(d, fid))
                         running.append(Job("lens-sol", node, "opus", proc, rundir, log))
                     elif bp and not dry:
                         running.append(Job("lens-sol", node, "sol",
@@ -802,7 +828,7 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                         tag="proof")
                     if bp and not dry:
                         log = os.path.join(scratch, f"sup_{pid}.claude.json")
-                        proc, rundir = launch_claude(persona, bp, log)
+                        proc, rundir = launch_claude(persona, bp, log, claim_on=(d, pid))
                         running.append(Job("lens-opus", node, "opus", proc, rundir, log))
                     elif err:
                         finished.append({"node": node, "result": f"opus brief failed: {err}"})

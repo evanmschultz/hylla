@@ -223,6 +223,24 @@ checks.append(("codex out: Rust falsification routes to the Rust persona",
                supervise.falsification_dispatch("R-f", "R", "/s")[2] == "cas_rs_qa_falsification"))
 supervise.CODEX_OUT = False
 
+# CLAIM: a pending node an agent will land on moves to in_progress; anything else is untouched.
+import json, subprocess, tempfile  # noqa: E401,E402
+
+with tempfile.TemporaryDirectory() as _t:
+    _cd = pathlib.Path(_t) / "fx"
+    _cd.mkdir()
+    subprocess.run([sys.executable, "-B", str(pathlib.Path(supervise.SKILL) / "node.py"), "create", str(_cd),
+                    "--id", "RQ", "--cascade", "fx", "--structural-type", "droplet", "--kind", "research",
+                    "--title", "t", "--objective", "o", "--acceptance", "a"],
+                   capture_output=True, text=True, check=True)
+    _first = supervise.claim(str(_cd), "RQ")
+    _after = json.loads((_cd / "RQ.json").read_text())["status"]
+    _second = supervise.claim(str(_cd), "RQ")
+    checks.append(("claim moves a pending node to in_progress", _first is None and _after == "in_progress"))
+    checks.append(("claim leaves a non-pending node alone",
+                   _second is None and json.loads((_cd / "RQ.json").read_text())["status"] == "in_progress"))
+    checks.append(("claim on a missing node reports, never raises", "cannot read" in (supervise.claim(str(_cd), "NOPE") or "")))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)
