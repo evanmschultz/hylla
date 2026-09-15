@@ -20,7 +20,8 @@ procedure; it adds nothing normative that those two do not already say.
 3. `git status` + `git log --oneline -20`. Confirm `pwd` is the intended worktree.
 4. Refresh the graph: `graphify update .` if tracked files are newer than `graphify-out/graph.json`.
 5. Confirm the planner and both lenses that HYLLA.md §5 selects are live before any RISKY dispatch —
-   `codex exec` authenticates from a fresh `~/.codex/auth.json` (astra, Sol). If it is unavailable,
+   `codex exec` authenticates from a fresh `~/.codex/auth.json` (Sol; astra and Sol planners only
+   under `CASCADE_PLANNER_FAMILY=openai`). If it is unavailable,
    take the declared Opus fallback and DECLARE it on line 1, naming lens and author families (DL-332:
    a same-family pair is a caution, never a violation).
 
@@ -37,9 +38,8 @@ gate (dev-ruled 2026-08-27) — the gate is the gate, not a permission prompt.
 
 ## 2. Build the tree
 
-Create a level-1 `cascade` root, then decompose top-down through the primary planner route in
-HYLLA.md §5 (astra via `codex exec`); `cas_rs_plan` / `cas_fe_plan` are the retained, declared Opus
-fallback personas.
+Create a level-1 `cascade` root, then decompose top-down through the planner route in HYLLA.md
+§5 (Opus 5 tiered by default, DL-333); `cas_rs_plan` / `cas_fe_plan` are the Opus planner personas.
 
 **Vocabulary** (`structural_type`, `kind`, `lens`, `multiplicity`): §4.1-4.4.
 **Decomposition rules** (no child cap, default to recursion, the three-block anti-pattern): §1.
@@ -180,6 +180,7 @@ supervise.py --route all=opus --route build_falsification=sol …           # ar
 CASCADE_CODEX_EXHAUSTED=1 supervise.py …                                  # codex roles → fallback
 CASCADE_PLANNER_FAMILY=openai supervise.py …                              # Sol/astra plan instead
 supervise.py --fable PG-B7 --fable LI-CORE …                              # name non-root big plans
+CASCADE_FABLE="PG-B7,LI-CORE" supervise.py …                              # same, from the environment
 CASCADE_FABLE_SHARE=0.1 supervise.py …                                    # tighter big-planner cap
 ```
 

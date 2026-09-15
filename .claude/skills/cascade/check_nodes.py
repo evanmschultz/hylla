@@ -850,49 +850,8 @@ for _path, _owners in sorted(_shares.items()):
                 f"they may dispatch concurrently onto the same bytes. Order them, or split "
                 f"the file so each owns its own region")
 
-# A NODE'S TWO BUILD-QA TWINS ARE NOT SYMMETRIC, and only the ASYMMETRY is a collision. The proof
-# lens grades by reading and holds no edit surface at all. The falsification lens is reached
-# outside that gate and runs under a workspace-write sandbox — it must, or it cannot invoke cargo —
-# and it executes adversarial mutations by design. So a target's own pair is one mutator and one
-# reader over the SAME file with nothing ordering them, and the reader grades bytes its target
-# never authored: measured as four mutations landing mid-run and a declaration table read one row
-# short, one step from a false BLOCKING against correct work.
-#
-# The methodology says to run a node's build-QA twins in parallel, so this collision is scheduled
-# BY DESIGN rather than by an omission. Serializing the pair costs one edge and leaves every OTHER
-# twin pair parallel; the alternative that would restore full parallelism is per-twin filesystem
-# isolation, which does not exist yet.
-#
-# A twin is indexed under its TARGET's paths because it owns no scope of its own. Plan-QA twins are
-# excluded: they grade a record, so no falsifier of theirs touches the tree.
-_build_twins_by_path = {}
-def rule_collect_build_twins(_nid, _n):
-    if not _n.get("kind", "").startswith("qa") or _n.get("qa_phase") != "build":
-        return
-    if _n.get("status") == "failed":
-        return
-    _tgt = _n.get("target_id")
-    _t = nodes.get(_tgt)
-    if _t is None or _t.get("status") == "failed":
-        return
-    for _path in (_t.get("paths") or []):
-        _build_twins_by_path.setdefault(_path, []).append((_nid, _tgt))
-sweep(rule_collect_build_twins)
-for _path, _twins in sorted(_build_twins_by_path.items()):
-    for _i, (_ta, _tgta) in enumerate(sorted(_twins)):
-        for _tb, _tgtb in sorted(_twins)[_i + 1:]:
-            # SAME TARGET only. Twins of two DIFFERENT targets are ordered by whatever orders those
-            # targets. Reporting every cross-target pair as well is O(n^2) over a shared file and
-            # measured in the thousands — noise that buries the one case nothing else sees.
-            if _tgta != _tgtb:
-                continue
-            if _tb in downstream_of(_ta) or _ta in downstream_of(_tb):
-                continue
-            problems.append(
-                f"{_ta} and {_tb}: two build-QA twins of the SAME target both write {_path!r} "
-                f"with NO blocker between them. The falsification lens executes its mutations "
-                f"while the proof lens reads the same tree. Serialize the pair — the "
-                f"falsification twin blocked_by the proof twin")
+# A NODE'S TWO BUILD-QA TWINS NEED NO ORDER: each lens mutates and runs suites only in its own
+# isolated copy (methodology §6.3), so neither observes the other's mutation.
 
 # A builder off the seal's downstream set can dispatch while a plan-QA lens is still open,
 # whatever else blocks it. Distance is irrelevant — a builder may inherit the barrier through

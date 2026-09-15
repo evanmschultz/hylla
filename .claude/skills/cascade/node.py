@@ -355,16 +355,7 @@ def _mint_twins_for(d: pathlib.Path, n: dict) -> None:
             "comments": [], "outcome": None,
         }
         save(d / f"{tid}.json", twin)
-    # SERIALIZE THE BUILD PAIR. Both twins read the same tree and the falsification lens EXECUTES
-    # mutations against it, so running them together lets one twin's mutation reach the other's
-    # observation. The proof twin goes first because it observes an unmutated tree.
-    if phase == "build":
-        fa = d / f"{n['id']}-build-qa-falsification.json"
-        rec = json.loads(fa.read_text())
-        pf = f"{n['id']}-build-qa-proof"
-        if pf not in rec["blocked_by"]:
-            rec["blocked_by"].append(pf)
-            save(fa, rec)
+    # THE BUILD PAIR IS NOT ORDERED: each lens mutates only its own copy (methodology §6.3).
 
 
 def cmd_anchor(a):

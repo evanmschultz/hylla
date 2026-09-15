@@ -80,8 +80,8 @@ EFFORT = {
 
 COMPLEX_LOC = 200
 COMPLEX_FILES = 3
-# The 70th percentile of objective length over planned records — the only continuous field with any
-# positive correlation to how big a plan turned out.
+# The 70th percentile of objective length over planned records in the live cascades (31 on) — the only
+# continuous field with any positive correlation to how big a plan turned out.
 LONG_OBJECTIVE = 1100
 FABLE_SHARE = 0.2
 
@@ -247,13 +247,15 @@ def fallback_of(role, route):
     """
     model = ROLES[role]["fallback"]
     pair = EFFORT.get((role, model))
-    if route.get("pinned"):
+    # A pin was chosen for one model; carried to another it would run, say, a risky plan at `low`.
+    if route.get("pinned") and model == route["model"]:
         effort = route["effort"]
     elif role == "planner":
         effort = route.get("tier_effort") or pair[1 if route.get("risky") else 0]
     else:
         effort = pair[1 if route.get("risky") else 0]
     out = _route(model, effort, fallback=model != route["model"] or bool(route.get("fallback")),
-                 big=False, risky=route.get("risky", False), pinned=bool(route.get("pinned")))
+                 big=False, risky=route.get("risky", False),
+                 pinned=bool(route.get("pinned")) and model == route["model"])
     out["tier_effort"] = route.get("tier_effort")
     return dict(out, retry=True)

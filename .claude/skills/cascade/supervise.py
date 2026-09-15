@@ -582,12 +582,16 @@ def launch_claude(persona, prompt_path, log_path, claim_on=None, effort=None, pr
     # A temp dir an agent mints lands inside its RunDir, which is deleted when the job ends.
     env["TMPDIR"] = os.path.join(rundir, "tmp")
     os.makedirs(env["TMPDIR"], exist_ok=True)
-    log = open(log_path, "w", encoding="utf-8")
     argv = claude_argv(open(prompt_path, encoding="utf-8").read(), model_id,
                        effort or persona_effort(persona), sysprompt, spath, mpath,
                        copy=copy, cli_fallback_id=cli_fallback_id)
-    proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, cwd=rundir, env=env,
-                            start_new_session=True)
+    try:
+        with open(log_path, "w", encoding="utf-8") as log:
+            proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, cwd=rundir, env=env,
+                                    start_new_session=True)
+    except OSError:
+        shutil.rmtree(rundir, ignore_errors=True)
+        raise
     return proc, rundir
 
 
@@ -627,7 +631,7 @@ def planner_fell_back(rec):
 
 
 def dispatch_role(role, *, d, rel, node, rec, own_id, note, tag, scratch, dry, mutates=(), runs=(),
-                  force_route=None):
+                  force_route=None, allow_big=True):
     """Resolve `role` through routing, render its brief, and launch it on the routed model.
 
     ONE path for every role, so the model, effort and fallback are data rather than five hard-coded
@@ -636,9 +640,12 @@ def dispatch_role(role, *, d, rel, node, rec, own_id, note, tag, scratch, dry, m
     """
     base_note = note
     try:
-        big, big_note = choose_big(node, rec) if role == "planner" and not force_route else (False, None)
+        big, big_note = ((choose_big(node, rec) if allow_big else (False, None))
+                         if role == "planner" and not force_route else (False, None))
         route = force_route or routing.resolve(role, rec, routes=ROUTES, big=big)
-        if big_note:
+        if big and not route["big"] and role not in ROUTES:
+            big_note = "big plan kept on the normal planner: the openai family's big planner needs a RISKY record"
+        if big_note and not route["big"]:
             route = dict(route, big_note=big_note)
     except routing.RouteError as e:
         return Launch(err=f"route refused: {e}")
@@ -674,26 +681,37 @@ def dispatch_role(role, *, d, rel, node, rec, own_id, note, tag, scratch, dry, m
         warn = claim(d, own_id)
         if warn:
             print(f"WARN {warn}", flush=True)
-    if route["runner"] == "codex":
-        tmpdir = tempfile.mkdtemp(prefix="cas-jobtmp-", dir=copies.root())
-        proc = launch_codex(route["model_id"], route["effort"], bp, prefix, scratch, workdir=copy or REPO,
-                            tmpdir=tmpdir)
-        job = Job(role, node, route["model"], proc, None, None, mutates=mutates, runs=runs)
-        job.tmpdir = tmpdir
-        capture = prefix + ".jsonl"
-    else:
-        log = prefix + ".claude.json"
-        proc, rundir = launch_claude(claude_persona(role, node, rec), bp, log,
-                                     effort=route["effort"], model_id=route["model_id"],
-                                     cli_fallback_id=route.get("cli_fallback_id"),
-                                     profile="builder" if role == "builder" else "lens", copy=copy)
-        job = Job(role, node, route["model"], proc, rundir, log, mutates=mutates, runs=runs)
-        capture = log
+    tmpdir = None
+    try:
+        if route["runner"] == "codex":
+            tmpdir = tempfile.mkdtemp(prefix="cas-jobtmp-", dir=copies.root())
+            proc = launch_codex(route["model_id"], route["effort"], bp, prefix, scratch,
+                                workdir=copy or REPO, tmpdir=tmpdir)
+            job = Job(role, node, route["model"], proc, None, None, mutates=mutates, runs=runs)
+            job.tmpdir = tmpdir
+            capture = prefix + ".jsonl"
+        else:
+            log = prefix + ".claude.json"
+            proc, rundir = launch_claude(claude_persona(role, node, rec), bp, log,
+                                         effort=route["effort"], model_id=route["model_id"],
+                                         cli_fallback_id=route.get("cli_fallback_id"),
+                                         profile="builder" if role == "builder" else "lens", copy=copy)
+            job = Job(role, node, route["model"], proc, rundir, log, mutates=mutates, runs=runs)
+            capture = log
+    except OSError as e:
+        # A SPAWN THAT FAILS OWNS NOTHING AFTERWARDS: its slot and temp dir go back now, not at run end.
+        if slot:
+            SLOT_POOL.release(slot)
+        if tmpdir:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        return Launch(err=f"spawn failed: {e}")
     job.copy = copy
     job.slot = slot
     if role == "planner" and not force_route:
         PLANNER_LAUNCHES["all"] += 1
-        PLANNER_LAUNCHES["big"] += int(route["big"])
+        # Only a big plan the supervisor CHOSE spends the share; an explicit `planner=fable` route is the
+        # caller's own call and is not rationed.
+        PLANNER_LAUNCHES["big"] += int(big and route["big"])
     job.route = route
     job.capture = capture
     job.spec = dict(role=role, d=d, rel=rel, node=node, rec=rec, own_id=own_id, note=base_note, tag=tag,
@@ -889,7 +907,7 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
             "actionable_now": [{"bucket": b, "node": n} for _d, b, n, _x in actionable][:40],
             # Non-root planners long enough to be big: the orchestrator decides, with `--fable ID`.
             "big_plan_candidates": sorted(
-                n for d_, b, n, _x in actionable if b in ("decompose", "repair")
+                n for d_, b, n, _x in actionable if b == "decompose"
                 and routing.is_big_candidate(recs_by_dir[d_].get(n, {}))
                 and not routing.is_root(recs_by_dir[d_].get(n, {})) and n not in BIG_NODES),
             "planner_launches": dict(PLANNER_LAUNCHES),
@@ -945,8 +963,10 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                 continue
 
             def launch(role, own_id, note, tag, key):
+                # A REPAIR edits an existing plan; it never spends the big planner's share.
                 res = dispatch_role(role, d=d, rel=rel, node=node, rec=_rec, own_id=own_id, note=note,
-                                    tag=tag, scratch=scratch, dry=dry, mutates=_mut, runs=_runs)
+                                    tag=tag, scratch=scratch, dry=dry, mutates=_mut, runs=_runs,
+                                    allow_big=bucket != "repair")
                 if res.job:
                     running.append(res.job)
                 elif res.err:

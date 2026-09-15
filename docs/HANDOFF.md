@@ -36,7 +36,7 @@ firing tests, but anything you read from before 2026-09-10 may carry their effec
 invoked by ABSOLUTE PATH — the relative spelling is refused by the gate, and a planner that hits that
 denial reads it as "planners may not write records" and hands back an unapplied repair.
 
-**MODEL POLICY lives in HYLLA.md §5 and nowhere else** (DL-306, DL-318, DL-329–DL-332). Read the role
+**MODEL POLICY lives in HYLLA.md §5 and nowhere else** (DL-318, DL-329–DL-333). Read the role
 table there before any dispatch.
 
 **RECONCILE BEFORE ANY BUILDER WAVE.** Seven droplets dispatched in one session came back "already

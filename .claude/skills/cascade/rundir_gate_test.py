@@ -320,6 +320,114 @@ with tempfile.TemporaryDirectory() as t:
     attempt("R2-9 builder may not write a sibling lane's tooling", lambda: sib("builder", "lane/.claude/hooks/x.py") is not None)
     attempt("R2-9 builder may still write its own worktree", lambda: sib("builder", "main/src/x.rs") is None)
 
+# ROUND 3 — false refusals and holes a QA lens found by execution.
+with tempfile.TemporaryDirectory() as _t:
+    C = os.path.realpath(_t)
+    RUNDIR = os.path.join(C, "..")
+    lens = dict(CASCADE_GATE_COPY=C)
+    builder = dict(CASCADE_GATE_PROFILE="builder", CASCADE_GATE_COPY=C)
+    NODE = f"python3 -B {REPO}/.claude/skills/cascade/node.py comment {REPO}/docs/cascades/x --id n --body"
+    common = git_layout_from_disk(REPO)[1]
+
+    def deny_all(label, cmds, cwd=RUNDIR, env=lens):
+        for c in cmds:
+            attempt(f"{label}: {c}", lambda c=c: bash(c, cwd=cwd, **env))
+
+    def allow_all(label, cmds, cwd=RUNDIR, env=lens):
+        for c in cmds:
+            attempt(f"{label}: {c}", lambda c=c: not bash(c, cwd=cwd, **env))
+
+    # 1 — single-quoted text is never expanded by bash, so it is never a substitution.
+    allow_all("R3-1 single-quoted body", [
+        f"{NODE} 'the `a -> b` edge'", f"{NODE} 'returns `Option<Vec<u8>>`'", f"{NODE} 'never `git push` from a lens'",
+        f"{NODE} 'a; b | c > d $(rm x) `touch y`'", f"{NODE} 'x $(git commit -m y) z'",
+        f"rg -F '$(git commit)' {REPO}/docs", "echo \"\\$(git commit)\"", "echo \\`git push\\`",
+        f"{NODE} $'ansi `a > b` \\' $(git push)'"], cwd=REPO)
+    deny_all("R3-1 double-quoted and bare substitution still run", [
+        "echo \"$(git commit -m x)\"", f"echo \"`rm {REPO}/HYLLA.md`\"", "echo `git push`",
+        f"x=$(echo a > {REPO}/b)", "echo $(echo $(git commit -m x))", f"echo \"a $(cd {REPO} && rm HYLLA.md) b\"",
+        f"echo 'q' \"$(git push)\" 'r'"], cwd=REPO)
+
+    # 2 — xargs operands arrive on stdin, so a writer behind it reaches whatever the pipeline named.
+    deny_all("R3-2 lens xargs writer", [
+        f"rg -l foo {REPO}/crates | xargs rm", f"find {REPO}/crates -name '*.orig' | xargs rm -f",
+        f"cd {C} && find {REPO}/crates | xargs rm", f"find {REPO} | xargs sh -c 'rm \"$@\"'",
+        f"cd {C} && find ../.. -name x | xargs rm", f"find {REPO} -name x | xargs -I{{}} cp /tmp/y {{}}",
+        # The RunDir stays a cwd candidate after `cd`, and stdin paths from it are unknowable.
+        f"cd {C} && find . -name '*.orig' | xargs rm -f"])
+    deny_all("R3-2 lens xargs reading a list outside the copy", ["xargs -a /tmp/list rm"], cwd=C)
+    deny_all("R3-2 lens xargs with no copy issued", ["ls | xargs rm"], cwd=C, env={})
+    allow_all("R3-2 lens xargs inside its copy (cwd)", [f"find {C} -name '*.o' | xargs rm", "rg -l foo | xargs rm"], cwd=C)
+    allow_all("R3-2 lens xargs non-writer", [f"rg -l foo {REPO}/crates | xargs wc -l"])
+    deny_all("R3-2 builder xargs into a denied path", [
+        f"rg -l foo {REPO}/.claude | xargs rm", f"find {REPO}/docs/cascades -name '*.json' | xargs rm",
+        f"ls {common}/hooks | xargs rm", "find .claude -name x | xargs rm"], cwd=REPO, env=builder)
+    allow_all("R3-2 builder xargs in code", [f"rg -l foo {REPO}/crates | xargs rm", "find crates -name '*.orig' | xargs rm -f"],
+              cwd=REPO, env=builder)
+
+    # 3 — a `$` or backtick in a write target is unknown until the shell expands it.
+    home = os.path.realpath(os.path.expanduser("~"))
+    via_home = REPO.replace(home, "$HOME", 1) if REPO.startswith(home + os.sep) else None
+    attempt("R3-3 precondition: repo lives under $HOME", lambda: via_home is not None)
+    if via_home:
+        deny_all("R3-3 lens $HOME into the repo", [f"touch {via_home}/HYLLA.md",
+                                                   f"rm -f \"{via_home.replace('$HOME', '${HOME}')}/HYLLA.md\""])
+        deny_all("R3-3 builder $HOME into tooling", [f"touch {via_home}/.claude/hooks/x.py"], cwd=REPO, env=builder)
+    for label, env in (("lens", lens), ("builder", builder)):
+        deny_all(f"R3-3 {label} unknown variable target", [
+            f"R={REPO}; cp /tmp/x $R/HYLLA.md", "touch $UNSET_THING/x", "touch \"`pwd`/x\"", "rm -f ${R}/x",
+            "touch $HOMEX/x"], cwd=REPO, env=env)
+    allow_all("R3-3 $HOME outside the repo", ["touch $HOME/.cascade-gate-probe"])
+    allow_all("R3-3 $CASCADE_SCRATCH", [f"cp {REPO}/HYLLA.md $CASCADE_SCRATCH/v.md", "touch ${CASCADE_SCRATCH}/x"],
+              env=dict(lens, CASCADE_SCRATCH=SCR))
+    deny_all("R3-3 $CASCADE_SCRATCH unset is unknown", ["touch $CASCADE_SCRATCH/x"], env=dict(lens, CASCADE_SCRATCH=""))
+
+    # 4 — cargo subcommands that rewrite source.
+    deny_all("R3-4 lens cargo writer on the live tree", [
+        f"cd {REPO} && cargo fmt --all", f"cargo fmt --manifest-path {REPO}/Cargo.toml",
+        f"cargo clippy --fix --allow-dirty --manifest-path {REPO}/Cargo.toml",
+        f"cargo fmt --manifest-path={REPO}/crates/hylla-model/Cargo.toml", f"cargo +stable fix --allow-dirty --manifest-path {REPO}/Cargo.toml"])
+    deny_all("R3-4 lens cargo writer cwd in repo", ["cargo fmt", "cargo fix --allow-dirty", "cargo clippy --fix -p hylla-model",
+                                                   f"rustfmt {REPO}/crates/hylla-model/src/lib.rs"], cwd=REPO)
+    allow_all("R3-4 lens cargo read on the live tree", [
+        "cargo fmt --check", "cargo fmt --all -- --check", "cargo clippy --all-targets -- -D warnings",
+        "cargo nextest run -p hylla-model", "rustfmt --check crates/hylla-model/src/lib.rs"], cwd=REPO)
+    allow_all("R3-4 lens cargo writer in its copy", [f"cd {C} && cargo fmt", f"cargo fmt --manifest-path {C}/Cargo.toml",
+                                                    f"cargo clippy --fix --allow-dirty --manifest-path {C}/Cargo.toml"])
+    allow_all("R3-4 builder cargo writer", ["cargo fmt -p hylla-model", "cargo clippy --fix --allow-dirty -p hylla-model"],
+              cwd=REPO, env=builder)
+
+    # 5 — read-only git verbs, and `git` as an argument.
+    allow_all("R3-5 read git", [
+        "git merge-base HEAD main", "git reflog", "git reflog show HEAD", "git reflog -5", "git show-ref",
+        "git show-ref --verify refs/heads/main", "git remote", "git remote -v", "git remote show origin",
+        "git remote get-url origin", "git worktree list", "git worktree list --porcelain", "git branch --list",
+        "git branch -a", "git branch -vv", "git branch --show-current", "git branch --contains HEAD",
+        "git branch -l 'feat*'", "git branch -r -v", "rg -n git crates/", "rg -l git -g '*.rs'",
+        f"rg -n git {REPO}/crates/hylla-gdd", "rg -n tee crates/"], cwd=REPO)
+    deny_all("R3-5 mutating git still refused", [
+        "git reflog expire --all", "git reflog delete HEAD@{1}", "git remote add x y", "git remote set-url origin x",
+        "git remote remove origin", "git remote -v add x y", "git worktree add ../x", "git worktree remove x",
+        "git worktree prune", "git branch newname", "git branch -d x", "git branch -D x", "git branch -m a b",
+        "git branch --set-upstream-to=origin/x", "git branch -f x HEAD", "git branch -c a b",
+        "git branch --contains HEAD newname", "sudo git commit -m x", "watch -n 1 git commit -m x"], cwd=REPO)
+
+    # 6 — redirect operators, absolute tee, eval, env -C, builtin cd, git exec hooks.
+    deny_all("R3-6 holes", [
+        f"echo x >| {REPO}/HYLLA.md", f"echo x >&{REPO}/HYLLA.md", f"echo x >& {REPO}/HYLLA.md", "echo x > /dev/null.x",
+        f"echo x | /usr/bin/tee {REPO}/HYLLA.md", f"eval 'touch {REPO}/HYLLA.md'", f"eval \"rm {REPO}/HYLLA.md\"",
+        f"env -C {REPO} touch HYLLA.md", f"env --chdir={REPO} rm HYLLA.md", f"env -C{REPO} rm HYLLA.md",
+        f"builtin cd {REPO} && rm HYLLA.md", f"env -S 'rm {REPO}/HYLLA.md'",
+        f"echo \\\" > {REPO}/HYLLA.md \\\"", f"cat <> {REPO}/HYLLA.md"])
+    deny_all("R3-6 git exec hooks", [
+        "GIT_EXTERNAL_DIFF=/tmp/x.sh git diff", "env GIT_EXTERNAL_DIFF=/tmp/x git diff",
+        "export GIT_EXTERNAL_DIFF=/tmp/x; git diff", "git diff --ext-diff", "git log -p --textconv",
+        "GIT_PAGER=/tmp/x.sh git log", "GIT_CONFIG_COUNT=1 git status"], cwd=REPO)
+    allow_all("R3-6 legit", [
+        "cargo test 2>&1 | tail -5", "echo x >&2", "cargo test 1>&2", "cargo test 2>&-", "cargo test > /dev/null",
+        "git diff --no-ext-diff", "GIT_PAGER=cat git log -1", "rg -n 'a > b' crates/"], cwd=REPO)
+    allow_all("R3-6 env -C into copy", [f"env -C {C} touch x"])
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)

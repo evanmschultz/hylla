@@ -1806,28 +1806,21 @@ RESULTS = [
          _share("PC-B1", "PC-B2"),
          needle="PC-B1 and PC-B2: both build 'crates/hylla-model/src/lib.rs' with NO blocker"),
     # A BLOCKED builder never dispatches, so it contends for no file with a live one.
-    case("[N45] a blocked builder sharing a file with a live one is not flagged", "RED",
+    case("[N45] a blocked builder sharing a file with a live one is not flagged", "GREEN",
          lambda d: (_share("PC-B1", "PC-B2")(d),
                     edit(d, "PC-B1.json", lambda n: n.__setitem__("status", "blocked"))),
          absent="PC-B1 and PC-B2: both build 'crates/hylla-model/src/lib.rs' with NO blocker"),
     # ONE FINISHED SIDE IS STILL A COLLISION: the live one can be dispatched onto bytes the
-    # finished one already wrote, with nothing ordering it behind that work. The second needle
-    # pins the twin-PAIR family alive on the same fixture — a filter reaching the twin collector
-    # instead of this loop would silence it and still pass the first needle.
+    # finished one already wrote, with nothing ordering it behind that work.
     case("[N45] a finished builder against a live one is still flagged", "RED",
          lambda d: (_share("PC-B1", "PC-B2")(d), build_twins("PC-B1", blocked=True)(d)),
-         needle=("PC-B1 and PC-B2: both build 'crates/hylla-model/src/lib.rs' with NO blocker",
-                 "two build-QA twins of the SAME target both write "
-                 "'crates/hylla-model/src/lib.rs'")),
-    # THE ACCEPT ARM. Neither node can dispatch, so the pair names contention that cannot occur.
-    # The needle is the twin-pair family on the SAME path with both twins complete: it proves the
-    # run reached the end AND that the two collectors stayed distinct.
-    case("[N45] two finished builders are no longer a collision", "RED",
+         needle="PC-B1 and PC-B2: both build 'crates/hylla-model/src/lib.rs' with NO blocker"),
+    # THE ACCEPT ARM. Neither node can dispatch, so the pair names contention that cannot occur —
+    # and an unordered build-QA pair is not a problem either, since each lens mutates its own copy.
+    case("[N45] two finished builders are no longer a collision", "GREEN",
          lambda d: (_share("PC-B1", "PC-B2")(d), build_twins("PC-B1", blocked=True)(d),
                     build_twins("PC-B2", blocked=True)(d)),
-         needle="two build-QA twins of the SAME target both write "
-                "'crates/hylla-model/src/lib.rs'",
-         absent="PC-B1 and PC-B2: both build"),
+         absent=("PC-B1 and PC-B2: both build", "two build-QA twins of the SAME target")),
     # Two sibling PLANNERS sharing a path: their droplets are what collide, and §7.0b forbids the
     # planner-to-planner edge this rule would otherwise demand. Two BUILDERS stay raised (above).
     case("two sibling planners sharing a path are not a byte collision", "RED",
@@ -1836,7 +1829,7 @@ RESULTS = [
                     edit(d, "PC-B2.json", lambda n: n.__setitem__("kind", "plan"))),
          absent="PC-B1 and PC-B2: both build"),
     # A RESEARCH node reads the files it names; it cannot contend for their bytes.
-    case("a research node sharing a builder's path is not a byte collision", "RED",
+    case("a research node sharing a builder's path is not a byte collision", "GREEN",
          lambda d: (_share("PC-B1", "PC-B2")(d),
                     edit(d, "PC-B1.json", lambda n: n.__setitem__("kind", "research"))),
          absent="PC-B1 and PC-B2: both build"),

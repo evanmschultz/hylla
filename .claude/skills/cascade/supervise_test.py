@@ -504,6 +504,38 @@ checks.append(("a named non-root planner gets the big planner while the share al
 supervise.BIG_NODES.clear()
 supervise.BIG_NODES.update(_saved3[0])
 supervise.PLANNER_LAUNCHES.update(_saved3[1])
+# A SPAWN THAT FAILS LEAVES NOTHING: its slot is back in the pool and its temp dir is gone; a repair never
+# asks for the big planner; an explicit planner=fable route spends no share.
+_saved4 = {k: getattr(supervise, k) for k in ("render_brief", "launch_codex", "SLOT_POOL", "claim", "ROUTES")}
+with tempfile.TemporaryDirectory() as _t:
+    _b = os.path.join(_t, "tmp")
+    os.mkdir(_b)
+    (pathlib.Path(_t) / "repo").mkdir()
+    _orig_root2 = supervise.copies.root
+    supervise.copies.root = lambda: _b
+    supervise.SLOT_POOL = supervise.copies.SlotPool(1, src=os.path.join(_t, "repo"), base=_b)
+    supervise.render_brief = lambda *a, **k: (os.path.join(_t, "brief.txt"), None)
+    supervise.claim = lambda *a, **k: None
+
+    def _no_spawn(*a, **k):
+        raise OSError("codex not on PATH")
+    supervise.launch_codex = _no_spawn
+    try:
+        _r = supervise.dispatch_role("plan_falsification", d=_t, rel=_t, node="N", rec={}, own_id="N-plan-qa-falsification",
+                                     note="n", tag="t", scratch=_t, dry=False)
+        checks.append(("a failed spawn returns an error, releases its slot and removes its temp dir",
+                       bool(_r.err) and "spawn failed" in _r.err and supervise.SLOT_POOL.free == [0]
+                       and not [e for e in os.listdir(_b) if e.startswith("cas-jobtmp-")]))
+        supervise.SLOT_POOL.close()
+    finally:
+        supervise.copies.root = _orig_root2
+        for k, v in _saved4.items():
+            setattr(supervise, k, v)
+_pinned = supervise.routing.resolve("planner", {"structural_type": "cascade", "risky": True},
+                                    routes=supervise.routing.parse_spec("planner=fable@low"), environ={})
+checks.append(("a pin chosen for Fable does not carry to the Opus retry, which takes the planner's tier",
+               supervise.routing.fallback_of("planner", _pinned)["effort"] == "xhigh"))
+
 # REFUSAL: a classifier refusal is a failed run, retried on the declared fallback; the refusal fallback is off.
 with tempfile.TemporaryDirectory() as _t:
     _rc = os.path.join(_t, "r.claude.json")

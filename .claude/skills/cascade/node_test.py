@@ -2605,8 +2605,7 @@ R = [
                "--objective", "a droplet whose twins must stay bound when it is superseded",
                "--acceptance", "placeholder")],
          after=lambda d: node(d, "PC-SUP-build-qa-proof")["blocked_by"] == ["PC-SUP"]
-         and node(d, "PC-SUP-build-qa-falsification")["blocked_by"]
-         == ["PC-SUP", "PC-SUP-build-qa-proof"]),
+         and node(d, "PC-SUP-build-qa-falsification")["blocked_by"] == ["PC-SUP"]),
 
     # A COMPLETE NODE'S BLOCKER EDGE IS HISTORY. Repointing it asserts the node completed behind a
     # record that did not exist then — and against a `pending` successor that reads as a DL-212
@@ -2737,8 +2736,7 @@ R = [
          "--objective", "a build droplet whose lenses must exist the moment it does",
          "--acceptance", "placeholder",
          after=lambda d: node(d, "PC-AB-build-qa-proof")["blocked_by"] == ["PC-AB"]
-         and node(d, "PC-AB-build-qa-falsification")["blocked_by"]
-         == ["PC-AB", "PC-AB-build-qa-proof"]),
+         and node(d, "PC-AB-build-qa-falsification")["blocked_by"] == ["PC-AB"]),
     # A LENS GETS NO LENS. Without the kind cut this recurses until the ids stop being legal.
     case("create mints no twin for a QA node", "OK",
          "create", "--id", "PC-B2-build-qa-proof", "--cascade", "fx",

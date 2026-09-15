@@ -32,7 +32,7 @@ FILE_TOOLS = frozenset({"Write", "Edit", "NotebookEdit"})
 
 READ_ONLY_GIT = frozenset({
     "diff", "status", "log", "show", "blame", "describe", "rev-parse", "rev-list",
-    "ls-files", "ls-tree", "cat-file", "for-each-ref", "shortlog", "grep",
+    "ls-files", "ls-tree", "cat-file", "for-each-ref", "shortlog", "grep", "merge-base", "show-ref",
 })
 
 # `git config` both reads and writes; only an ALLOWLISTED flag set is a read, so an unrecognised
@@ -44,18 +44,34 @@ CONFIG_MODIFIER_FLAGS = frozenset({
     "--bool-or-int", "--expiry-date",
 })
 CONFIG_READ_VERBS = frozenset({"get", "list"})
+# `git branch` lists or mutates depending on flags; an unlisted flag may create, move or delete.
+BRANCH_READ_FLAGS = frozenset({
+    "--list", "-l", "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--show-current",
+    "-i", "--ignore-case", "--no-color", "--no-column", "--omit-empty", "--no-abbrev",
+})
+BRANCH_VALUE_FLAGS = frozenset({"--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
+                                "--sort", "--format", "--color", "--column", "--abbrev"})
+# A read verb still EXECUTES these, so setting one turns `git diff` into running a program.
+GIT_EXEC_ENV = re.compile(r"^(GIT_EXTERNAL_DIFF|GIT_EXEC_PATH|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|GIT_EDITOR|"
+                          r"GIT_SEQUENCE_EDITOR|GIT_CONFIG|GIT_CONFIG_[A-Z0-9_]+|GIT_PAGER|PAGER)=(.*)$", re.S)
+HARMLESS_PAGERS = frozenset({"", "cat"})
+ASSIGNING_BUILTINS = frozenset({"export", "declare", "typeset", "readonly", "local"})
 
 # A shell-mediated write leaves no `Edit` row to audit, which is why these are refused outright
 # rather than left to the persona's restraint (HYLLA.md §12).
-SHELL_WRITE = re.compile(r"(^|[\s;&|])(sed\s+-i|tee\b|dd\b)|>>?\s*[^\s&|]", re.I)
-# Discarding output or duplicating a descriptor creates no file; refusing it blocks `cargo test 2>&1`.
-NON_FILE_REDIRECT = re.compile(r"(?:\d+|&)?>>?\s*(?:/dev/null\b|&\d+-?|&-)")
 SHELL_WRITE_REASON = ("shell-mediated file write. Use the Write tool, which leaves an auditable row; "
                       "`node.py` is the only path that may write a cascade record.")
+REDIRECT = re.compile(r"(?:\d+|&)?(>>|>\||>&|<>|>)[ \t]*")
+REDIRECT_TARGET = re.compile(r"[^\s;&|()<>]*")
+FD_DUP = re.compile(r"\d+-?|-")
+# Discarding output creates no file; refusing it blocks `cargo test 2>/dev/null`.
+DEV_SINKS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"})
 
 # Commands whose path arguments are write targets; checked against the same profile rule as the file
 # tools so a shell spelling cannot reach a path an `Edit` would be refused.
 PATH_WRITERS = frozenset({"cp", "mv", "install", "ln", "rsync", "touch", "rm", "unlink", "mkdir", "truncate", "chmod"})
+# Behind `xargs` these take operands the gate never sees.
+XARGS_WRITERS = PATH_WRITERS | {"bash", "sh", "zsh", "dash", "ksh", "tee", "dd", "rustfmt"}
 # Tokens that precede the real command without being it, with the flags of theirs that take a value.
 COMMAND_WRAPPERS = {
     "env": frozenset({"-u", "-C", "-S", "-P", "--unset", "--chdir", "--split-string"}),
@@ -63,7 +79,11 @@ COMMAND_WRAPPERS = {
     "nice": frozenset({"-n", "--adjustment"}),
     "exec": frozenset({"-a"}),
     "timeout": frozenset({"-s", "-k", "--signal", "--kill-after"}),
-    "nohup": frozenset(), "time": frozenset(), "command": frozenset(),
+    "watch": frozenset({"-n", "--interval"}),
+    "stdbuf": frozenset({"-i", "-o", "-e"}),
+    "caffeinate": frozenset({"-t", "-w"}),
+    "nohup": frozenset(), "time": frozenset(), "command": frozenset(), "builtin": frozenset(),
+    "chronic": frozenset(),
 }
 SHELL_KEYWORDS = frozenset({"if", "then", "elif", "else", "do", "while", "until", "{", "}", "!"})
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
@@ -78,15 +98,17 @@ VALUE_FLAGS = {
     "touch": frozenset({"-r", "-t", "-d", "-A", "--reference", "--date"}),
     "mkdir": frozenset({"-m", "--mode"}),
     "truncate": frozenset({"-s", "-r", "--size", "--reference"}),
+    "rustfmt": frozenset({"--edition", "--config", "--config-path", "--emit", "--color", "--style-edition"}),
 }
+CARGO_VALUE_GLOBALS = frozenset({"--color", "--config", "-Z", "-C"})
 CHMOD_FLAG_CHARS = frozenset("RfhvHLPNECiI")
 GIT_VALUE_GLOBALS = frozenset({"-C", "--git-dir", "--work-tree", "--namespace"})
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
+# The only expansions resolved: values the gate process itself holds and a lens legitimately writes under.
+SAFE_VARS = re.compile(r"\$(?:\{(HOME|CASCADE_SCRATCH)\}|(HOME|CASCADE_SCRATCH)(?![A-Za-z0-9_]))")
+PATH_IN_OPTION = re.compile(r"(?:=|^-[A-Za-z]+)([/~.].*)")
 # A `cd` whose destination the gate cannot know; a relative write after it could land anywhere.
 UNKNOWN = None
-
-QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 
 # THE PROFILE IS SEEDED INTO THE HOOK COMMAND by the supervisor, per launch.
 #   lens    (default) may write only outside the repository (its verdict under scratch) and inside
@@ -95,6 +117,10 @@ QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 #           .claude, or git metadata; records go through node.py and git is the orchestrator's.
 #   Both    never write git metadata, which for a worktree lives OUTSIDE the repository.
 BUILDER_DENIED = ("docs/cascades", ".claude", ".git")
+
+
+def _profile():
+    return os.environ.get("CASCADE_GATE_PROFILE", "lens")
 
 
 def resolve(path, cwd=None):
@@ -112,6 +138,14 @@ def resolve(path, cwd=None):
         tail.append(name)
         head = parent
     return os.path.join(os.path.realpath(head), *reversed(tail))
+
+
+def expand(arg):
+    """`arg` with the safe variables substituted, or None when any other expansion remains."""
+    out = SAFE_VARS.sub(lambda m: os.environ.get(m.group(1) or m.group(2), "") or "$", arg)
+    if "$" in out or "`" in out:
+        return None
+    return os.path.expanduser(out)
 
 
 def _key(path):
@@ -220,14 +254,32 @@ def deny(reason: str) -> None:
     raise SystemExit(0)
 
 
-def _is_git(tok):
-    return os.path.basename(tok) == "git"
+def _branch_refusal(rest):
+    listing = any(a in ("--list", "-l") for a in rest)
+    k = 0
+    while k < len(rest):
+        a = rest[k]
+        name = a.split("=", 1)[0]
+        if a.startswith("--") and "=" in a and name in BRANCH_VALUE_FLAGS:
+            pass
+        elif a in BRANCH_VALUE_FLAGS:
+            if k + 1 < len(rest) and not rest[k + 1].startswith("-"):
+                k += 1
+        elif a in BRANCH_READ_FLAGS or (a.startswith("-") and not a.startswith("--") and len(a) > 1
+                                        and set(a[1:]) <= set("arvli")):
+            pass
+        elif a.startswith("-") or not listing:
+            return f"`git branch {a}` may create, move or delete a branch"
+        k += 1
+    return None
 
 
 def git_refusal(args):
     """Reason `git <args>` is refused, else None. `args` are the tokens after `git`."""
     if any(a == "--output" or a.startswith("--output=") for a in args):
         return "`--output` writes a file from a read-only git command"
+    if any(a in ("--ext-diff", "--textconv") for a in args):
+        return "`--ext-diff`/`--textconv` run a configured program over the diff"
     k = 0
     while k < len(args) and args[k].startswith("-"):
         a = args[k]
@@ -241,31 +293,142 @@ def git_refusal(args):
     if not sub:
         return None
     rest = args[k + 1:]
+    positional = [a for a in rest if not a.startswith("-")]
     if sub == "grep" and any(a.startswith("--open-files-in-pager")
                              or (a.startswith("-") and not a.startswith("--") and "O" in a) for a in rest):
         return "`git grep -O` runs a pager command over the matches"
     if sub == "config":
         flags = [a for a in rest if a.startswith("-")]
-        verbs = [a for a in rest if not a.startswith("-")]
+        verbs = positional
         if verbs and verbs[0] in CONFIG_READ_VERBS and all(f in CONFIG_MODIFIER_FLAGS for f in flags):
             return None
         if any(f in CONFIG_READ_FLAGS for f in flags) and all(
                 f in CONFIG_READ_FLAGS or f in CONFIG_MODIFIER_FLAGS for f in flags):
             return None
         return "`git config` without a pure read flag (`--get`, `--get-all`, `--list`, `-l`, `--get-regexp`)"
+    if sub == "reflog":
+        if positional and positional[0] in ("expire", "delete", "drop"):
+            return f"`git reflog {positional[0]}` rewrites the reflog"
+        return None
+    if sub == "remote":
+        head = rest[:rest.index(positional[0])] if positional else rest
+        if all(a in ("-v", "--verbose") for a in head) and (not positional or positional[0] in ("show", "get-url")):
+            return None
+        return "`git remote` other than listing, `show` or `get-url` rewrites remote config"
+    if sub == "worktree":
+        return None if positional[:1] == ["list"] else "`git worktree` other than `list` is orchestrator-only"
+    if sub == "branch":
+        return _branch_refusal(rest)
     if sub not in READ_ONLY_GIT:
         return f"`git {sub}` is orchestrator-only"
     return None
 
 
+def _close_paren(cmd, i):
+    """Index of the `)` closing a `$(` whose body starts at `i`; len(cmd) when unterminated."""
+    depth, n = 1, len(cmd)
+    while i < n:
+        c = cmd[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'":
+            j = cmd.find("'", i + 1)
+            i = n if j < 0 else j + 1
+            continue
+        if c == '"':
+            j = i + 1
+            while j < n and cmd[j] != '"':
+                j += 2 if cmd[j] == "\\" else 1
+            i = j + 1
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return n
+
+
+def scan(cmd):
+    """(cmd with quoted and substituted spans reduced to `q`, bodies of `$(…)`/backticks bash would run).
+
+    Single-quoted text is never expanded by bash, so a node.py body quoting `a -> b` is not a command.
+    """
+    out, subs, i, n, dq = [], [], 0, len(cmd), False
+    while i < n:
+        c = cmd[i]
+        if c == "\\":
+            if not dq:
+                out.append("q")
+            i += 2
+            continue
+        if not dq and cmd.startswith("$'", i):
+            j = i + 2
+            while j < n and cmd[j] != "'":
+                j += 2 if cmd[j] == "\\" else 1
+            i = j + 1
+            out.append("q")
+            continue
+        if not dq and c == "'":
+            j = cmd.find("'", i + 1)
+            i = n if j < 0 else j + 1
+            out.append("q")
+            continue
+        if c == '"':
+            dq = not dq
+            if dq:
+                out.append("q")
+            i += 1
+            continue
+        if cmd.startswith("$(", i) and not cmd.startswith("$((", i):
+            end = _close_paren(cmd, i + 2)
+            subs.append(cmd[i + 2:end])
+            i = end + 1
+            if not dq:
+                out.append("q")
+            continue
+        if c == "`":
+            j = i + 1
+            while j < n and cmd[j] != "`":
+                j += 2 if cmd[j] == "\\" else 1
+            subs.append(cmd[i + 1:j])
+            i = j + 1
+            if not dq:
+                out.append("q")
+            continue
+        if not dq:
+            out.append(c)
+        i += 1
+    return "".join(out), subs
+
+
+def redirect_refusal(bare):
+    for m in REDIRECT.finditer(bare):
+        op = m.group(1)
+        after = bare[m.end():]
+        target = REDIRECT_TARGET.match(after).group(0)
+        if op == ">&" and FD_DUP.fullmatch(target):
+            continue
+        if target in DEV_SINKS:
+            continue
+        # `>(cmd)` is process substitution; its body is checked as its own segment.
+        if not target and (after.startswith("(") or after.startswith(">(")):
+            continue
+        return f"`{op}` redirect to {target or '<unreadable target>'}"
+    return None
+
+
 def split_segments(cmd):
     """Split on unquoted `; & | ( ) \\n` and backticks; quoted text stays one argument."""
-    segs, cur, quote, i = [], [], None, 0
+    segs, cur, quote, ansi, i = [], [], None, False, 0
     while i < len(cmd):
         c = cmd[i]
         if quote:
             cur.append(c)
-            if c == "\\" and quote == '"' and i + 1 < len(cmd):
+            if c == "\\" and (quote == '"' or ansi) and i + 1 < len(cmd):
                 cur.append(cmd[i + 1])
                 i += 1
             elif c == quote:
@@ -275,6 +438,7 @@ def split_segments(cmd):
             i += 1
         elif c in "'\"":
             quote = c
+            ansi = c == "'" and bool(cur) and cur[-1] == "$"
             cur.append(c)
         elif c in ";&|()`\n":
             segs.append("".join(cur))
@@ -313,6 +477,25 @@ def command_start(toks, i=0):
         if name == "timeout":
             i += 1
     return None
+
+
+def _env_option(prefix, short, long):
+    """Values of `env`'s `short`/`long` option in a command prefix, in every spelling."""
+    out, in_env, k = [], False, 0
+    while k < len(prefix):
+        t = prefix[k]
+        if os.path.basename(t) == "env":
+            in_env = True
+        elif in_env:
+            if t in (short, long) and k + 1 < len(prefix):
+                out.append(prefix[k + 1])
+                k += 1
+            elif t.startswith(long + "="):
+                out.append(t.split("=", 1)[1])
+            elif t.startswith(short) and len(t) > len(short):
+                out.append(t[len(short):])
+        k += 1
+    return out
 
 
 def _operands(args, value_flags=frozenset()):
@@ -367,6 +550,17 @@ def _in_place(args, stop_chars):
     return False
 
 
+def _path_words(word):
+    """The parts of one command word that could name a filesystem path."""
+    if word in DEV_SINKS:
+        return []
+    out = [] if word.startswith("-") else [word]
+    m = PATH_IN_OPTION.search(word)
+    if m:
+        out.append(m.group(1))
+    return out
+
+
 class Shell:
     """Walks one Bash command, tracking every directory a relative path could resolve against."""
 
@@ -374,39 +568,63 @@ class Shell:
         # Every directory the shell could be in: a `cd` inside a subshell or a pipeline does not
         # persist, and a string gate cannot tell which, so a relative target must pass from all of them.
         self.cwds = [resolve(cwd)]
+        # Every word of the command, because `xargs` writes whatever an earlier stage printed.
+        self.words = []
+        self.cdpath = bool(os.environ.get("CDPATH"))
+
+    def fork(self, cwds=None):
+        # A child shell's `cd` does not move this one.
+        child = Shell.__new__(Shell)
+        child.cwds = list(self.cwds if cwds is None else cwds)
+        child.words = self.words
+        child.cdpath = self.cdpath
+        return child
 
     def check(self, cmd, depth=0):
         if depth > 16:
             deny("rundir_gate: command nesting too deep to read — refusing rather than guessing")
-        cmd = NON_FILE_REDIRECT.sub(" ", cmd)
-        # QUOTED TEXT IS AN ARGUMENT, NOT A REDIRECT. A planner's `node.py create --objective "a -> b"`
-        # carries a `>` that matched the redirect pattern and was denied, stranding the record write.
-        if SHELL_WRITE.search(QUOTED.sub("''", cmd)):
-            deny(f"rundir_gate: {SHELL_WRITE_REASON}")
+        bare, subs = scan(cmd)
+        reason = redirect_refusal(bare)
+        if reason:
+            deny(f"rundir_gate: {reason} is a {SHELL_WRITE_REASON}")
         # Substitution runs even inside double quotes, where the segment split keeps it one argument.
-        for m in SUBSTITUTION.finditer(cmd):
-            self.nested(m.group(1) if m.group(1) is not None else m.group(2), depth)
-        for seg in split_segments(cmd):
-            toks = _tokens(seg)
-            for i, t in enumerate(toks):
-                if _is_git(t) and i + 1 < len(toks):
-                    reason = git_refusal(toks[i + 1:])
-                    if reason:
-                        deny(f"rundir_gate: read-only git in a cascade RunDir — {reason} (HYLLA.md §6). "
-                             f"Report what you found; do not land it.")
+        for body in subs:
+            self.nested(body, depth)
+        segments = [_tokens(seg) for seg in split_segments(cmd)]
+        for toks in segments:
+            self.words.extend(toks)
+        for toks in segments:
             start = command_start(toks)
-            if start is not None:
-                self.invocation(toks[start:], depth)
+            prefix = toks if start is None else toks[:start]
+            self.assignments(prefix)
+            for script in _env_option(prefix, "-S", "--split-string"):
+                self.nested(script, depth)
+            if start is None:
+                continue
+            chdir = _env_option(prefix, "-C", "--chdir")
+            shell = self.fork(self.destinations(chdir[-1])) if chdir else self
+            shell.invocation(toks[start:], depth)
 
     def nested(self, cmd, depth):
-        # A child shell's `cd` does not move this one.
-        child = Shell.__new__(Shell)
-        child.cwds = list(self.cwds)
-        child.check(cmd, depth + 1)
+        self.fork().check(cmd, depth + 1)
+
+    def assignments(self, words):
+        for w in words:
+            if not ASSIGNMENT.match(w):
+                continue
+            if w.startswith("CDPATH="):
+                self.cdpath = True
+            m = GIT_EXEC_ENV.match(w)
+            if m and not (m.group(1) in ("GIT_PAGER", "PAGER") and m.group(2) in HARMLESS_PAGERS):
+                deny(f"rundir_gate: `{m.group(1)}=` names a program git executes, even under a read verb "
+                     f"(HYLLA.md §6). Report what you found; do not land it.")
 
     def targets(self, name, args):
         for arg in args:
-            path = os.path.expanduser(arg)
+            path = expand(arg)
+            if path is None:
+                deny(f"rundir_gate: `{name}` target {arg} holds a shell expansion the gate cannot resolve; "
+                     f"use a literal path")
             bases = [None] if os.path.isabs(path) else self.cwds
             for base in bases:
                 if base is UNKNOWN and not os.path.isabs(path):
@@ -416,16 +634,85 @@ class Shell:
                 if refusal:
                     deny(f"rundir_gate: `{name}` touches {arg}: {refusal}")
 
+    def destinations(self, dest):
+        """Every directory `cd dest` could land in from the current candidates."""
+        if not dest or dest == "-" or dest.startswith("+") or "$" in dest or "`" in dest:
+            return [UNKNOWN]
+        path = os.path.expanduser(dest)
+        if os.path.isabs(path):
+            return [resolve(path)]
+        # CDPATH makes a bare relative `cd` search elsewhere first.
+        if self.cdpath and not (path.startswith("./") or path.startswith("../") or path in (".", "..")):
+            return [UNKNOWN]
+        return [UNKNOWN if base is UNKNOWN else resolve(path, base) for base in self.cwds]
+
     def cd(self, args):
         dest = [a for a in args if a not in ("-L", "-P", "-e", "-@", "--")]
-        if not dest or dest[0] == "-" or dest[0].startswith("+") or "$" in dest[0] or "`" in dest[0]:
-            self.cwds.append(UNKNOWN)
-            return
-        path = os.path.expanduser(dest[0])
-        for base in ([None] if os.path.isabs(path) else list(self.cwds)):
-            new = UNKNOWN if (base is UNKNOWN and not os.path.isabs(path)) else resolve(path, base)
+        for new in self.destinations(dest[0] if dest else ""):
             if new not in self.cwds:
                 self.cwds.append(new)
+
+    def xargs_writer(self, what):
+        if _profile() == "lens":
+            copy = os.environ.get("CASCADE_GATE_COPY", "")
+            ok = bool(copy) and all(c is not UNKNOWN and _inside(c, copy) for c in self.cwds)
+            for word in self.words if ok else []:
+                for p in _path_words(word):
+                    path = expand(p)
+                    bases = [] if path is None else ([None] if os.path.isabs(path) else self.cwds)
+                    if path is None or any(not _inside(resolve(path, b), copy) for b in bases):
+                        ok = False
+            if not ok:
+                deny(f"rundir_gate: `{what}` takes its operands from stdin, where the gate cannot see them. "
+                     f"A lens may run it only from inside its copy with every path in the command inside "
+                     f"the copy; otherwise name the files explicitly.")
+            return
+        self.targets(what, ["<xargs operand from stdin>"])
+        for word in self.words:
+            for p in _path_words(word):
+                path = expand(p)
+                if path is None:
+                    deny(f"rundir_gate: `{what}` runs over {word}, which the gate cannot resolve; name the files")
+                for base in ([None] if os.path.isabs(path) else self.cwds):
+                    if base is UNKNOWN and not os.path.isabs(path):
+                        continue  # already refused by the cwd check above
+                    refusal = file_write_refusal(resolve(path, base))
+                    if refusal:
+                        deny(f"rundir_gate: `{what}` runs over {word}: {refusal}")
+
+    def cargo(self, args):
+        # A builder formats its own code; a lens rewriting the live tree is what the copy exists to prevent.
+        if _profile() != "lens":
+            return
+        k = 0
+        while k < len(args) and (args[k].startswith("-") or args[k].startswith("+")):
+            k += 2 if args[k] in CARGO_VALUE_GLOBALS else 1
+        sub = args[k] if k < len(args) else ""
+        rest = args[k + 1:]
+        if not ((sub == "fmt" and "--check" not in rest) or (sub == "clippy" and "--fix" in rest) or sub == "fix"):
+            return
+        manifest = [rest[j + 1] for j, a in enumerate(rest[:-1]) if a == "--manifest-path"]
+        manifest += [a.split("=", 1)[1] for a in rest if a.startswith("--manifest-path=")]
+        chdir = [args[j + 1] for j in range(k - 1) if args[j] == "-C"]
+        if manifest:
+            candidates = []
+            for m in manifest:
+                path = expand(m)
+                if path is None:
+                    candidates.append(UNKNOWN)
+                    continue
+                candidates += [resolve(path)] if os.path.isabs(path) else [
+                    UNKNOWN if b is UNKNOWN else resolve(path, b) for b in self.cwds]
+        elif chdir:
+            candidates = self.destinations(chdir[-1])
+        else:
+            candidates = self.cwds
+        for c in candidates:
+            if c is UNKNOWN:
+                deny(f"rundir_gate: `cargo {sub}` rewrites source in a directory the gate cannot resolve")
+            refusal = file_write_refusal(c)
+            if refusal:
+                deny(f"rundir_gate: `cargo {sub}` rewrites source under {c}: {refusal}")
 
     def invocation(self, toks, depth):
         name, args = os.path.basename(toks[0]), toks[1:]
@@ -433,12 +720,21 @@ class Shell:
             self.cd(args)
         elif name == "popd":
             self.cwds.append(UNKNOWN)
+        elif name == "git":
+            reason = git_refusal(args)
+            if reason:
+                deny(f"rundir_gate: read-only git in a cascade RunDir — {reason} (HYLLA.md §6). "
+                     f"Report what you found; do not land it.")
         elif name in SHELLS:
             flags = [a for a in args if a.startswith("-") and not a.startswith("--")]
             if any("c" in f for f in flags):
                 for a in args:
                     if not a.startswith("-"):
                         self.nested(a, depth)
+        elif name == "eval":
+            self.nested(" ".join(args), depth)
+        elif name in ASSIGNING_BUILTINS:
+            self.assignments(args)
         elif name == "xargs":
             k = 0
             while k < len(args) and args[k].startswith("-"):
@@ -446,9 +742,8 @@ class Shell:
             start = command_start(args, k)
             if start is None:
                 return
-            if os.path.basename(args[start]) in PATH_WRITERS:
-                # Its operands arrive on stdin, so only the directory they would resolve in is knowable.
-                self.targets(f"xargs {args[start]}", ["<xargs operand from stdin>"])
+            if os.path.basename(args[start]) in XARGS_WRITERS:
+                self.xargs_writer(f"xargs {args[start]}")
             self.invocation(args[start:], depth)
         elif name == "find":
             self.find(args, depth)
@@ -456,6 +751,15 @@ class Shell:
             deny(f"rundir_gate: `sed -i` is a {SHELL_WRITE_REASON}")
         elif name == "perl" and _in_place(args, "eEMmIdDxlC0V"):
             deny(f"rundir_gate: `perl -i` is a {SHELL_WRITE_REASON}")
+        elif name == "tee" and [a for a in _operands(args) if a not in DEV_SINKS]:
+            deny(f"rundir_gate: `tee` is a {SHELL_WRITE_REASON}")
+        elif name == "dd" and any(a.startswith("of=") and a[3:] not in DEV_SINKS for a in args):
+            deny(f"rundir_gate: `dd of=` is a {SHELL_WRITE_REASON}")
+        elif name == "cargo":
+            self.cargo(args)
+        elif name == "rustfmt":
+            if "--check" not in args and not any(a in ("--emit=stdout", "stdout") for a in args):
+                self.targets(name, _operands(args, VALUE_FLAGS["rustfmt"]))
         elif name in PATH_WRITERS:
             self.targets(name, self.written(name, args))
 

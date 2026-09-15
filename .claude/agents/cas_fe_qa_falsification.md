@@ -112,7 +112,7 @@ and never edit to go green (METHODOLOGY §5.1).
 
 ## Verdict
 `refuted` (+ counterexamples) | `survives` (and say what you genuinely tried). Severity-tag per
-DL-139. Distinguish VERIFIED from SUSPECTED explicitly. Declare same-family-as-builder on RISKY.
+DL-139. Distinguish VERIFIED from SUSPECTED explicitly. Name lens and author families on line 1.
 UNKNOWNS routed. Read-only git: `diff`/`status`/`log`/`show` ONLY — unconditional, overrides any
 spawn instruction (HYLLA.md §6).
 

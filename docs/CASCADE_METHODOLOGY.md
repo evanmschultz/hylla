@@ -586,7 +586,7 @@ the number).
 |---|---|
 | planner | nothing that builds on the live tree, and `node.py` for its records; clause commands only inside its issued mutation copy (§6.3). Read, `rg`, graphify, LSP |
 | builder | everything needed to prove ITS OWN crates green, each `-p` scoped: `cargo fmt -p`, `cargo check -p`, `cargo clippy -p <crate> --all-targets --all-features -- -D warnings`, `cargo nextest run -p <crate> -E <filter>`. **Never the full gate** |
-| plan-QA | nothing on the live tree; mutations and clause commands only inside its issued mutation copy (§6.3) |
+| plan-QA | nothing that builds on the live tree, and `node.py` for its outcome; mutations and clause commands only inside its issued mutation copy (§6.3) |
 | build-QA | the named tests of the node it verifies, re-run to confirm, PLUS the same `-p` scoped fmt and clippy — it is verifying the builder's green claim, so it runs what the builder claimed — inside its issued mutation copy (§6.3), never the live tree. No full gate |
 | orchestrator / closeout | `cargo xtask ci`, coverage, and anything whole-workspace — **unique privilege, and only with NO builder in flight** |
 
@@ -845,8 +845,8 @@ model family the routing picked.
 
 **WHERE IT MUTATES IS THE WHOLE RULE.** Each lens dispatch is issued its OWN isolated copy by
 `.claude/skills/cascade/copies.py`: an APFS clone of the tree minus `.git`, `target` and
-`graphify-out`; a nested `.git`, or a nested `target` dir carrying CACHEDIR.TAG, is deleted from a slot
-after cloning and on every resync. The supervisor issues SLOTS — one fixed
+`graphify-out`; a nested `.git`, or a nested `target` dir carrying CACHEDIR.TAG, is deleted from every copy
+after cloning, and from a slot on every resync. The supervisor issues SLOTS — one fixed
 path per concurrent job, resynced from the live tree before each job and deleted when the run ends —
 because Cargo keys workspace artifacts on the source path, and a fresh path per lens would rebuild
 workspace crates into the gate dir under names nothing reuses (DL-331). A resync rewrites, with a
