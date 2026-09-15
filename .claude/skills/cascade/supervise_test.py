@@ -224,6 +224,8 @@ for profile, copy, expect_edit in (("builder", None, True), ("lens", "/tmp/cas-c
     hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
     checks.append((f"rundir {profile} copy={bool(copy)}: Edit {'allowed' if expect_edit else 'denied'} and profile seeded",
                    ("Edit" not in settings["permissions"]["deny"]) == expect_edit
+                   # Under `-p` an unlisted tool is refused with no prompt: allowed means LISTED.
+                   and ("Edit" in settings["permissions"]["allow"]) == expect_edit
                    and f"CASCADE_GATE_PROFILE={profile}" in hook and f'CASCADE_GATE_COPY="{copy or ""}"' in hook))
     supervise.shutil.rmtree(rd, ignore_errors=True)
 

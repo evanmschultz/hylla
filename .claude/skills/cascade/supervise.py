@@ -488,11 +488,16 @@ def seed_rundir(persona, profile="lens", copy=None):
             #
             # WHAT THE REAL BOUNDARY IS, stated plainly because the deny list below is NOT it:
             # HYLLA §1 already rules that deny-by-name is not a capability boundary (measured
-            # bypass). The boundary is (1) the persona contract — these are read-only lenses by
-            # DL-291, (2) `node.py`, which is the sole record write path and refuses a direct
+            # bypass). The boundary is (1) the persona contract — a lens mutates only its issued
+            # copy, (2) `node.py`, which is the sole record write path and refuses a direct
             # `.json` write itself, and (3) the per-cycle `tree_drift` delta in this file, which
             # OBSERVES what actually landed. The deny list is defence in depth and nothing more.
-            "allow": ["Read", "Grep", "Glob", "Write", "Bash",
+            # EDIT MUST BE ALLOWED, NOT MERELY UNDENIED: under `-p` a tool outside the allow list is
+            # refused with no prompt — measured, both lenses of the first live run had every Edit in
+            # their copy refused, and a builder would have been refused the same way.
+            "allow": ["Read", "Grep", "Glob", "Write", "Bash"]
+                     + (["Edit"] if profile == "builder" or copy else [])
+                     + [
                       "mcp__graphify", "mcp__graphify__graph_stats", "mcp__graphify__query_graph",
                       "mcp__graphify__get_node", "mcp__graphify__get_neighbors",
                       "mcp__graphify__shortest_path", "mcp__graphify__god_nodes",
