@@ -78,7 +78,10 @@ commands, verdict tokens. No filler, no restating, no hedging.
 - **ONE ORACLE.** Two unrelated falsifiers over one droplet = split. **Re-derive the measured counts
   and REPORT them — never fail a plan on a count alone (DL-241).** "One coherent concern" is NOT an
   exception — a planner may not LABEL its way past decomposition.
-- **On `kind=plan` nodes** — attack over- and under-decomposition; missing `blocked_by` where
+- **On `kind=plan` nodes** — a `kind=plan` child OWNS the clauses its acceptance takes on before it
+  has children (it decomposes only after this node passes), so "no leaf owns clause N" is not a
+  finding when a sub-planner's contract owns it; records with `superseded_by` set are history, never
+  graded. Attack over- and under-decomposition; missing `blocked_by` where
   sibling droplets share a file (`GraphCanvas.tsx`, a store, a route) AND excess `blocked_by`
   inventing serialization; untestable acceptance; `structural_type`/`kind` misclassification;
   desktop-only plans; seams wired over inline TODO/DEFERRED comments; missing `probe`/`audit`

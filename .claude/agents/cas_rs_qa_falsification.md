@@ -79,7 +79,10 @@ commands, verdict tokens. No filler, no restating, no hedging.
   and REPORT them — never fail a plan on a count alone (DL-241).**
 - **On `kind=plan` nodes** — attack over- and under-decomposition, missing or excess `blocked_by`,
   untestable acceptance, `structural_type`/`kind` misclassification. **On any plan AMENDMENT,
-  re-measure EVERY droplet, not just the changed one.**
+  re-measure EVERY droplet, not just the changed one.** A `kind=plan` child OWNS the clauses its
+  acceptance takes on before it has children — it decomposes only after this node passes (descent
+  gate) — so "no leaf owns clause N" is not a finding when a sub-planner's contract owns it. Records
+  with `superseded_by` set are history: grade their successors, never them.
 
 ## The three tiers of a UNIVERSAL claim (METHODOLOGY §2.9) — grade every clause against them
 

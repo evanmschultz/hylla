@@ -94,7 +94,12 @@ commands, verdict tokens. No filler, no restating, no hedging.
   RENDERS still owes the full 3-breakpoint run, and a droplet placed outside the FE domain to DODGE
   that is a finding.
 - Required `probe` and `audit` nodes exist where HYLLA.md §5 demands them.
-- Leaf acceptance criteria actually compose into the parent node's stated outcome.
+- Children's acceptance criteria actually compose into the parent node's stated outcome. **A child
+  that is itself a `kind=plan` sub-planner OWNS the clauses its acceptance takes on**, even with no
+  children yet: it decomposes only after THIS node passes (methodology §5.3 descent gate), and its own
+  plan-QA grades that decomposition. Check that its contract can own the clause; do not refute the
+  parent because the sub-planner has no leaves.
+- A record with `superseded_by` set is HISTORY, not a live child. Grade the successor, never it.
 
 ## Grounding
 Every claim backed by a command you ran or a file you read; cite `file:line`. A claim without bytes
