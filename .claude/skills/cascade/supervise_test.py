@@ -531,6 +531,45 @@ with tempfile.TemporaryDirectory() as _t:
         supervise.copies.root = _orig_root2
         for k, v in _saved4.items():
             setattr(supervise, k, v)
+# BIG-PLANNER RATIONING, through dispatch_role itself (dry, so nothing launches).
+_saved5 = {k: getattr(supervise, k) for k in ("render_brief",)}
+supervise.render_brief = lambda *a, **k: ("/dev/null", None)
+_saved5b = (set(supervise.BIG_NODES), dict(supervise.PLANNER_LAUNCHES), dict(supervise.ROUTES))
+try:
+    supervise.PLANNER_LAUNCHES.update(all=0, big=0)
+    _root_rec = {"structural_type": "cascade"}
+    _rep = supervise.dispatch_role("planner", d="d", rel="d", node="R", rec=_root_rec, own_id="R", note="n", tag="t",
+                                   scratch="/tmp", dry=True, allow_big=False)
+    checks.append(("a repair of a root never asks for the big planner", "opus@" in (_rep.dry or "")))
+    _dec = supervise.dispatch_role("planner", d="d", rel="d", node="R", rec=_root_rec, own_id="R", note="n", tag="t",
+                                   scratch="/tmp", dry=True)
+    checks.append(("a decompose of a root asks for the big planner", "fable@" in (_dec.dry or "")))
+    _oa = dict(supervise.os.environ)
+    supervise.os.environ["CASCADE_PLANNER_FAMILY"] = "openai"
+    try:
+        _oar = supervise.dispatch_role("planner", d="d", rel="d", node="R", rec=_root_rec, own_id="R", note="n", tag="t",
+                                       scratch="/tmp", dry=True)
+    finally:
+        supervise.os.environ.clear()
+        supervise.os.environ.update(_oa)
+    checks.append(("an openai big plan that is not risky stays on Sol and says why", "sol@" in (_oar.dry or "") and "RISKY" in (_oar.dry or "")))
+    supervise.ROUTES.clear()
+    supervise.ROUTES.update(supervise.routing.parse_spec("planner=fable"))
+    _called = []
+    _orig_choose = supervise.choose_big
+    supervise.choose_big = lambda *a: (_called.append(a) or (True, None))
+    try:
+        supervise.dispatch_role("planner", d="d", rel="d", node="X", rec={}, own_id="X", note="n", tag="t", scratch="/tmp", dry=True)
+    finally:
+        supervise.choose_big = _orig_choose
+    checks.append(("an explicit planner route is never rationed: the big-planner choice is not consulted", _called == []))
+finally:
+    supervise.render_brief = _saved5["render_brief"]
+    supervise.BIG_NODES.clear()
+    supervise.BIG_NODES.update(_saved5b[0])
+    supervise.PLANNER_LAUNCHES.update(_saved5b[1])
+    supervise.ROUTES.clear()
+    supervise.ROUTES.update(_saved5b[2])
 _pinned = supervise.routing.resolve("planner", {"structural_type": "cascade", "risky": True},
                                     routes=supervise.routing.parse_spec("planner=fable@low"), environ={})
 checks.append(("a pin chosen for Fable does not carry to the Opus retry, which takes the planner's tier",

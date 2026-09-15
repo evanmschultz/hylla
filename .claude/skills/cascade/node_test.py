@@ -2730,7 +2730,7 @@ R = [
          after=lambda d: node(d, "PC-SUBKID")["parent"] == "PC-SUB"),
     # The BUILD phase orders the pair, because the falsification lens executes mutations against the
     # same tree the proof lens observes.
-    case("create orders a build node's pair behind the target and the proof twin", "OK",
+    case("create blocks a build node's pair on the target only, unordered between themselves", "OK",
          "create", "--id", "PC-AB", "--cascade", "fx", "--parent", "PC",
          "--structural-type", "droplet", "--kind", "build", "--title", "auto-mint build target",
          "--objective", "a build droplet whose lenses must exist the moment it does",

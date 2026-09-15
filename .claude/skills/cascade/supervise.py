@@ -582,16 +582,17 @@ def launch_claude(persona, prompt_path, log_path, claim_on=None, effort=None, pr
     # A temp dir an agent mints lands inside its RunDir, which is deleted when the job ends.
     env["TMPDIR"] = os.path.join(rundir, "tmp")
     os.makedirs(env["TMPDIR"], exist_ok=True)
-    argv = claude_argv(open(prompt_path, encoding="utf-8").read(), model_id,
-                       effort or persona_effort(persona), sysprompt, spath, mpath,
-                       copy=copy, cli_fallback_id=cli_fallback_id)
     try:
+        with open(prompt_path, encoding="utf-8") as fh:
+            prompt = fh.read()
+        argv = claude_argv(prompt, model_id, effort or persona_effort(persona), sysprompt, spath, mpath,
+                           copy=copy, cli_fallback_id=cli_fallback_id)
         with open(log_path, "w", encoding="utf-8") as log:
             proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, cwd=rundir, env=env,
                                     start_new_session=True)
-    except OSError:
+    except (OSError, ValueError) as e:
         shutil.rmtree(rundir, ignore_errors=True)
-        raise
+        raise OSError(f"claude spawn failed: {e}") from e
     return proc, rundir
 
 
@@ -640,8 +641,9 @@ def dispatch_role(role, *, d, rel, node, rec, own_id, note, tag, scratch, dry, m
     """
     base_note = note
     try:
+        # An explicit planner route is the caller's own choice: nothing to choose, nothing to ration.
         big, big_note = ((choose_big(node, rec) if allow_big else (False, None))
-                         if role == "planner" and not force_route else (False, None))
+                         if role == "planner" and not force_route and role not in ROUTES else (False, None))
         route = force_route or routing.resolve(role, rec, routes=ROUTES, big=big)
         if big and not route["big"] and role not in ROUTES:
             big_note = "big plan kept on the normal planner: the openai family's big planner needs a RISKY record"

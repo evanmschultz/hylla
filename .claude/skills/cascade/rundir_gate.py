@@ -105,7 +105,7 @@ CHMOD_FLAG_CHARS = frozenset("RfhvHLPNECiI")
 GIT_VALUE_GLOBALS = frozenset({"-C", "--git-dir", "--work-tree", "--namespace"})
 ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 # The only expansions resolved: values the gate process itself holds and a lens legitimately writes under.
-SAFE_VARS = re.compile(r"\$(?:\{(HOME|CASCADE_SCRATCH)\}|(HOME|CASCADE_SCRATCH)(?![A-Za-z0-9_]))")
+SAFE_VARS = re.compile(r"\$(?:\{(HOME|CASCADE_SCRATCH|TMPDIR)\}|(HOME|CASCADE_SCRATCH|TMPDIR)(?![A-Za-z0-9_]))")
 PATH_IN_OPTION = re.compile(r"(?:=|^-[A-Za-z]+)([/~.].*)")
 # A `cd` whose destination the gate cannot know; a relative write after it could land anywhere.
 UNKNOWN = None

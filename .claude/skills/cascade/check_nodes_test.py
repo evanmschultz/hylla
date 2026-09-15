@@ -1765,9 +1765,7 @@ RESULTS = [
              "The two-transport routing in crates/hylla-model/src/lib.rs answers both legs.")),
          needle="PC-B1: acceptance names 'crates/hylla-model/src/lib.rs', which appears in NO "
                 "droplet's `paths`"),
-    # OWNED BY A SIBLING, not by the citing record: ownership is a cascade property. PC-B2 holds
-    # it because PC-B1 carries build-QA twins, which inherit their target's scope and would
-    # collide on the file — a different rule, and not the one under test here.
+    # OWNED BY A SIBLING, not by the citing record: ownership is a cascade property.
     case("[R5] the same clause is GREEN once a droplet owns the file", "GREEN",
          lambda d: (edit(d, "PC-B1.json", lambda n: n["acceptance"].append(
              "The two-transport routing in crates/hylla-model/src/lib.rs answers both legs.")),

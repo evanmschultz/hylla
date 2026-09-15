@@ -129,6 +129,9 @@ checks.append(("HYLLA planning row names every family's normal and big planner b
                and routing.MODELS[routing.PLANNERS["anthropic"][0]]["model"] == "claude-opus-5"
                and "MEDIUM" in rows.get("planning", "") and "XHIGH" in rows.get("planning", "")
                and f"{int(routing.FABLE_SHARE * 100)}%" in rows.get("planning", "")))
+checks.append(("the plan-QA primaries match the qa rows: falsification Sol, proof Opus",
+               routing.ROLES["plan_falsification"]["primary"] == "sol" and "sol" in rows.get("qa-falsification", "")
+               and routing.ROLES["plan_proof"]["primary"] == "opus" and rows.get("qa-proof", "").strip() == "opus"))
 checks.append(("HYLLA builder row names sol", "gpt-5.6-sol" in rows.get("builder", "")
                and routing.MODELS[routing.ROLES["builder"]["primary"]]["model"] == "gpt-5.6-sol"))
 checks.append(("HYLLA qa-falsification row names sol", "sol" in rows.get("qa-falsification", "")
