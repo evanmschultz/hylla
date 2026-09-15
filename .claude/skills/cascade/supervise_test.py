@@ -241,6 +241,16 @@ with tempfile.TemporaryDirectory() as _t:
                    _second is None and json.loads((_cd / "RQ.json").read_text())["status"] == "in_progress"))
     checks.append(("claim on a missing node reports, never raises", "cannot read" in (supervise.claim(str(_cd), "NOPE") or "")))
 
+# EVERY PERSONA A HEADLESS RUN CAN LAUNCH DECLARES ITS THINKING LEVEL.
+_personas = sorted(p.stem for p in (pathlib.Path(supervise.REPO) / ".claude" / "agents").glob("cas_*.md"))
+checks.append(("every cas_* persona declares an effort the CLI accepts",
+               bool(_personas) and all(supervise.persona_effort(p) in ("low", "medium", "high", "xhigh", "max")
+                                       for p in _personas)))
+checks.append(("planners and lenses think high, builders low",
+               supervise.persona_effort("cas_rs_plan") == "high"
+               and supervise.persona_effort("cas_rs_qa_falsification") == "high"
+               and supervise.persona_effort("cas_rs_build") == "low"))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)

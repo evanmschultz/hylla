@@ -67,6 +67,20 @@ def persona_text(name: str) -> str:
     return body.strip()
 
 
+def persona_effort(name: str) -> str:
+    """The persona's declared `effort:` frontmatter; the injected body loses it, so it is passed as a flag.
+
+    A persona declaring none is FATAL for the same reason as a missing persona: the thinking level is
+    part of the role (HYLLA §5), and a silent default would run a planner at whatever the CLI picks.
+    """
+    p = os.path.join(REPO, ".claude", "agents", f"{name}.md")
+    head = open(p, encoding="utf-8").read().split("\n---", 1)[0]
+    for line in head.splitlines():
+        if line.startswith("effort:"):
+            return line.split(":", 1)[1].strip()
+    die(f"persona {name} declares no effort")
+
+
 class Job:
     def __init__(self, kind, node, family, proc, rundir, log, mutates=(), runs=()):
         self.kind, self.node, self.family = kind, node, family
@@ -485,7 +499,7 @@ def launch_claude(persona, prompt_path, log_path, claim_on=None):
     log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
         ["claude", "-p", open(prompt_path, encoding="utf-8").read(),
-         "--model", "opus", "--output-format", "json",
+         "--model", "opus", "--effort", persona_effort(persona), "--output-format", "json",
          "--append-system-prompt-file", sysprompt,
          "--add-dir", REPO,
          # The RunDir's OWN declaration carries the permission set and the one MCP server this

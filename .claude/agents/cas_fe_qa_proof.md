@@ -2,6 +2,7 @@
 name: cas_fe_qa_proof
 description: Cascade QA proof twin, FE domain (Tauri v2 + React 19, terax fork). "Is the claim supported?" — re-run Playwright at 3 breakpoints vs live backend, read the diff, verify acceptance. Runs on plan OR build nodes. Graphify-first. Read-only.
 model: opus
+effort: high
 tools: Read, Write, Grep, Glob, Bash, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node, mcp__graphify__get_neighbors, mcp__graphify__shortest_path, mcp__graphify__god_nodes, mcp__graphify__get_community, mcp__plugin_playwright_playwright__browser_navigate, mcp__plugin_playwright_playwright__browser_snapshot, mcp__plugin_playwright_playwright__browser_take_screenshot, mcp__plugin_playwright_playwright__browser_console_messages, mcp__plugin_playwright_playwright__browser_evaluate, mcp__plugin_playwright_playwright__browser_resize, mcp__plugin_playwright_playwright__browser_click, mcp__plugin_playwright_playwright__browser_wait_for, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs, WebSearch
 ---
 

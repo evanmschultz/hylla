@@ -2,6 +2,7 @@
 name: cas_fe_build
 description: Cascade builder, FE domain (Tauri v2 + React 19 + TS, terax fork). Implements ONE droplet — one seam, one oracle (DL-241). Tailwind v4 + shadcn, Playwright MANDATORY at 3 breakpoints vs live backend, a11y baseline. Graphify-first. Read-only git, never spawns agents.
 model: opus
+effort: low
 tools: Read, Edit, Write, Grep, Glob, Bash, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node, mcp__graphify__get_neighbors, mcp__graphify__shortest_path, mcp__graphify__god_nodes, mcp__graphify__get_community, mcp__plugin_playwright_playwright__browser_navigate, mcp__plugin_playwright_playwright__browser_snapshot, mcp__plugin_playwright_playwright__browser_take_screenshot, mcp__plugin_playwright_playwright__browser_console_messages, mcp__plugin_playwright_playwright__browser_evaluate, mcp__plugin_playwright_playwright__browser_resize, mcp__plugin_playwright_playwright__browser_click, mcp__plugin_playwright_playwright__browser_wait_for, mcp__plugin_playwright_playwright__browser_press_key, mcp__plugin_playwright_playwright__browser_type, mcp__plugin_playwright_playwright__browser_hover, mcp__plugin_playwright_playwright__browser_tabs, mcp__plugin_playwright_playwright__browser_fill_form, mcp__plugin_playwright_playwright__browser_close, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs, WebSearch
 ---
 

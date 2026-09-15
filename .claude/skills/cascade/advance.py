@@ -21,6 +21,7 @@ stale — and a wrong answer is a bug in a rule you can read here, not an opaque
 
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -83,6 +84,12 @@ def latest(recs: dict, target: str, kind: str, phase: str = "plan"):
         tid = max(rounds)[1]
         return tid, recs[tid]
     return (base, recs[base]) if base in recs else (None, None)
+
+
+def plan_round(twin_id) -> int:
+    """The round a twin id names: base is 1, `-rN` is N. A round past the DL-237 cap is still capped."""
+    m = re.search(r"-r(\d+)$", twin_id or "")
+    return int(m.group(1)) if m else (1 if twin_id else 0)
 
 
 def verdict_of(n: dict) -> str:
@@ -190,7 +197,7 @@ def classify(recs: dict) -> dict:
             fs = "complete" if frec.get("discharged") else frec.get("status")
             if "failed" in (ps, fs):
                 bad_id, bad = (fid, frec) if fs == "failed" else (pid, prec)
-                at_cap = bool(bad_id) and bad_id.endswith("-r2")
+                at_cap = plan_round(bad_id) >= 2
                 (out["capped"] if at_cap else out["repair"]).append((nid, bad_id, findings(bad)))
             elif ps == "complete" and fs == "complete":
                 # A PLANNER BLOCKED ON RESEARCH OR A PROBE DECOMPOSES ONLY AFTER IT LANDS. Offering it
@@ -263,7 +270,7 @@ def classify(recs: dict) -> dict:
             fs = "complete" if frec.get("discharged") else frec.get("status")
             if "failed" in (ps, fs):
                 bad_id, bad = (fid, frec) if fs == "failed" else (pid, prec)
-                at_cap = bool(bad_id) and bad_id.endswith("-r2")
+                at_cap = plan_round(bad_id) >= 2
                 (out["capped"] if at_cap else out["repair"]).append((nid, bad_id, findings(bad)))
             elif "pending" in (ps, fs):
                 out["lens_pair"].append((nid, pid if ps == "pending" else None,
@@ -297,7 +304,7 @@ def classify(recs: dict) -> dict:
                 dfs = "complete" if dfrec.get("discharged") else dfrec.get("status")
                 if "failed" in (dps, dfs):
                     bad_id, bad = (dfid, dfrec) if dfs == "failed" else (dpid, dprec)
-                    at_cap = bool(bad_id) and bad_id.endswith("-r2")
+                    at_cap = plan_round(bad_id) >= 2
                     (out["capped"] if at_cap else out["repair"]).append((nid, bad_id, findings(bad)))
                     continue
                 if "pending" in (dps, dfs):

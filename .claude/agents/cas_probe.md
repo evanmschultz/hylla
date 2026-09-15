@@ -2,6 +2,7 @@
 name: cas_probe
 description: Cascade probe. Executes a real, falsifiable experiment against the running system and reports what actually happened. Required on every RISKY unit per HYLLA.md §5. Never a thought experiment. Read-only on source.
 model: opus
+effort: medium
 tools: Read, Write, Grep, Glob, Bash, LSP, mcp__ide__getDiagnostics, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node, mcp__graphify__get_neighbors, mcp__graphify__shortest_path, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs
 ---
 

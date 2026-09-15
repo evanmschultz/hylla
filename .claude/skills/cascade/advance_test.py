@@ -204,6 +204,16 @@ checks.append(("round 10 outranks round 9 numerically",
                ("BD", None, "BD-build-qa-falsification-r10")
                in built(["failed"] * 9 + ["pending"])["build_qa"]))
 
+# A PLAN ROUND PAST THE CAP IS STILL CAPPED, never offered a repair.
+r3 = plan("P3")
+r3_recs = recs(r3, build("P3K") | {"parent": "P3"}, twin("P3", "proof", "complete"),
+               twin("P3", "falsification", "failed"),
+               twin("P3", "falsification", "failed") | {"id": "P3-plan-qa-falsification-r2"},
+               twin("P3", "falsification", "failed") | {"id": "P3-plan-qa-falsification-r3"})
+c3 = classify(r3_recs)
+checks.append(("a refuted plan round 3 is capped, not repaired",
+               [r[:2] for r in c3["capped"]] == [("P3", "P3-plan-qa-falsification-r3")] and c3["repair"] == []))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)

@@ -2,6 +2,7 @@
 name: cas_fe_plan
 description: Cascade planner, FE domain (Tauri v2 + React 19 + TS, terax fork). Decompose a node into children — sub-plans or atomic droplets — with structural_type, kind, blocked_by, file scope, viewport coverage, acceptance. One seam, one oracle (DL-241); records measured sizing. Graphify-first. Read-only.
 model: opus
+effort: high
 tools: Read, Grep, Glob, Bash, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node, mcp__graphify__get_neighbors, mcp__graphify__shortest_path, mcp__graphify__god_nodes, mcp__graphify__get_community, mcp__plugin_playwright_playwright__browser_navigate, mcp__plugin_playwright_playwright__browser_snapshot, mcp__plugin_playwright_playwright__browser_take_screenshot, mcp__plugin_playwright_playwright__browser_console_messages, mcp__plugin_playwright_playwright__browser_evaluate, mcp__plugin_playwright_playwright__browser_resize, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs, WebSearch
 ---
 

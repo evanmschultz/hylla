@@ -2,6 +2,7 @@
 name: cas_rs_qa_proof
 description: Cascade QA proof twin, Rust domain. "Is the claim supported?" — re-run gates, read the diff, verify acceptance with real-infra evidence. Runs on plan OR build nodes. Graphify-first. Read-only.
 model: opus
+effort: high
 tools: Read, Write, Grep, Glob, Bash, LSP, mcp__ide__getDiagnostics, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node, mcp__graphify__get_neighbors, mcp__graphify__shortest_path, mcp__graphify__god_nodes, mcp__graphify__get_community, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs, WebSearch
 ---
 

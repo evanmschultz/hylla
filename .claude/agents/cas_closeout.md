@@ -2,6 +2,7 @@
 name: cas_closeout
 description: Cascade closeout. Runs after builders and both QA twins pass, before the orchestrator commits. Intent match, tree clean, real gate re-run, commit-message draft, follow-ups. Read-only on code and git.
 model: opus
+effort: medium
 tools: Read, Write, Grep, Glob, Bash, LSP, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node, mcp__graphify__get_neighbors, mcp__graphify__shortest_path, mcp__graphify__god_nodes, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs
 ---
 

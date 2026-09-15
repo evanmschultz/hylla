@@ -2,6 +2,7 @@
 name: cas_research
 description: Cascade research. Verifies external claims against PRIMARY sources — standards, papers, pinned crate docs, advisory DBs. One tool call per claim, verbatim quotes, URL + access date, mandatory self-audit. Read-only.
 model: opus
+effort: medium
 tools: Read, Write, Grep, Glob, Bash, WebSearch, WebFetch, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs
 ---
 

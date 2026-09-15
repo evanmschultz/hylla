@@ -2,6 +2,7 @@
 name: cas_audit
 description: Cascade audit. Reconciles a delegate's ACTUAL chronological tool-call stream against its dispatch scope, claimed edits, and real bytes. Fails closed on a missing or unmatched stream. Read-only.
 model: opus
+effort: medium
 tools: Read, Write, Grep, Glob, Bash, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node
 ---
 
