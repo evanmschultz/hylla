@@ -94,6 +94,8 @@ class Job:
         self.copy: str | None = None
         self.route: dict | None = None
         self.capture: str | None = None
+        self.spec: dict | None = None
+        self.fallback_reason: str | None = None
 
     def done(self):
         return self.proc.poll() is not None
@@ -505,8 +507,27 @@ def seed_rundir(persona, profile="lens", copy=None):
     return rundir, sysprompt, spath, mpath
 
 
+def claude_env(model_id, base=None):
+    """The environment a headless Claude run gets."""
+    env = dict(os.environ if base is None else base)
+    # BOTH, per the documented precedence: /login ranks LAST, below ANTHROPIC_AUTH_TOKEN and
+    # ANTHROPIC_API_KEY, and under `-p` a present key is used with NO approval prompt — silently on
+    # API billing. `--bare` is never passed for the same reason: it refuses OAuth outright.
+    env.pop("ANTHROPIC_API_KEY", None)
+    env.pop("ANTHROPIC_AUTH_TOKEN", None)
+    # A LENS THAT CANNOT RUN THE SUITE IS A READING LENS. Pin the STANDING gate dir (DL-167: reused,
+    # never `mktemp -d`) so no agent writes the workspace `target/` out from under anyone.
+    env["CARGO_TARGET_DIR"] = env.get("CASCADE_GATE_DIR", "/private/tmp/hylla-gate")
+    # THE CLI'S BACKGROUND HELPER MODEL IS HAIKU UNLESS PINNED — measured: a Fable run's modelUsage
+    # listed claude-haiku-4-5 beside it, and HYLLA §5 bans Haiku. Pinning the helper to the run's own
+    # model leaves one model in the usage report, which is what the model check reads.
+    env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = model_id
+    env["ANTHROPIC_SMALL_FAST_MODEL"] = model_id
+    return env
+
+
 def launch_claude(persona, prompt_path, log_path, claim_on=None, effort=None, profile="lens",
-                  copy=None):
+                  copy=None, model_id=None):
     """Headless Claude in a seeded RunDir, persona injected, inherited credentials stripped.
 
     `claim_on=(cascade_dir, node_id)` names the record the agent lands its outcome on; it is moved to
@@ -518,19 +539,12 @@ def launch_claude(persona, prompt_path, log_path, claim_on=None, effort=None, pr
         if err:
             print(f"WARN {err}", flush=True)
     rundir, sysprompt, spath, mpath = seed_rundir(persona, profile=profile, copy=copy)
-    env = dict(os.environ)
-    # BOTH, per the documented precedence: /login ranks LAST, below ANTHROPIC_AUTH_TOKEN and
-    # ANTHROPIC_API_KEY, and under `-p` a present key is used with NO approval prompt — silently on
-    # API billing. `--bare` is never passed for the same reason: it refuses OAuth outright.
-    env.pop("ANTHROPIC_API_KEY", None)
-    env.pop("ANTHROPIC_AUTH_TOKEN", None)
-    # A LENS THAT CANNOT RUN THE SUITE IS A READING LENS. Pin the STANDING gate dir (DL-167: reused,
-    # never `mktemp -d`) so no agent writes the workspace `target/` out from under anyone.
-    env["CARGO_TARGET_DIR"] = env.get("CASCADE_GATE_DIR", "/private/tmp/hylla-gate")
+    model_id = model_id or routing.MODELS["opus"]["model"]
+    env = claude_env(model_id)
     log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
         ["claude", "-p", open(prompt_path, encoding="utf-8").read(),
-         "--model", "opus", "--effort", effort or persona_effort(persona), "--output-format", "json",
+         "--model", model_id, "--effort", effort or persona_effort(persona), "--output-format", "json",
          "--append-system-prompt-file", sysprompt,
          "--add-dir", REPO]
         + (["--add-dir", copy] if copy else [])
@@ -552,17 +566,39 @@ class Launch:
         self.job, self.err, self.dry = job, err, dry
 
 
-def dispatch_role(role, *, d, rel, node, rec, own_id, note, tag, scratch, dry, mutates=(), runs=()):
+PLANNER_FALLBACK_MARK = "PLANNER-FALLBACK"
+RETRY_ROLES = frozenset({"planner", "investigate"}) | frozenset(LENS_ROLES)
+
+SCRUTINY_NOTE = (
+    " THIS PLAN WAS PRODUCED BY A FALLBACK PLANNER (its record carries a PLANNER-FALLBACK comment), so it "
+    "gets heightened scrutiny: re-derive EVERY cited path, symbol and line against the bytes; check every "
+    "ownership claim, blocked_by edge, sizing figure and falsifier; run every test selection; and treat any "
+    "claim you could not verify as a finding, never as a pass.")
+
+
+def planner_fell_back(rec):
+    return any(PLANNER_FALLBACK_MARK in str(c.get("body") or "") for c in (rec.get("comments") or []))
+
+
+def dispatch_role(role, *, d, rel, node, rec, own_id, note, tag, scratch, dry, mutates=(), runs=(),
+                  force_route=None):
     """Resolve `role` through routing, render its brief, and launch it on the routed model.
 
     ONE path for every role, so the model, effort and fallback are data rather than five hard-coded
     call sites. A lens gets its own mutation copy; a builder on Claude gets the edit profile; a builder
-    on codex is landed from its capture.
+    on codex is landed from its capture. `force_route` is the fallback a failed run is retried on.
     """
+    base_note = note
     try:
-        route = routing.resolve(role, rec, routes=ROUTES)
+        route = force_route or routing.resolve(role, rec, routes=ROUTES)
     except routing.RouteError as e:
         return Launch(err=f"route refused: {e}")
+    # A PLAN A FALLBACK PLANNER WROTE IS GRADED HARDER: both plan lenses at xhigh with a line-by-line
+    # brief, unless an explicit route pinned their effort.
+    if role in ("plan_proof", "plan_falsification") and planner_fell_back(rec):
+        pinned = ROUTES.get(role, (None, None))[1]
+        route = dict(route, effort=pinned or "xhigh")
+        note = note + SCRUTINY_NOTE
     flags = brief_flags(role, route["runner"])
     if dry:
         bp, err = render_brief(rel, node, flags, scratch, note, tag=tag)
@@ -592,14 +628,60 @@ def dispatch_role(role, *, d, rel, node, rec, own_id, note, tag, scratch, dry, m
     else:
         log = prefix + ".claude.json"
         proc, rundir = launch_claude(claude_persona(role, node, rec), bp, log,
-                                     effort=route["effort"],
+                                     effort=route["effort"], model_id=route["model_id"],
                                      profile="builder" if role == "builder" else "lens", copy=copy)
         job = Job(role, node, route["model"], proc, rundir, log, mutates=mutates, runs=runs)
         capture = log
     job.copy = copy
     job.route = route
     job.capture = capture
+    job.spec = dict(role=role, d=d, rel=rel, node=node, rec=rec, own_id=own_id, note=base_note, tag=tag,
+                    scratch=scratch, mutates=mutates, runs=runs)
     return Launch(job=job)
+
+
+def run_failure(job):
+    """Why a finished run produced no usable work on its routed model, or None when it did.
+
+    Claude: an error result, or a usage report that does not name the model the run was sent to — a
+    run that quietly landed on another model is a failed route, not a result. Codex: an error event,
+    or a capture with no agent message.
+    """
+    route = job.route or {}
+    if route.get("runner") == "claude":
+        try:
+            with open(job.capture, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError, TypeError):
+            return "no readable result log"
+        used = sorted((data.get("modelUsage") or {}).keys())
+        if data.get("is_error"):
+            return f"error result: {str(data.get('result') or '')[:120]}"
+        if route.get("model_id") not in used:
+            return f"ran on {used or 'no model'} instead of {route.get('model_id')}"
+        stray = [m for m in used if m != route.get("model_id")]
+        if stray:
+            return f"also ran {stray} beside {route.get('model_id')}"
+        return None
+    try:
+        with open(job.capture, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except (OSError, TypeError):
+        return "no readable capture"
+    if any('"type":"error"' in ln or '"type":"turn.failed"' in ln for ln in lines):
+        return "codex error event in capture"
+    return None if last_agent_message(job.capture) else "no agent message in capture"
+
+
+def mark_planner_fallback(cascade_dir, node, route, reason):
+    """Record on the planner node that its plan came from a fallback, so both plan lenses grade harder."""
+    ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    body = (f"{PLANNER_FALLBACK_MARK}: this node was planned on {route['model_id']} at {route['effort']} "
+            f"effort, the declared fallback, because {reason}. Its plan-QA lenses run at heightened scrutiny.")
+    r = subprocess.run([sys.executable, "-B", os.path.join(SKILL, "node.py"), "comment", cascade_dir,
+                        "--id", node, "--author", "supervisor", "--ts", ts, "--body", body],
+                       capture_output=True, text=True, cwd=REPO)
+    return None if r.returncode == 0 else (r.stdout + r.stderr).strip()[-160:]
 
 
 def render_brief(cascade_rel, node, persona_flag, scratch, note, tag="x"):
@@ -883,30 +965,53 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
             continue
 
         time.sleep(POLL_SECONDS)
-        still = []
+        still, relaunched = [], []
         for j in running:
             if j.done():
                 row = {"node": j.node, "kind": j.kind, "rc": j.proc.returncode,
                        "elapsed_s": round(time.time() - j.started)}
-                if getattr(j, "land_build", None) and j.proc.returncode == 0:
-                    row["landed"] = land_builder_outcome(*j.land_build)
-                if getattr(j, "regrade", None) and j.proc.returncode == 0:
-                    row["regrade"] = regrade_after_repair(*j.regrade)
-                    forget_graded_round(j.node, row["regrade"], launched)
-                hit = usage_limit(j.log)
-                if hit:
-                    row["limit"] = hit
-                    limit_hit = limit_hit or hit
                 if j.route:
                     row["route"] = f"{j.route['model']}@{j.route['effort']}"
-                finished.append(row)
+                failure = run_failure(j) if j.route and j.capture else None
+                # A FAILED PRIMARY RETRIES ON THE DECLARED FALLBACK, for the roles that write only
+                # records or a copy. A builder is not retried: a dead builder may have left partial
+                # edits in the live tree, and a second builder over them is a human's call.
+                retry = None
+                if (failure and j.spec and j.spec["role"] in RETRY_ROLES and not j.route["fallback"]):
+                    retry = routing.fallback_of(j.spec["role"], j.route)
                 if j.rundir and os.path.isdir(j.rundir):
                     shutil.rmtree(j.rundir, ignore_errors=True)
                 if j.copy:
                     copies.remove_copy(j.copy)
+                if retry:
+                    row["failed_route"] = failure
+                    res = dispatch_role(dry=False, force_route=retry, **j.spec)
+                    if res.job:
+                        res.job.fallback_reason = failure
+                        relaunched.append(res.job)
+                        row["retried_on"] = f"{retry['model']}@{retry['effort']}"
+                    else:
+                        row["retry_failed"] = res.err
+                else:
+                    if failure:
+                        row["failed_route"] = failure
+                    if getattr(j, "land_build", None) and j.proc.returncode == 0 and not failure:
+                        row["landed"] = land_builder_outcome(*j.land_build)
+                    if getattr(j, "regrade", None) and j.proc.returncode == 0 and not failure:
+                        row["regrade"] = regrade_after_repair(*j.regrade)
+                        forget_graded_round(j.node, row["regrade"], launched)
+                    if (not failure and j.spec and j.spec["role"] == "planner" and j.route
+                            and j.route["fallback"]):
+                        why = getattr(j, "fallback_reason", None) or "the primary route was declared unavailable"
+                        row["fallback_marked"] = mark_planner_fallback(j.spec["d"], j.node, j.route, why) or "ok"
+                    hit = usage_limit(j.log)
+                    if hit:
+                        row["limit"] = hit
+                        limit_hit = limit_hit or hit
+                finished.append(row)
             else:
                 still.append(j)
-        running[:] = still
+        running[:] = still + relaunched
 
     write_status(status_path, state)
     return state, stop_reason

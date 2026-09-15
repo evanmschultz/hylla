@@ -180,6 +180,22 @@ supervise.py --route all=opus --route build_falsification=sol …           # ar
 CASCADE_CODEX_EXHAUSTED=1 supervise.py …                                  # codex roles → fallback
 ```
 
+**The supervisor resolves the route, not the agent.** It reads `CASCADE_ROUTE` and `--route` in its
+own process before launching, then passes the model and effort on the agent's command line. So it
+does not matter that agents run headless in a RunDir or a mutation copy; they never read the variable.
+Scope follows the shell: `--route` or `VAR=… supervise.py` is one run; `export CASCADE_ROUTE=…` holds
+for every run in that shell until you `unset` it.
+
+**Planners scale with the plan (DL-330).** A routine planner is astra; a COMPLEX one (risky, a cascade
+root, or 6+ acceptance clauses) is `claude-fable-5-1` at high/xhigh, headless in a RunDir and never
+through the built-in Agent tool. Claude models are pinned by full id — the fallback is `claude-opus-5`,
+never the `opus` alias and never Opus 4.8. Every Claude run pins the CLI's background helper to the
+run's own model (otherwise Haiku runs silently) and is checked against `modelUsage` when it finishes:
+a run that errored or ran on any other model is a failed route. A failed planner or lens retries once
+on its declared fallback (a builder is reported, never retried over its partial edits). **A plan that
+came from a fallback is marked `PLANNER-FALLBACK` on its record, and both its plan lenses then run at
+xhigh with a brief that re-derives every anchor, edge, sizing figure and falsifier.**
+
 An unknown role, model or effort REFUSES. A routed fallback states its model family on line 1.
 **Every lens is issued its own mutation copy** (`copies.py`, methodology §6.3); for a manual Agent-tool
 lens run `python3 -B .claude/skills/cascade/copies.py make <label>` first, name the path in the note,

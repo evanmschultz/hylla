@@ -18,16 +18,21 @@ past COMPLEX_LOC, or more than COMPLEX_FILES production files).
 
 import os
 
+# CLAUDE MODELS ARE PINNED TO FULL IDS. The `opus` alias resolves to whatever the CLI treats as
+# current, and a fallback that silently lands on an older Opus is exactly the failure a pinned id
+# refuses. Fable runs only headless in a RunDir, never as a built-in Agent-tool subagent.
 MODELS = {
     "sol": {"runner": "codex", "model": "gpt-5.6-sol"},
     "astra": {"runner": "codex", "model": "gpt-6-astra"},
-    "opus": {"runner": "claude", "model": "opus"},
+    "opus": {"runner": "claude", "model": "claude-opus-5"},
+    "fable": {"runner": "claude", "model": "claude-fable-5-1"},
 }
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
+# A role may name a `complex` model, taken instead of `primary` when the record is complex.
 ROLES = {
-    "planner": {"primary": "astra", "fallback": "opus"},
+    "planner": {"primary": "astra", "complex": "fable", "fallback": "opus"},
     "plan_falsification": {"primary": "sol", "fallback": "opus"},
     "plan_proof": {"primary": "opus", "fallback": "opus"},
     "builder": {"primary": "sol", "fallback": "opus"},
@@ -41,7 +46,8 @@ ROLES = {
 EFFORT = {
     ("planner", "astra"): ("low", "medium"),
     ("planner", "sol"): ("medium", "high"),
-    ("planner", "opus"): ("medium", "high"),
+    ("planner", "fable"): ("high", "xhigh"),
+    ("planner", "opus"): ("medium", "xhigh"),
     ("plan_falsification", "sol"): ("medium", "high"),
     ("plan_falsification", "astra"): ("medium", "high"),
     ("plan_falsification", "opus"): ("medium", "high"),
@@ -61,6 +67,7 @@ EFFORT = {
 
 COMPLEX_LOC = 200
 COMPLEX_FILES = 3
+COMPLEX_ACCEPTANCE = 6
 
 
 class RouteError(ValueError):
@@ -73,6 +80,14 @@ def is_risky(rec):
     s = rec.get("sizing") or {}
     return ((s.get("prod_loc") or 0) > COMPLEX_LOC or (s.get("test_loc") or 0) > COMPLEX_LOC
             or (s.get("prod_files") or 0) > COMPLEX_FILES)
+
+
+def is_complex(role, rec):
+    """A planner is complex when risky, a cascade root, or carrying COMPLEX_ACCEPTANCE+ clauses."""
+    if is_risky(rec):
+        return True
+    return role == "planner" and (rec.get("structural_type") == "cascade"
+                                  or len(rec.get("acceptance") or []) >= COMPLEX_ACCEPTANCE)
 
 
 def parse_spec(spec):
@@ -114,15 +129,30 @@ def resolve(role, rec, routes=None, environ=None):
         raise RouteError(f"unknown role {role!r}")
     env = os.environ if environ is None else environ
     routes = routes or {}
-    model, pinned = ROLES[role]["primary"], None
+    spec = ROLES[role]
+    complex_ = is_complex(role, rec)
+    default = spec["complex"] if complex_ and "complex" in spec else spec["primary"]
+    model, pinned = default, None
     if role in routes:
         model, pinned = routes[role]
     elif env.get("CASCADE_CODEX_EXHAUSTED") == "1" and MODELS[model]["runner"] == "codex":
-        model = ROLES[role]["fallback"]
+        model = spec["fallback"]
     pair = EFFORT.get((role, model))
     if pair is None and not pinned:
         raise RouteError(f"no effort declared for role {role!r} on model {model!r}; pin one with "
                          f"{role}={model}@<effort>")
-    effort = pinned or (pair or ("", ""))[1 if is_risky(rec) else 0]
+    effort = pinned or (pair or ("", ""))[1 if complex_ else 0]
     return {"model": model, "runner": MODELS[model]["runner"], "model_id": MODELS[model]["model"],
-            "effort": effort, "fallback": model != ROLES[role]["primary"]}
+            "effort": effort, "fallback": model == spec["fallback"] and model != default,
+            "complex": complex_}
+
+
+def fallback_of(role, route):
+    """The route to retry on when `route`'s model could not run: the role's declared fallback."""
+    model = ROLES[role]["fallback"]
+    if model == route["model"]:
+        return None
+    pair = EFFORT.get((role, model))
+    return {"model": model, "runner": MODELS[model]["runner"], "model_id": MODELS[model]["model"],
+            "effort": pair[1 if route.get("complex") else 0], "fallback": True,
+            "complex": route.get("complex", False)}

@@ -28,7 +28,29 @@ big = {"id": "B", "sizing": {"prod_loc": 400}}
 # DEFAULTS: primaries from HYLLA §5, effort scaled by risk.
 p = routing.resolve("planner", routine, environ={})
 checks.append(("planner defaults to astra at low", (p["model"], p["effort"], p["fallback"]) == ("astra", "low", False)))
-checks.append(("risky planner runs astra at medium", routing.resolve("planner", risky, environ={})["effort"] == "medium"))
+rp = routing.resolve("planner", risky, environ={})
+checks.append(("a risky planner runs Fable 5.1 by pinned id at xhigh",
+               (rp["model"], rp["model_id"], rp["runner"], rp["effort"], rp["fallback"])
+               == ("fable", "claude-fable-5-1", "claude", "xhigh", False)))
+checks.append(("a cascade root planner is complex and runs Fable",
+               routing.resolve("planner", {"structural_type": "cascade"}, environ={})["model"] == "fable"))
+checks.append(("a planner with six acceptance clauses is complex",
+               routing.resolve("planner", {"acceptance": ["a"] * 6}, environ={})["model"] == "fable"
+               and routing.resolve("planner", {"acceptance": ["a"] * 5}, environ={})["model"] == "astra"))
+checks.append(("complexity rules apply to planners only",
+               routing.resolve("builder", {"structural_type": "cascade"}, environ={})["model"] == "sol"))
+fbk = routing.fallback_of("planner", rp)
+checks.append(("Fable's fallback is Opus 5 by pinned id, never an alias",
+               (fbk["model"], fbk["model_id"], fbk["fallback"], fbk["effort"]) == ("opus", "claude-opus-5", True, "xhigh")))
+checks.append(("a route already on its fallback has no further fallback",
+               routing.fallback_of("planner", fbk) is None))
+checks.append(("exhausted codex leaves a complex Fable planner on Fable",
+               routing.resolve("planner", risky, environ={"CASCADE_CODEX_EXHAUSTED": "1"})["model"] == "fable"))
+checks.append(("exhausted codex sends a routine planner to Opus 5 as a fallback",
+               (lambda r: (r["model_id"], r["fallback"]))(routing.resolve("planner", routine, environ={"CASCADE_CODEX_EXHAUSTED": "1"}))
+               == ("claude-opus-5", True)))
+checks.append(("no Claude model is an alias",
+               all(m["model"].startswith("claude-") for m in routing.MODELS.values() if m["runner"] == "claude")))
 b = routing.resolve("builder", routine, environ={})
 checks.append(("builder defaults to sol at medium", (b["model"], b["runner"], b["effort"]) == ("sol", "codex", "medium")))
 checks.append(("a complex droplet counts as risky", routing.resolve("builder", big, environ={})["effort"] == "high"))
@@ -65,8 +87,9 @@ checks.append(("an undeclared role/model pair without a pin refuses",
                refuses(lambda: routing.resolve("plan_proof", routine, routes=routing.parse_spec("plan_proof=astra"), environ={}))))
 
 # EVERY DEFAULT AND FALLBACK HAS A DECLARED EFFORT PAIR.
-checks.append(("every role's primary and fallback carry an effort pair",
-               all((role, spec[k]) in routing.EFFORT for role, spec in routing.ROLES.items() for k in ("primary", "fallback"))))
+checks.append(("every role's primary, complex and fallback models carry an effort pair",
+               all((role, spec[k]) in routing.EFFORT for role, spec in routing.ROLES.items()
+                   for k in ("primary", "complex", "fallback") if k in spec)))
 
 # DRIFT: the primaries match HYLLA.md §5's role table.
 hylla = (HERE.parent.parent.parent / "HYLLA.md").read_text(encoding="utf-8")

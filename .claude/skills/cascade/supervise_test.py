@@ -239,6 +239,57 @@ with tempfile.TemporaryDirectory() as _t:
     checks.append(("dry dispatch of a missing node reports the brief refusal", bool(res.err) and res.job is None))
 supervise.ROUTES.clear()
 
+# MODEL CHECK: a run that did not run on its routed model is a failed route, not a result.
+class _J:
+    def __init__(self, route, capture):
+        self.route, self.capture = route, capture
+
+
+opus5 = {"runner": "claude", "model_id": "claude-opus-5", "model": "opus", "effort": "high", "fallback": True}
+with tempfile.TemporaryDirectory() as _t:
+    def _cap(obj, name):
+        p = os.path.join(_t, name)
+        pathlib.Path(p).write_text(json.dumps(obj) if not isinstance(obj, str) else obj)
+        return p
+    checks.append(("a run on its routed model passes the model check",
+                   supervise.run_failure(_J(opus5, _cap({"result": "ok", "modelUsage": {"claude-opus-5": {}}}, "a.claude.json"))) is None))
+    checks.append(("a fallback that landed on Opus 4.8 fails the model check",
+                   "instead of claude-opus-5" in (supervise.run_failure(_J(opus5, _cap(
+                       {"result": "ok", "modelUsage": {"claude-opus-4-8": {}}}, "b.claude.json"))) or "")))
+    checks.append(("a stray helper model beside the routed one fails",
+                   "also ran" in (supervise.run_failure(_J(opus5, _cap(
+                       {"result": "ok", "modelUsage": {"claude-opus-5": {}, "claude-haiku-4-5-20251001": {}}}, "c.claude.json"))) or "")))
+    checks.append(("an error result fails",
+                   "error result" in (supervise.run_failure(_J(opus5, _cap({"is_error": True, "result": "limit"}, "d.claude.json"))) or "")))
+    sol = {"runner": "codex", "model_id": "gpt-5.6-sol", "model": "sol", "effort": "high", "fallback": False}
+    checks.append(("a codex capture with an error event fails",
+                   "error event" in (supervise.run_failure(_J(sol, _cap('{"type":"turn.failed"}\n', "e.jsonl"))) or "")))
+    checks.append(("a codex capture with a report passes",
+                   supervise.run_failure(_J(sol, _cap('{"type":"item.completed","item":{"text":"VERDICT: SUPPORTED"}}\n', "f.jsonl"))) is None))
+
+    # FALLBACK MARKER: written on the planner record, then read back as heightened scrutiny.
+    _cd = pathlib.Path(_t) / "fx2"
+    _cd.mkdir()
+    subprocess.run([sys.executable, "-B", str(pathlib.Path(supervise.SKILL) / "node.py"), "create", str(_cd),
+                    "--id", "PL", "--cascade", "fx2", "--structural-type", "segment", "--kind", "plan",
+                    "--title", "t", "--objective", "o", "--acceptance", "a"], capture_output=True, text=True, check=True)
+    err = supervise.mark_planner_fallback(str(_cd), "PL", opus5, "claude-fable-5-1 returned an error result")
+    rec_pl = json.loads((_cd / "PL.json").read_text())
+    checks.append(("the fallback marker lands on the planner record naming the model and the reason",
+                   err is None and supervise.planner_fell_back(rec_pl)
+                   and any("claude-opus-5" in c["body"] and "fable" in c["body"] for c in rec_pl["comments"])))
+    checks.append(("a record without the marker is not treated as a fallback plan", not supervise.planner_fell_back({"comments": []})))
+    supervise.ROUTES.clear()
+    dry_lens = supervise.dispatch_role("plan_falsification", d=str(_cd), rel=str(_cd), node="PL", rec=rec_pl,
+                                       own_id="PL-plan-qa-falsification", note="n", tag="t", scratch=_t, dry=True)
+    checks.append(("a fallback plan's lens is routed at xhigh", "@xhigh" in (dry_lens.dry or "")))
+
+# HELPER MODEL PIN: the headless environment strips credentials and pins the helper to the run's model.
+_env = supervise.claude_env("claude-fable-5-1", base={"ANTHROPIC_API_KEY": "k", "PATH": "/bin"})
+checks.append(("claude env strips the API key and pins the helper model to the run's model",
+               "ANTHROPIC_API_KEY" not in _env and _env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "claude-fable-5-1"
+               and _env["ANTHROPIC_SMALL_FAST_MODEL"] == "claude-fable-5-1"))
+
 # A HEADLESS CLAUDE LOG YIELDS ITS REPORT THE SAME WAY A CODEX CAPTURE DOES.
 with tempfile.TemporaryDirectory() as _t:
     _cl = os.path.join(_t, "x.claude.json")
