@@ -1835,6 +1835,16 @@ RESULTS = [
                     edit(d, "PC-B1.json", lambda n: n.__setitem__("kind", "plan")),
                     edit(d, "PC-B2.json", lambda n: n.__setitem__("kind", "plan"))),
          absent="PC-B1 and PC-B2: both build"),
+    # A RESEARCH node reads the files it names; it cannot contend for their bytes.
+    case("a research node sharing a builder's path is not a byte collision", "RED",
+         lambda d: (_share("PC-B1", "PC-B2")(d),
+                    edit(d, "PC-B1.json", lambda n: n.__setitem__("kind", "research"))),
+         absent="PC-B1 and PC-B2: both build"),
+    # CONTROL: a probe executes, so the same share against a probe stays raised.
+    case("a probe sharing a builder's path is still flagged", "RED",
+         lambda d: (_share("PC-B1", "PC-B2")(d),
+                    edit(d, "PC-B1.json", lambda n: n.__setitem__("kind", "probe"))),
+         needle="PC-B1 and PC-B2: both build 'crates/hylla-model/src/lib.rs' with NO blocker"),
     # THE PLAN-TIME GUARD. Every node pending is the state the check was written for, and the
     # reference cascade is exactly that: six builders, no shared path, nothing suppressed.
     case("[N45] an all-pending cascade is untouched", "GREEN",

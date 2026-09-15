@@ -778,7 +778,10 @@ sweep(rule_paths_entry_is_one_file, sort=True)
 # a segment ordered behind a target without that target's twins puts its future children in the
 # same collision. Ancestor/descendant pairs are excluded below — a parent overlapping its own
 # child is the normal case, not a contention.
-_WRITER_KINDS = ("build", "audit", "probe", "human-verify", "research", "retro", "plan")
+# RESEARCH IS NOT A WRITER. The persona is read-only and its `paths` name what it READS, so counting
+# it made every planner that listed its research inputs collide with that research — 367 false pairs
+# in one cascade, burying the real ones.
+_WRITER_KINDS = ("build", "audit", "probe", "human-verify", "retro", "plan")
 _shares = {}
 
 
