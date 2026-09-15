@@ -39,6 +39,47 @@ READ_ONLY_GIT = frozenset({
 SHELL_WRITE = re.compile(r"(^|[\s;&|])(sed\s+-i|tee\b|dd\b)|>>?\s*[^\s&|]", re.I)
 
 
+QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+
+# THE PROFILE IS SEEDED INTO THE HOOK COMMAND by the supervisor, per launch.
+#   lens    (default) may write only outside the repository (its verdict under scratch) and inside
+#           CASCADE_GATE_COPY, the isolated clone it mutates — never the live tree.
+#   builder may write code inside the repository, but never a cascade record, the tooling under
+#           .claude, or git metadata; records go through node.py and git is the orchestrator's.
+BUILDER_DENIED = ("docs/cascades", ".claude", ".git")
+
+
+def _inside(path, root):
+    root = os.path.realpath(root)
+    return path == root or path.startswith(root + os.sep)
+
+
+def file_write_refusal(resolved, environ=None):
+    """None when the profile allows writing `resolved`, else the reason it is refused."""
+    env = os.environ if environ is None else environ
+    profile = env.get("CASCADE_GATE_PROFILE", "lens")
+    repo = os.path.realpath(REPO)
+    if profile == "builder":
+        if not _inside(resolved, repo):
+            return None
+        rel = os.path.relpath(resolved, repo)
+        for prefix in BUILDER_DENIED:
+            if rel == prefix or rel.startswith(prefix + os.sep):
+                return (f"a builder writes code, never `{prefix}` — records go through `node.py` "
+                        f"and git is the orchestrator's")
+        return None
+    if profile != "lens":
+        return f"unknown CASCADE_GATE_PROFILE {profile!r}"
+    copy = env.get("CASCADE_GATE_COPY", "")
+    if copy and _inside(resolved, copy):
+        return None
+    if _inside(resolved, repo):
+        return ("inside the live repository. A lens mutates only its isolated copy"
+                + (f" at {copy}" if copy else " (none was issued to this run)")
+                + " and records its verdict through `node.py`.")
+    return None
+
+
 def deny(reason: str) -> None:
     print(json.dumps({
         "hookSpecificOutput": {
@@ -57,19 +98,12 @@ def main() -> None:
     payload = json.loads(raw)
     tool = payload.get("tool_name")
 
-    # A LENS WRITES TO SCRATCH AND NOWHERE ELSE. `Write` has to stay allowed — the verdict is a
-    # file — but an allowed `Write` reaches any path, INCLUDING this gate and the hooks that
-    # declare it. Denying `Edit` by name does not cover that, and a gate a lens can overwrite is
-    # not a gate. Cascade records have their own reason: `node.py` is the sole write path, so a
-    # direct `.json` write is refused there too and would be laundering it to come through here.
     if tool in FILE_TOOLS:
         target = (payload.get("tool_input") or {}).get("file_path") or ""
         if target:
-            resolved = os.path.realpath(os.path.expanduser(target))
-            if resolved.startswith(os.path.realpath(REPO) + os.sep):
-                deny(f"rundir_gate: {tool} targets {target}, inside the repository. A lens writes "
-                     f"its verdict to its scratch directory and records it through `node.py` — "
-                     f"nothing in the tree is yours to write.")
+            refusal = file_write_refusal(os.path.realpath(os.path.expanduser(target)))
+            if refusal:
+                deny(f"rundir_gate: {tool} targets {target}: {refusal}")
         return
 
     if tool != "Bash":
@@ -78,7 +112,9 @@ def main() -> None:
     if not cmd.strip():
         return
 
-    if SHELL_WRITE.search(cmd):
+    # QUOTED TEXT IS AN ARGUMENT, NOT A REDIRECT. A planner's `node.py create --objective "a -> b"`
+    # carries a `>` that matched the redirect pattern and was denied, stranding the record write.
+    if SHELL_WRITE.search(QUOTED.sub("''", cmd)):
         deny("rundir_gate: shell-mediated file write. Use the Write tool, which leaves an auditable "
              "row; `node.py` is the only path that may write a cascade record.")
 

@@ -836,40 +836,40 @@ elimination search yourself with the constraints relaxed — case folded, scope 
 tree, punctuation loosened. A survivor is a finding against the droplet AND against the acceptance
 clause that let it survive.
 
-### 6.3 NO QA PERSONA CAN RUN A MUTATION — so never dispatch one to
+### 6.3 BOTH QA LENSES RUN MUTATIONS — IN THEIR OWN COPY, NEVER THE LIVE TREE (DL-329)
 
 §6.1 makes mutation the only way to prove an assertion DISCRIMINATES: break the thing it claims to
 lock, watch it go red. §5 makes a builder's self-reported mutation output a CLAIM to check rather
-than evidence. Compose those and the obvious dispatch is "QA twin, re-run the mutation yourself."
+than evidence. So the lens re-runs the mutation itself — proof and falsification alike, whatever
+model family the routing picked.
 
-**That dispatch is unassignable, and it fails at the persona boundary rather than at the work.**
-`cas_rs_qa_proof` and `cas_rs_qa_falsification` are READ-ONLY BY CONSTRUCTION — no `Edit`, no
-`Write`. Applying a mutation is a file write. A QA twin handed that instruction can only report
-BLOCKED, or reach for a shell write vector its constitution forbids. **MEASURED:** a proof twin
-returned `BLOCKED-NO-EDIT-TOOL` on exactly this, correctly refusing the `sed`/heredoc workaround,
-after an orchestrator brief marked the mutation re-run MANDATORY.
+**WHERE IT MUTATES IS THE WHOLE RULE.** Each lens dispatch is issued its OWN isolated copy by
+`.claude/skills/cascade/copies.py`: an APFS clone of the tree minus `.git`, `target` and
+`graphify-out`, taken at dispatch and deleted when the lens finishes (a supervisor start sweeps any
+left by a crash). The lens applies the mutation there, runs the clause's own command there, pastes the
+red, names the assertion that caught it, and restores. It never edits the live repository — the
+property that made read-only QA worth keeping, now kept by a boundary instead of by denying the tool.
 
-**Read-only QA is a property worth keeping** — it is why a QA verdict cannot quietly reshape the code
-it grades. The defect is the dispatch, not the persona.
+**WHY A CLONE AND NEVER A GIT WORKTREE.** `git worktree add` writes metadata into the real repository
+that outlives a killed job, and this worktree's `.git` is a FILE pointing at the bare repository's
+per-worktree state, so a copied `.git` would share the real index. A clone without `.git` touches git
+not at all, so deleting the directory leaves no trace.
 
-**So mutation evidence is obtained one of two ways, and the orchestrator picks deliberately:**
+**WHY EACH LENS HAS ITS OWN COPY.** Two lenses mutating one tree observe each other's mutations —
+measured 2026-09-08, a proof twin watched four falsifier mutations land and was one step from a false
+BLOCKING. Separate copies make the pair launch together without that hazard, and neither can collide
+with a builder working the live tree.
 
-1. **A separate re-verification dispatch on a BUILD persona**, whose entire mandate is: apply, run,
-   capture literal output, revert, prove the tree clean. It fixes nothing and improves nothing — a
-   mutation dispatch that also "tidies" the test has destroyed the evidence it was sent for. Require
-   `git status --porcelain` plus `git diff -- crates/` as the revert proof. This is the strong form,
-   and it is the one to use when the assertion carries the droplet's whole claim.
-2. **Static discrimination analysis by the QA twin**, which is genuinely weaker and must be LABELLED
-   weaker. The twin reads the assertion, names what would have to change for it to go red, and marks
-   the conclusion SUSPECTED rather than VERIFIED. A twin doing this must say it did not execute.
+**With no copy issued** — a manual Agent-tool dispatch that skipped `copies.py make` — the lens reports
+the mutation as OWED. It never reasons a mutation and calls it verified; a static argument is labelled
+SUSPECTED.
 
-**What the QA twin owes either way:** the twin is still the right lens for *designing* the mutation
-that would survive. A builder mutates what it already thought about; the falsifying question — *is
-there a THIRD mutation both of these survive?* — is exactly what a twin is for. Have the twin
-propose it and a build persona execute it.
+**The rundir gate enforces the location** (`CASCADE_GATE_PROFILE=lens` plus `CASCADE_GATE_COPY`): a lens
+`Edit`/`Write` inside the live repository is refused; inside its copy or its scratch it is allowed.
 
-**Falsifiable:** any brief instructing a `cas_*_qa_*` persona to edit, mutate, patch or revert a
-file. Any node whose mutation evidence traces only to the builder that wrote the test.
+**Falsifiable:** a lens edit that lands in the live repository; a lens verdict whose mutation evidence
+traces only to the builder; a mutation copy surviving its job; any git worktree or branch created to
+host a lens mutation.
 
 ### 5.3b THE VERDICT KEYS ON **BLOCKING** — a graded finding set must not collapse into a binary refusal (measured 2026-09-01)
 

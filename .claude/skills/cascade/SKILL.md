@@ -168,12 +168,22 @@ Per HYLLA.md §5, before accepting ANY delegated result:
   an error to `rg`. Confirm the result key you grep for exists in that tool's output — the drivers
   report `setup_errors`, and a check for `validation_errors` reports every clean run as dirty.
 
-**Cross-family is mandatory on RISKY. FALSIFICATION SPLITS BY PHASE (DL-317): `gpt-6-astra` takes
-PLAN-QA, `gpt-5.6-sol` keeps BUILD-QA** (HIGH on RISKY, MEDIUM routine). **Cross-family decides the
-exception: where the PLANNER was astra, its plan-QA falsification goes to Sol or Opus instead** —
-DL-140's blind spot is about the PAIR, and the verdict's first line names both families so a
-same-family pair is visible rather than inferred. Both are reached ONLY via headless `codex exec` —
-NOT the Agent tool; swap `-m` for the phase:
+**WHICH MODEL RUNS EACH ROLE IS ROUTED, NEVER TYPED (DL-329).** `.claude/skills/cascade/routing.py`
+holds HYLLA §5's role table as data — planner astra, falsification Sol in both phases, proof Opus,
+builder Sol, investigate Opus, each with Opus as the declared fallback — and sets effort from the
+record: ROUTINE vs RISKY (`risky: true`, or sizing past the complexity bound). `supervise.py` launches
+every role through it. Change a dispatch at call time, never by editing the table:
+
+```
+CASCADE_ROUTE="builder=opus,plan_falsification=opus@high" supervise.py …   # environment
+supervise.py --route all=opus --route build_falsification=sol …           # argument, wins
+CASCADE_CODEX_EXHAUSTED=1 supervise.py …                                  # codex roles → fallback
+```
+
+An unknown role, model or effort REFUSES. A routed fallback states its model family on line 1.
+**Every lens is issued its own mutation copy** (`copies.py`, methodology §6.3); for a manual Agent-tool
+lens run `python3 -B .claude/skills/cascade/copies.py make <label>` first, name the path in the note,
+and `copies.py remove <path>` after. Codex agents are reached through `run_sol.sh`; its flag set is:
 
 ```
 CARGO_TARGET_DIR=/private/tmp/hylla-gate \

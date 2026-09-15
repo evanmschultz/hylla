@@ -751,7 +751,9 @@ every report/verdict/closing comment. No filler, no restating, no hedging.
 ## 5. Coordination model — common invariants
 
 - **MODEL POLICY (DL-140, dev-ruled 2026-08-04). This is the ONLY model policy; it lives here,
-  not in a runtime file.**
+  not in a runtime file.** `.claude/skills/cascade/routing.py` is its dispatch form and
+  `routing_test.py` fails when the two drift; per-call overrides (`CASCADE_ROUTE`, `--route`,
+  `CASCADE_CODEX_EXHAUSTED=1`) change a dispatch, never this policy (DL-329).
 
 ```toon
 roles[10]{role,model,notes}:
@@ -810,14 +812,12 @@ BANNED[1]: "NEVER haiku or luna; fable is retired (DL-148). No sonnet carve-out 
   "pass" is not authoritative: parent verifies real bytes, diffs, named test/probe output;
   missing required edits/tests = did not happen → re-dispatch. Zero graphify-first calls =
   process violation. Builders return plain text; do NOT give them output schemas (K5).
-- **QA PERSONAS ARE READ-ONLY BY DESIGN (DL-291 ratifies what `docs/CASCADE_METHODOLOGY.md` §6.3
-  already ruled; that section OWNS the rule and this bullet does not restate it).** The DISPATCH
-  consequence, which is what this file governs: **a "FALSIFIER, RUN AND OBSERVED RED" clause
-  addresses the BUILDER**, which holds `Edit` — or Sol via headless `codex exec`, outside the
-  persona gate. A twin's static discrimination is the weaker route and its conclusion is labelled
-  SUSPECTED, never VERIFIED (§6.3). **A brief asking an Opus twin to mutate is a defect in the
-  brief, not a failure by the twin.** The rival "a twin is a WRITER" doctrine in `check_nodes.py`
-  was never ratified and is VOID.
+- **BOTH QA LENSES RUN FALSIFIER MUTATIONS, IN ANY FAMILY, AND NEVER ON THE LIVE TREE (DL-329,
+  superseding DL-291's no-mutation clause; `docs/CASCADE_METHODOLOGY.md` §6.3 OWNS the mechanics).**
+  Each lens is issued its own isolated copy — a filesystem clone without `.git`, deleted when it
+  finishes — and breaks, runs and restores there. A lens still never edits the live repository, which
+  is the property DL-291 existed to keep. With no copy issued, a mutation is reported OWED, never
+  reasoned and called verified.
 - **ORCHESTRATOR DOC OUTPUT GETS THE SAME ADVERSARIAL QA AS A BUILDER DIFF (HARD, 2026-08-03).**
   Orchestrator's own writing to `docs/HANDOFF.md` §0-START, `HYLLA.md`, `CLAUDE.md`,
   `docs/MVP_DECISIONS_LOG.md` is NOT self-certifying. Before a handoff or governance edit is

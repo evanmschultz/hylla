@@ -97,7 +97,7 @@ IO_CLAUDE = """Read files with `Read`, search with `rg`. Never `cat`/`head`/`sed
 # §12 exists to prevent, and here nothing would catch it.
 IO_SHELL = """You have NO `Read`/`Edit`/`Write` tool — shell is your only file access, so READ with `sed -n`, `head`, or `rg`, and search with `rg`. That is expected here and is not the shell-I/O practice this project refuses elsewhere.
 
-**READING is permitted; WRITING through the shell is NOT.** No `sed -i`, no `tee`, no heredoc, no redirect that lands in the repository. A shell write fails SILENTLY when its pattern matches nothing, and nothing in your session would catch it. Never `python3 -c` or `python3 -B -c` in ANY form; a payload goes in a file run as `python3 -B <file>`.
+**READING is permitted; WRITING through the shell is NOT.** No `sed -i`, no `tee`, no heredoc, no redirect that lands in the repository. A falsifier mutation inside the isolated copy your dispatch names goes through `apply_patch`, which fails loud on a context mismatch. A shell write fails SILENTLY when its pattern matches nothing, and nothing in your session would catch it. Never `python3 -c` or `python3 -B -c` in ANY form; a payload goes in a file run as `python3 -B <file>`.
 
 A read may be TRUNCATED by output limits, so a span you quote can be silently short. Re-read a narrow range before quoting it as an anchor, and never build an absence claim on one read."""
 
@@ -216,7 +216,7 @@ disagreement is the signal. A REPAIR to an existing record goes through `node.py
 
 CODEX = """Lead with `VERDICT: SUPPORTED` or `VERDICT: REFUTED` on line one. Keep it short — earlier broad runs ran out of budget before reporting, so scope discipline beats breadth. Give each finding its own severity (BLOCKING / MAJOR / MINOR).
 
-You mutate NOTHING you do not restore in the same run. If you ran a falsifier mutation, revert it and confirm with `git status --short`."""
+You mutate NOTHING you do not restore in the same run. A lens mutates only inside the isolated copy its dispatch names, never the repository; a builder mutates only its declared paths. Revert every falsifier mutation, and confirm the repository is unchanged with `git status --short` run in the repository."""
 
 
 def para(title, body):
@@ -267,7 +267,9 @@ def render(rec, persona, note, cascade_dir, codex=False,
     elif kind in LENS_PREAMBLE:
         # The twin's own objective already opens with this preamble (twin_contract), so restating
         # it here would double it. Naming the lens is what the persona needs.
-        out.append(para("YOUR ROLE", f"You are the {kind} lens. You are READ-ONLY on code."))
+        out.append(para("YOUR ROLE", f"You are the {kind} lens. You never edit the live repository; "
+                                     f"your falsifier mutations happen only in the isolated copy "
+                                     f"your dispatch names."))
     elif persona == "lens":
         # RENDERING BY TARGET ID LEAVES A LENS WITH NO ROLE AT ALL. `kind` here is the TARGET's
         # kind — `plan` — so the branch above cannot fire, and a dispatcher that renders

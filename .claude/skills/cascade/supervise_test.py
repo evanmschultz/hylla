@@ -154,22 +154,6 @@ checks.append(("sibling of a proof round-2 lens",
 checks.append(("sibling of a falsification lens",
                sibling_lens("A-build-qa-falsification") == "A-build-qa-proof"))
 
-# A LAUNCHED FIRST LEG IS NEVER RELAUNCHED; one that ended without landing closes the pair.
-from supervise import first_leg_waiting  # noqa: E402
-
-class JobStub:
-    def __init__(self, node, kind):
-        self.node, self.kind = node, kind
-
-
-launched_set, fin = {("lens_sol", "N")}, []
-first_leg_waiting("N", "lens-sol", "lens_opus", [JobStub("N", "lens-sol")], launched_set, fin)
-checks.append(("running first leg: nothing closed, nothing reported",
-               ("lens_opus", "N") not in launched_set and fin == []))
-first_leg_waiting("N", "lens-sol", "lens_opus", [JobStub("OTHER", "lens-sol")], launched_set, fin)
-checks.append(("ended first leg with no outcome closes the pair and says so",
-               ("lens_opus", "N") in launched_set and len(fin) == 1))
-
 # A MINTED NEXT ROUND IS OFFERED AGAIN; a refused one is not.
 from supervise import forget_graded_round  # noqa: E402
 
@@ -206,22 +190,60 @@ with tempfile.TemporaryDirectory() as tmp:
                    land_builder_outcome(tmp, "N", os.path.join(tmp, "missing.jsonl"), tmp)
                    .startswith("not landed")))
 
-# CODEX EXHAUSTED: falsification routes to the declared Opus persona and says it cannot mutate.
+# ROUTED DISPATCH: brief shape and persona follow the routed runner; every lens gets a mutation copy.
+import json  # noqa: E402
 import supervise  # noqa: E402
 
-supervise.CODEX_OUT = False
-f_flags, f_note, f_persona = supervise.falsification_dispatch("X-plan-qa-falsification", "X", "/s")
-checks.append(("codex available: falsification stays on codex",
-               f_persona is None and "--codex" in f_flags and f_note == ""))
-supervise.CODEX_OUT = True
-f_flags, f_note, f_persona = supervise.falsification_dispatch("CE-FE-X-plan-qa-falsification", "CE-FE-X", "/s")
-checks.append(("codex out: FE falsification routes to the Opus FE persona without --codex",
-               f_persona == "cas_fe_qa_falsification" and "--codex" not in f_flags
-               and "DECLARED FALLBACK" in f_note and "SUSPECTED" in f_note
-               and "CE-FE-X-plan-qa-falsification" in f_note))
-checks.append(("codex out: Rust falsification routes to the Rust persona",
-               supervise.falsification_dispatch("R-f", "R", "/s")[2] == "cas_rs_qa_falsification"))
-supervise.CODEX_OUT = False
+checks.append(("codex lens brief carries --codex and its lens kind and phase",
+               supervise.brief_flags("build_falsification", "codex")
+               == ["--persona", "lens", "--codex", "--lens-kind", "qa-falsification", "--qa-phase", "build"]))
+checks.append(("claude proof brief carries no --codex",
+               supervise.brief_flags("plan_proof", "claude")
+               == ["--persona", "lens", "--lens-kind", "qa-proof", "--qa-phase", "plan"]))
+checks.append(("builder and planner briefs follow the runner",
+               supervise.brief_flags("builder", "claude") == ["--persona", "builder"]
+               and supervise.brief_flags("planner", "codex") == ["--persona", "planner", "--codex"]))
+checks.append(("claude personas by role and domain",
+               supervise.claude_persona("builder", "CE-FE-X", {}) == "cas_fe_build"
+               and supervise.claude_persona("plan_falsification", "R", {}) == "cas_rs_qa_falsification"
+               and supervise.claude_persona("investigate", "R", {"kind": "probe"}) == "cas_probe"))
+fb_route = {"model": "opus", "effort": "high", "fallback": True}
+lens_note = supervise.route_note("build_falsification", fb_route, "X-build-qa-falsification", "/scratch", "/tmp/cas-copy-x")
+checks.append(("a fallback lens note declares its route and its mutation copy",
+               "DECLARED ROUTE" in lens_note and "/tmp/cas-copy-x" in lens_note
+               and "X-build-qa-falsification" in lens_note and "NEVER edit the live repository" in lens_note))
+checks.append(("a primary-routed build with no copy adds nothing",
+               supervise.route_note("builder", {"model": "sol", "effort": "medium", "fallback": False}, "B", "/s", None) == ""))
+checks.append(("a planner copy note tells it records go through node.py, not a verdict",
+               "records go through node.py" in supervise.route_note("planner", fb_route, "P", "/s", "/tmp/cas-copy-p")))
+
+# RUNDIR PROFILE: a builder may Edit; a lens may Edit only when a copy was issued; the gate env is seeded.
+for profile, copy, expect_edit in (("builder", None, True), ("lens", "/tmp/cas-copy-y", True), ("lens", None, False)):
+    rd, _sp, spath, _mp = supervise.seed_rundir("cas_rs_qa_proof", profile=profile, copy=copy)
+    settings = json.loads(pathlib.Path(spath).read_text())
+    hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    checks.append((f"rundir {profile} copy={bool(copy)}: Edit {'allowed' if expect_edit else 'denied'} and profile seeded",
+                   ("Edit" not in settings["permissions"]["deny"]) == expect_edit
+                   and f"CASCADE_GATE_PROFILE={profile}" in hook and f'CASCADE_GATE_COPY="{copy or ""}"' in hook))
+    supervise.shutil.rmtree(rd, ignore_errors=True)
+
+# A DRY DISPATCH RESOLVES THE ROUTE AND NEVER MINTS A COPY.
+supervise.ROUTES.clear()
+supervise.ROUTES.update(supervise.routing.parse_spec("builder=opus"))
+with tempfile.TemporaryDirectory() as _t:
+    before = set(os.listdir(supervise.copies.root()))
+    res = supervise.dispatch_role("builder", d=_t, rel=_t, node="NOPE", rec={"risky": True}, own_id="NOPE",
+                                  note="n", tag="t", scratch=_t, dry=True)
+    checks.append(("dry dispatch mints no mutation copy",
+                   not {x for x in set(os.listdir(supervise.copies.root())) - before if x.startswith("cas-copy-")}))
+    checks.append(("dry dispatch of a missing node reports the brief refusal", bool(res.err) and res.job is None))
+supervise.ROUTES.clear()
+
+# A HEADLESS CLAUDE LOG YIELDS ITS REPORT THE SAME WAY A CODEX CAPTURE DOES.
+with tempfile.TemporaryDirectory() as _t:
+    _cl = os.path.join(_t, "x.claude.json")
+    pathlib.Path(_cl).write_text(json.dumps({"result": "VERDICT: SUPPORTED\nbuilt"}))
+    checks.append(("claude builder log is read as the report", last_agent_message(_cl).startswith("VERDICT: SUPPORTED")))
 
 # CLAIM: a pending node an agent will land on moves to in_progress; anything else is untouched.
 import json, subprocess, tempfile  # noqa: E401,E402

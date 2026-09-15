@@ -39,6 +39,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(SKILL)))
 sys.path.insert(0, SKILL)
 
 import advance  # noqa: E402
+import copies  # noqa: E402
+import routing  # noqa: E402
 
 HOOKS = os.path.join(REPO, ".claude", "hooks")
 POLL_SECONDS = 20
@@ -89,6 +91,9 @@ class Job:
         self.started = time.time()
         self.regrade: tuple | None = None
         self.land_build: tuple | None = None
+        self.copy: str | None = None
+        self.route: dict | None = None
+        self.capture: str | None = None
 
     def done(self):
         return self.proc.poll() is not None
@@ -223,21 +228,6 @@ def pending_work(bucket, nid, item, launched):
     return (bucket, nid) not in launched
 
 
-def first_leg_waiting(node, job_kind, second_key, running, launched, finished):
-    """The serialized pair's first leg is already launched: never launch it again.
-
-    Its twin stays `pending` until the leg lands an outcome, so re-reading "pending" as "not yet
-    dispatched" relaunched it every cycle — measured, three concurrent lenses on one twin. If the
-    leg is no longer running and still landed nothing, the pair is closed as a reported failure
-    rather than offered forever, which would spin a loop that never reaches "at rest".
-    """
-    if any(j.node == node and j.kind == job_kind for j in running):
-        return
-    finished.append({"node": node, "kind": job_kind,
-                     "result": "first leg ended without landing an outcome; pair not re-offered"})
-    launched.add((second_key, node))
-
-
 def sibling_lens(twin_id):
     """The other lens of the same target and phase, at the same round spelling."""
     if "-qa-proof" in twin_id:
@@ -246,7 +236,13 @@ def sibling_lens(twin_id):
 
 
 def last_agent_message(jsonl_path):
-    """The final agent text in a codex capture; the earlier ones narrate the plan."""
+    """The final agent text in a codex capture or a headless Claude JSON log."""
+    if jsonl_path and jsonl_path.endswith(".claude.json"):
+        try:
+            with open(jsonl_path, encoding="utf-8") as fh:
+                return str(json.load(fh).get("result") or "")
+        except (OSError, ValueError):
+            return ""
     last = ""
     try:
         with open(jsonl_path, encoding="utf-8") as fh:
@@ -353,42 +349,72 @@ def forget_graded_round(node, regrade_lines, launched):
         launched.discard((key, node))
 
 
-def launch_codex(model, brief_path, out_prefix, scratch):
+def launch_codex(model_id, effort, brief_path, out_prefix, scratch, workdir=REPO):
     runner = os.path.join(SKILL, "run_sol.sh")
-    return subprocess.Popen([runner, model, "high" if model.startswith("gpt-5") else "medium",
-                             brief_path, out_prefix, scratch],
+    return subprocess.Popen([runner, model_id, effort, brief_path, out_prefix, scratch, workdir],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=REPO,
                             start_new_session=True)
 
 
-# CODEX EXHAUSTION IS SILENT: `codex exec` exits with a usage-limit event and no work, so a supervisor
-# that keeps launching it burns every dispatch. HYLLA §5 declares Opus as the fallback for planning
-# and falsification; builders need Edit, which a RunDir lens profile denies, so they are held for an
-# orchestrator Agent-tool dispatch rather than launched here.
-CODEX_OUT = os.environ.get("CASCADE_CODEX_EXHAUSTED") == "1"
-
-FALLBACK_LENS_NOTE = (
-    " DECLARED FALLBACK (HYLLA §5 qa-falsification-FALLBACK): codex exec is unavailable, so this "
-    "falsification lens is Opus. State that on your verdict's first line, naming lens family Opus and "
-    "the author's family. You hold no Edit: do NOT attempt a falsifier mutation; discriminate "
-    "statically and label any such conclusion SUSPECTED, never VERIFIED. Write your verdict with the "
-    "Write tool under {scratch}, then land it with node.py outcome --evidence-file on YOUR OWN node "
-    "id {twin}.")
+# Filled from `--route` arguments in main(); `routing.resolve` layers CASCADE_ROUTE and
+# CASCADE_CODEX_EXHAUSTED under it. Empty means HYLLA §5's defaults.
+ROUTES = {}
 
 
 def is_fe(node):
     return "-FE" in node or "FE-" in node
 
 
-def falsification_dispatch(twin_id, node, scratch):
-    """(persona_flags, note_suffix, claude_persona) for a falsification leg; persona None means codex."""
-    if not CODEX_OUT:
-        return ["--persona", "lens", "--codex"], "", None
-    return (["--persona", "lens"], FALLBACK_LENS_NOTE.format(scratch=scratch, twin=twin_id),
-            "cas_fe_qa_falsification" if is_fe(node) else "cas_rs_qa_falsification")
+def claude_persona(role, node, rec):
+    rs_fe = "fe" if is_fe(node) else "rs"
+    if role == "investigate":
+        return advance.INVESTIGATE[rec.get("kind")]
+    return {"planner": f"cas_{rs_fe}_plan", "builder": f"cas_{rs_fe}_build",
+            "plan_falsification": f"cas_{rs_fe}_qa_falsification",
+            "build_falsification": f"cas_{rs_fe}_qa_falsification",
+            "plan_proof": f"cas_{rs_fe}_qa_proof", "build_proof": f"cas_{rs_fe}_qa_proof"}[role]
 
 
-def seed_rundir(persona):
+LENS_ROLES = {"plan_falsification": ("qa-falsification", "plan"), "plan_proof": ("qa-proof", "plan"),
+              "build_falsification": ("qa-falsification", "build"), "build_proof": ("qa-proof", "build")}
+
+
+def brief_flags(role, runner):
+    codex = ["--codex"] if runner == "codex" else []
+    if role in LENS_ROLES:
+        kind, phase = LENS_ROLES[role]
+        return ["--persona", "lens"] + codex + ["--lens-kind", kind, "--qa-phase", phase]
+    if role == "investigate":
+        return ["--persona", "codex"]
+    return ["--persona", role] + codex
+
+
+def route_note(role, route, own_id, scratch, copy):
+    """What this dispatch must state and where it may write, appended to the rendered brief."""
+    parts = []
+    if route["fallback"]:
+        parts.append(f"DECLARED ROUTE: this {role} runs on {route['model']} at {route['effort']} effort "
+                     f"instead of its HYLLA §5 primary. State the model family on your report's first "
+                     f"line, and for a lens name the author's family too.")
+    if copy and role == "planner":
+        parts.append(
+            f"YOUR MUTATION COPY is {copy} — a clone of the tree taken at dispatch, with no .git. The "
+            f"RUN IT rule's mutations happen THERE: mutate the copy, run the clause's command in it, "
+            f"paste the red. NEVER edit the live repository at {REPO}. Your records go through node.py "
+            f"by its absolute path in {REPO}. The copy is deleted when you finish.")
+    elif copy:
+        parts.append(
+            f"YOUR MUTATION COPY is {copy} — a clone of the tree taken at dispatch, with no .git. RUN "
+            f"your falsifier mutations THERE: break the code the clause protects, run the clause's own "
+            f"command in that copy, paste the red and name the assertion that caught it, then restore. "
+            f"Run every suite in the copy too. NEVER edit the live repository at {REPO}; read git state "
+            f"from it only. The copy is deleted when you finish. Write your verdict with the Write tool "
+            f"under {scratch}, then land it with `node.py outcome --evidence-file` on YOUR OWN node id "
+            f"{own_id}, invoking node.py by its absolute path in {REPO}.")
+    return (" " + " ".join(parts)) if parts else ""
+
+
+def seed_rundir(persona, profile="lens", copy=None):
     """A RunDir seeded the way SPEC §1.1.30/§14.1 says a spawned agent gets one.
 
     OWN settings.json + OWN lagom-gated MCP config in a short-lived tmp dir — not the caller's
@@ -437,7 +463,10 @@ def seed_rundir(persona):
                      # Research verifies external claims against PRIMARY sources; without the web
                      # it can only restate what the tree already believes.
                      + (["WebFetch", "WebSearch"] if persona == "cas_research" else []),
-            "deny": ["Edit", "NotebookEdit"]
+            # EDIT IS ALLOWED WHERE A WRITE IS OWED: a builder edits code, and a lens with a copy
+            # mutates that copy. WHERE it may land is the gate's profile, seeded below.
+            "deny": ["NotebookEdit"]
+                    + ([] if profile == "builder" or copy else ["Edit"])
                     + ([] if persona == "cas_research" else ["WebFetch", "WebSearch"]),
         },
         # A GATE REACHED BY ABSOLUTE PATH — not copied, not symlinked. The repo declares its hooks
@@ -454,7 +483,9 @@ def seed_rundir(persona):
             "PreToolUse": [
                 {"matcher": "Bash|Write|Edit|NotebookEdit", "hooks": [
                     {"type": "command",
-                     "command": f'python3 -B "{SKILL}/rundir_gate.py"'},
+                     "command": (f'CASCADE_GATE_PROFILE={profile} '
+                                 f'CASCADE_GATE_COPY="{copy or ""}" '
+                                 f'python3 -B "{SKILL}/rundir_gate.py"')},
                 ]},
             ],
         }
@@ -474,34 +505,36 @@ def seed_rundir(persona):
     return rundir, sysprompt, spath, mpath
 
 
-def launch_claude(persona, prompt_path, log_path, claim_on=None):
+def launch_claude(persona, prompt_path, log_path, claim_on=None, effort=None, profile="lens",
+                  copy=None):
     """Headless Claude in a seeded RunDir, persona injected, inherited credentials stripped.
 
     `claim_on=(cascade_dir, node_id)` names the record the agent lands its outcome on; it is moved to
-    `in_progress` first, so the landing is a legal transition.
+    `in_progress` first, so the landing is a legal transition. `effort` is the routed level; absent,
+    the persona's declared default applies.
     """
     if claim_on:
         err = claim(*claim_on)
         if err:
             print(f"WARN {err}", flush=True)
-    rundir, sysprompt, spath, mpath = seed_rundir(persona)
+    rundir, sysprompt, spath, mpath = seed_rundir(persona, profile=profile, copy=copy)
     env = dict(os.environ)
     # BOTH, per the documented precedence: /login ranks LAST, below ANTHROPIC_AUTH_TOKEN and
     # ANTHROPIC_API_KEY, and under `-p` a present key is used with NO approval prompt — silently on
     # API billing. `--bare` is never passed for the same reason: it refuses OAuth outright.
     env.pop("ANTHROPIC_API_KEY", None)
     env.pop("ANTHROPIC_AUTH_TOKEN", None)
-    # A PROOF LENS THAT CANNOT RUN THE SUITE IS A READING LENS. DL-291 makes QA read-only on
-    # EDITING, not on EXECUTION — running a test mutates nothing. Pin the STANDING gate dir
-    # (DL-167: reused, never `mktemp -d`) so a lens running cargo cannot write the workspace
-    # `target/` out from under anyone.
+    # A LENS THAT CANNOT RUN THE SUITE IS A READING LENS. Pin the STANDING gate dir (DL-167: reused,
+    # never `mktemp -d`) so no agent writes the workspace `target/` out from under anyone.
     env["CARGO_TARGET_DIR"] = env.get("CASCADE_GATE_DIR", "/private/tmp/hylla-gate")
     log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
         ["claude", "-p", open(prompt_path, encoding="utf-8").read(),
-         "--model", "opus", "--effort", persona_effort(persona), "--output-format", "json",
+         "--model", "opus", "--effort", effort or persona_effort(persona), "--output-format", "json",
          "--append-system-prompt-file", sysprompt,
-         "--add-dir", REPO,
+         "--add-dir", REPO]
+        + (["--add-dir", copy] if copy else [])
+        + [
          # The RunDir's OWN declaration carries the permission set and the one MCP server this
          # persona is entitled to. `--strict-mcp-config` is the gate: no other MCP configuration is
          # consulted, so the researcher is unreachable by construction rather than by denial.
@@ -510,6 +543,63 @@ def launch_claude(persona, prompt_path, log_path, claim_on=None):
          "--strict-mcp-config"],
         stdout=log, stderr=subprocess.STDOUT, cwd=rundir, env=env, start_new_session=True)
     return proc, rundir
+
+
+class Launch:
+    """The outcome of one routed dispatch: a running Job, a refusal to report, or a dry-run line."""
+
+    def __init__(self, job=None, err=None, dry=None):
+        self.job, self.err, self.dry = job, err, dry
+
+
+def dispatch_role(role, *, d, rel, node, rec, own_id, note, tag, scratch, dry, mutates=(), runs=()):
+    """Resolve `role` through routing, render its brief, and launch it on the routed model.
+
+    ONE path for every role, so the model, effort and fallback are data rather than five hard-coded
+    call sites. A lens gets its own mutation copy; a builder on Claude gets the edit profile; a builder
+    on codex is landed from its capture.
+    """
+    try:
+        route = routing.resolve(role, rec, routes=ROUTES)
+    except routing.RouteError as e:
+        return Launch(err=f"route refused: {e}")
+    flags = brief_flags(role, route["runner"])
+    if dry:
+        bp, err = render_brief(rel, node, flags, scratch, note, tag=tag)
+        return Launch(err=err) if err else Launch(dry=f"{role:20} {node:40} {route['model']}@{route['effort']}"
+                                                  f"{' (fallback)' if route['fallback'] else ''}")
+    copy = None
+    if role in LENS_ROLES or role == "planner":
+        try:
+            copy = copies.make_copy(own_id)
+        except OSError as e:
+            return Launch(err=f"mutation copy failed: {e}")
+    bp, err = render_brief(rel, node, flags, scratch, note + route_note(role, route, own_id, scratch, copy),
+                           tag=tag)
+    if not bp:
+        if copy:
+            copies.remove_copy(copy)
+        return Launch(err=err)
+    prefix = os.path.join(scratch, f"sup_{own_id}.{tag}")
+    if role in LENS_ROLES or role == "investigate":
+        warn = claim(d, own_id)
+        if warn:
+            print(f"WARN {warn}", flush=True)
+    if route["runner"] == "codex":
+        proc = launch_codex(route["model_id"], route["effort"], bp, prefix, scratch, workdir=copy or REPO)
+        job = Job(role, node, route["model"], proc, None, None, mutates=mutates, runs=runs)
+        capture = prefix + ".jsonl"
+    else:
+        log = prefix + ".claude.json"
+        proc, rundir = launch_claude(claude_persona(role, node, rec), bp, log,
+                                     effort=route["effort"],
+                                     profile="builder" if role == "builder" else "lens", copy=copy)
+        job = Job(role, node, route["model"], proc, rundir, log, mutates=mutates, runs=runs)
+        capture = log
+    job.copy = copy
+    job.route = route
+    job.capture = capture
+    return Launch(job=job)
 
 
 def render_brief(cascade_rel, node, persona_flag, scratch, note, tag="x"):
@@ -660,245 +750,93 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
         for d, bucket, node, item in actionable[:max(0, slots)]:
             rel = os.path.relpath(d, REPO) if d.startswith(REPO) else d
 
-            # ADMISSION, BEFORE ANY LAUNCH. A builder MUTATING a crate must never run beside an
-            # agent EXECUTING that crate's suite (CLAUDE.md §3). Deferring here rather than
-            # ordering it in the plan is deliberate: a `blocked_by` would serialize the pair for
-            # the whole cascade, where the hazard lasts only as long as both are in flight.
-            # The row stays actionable and is offered again next cycle — nothing is dropped.
             _rec = recs_by_dir[d].get(node, {})
-            if bucket == "builder":
+            is_build_repair = (bucket == "repair" and _rec.get("kind") == "build"
+                               and "-build-qa-" in (item[1] or ""))
+            # ADMISSION, BEFORE ANY LAUNCH. A builder MUTATING a crate must never run beside an
+            # agent EXECUTING that crate's suite on the live tree (CLAUDE.md §3). Lenses and planners
+            # mutate and execute only inside their own copies, so they neither collide with a builder
+            # nor with each other; builders and probes still work on the live tree. The row stays
+            # actionable and is offered again next cycle — nothing is dropped.
+            if bucket == "builder" or is_build_repair:
                 _mut, _runs = mutated_crates(_rec), suite_crates(_rec)
-            elif bucket == "build_qa":
-                # THE SOL FALSIFICATION LEG IS A WRITER. Its brief orders it to run a falsifier
-                # mutation, observe RED and restore — so treating every lens as read-only let a
-                # proof twin on a SIBLING node run that crate's suite against a half-mutated tree,
-                # which is the incident this guard exists to prevent. `item[2]` is the falsification
-                # id, and it is the leg that launches first when set.
-                _runs = suite_crates(_rec)
-                _mut = set(_rec.get("crates") or []) if item[2] else set()
             elif bucket == "investigate":
                 _mut, _runs = set(), suite_crates(_rec)  # a probe may execute the suites it names
             else:
-                _mut, _runs = set(), set()  # planners and plan lenses run no suite
+                _mut, _runs = set(), set()
             _clash = crate_conflict(_mut, _runs, running)
             if _clash:
                 deferred.append({"node": node, "bucket": bucket,
                                  "behind": _clash.node, "behind_kind": _clash.kind})
                 continue
 
-            # THE BUILDER BUCKET WAS NEVER DISPATCHABLE. `builder` was absent from the actionable
-            # filter, so a cascade whose seal had passed reported "tree at rest" with a droplet
-            # sitting ready — the supervisor could plan, lens and grade, and could not BUILD.
-            # Family is fixed by ROLE (HYLLA.md §5): the builder is Sol through `codex exec`,
-            # rendered `--persona builder --codex`, because a codex builder writes through
-            # `apply_patch` and holds no Edit.
-            if bucket in ("builder", "repair") and CODEX_OUT and (
-                    bucket == "builder" or (_rec.get("kind") == "build" and "-build-qa-" in (item[1] or ""))):
-                finished.append({"node": node, "result": "builder held: codex exhausted — dispatch the "
-                                 "declared Opus builder fallback through the Agent tool"})
-                launched.add((bucket, node))
+            def launch(role, own_id, note, tag, key):
+                res = dispatch_role(role, d=d, rel=rel, node=node, rec=_rec, own_id=own_id, note=note,
+                                    tag=tag, scratch=scratch, dry=dry, mutates=_mut, runs=_runs)
+                if res.job:
+                    running.append(res.job)
+                elif res.err:
+                    finished.append({"node": node, "result": f"{role} dispatch failed: {res.err}"})
+                elif res.dry:
+                    print(f"DRY {res.dry}")
+                launched.add((key, node))
+                return res.job
 
-            elif bucket == "builder":
-                bp, err = render_brief(
-                    rel, node, ["--persona", "builder", "--codex"], scratch,
-                    "Supervised BUILD. Implement this droplet and nothing adjacent. Report BLOCKED "
-                    "rather than widening scope to go green — BLOCKED is a high-value return.",
-                    tag="build")
-                if bp and not dry:
-                    job = Job("builder", node, "sol",
-                              launch_codex("gpt-5.6-sol", bp,
-                                           os.path.join(scratch, f"sup_{node}-b"), scratch),
-                              None, None, mutates=_mut, runs=_runs)
-                    job.land_build = (d, node, os.path.join(scratch, f"sup_{node}-b.jsonl"), scratch)
-                    running.append(job)
-                elif err:
-                    finished.append({"node": node, "result": f"builder brief failed: {err}"})
-                elif dry:
-                    print(f"DRY builder    {node}")
-                launched.add(("builder", node))
+            if bucket == "builder":
+                job = launch("builder", node,
+                             "Supervised BUILD. Implement this droplet and nothing adjacent. Report "
+                             "BLOCKED rather than widening scope to go green — BLOCKED is a high-value "
+                             "return.", "build", "builder")
+                if job:
+                    job.land_build = (d, node, job.capture, scratch)
 
             elif bucket == "investigate":
-                # Research, probe, audit and everything-else are Opus by the role table (HYLLA §5);
-                # the persona file carries the role, so the brief supplies only the contract.
-                persona = advance.INVESTIGATE[_rec.get("kind")]
-                bp, err = render_brief(
-                    rel, node, ["--persona", "codex"], scratch,
-                    f"Supervised {_rec.get('kind').upper()}. YOUR OWN node id is {node}. Answer "
-                    f"exactly what this record asks, with evidence. Write your report with the Write "
-                    f"tool under {scratch}, then land it on YOUR node only with `node.py outcome "
-                    f"--evidence-file`. Create no nodes and edit no other record.",
-                    tag="inv")
-                if bp and not dry:
-                    log = os.path.join(scratch, f"sup_{node}.claude.json")
-                    proc, rundir = launch_claude(persona, bp, log, claim_on=(d, node))
-                    running.append(Job("investigate", node, "opus", proc, rundir, log,
-                                       mutates=set(), runs=suite_crates(_rec)))
-                elif err:
-                    finished.append({"node": node, "result": f"investigate brief failed: {err}"})
-                elif dry:
-                    print(f"DRY investigate {node}  ({persona})")
-                launched.add(("investigate", node))
+                launch("investigate", node,
+                       f"Supervised {_rec.get('kind', '').upper()}. YOUR OWN node id is {node}. Answer "
+                       f"exactly what this record asks, with evidence. Write your report with the Write "
+                       f"tool under {scratch}, then land it on YOUR node only with `node.py outcome "
+                       f"--evidence-file`. Create no nodes and edit no other record.", "inv", "investigate")
 
+            # BOTH LENSES OF A PAIR LAUNCH TOGETHER. Each mutates and runs suites only in its own copy,
+            # so neither can observe the other's mutation — the serializer that once held the proof
+            # leg behind the falsifier guarded a shared live tree that no lens touches any more.
+            # The `*_sol` key marks the falsification leg and `*_opus` the proof leg, whatever model
+            # routing picked; `launched` is what stops a node being offered forever.
             elif bucket == "build_qa":
-                # FAMILY IS FIXED BY ROLE, IN BOTH PHASES: falsification OpenAI, proof Anthropic.
-                # The author's family does NOT re-route either lens — Sol falsifying a droplet Sol
-                # built is correct and is the default. An earlier version routed build-QA
-                # falsification to Opus "because Sol built it"; that was an inference from DL-140's
-                # blind-spot measurement, not a ruling, and it is repealed.
-                #
-                # So this pair HAS a writer again (Sol), and the build-phase serializer applies:
-                # Sol first, proof twin after, because build-QA runs the crate's suite and a
-                # mutation landing mid-run is what nearly produced a false BLOCKING once already.
                 _nid, bpid, bfid = item
-                fe = "-FE" in node or "FE-" in node
-                if bfid and ("build_qa_sol", node) in launched:
-                    first_leg_waiting(node, "build-qa-sol", "build_qa_opus", running, launched,
-                                      finished)
-                elif bfid:
-                    flags, suffix, fb = falsification_dispatch(bfid, node, scratch)
-                    bp, err = render_brief(
-                        rel, node, flags + ["--lens-kind", "qa-falsification",
-                                            "--qa-phase", "build"], scratch,
-                        (f"Supervised BUILD-QA falsification. YOUR OWN node id is {bfid}. "
-                         f"After the three steps your role states, run your falsifier mutation, "
-                         f"observe it RED, and restore it." if not fb else
-                         f"Supervised BUILD-QA falsification. YOUR OWN node id is {bfid}.") + suffix,
-                        tag="bqfals")
-                    if bp and not dry and fb:
-                        log = os.path.join(scratch, f"sup_{bfid}.claude.json")
-                        proc, rundir = launch_claude(fb, bp, log, claim_on=(d, bfid))
-                        running.append(Job("build-qa-sol", node, "opus", proc, rundir, log,
-                                           mutates=set(), runs=_runs))
-                    elif bp and not dry:
-                        running.append(Job("build-qa-sol", node, "sol",
-                                           launch_codex("gpt-5.6-sol", bp,
-                                                        os.path.join(scratch, f"sup_{bfid}"),
-                                                        scratch), None, None,
-                                           mutates=_mut, runs=_runs))
-                    elif err:
-                        finished.append({"node": node, "result": f"build-qa sol brief failed: {err}"})
-                    elif dry:
-                        print(f"DRY build-qa-sol  {node}")
-                    launched.add(("build_qa_sol", node))
-                elif bpid and ("build_qa_opus", node) not in launched:
-                    persona = "cas_fe_qa_proof" if fe else "cas_rs_qa_proof"
-                    bp, err = render_brief(
-                        rel, node, ["--persona", "lens",
-                                    "--lens-kind", "qa-proof",
-                                    "--qa-phase", "build"], scratch,
-                        f"Supervised BUILD-QA proof. YOUR OWN node id is {bpid}. Write your "
-                        f"verdict with the Write tool under {scratch}, then land it with "
-                        f"node.py outcome --evidence-file. CARGO_TARGET_DIR is already pinned.",
-                        tag="bqproof")
-                    if bp and not dry:
-                        log = os.path.join(scratch, f"sup_{bpid}.claude.json")
-                        proc, rundir = launch_claude(persona, bp, log, claim_on=(d, bpid))
-                        running.append(Job("build-qa-opus", node, "opus", proc, rundir, log,
-                                           mutates=_mut, runs=_runs))
-                    elif err:
-                        finished.append({"node": node, "result": f"build-qa opus brief failed: {err}"})
-                    elif dry:
-                        print(f"DRY build-qa-opus {node}  ({persona})")
-                    launched.add(("build_qa_opus", node))
+                if bfid and ("build_qa_sol", node) not in launched:
+                    launch("build_falsification", bfid,
+                           f"Supervised BUILD-QA falsification. YOUR OWN node id is {bfid}.",
+                           "bqfals", "build_qa_sol")
+                if bpid and ("build_qa_opus", node) not in launched:
+                    launch("build_proof", bpid,
+                           f"Supervised BUILD-QA proof. YOUR OWN node id is {bpid}.",
+                           "bqproof", "build_qa_opus")
             elif bucket == "lens_pair":
                 _nid, pid, fid = item
-                # BOTH twins are dispatched, and a node needing only ONE still counts as launched.
-                # Marking it either way is load-bearing: `launched` is the only thing stopping the
-                # loop re-offering a node forever, so a branch that dispatches nothing and records
-                # nothing spins. Measured — the proof-only case did exactly that.
-                # SOL FIRST, PROOF TWIN AFTER — never together on one node. Sol reaches the tree
-                # through `codex exec` with `-s workspace-write` and its brief tells it to execute
-                # falsifier MUTATIONS and restore them; the Opus persona holds no Edit and is
-                # read-only by DL-291. So the pair contains exactly one writer, and HYLLA §5's
-                # "never co-schedule a mutator with something running that suite" binds the LENSES,
-                # not just builders. Measured 2026-09-08: co-scheduled on hylla-config, the proof
-                # twin observed four mutations land over six minutes and was one step from a false
-                # BLOCKING against correct work.
-                #
-                # The serialization needs no extra state: while Sol is unfinished its twin is still
-                # `pending`, so `fid` stays set and the proof half is skipped. Once Sol lands, `fid`
-                # is None on the next cycle and only the proof half remains.
-                if fid and ("lens_sol", node) in launched:
-                    first_leg_waiting(node, "lens-sol", "lens_opus", running, launched, finished)
-                elif fid:
-                    flags, suffix, fb = falsification_dispatch(fid, node, scratch)
-                    bp, err = render_brief(rel, node,
-                                           flags + ["--lens-kind", "qa-falsification",
-                                                    "--qa-phase", "plan"], scratch,
-                                           f"Supervised dispatch. YOUR OWN node id is {fid}." + suffix,
-                                           tag="fals")
-                    if bp and not dry and fb:
-                        log = os.path.join(scratch, f"sup_{fid}.claude.json")
-                        proc, rundir = launch_claude(fb, bp, log, claim_on=(d, fid))
-                        running.append(Job("lens-sol", node, "opus", proc, rundir, log))
-                    elif bp and not dry:
-                        running.append(Job("lens-sol", node, "sol",
-                                           launch_codex("gpt-5.6-sol", bp,
-                                                        os.path.join(scratch, f"sup_{node}-f"), scratch),
-                                           None, None))
-                    elif err:
-                        finished.append({"node": node, "result": f"sol brief failed: {err}"})
-                    elif dry:
-                        print(f"DRY lens-sol    {node}")
-                    launched.add(("lens_sol", node))
-                # PHASE DECIDES WHETHER THE PAIR MUST SERIALIZE. The hazard is a mutator running
-                # beside something executing that crate's SUITE — measured on a BUILD droplet, where
-                # the proof twin was running `cargo nextest run -p hylla-config` and watched four of
-                # Sol's mutations land. At PLAN phase neither twin runs a suite and there is usually
-                # no code to mutate yet, so serializing there buys no safety and halves the pair's
-                # parallelism. Build-QA keeps the serializer; plan-QA does not need it.
-                target_is_build = recs_by_dir[d].get(node, {}).get("kind") == "build"
-                # GATED ON `launched` LIKE THE FIRST LEG: when the Sol half ran in an EARLIER
-                # supervisor run, `lens_sol` is absent from this run's set, so the pair never
-                # counts as fully launched and an ungated proof leg relaunched every cycle.
-                if pid and (not fid or not target_is_build) and ("lens_opus", node) not in launched:
-                    persona = ("cas_fe_qa_proof" if "-FE" in node or "FE-" in node
-                               else "cas_rs_qa_proof")
-                    bp, err = render_brief(
-                        rel, node, ["--persona", "lens",
-                                    "--lens-kind", "qa-proof",
-                                    "--qa-phase", "plan"], scratch,
-                        f"Supervised dispatch. You are the PLAN-QA PROOF twin. YOUR OWN node id is "
-                        f"{pid}. Write your verdict with the Write tool to a file under "
-                        f"{scratch}, then land it with node.py outcome --evidence-file. "
-                        f"Return only the verdict token, your node id and the evidence path.",
-                        tag="proof")
-                    if bp and not dry:
-                        log = os.path.join(scratch, f"sup_{pid}.claude.json")
-                        proc, rundir = launch_claude(persona, bp, log, claim_on=(d, pid))
-                        running.append(Job("lens-opus", node, "opus", proc, rundir, log))
-                    elif err:
-                        finished.append({"node": node, "result": f"opus brief failed: {err}"})
-                    elif dry:
-                        print(f"DRY lens-opus   {node}  ({persona})")
-                    launched.add(("lens_opus", node))
+                if fid and ("lens_sol", node) not in launched:
+                    launch("plan_falsification", fid,
+                           f"Supervised PLAN-QA falsification. YOUR OWN node id is {fid}.",
+                           "fals", "lens_sol")
+                if pid and ("lens_opus", node) not in launched:
+                    launch("plan_proof", pid,
+                           f"Supervised PLAN-QA proof. YOUR OWN node id is {pid}. Return only the "
+                           f"verdict token, your node id and the evidence path.", "proof", "lens_opus")
             # A REFUTED BUILD NEEDS CODE FIXED, NOT A RECORD REWRITTEN (methodology §6: a
             # `kind=build` failure respawns the BUILD with findings injected). Routing it to the
             # planner persona sends someone to edit the contract while the defect sits in the
             # bytes — and the planner cannot fix code, so the finding would survive the repair.
             # KEYED ON THE REFUTING LENS'S PHASE, NOT THE TARGET'S KIND: a droplet refuted at
             # PLAN-QA has a defective contract and no code yet, so it goes to the planner below.
-            elif bucket == "repair" and _rec.get("kind") == "build" and "-build-qa-" in (item[1] or ""):
-                bp, err = render_brief(
-                    rel, node, ["--persona", "builder", "--codex"], scratch,
-                    "Supervised BUILD REPAIR. A build-QA lens REFUTED this droplet; its finding is "
-                    "quoted below. Fix the CODE so the finding no longer holds, inside this "
-                    "record's declared paths and nowhere else. Do NOT edit the record. If the "
-                    "finding is wrong, say why and report BLOCKED rather than working around it."
-                    + refutation_block(recs_by_dir[d], item[1]),
-                    tag="buildfix")
-                if bp and not dry:
-                    job = Job("build-repair", node, "sol",
-                              launch_codex("gpt-5.6-sol", bp,
-                                           os.path.join(scratch, f"sup_{node}-bf"), scratch),
-                              None, None, mutates=_mut, runs=_runs)
+            elif is_build_repair:
+                job = launch("builder", node,
+                             "Supervised BUILD REPAIR. A build-QA lens REFUTED this droplet; its finding "
+                             "is quoted below. Fix the CODE so the finding no longer holds, inside this "
+                             "record's declared paths and nowhere else. Do NOT edit the record. If the "
+                             "finding is wrong, say why and report BLOCKED rather than working around it."
+                             + refutation_block(recs_by_dir[d], item[1]), "buildfix", bucket)
+                if job:
                     job.regrade = (d, item[1])
-                    running.append(job)
-                elif err:
-                    finished.append({"node": node, "result": f"build-repair brief failed: {err}"})
-                elif dry:
-                    print(f"DRY build-repair {node}")
-                launched.add((bucket, node))
 
             else:
                 # A REPAIR IS NOT A DECOMPOSITION, and the planner persona decomposes by default.
@@ -935,32 +873,9 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                     note = ("Supervised dispatch. Create this node's children now; create none ONLY "
                             "if it is itself one atomic unit or an external dependency outside this "
                             "cascade must land first, and name that exactly.")
-                if CODEX_OUT:
-                    note += (" DECLARED FALLBACK (HYLLA §5 planning-FALLBACK): codex exec is unavailable, "
-                             "so this planner is Opus; state that on your report's first line.")
-                bp, err = render_brief(rel, node, ["--persona", "planner"] + ([] if CODEX_OUT else ["--codex"]),
-                                       scratch, note, tag="plan")
-                if bp and not dry:
-                    if CODEX_OUT:
-                        log = os.path.join(scratch, f"sup_{node}.plan.claude.json")
-                        proc, rundir = launch_claude("cas_fe_plan" if is_fe(node) else "cas_rs_plan",
-                                                     bp, log)
-                        job = Job(bucket, node, "opus", proc, rundir, log, mutates=_mut, runs=_runs)
-                    else:
-                        job = Job(bucket, node, "astra",
-                                  launch_codex("gpt-6-astra", bp,
-                                               os.path.join(scratch, f"sup_{node}"), scratch),
-                                  None, None, mutates=_mut, runs=_runs)
-                    if bucket == "repair":
-                        job.regrade = (d, item[1])
-                    running.append(job)
-                    launched.add((bucket, node))
-                elif err:
-                    finished.append({"node": node, "result": f"brief failed: {err}"})
-                    launched.add((bucket, node))
-                elif dry:
-                    print(f"DRY {bucket:10} {node}")
-                    launched.add((bucket, node))
+                job = launch("planner", node, note, "plan", bucket)
+                if job and bucket == "repair":
+                    job.regrade = (d, item[1])
 
         deferred_last = deferred
         if dry:
@@ -982,9 +897,13 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                 if hit:
                     row["limit"] = hit
                     limit_hit = limit_hit or hit
+                if j.route:
+                    row["route"] = f"{j.route['model']}@{j.route['effort']}"
                 finished.append(row)
                 if j.rundir and os.path.isdir(j.rundir):
                     shutil.rmtree(j.rundir, ignore_errors=True)
+                if j.copy:
+                    copies.remove_copy(j.copy)
             else:
                 still.append(j)
         running[:] = still
@@ -1000,6 +919,12 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
     writing records, with nothing left to observe or audit them.
     """
     jobs = []
+    # A COPY LEFT BY A KILLED RUN IS NOBODY'S. One supervisor owns the copies, so at start none can be
+    # in use; sweeping here is what keeps a crash from leaving trash behind.
+    if not dry:
+        swept = copies.sweep()
+        if swept:
+            print(f"swept {len(swept)} mutation copy(ies) left by an earlier run", flush=True)
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, _raise_interrupted)
     try:
@@ -1009,6 +934,9 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         reaped = reap(jobs)
+        for j in jobs:
+            if j.copy:
+                copies.remove_copy(j.copy)
         print(f"\nINTERRUPTED by {e}: reaped {len(reaped)} job group(s): {', '.join(reaped)}")
         try:
             with open(status_path, encoding="utf-8") as fh:
@@ -1038,6 +966,14 @@ if __name__ == "__main__":
             return v
         return default
 
+    # `--route role=model[@effort]` repeats; it layers over CASCADE_ROUTE (routing.py).
+    route_specs = []
+    while "--route" in argv:
+        route_specs.append(take("--route"))
+    try:
+        ROUTES.update(routing.overrides(route_specs))
+    except routing.RouteError as e:
+        die(str(e))
     maxc = int(take("--max-concurrent", str(DEFAULT_MAX)))
     cycles = int(take("--max-cycles", "0"))
     onlyv = take("--only")

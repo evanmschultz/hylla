@@ -1207,6 +1207,11 @@ EXEMPT_SUITES = (
     ".claude/skills/cascade/supervise_test.py",
     # Same authority as the line above: in-process assertions over `advance`'s seal predicate.
     ".claude/skills/cascade/advance_test.py",
+    # In-process assertions over role routing and the RunDir gate's write profiles.
+    ".claude/skills/cascade/routing_test.py",
+    ".claude/skills/cascade/rundir_gate_test.py",
+    # Writes only under a TemporaryDirectory it creates and deletes.
+    ".claude/skills/cascade/copies_test.py",
 )
 EXEMPT_SCRIPTS = (VALIDATOR, NODE_WRITER, RENDERER) + EXEMPT_SUITES
 # The command's own directory, from the hook payload. Set in main(). Resolves
