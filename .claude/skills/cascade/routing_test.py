@@ -48,8 +48,20 @@ checks.append(("Fable's fallback is Opus 5 by pinned id, never an alias",
                (fbk["model"], fbk["model_id"], fbk["fallback"], fbk["effort"]) == ("opus", "claude-opus-5", True, "high")))
 checks.append(("a non-risky root's fallback planner keeps the routine effort",
                routing.fallback_of("planner", root_p)["effort"] == "medium"))
-checks.append(("a route already on its fallback has no further fallback",
-               routing.fallback_of("planner", fbk) is None))
+checks.append(("a retry route is marked retry so it is never retried again", fbk.get("retry") is True))
+pr = routing.fallback_of("plan_proof", routing.resolve("plan_proof", routine, environ={}))
+checks.append(("a role whose fallback is its primary still gets one retry, not declared a fallback",
+               (pr["model"], pr["fallback"], pr["retry"]) == ("opus", False, True)))
+checks.append(("an explicit route is a choice, never marked a fallback",
+               routing.resolve("planner", routine, routes=routing.parse_spec("planner=opus"), environ={})["fallback"] is False))
+checks.append(("CASCADE_CODEX_EXHAUSTED refuses any value but 1 or 0",
+               refuses(lambda: routing.overrides(environ={"CASCADE_CODEX_EXHAUSTED": "true"}))
+               and refuses(lambda: routing.resolve("builder", routine, environ={"CASCADE_CODEX_EXHAUSTED": "yes"}))))
+checks.append(("an empty effort pin refuses", refuses(lambda: routing.parse_spec("builder=opus@"))))
+checks.append(("a role routed twice in one spec refuses", refuses(lambda: routing.parse_spec("builder=opus,builder=sol"))))
+checks.append(("a route with no declared effort refuses at startup, not at dispatch",
+               refuses(lambda: routing.overrides(["all=fable"], environ={}))
+               and routing.overrides(["all=fable@medium"], environ={})["builder"] == ("fable", "medium")))
 checks.append(("exhausted codex leaves a complex Fable planner on Fable",
                routing.resolve("planner", risky, environ={"CASCADE_CODEX_EXHAUSTED": "1"})["model"] == "fable"))
 checks.append(("exhausted codex sends a routine planner to Opus 5 as a fallback",
@@ -108,6 +120,16 @@ checks.append(("HYLLA qa-falsification row names sol", "sol" in rows.get("qa-fal
                and routing.ROLES["build_falsification"]["primary"] == "sol"))
 checks.append(("HYLLA qa-proof row names opus", rows.get("qa-proof", "").strip() == "opus"
                and routing.ROLES["build_proof"]["primary"] == "opus"))
+checks.append(("HYLLA names the complex planner and the fallbacks by the ids routing pins",
+               routing.MODELS[routing.ROLES["planner"]["complex"]]["model"] in rows.get("planning", "")
+               and routing.MODELS[routing.ROLES["planner"]["fallback"]]["model"] in rows.get("planning-FALLBACK", "")))
+checks.append(("HYLLA's fallback effort cells match routing's effort pairs",
+               "MEDIUM, HIGH on RISKY" in rows.get("planning-FALLBACK", "")
+               and routing.EFFORT[("planner", "opus")] == ("medium", "high")
+               and "LOW routine, MEDIUM on RISKY" in rows.get("builder-FALLBACK", "")
+               and routing.EFFORT[("builder", "opus")] == ("low", "medium")
+               and "MEDIUM, HIGH only on RISKY" in rows.get("planning", "")
+               and routing.EFFORT[("planner", "fable")] == ("medium", "high")))
 checks.append(("HYLLA planning and builder fallbacks name opus",
                "opus" in rows.get("planning-FALLBACK", "") and "opus" in rows.get("builder-FALLBACK", "")
                and routing.ROLES["planner"]["fallback"] == routing.ROLES["builder"]["fallback"] == "opus"))

@@ -584,9 +584,9 @@ the number).
 
 | role | may run |
 |---|---|
-| planner | NOTHING that builds. Read, `rg`, graphify, LSP |
+| planner | nothing on the live tree; clause commands only inside its issued mutation copy (§6.3). Read, `rg`, graphify, LSP |
 | builder | everything needed to prove ITS OWN crates green, each `-p` scoped: `cargo fmt -p`, `cargo check -p`, `cargo clippy -p <crate> --all-targets --all-features -- -D warnings`, `cargo nextest run -p <crate> -E <filter>`. **Never the full gate** |
-| plan-QA | read-only; no build |
+| plan-QA | nothing on the live tree; mutations and clause commands only inside its issued mutation copy (§6.3) |
 | build-QA | the named tests of the node it verifies, re-run to confirm, PLUS the same `-p` scoped fmt and clippy — it is verifying the builder's green claim, so it runs what the builder claimed. No full gate |
 | orchestrator / closeout | `cargo xtask ci`, coverage, and anything whole-workspace — **unique privilege, and only with NO builder in flight** |
 
@@ -845,31 +845,36 @@ model family the routing picked.
 
 **WHERE IT MUTATES IS THE WHOLE RULE.** Each lens dispatch is issued its OWN isolated copy by
 `.claude/skills/cascade/copies.py`: an APFS clone of the tree minus `.git`, `target` and
-`graphify-out`. The supervisor issues SLOTS — one fixed path per concurrent job, resynced from the live
-tree before each job and deleted when the run ends (a supervisor start sweeps any left by a crash) —
-because Cargo keys workspace artifacts on the source path, and a fresh path per lens rebuilt the
-workspace into the gate dir under names nothing reused or deleted (DL-331). A resync rewrites, with a
+`graphify-out` (and any nested `.git` or Cargo target dir). The supervisor issues SLOTS — one fixed
+path per concurrent job, resynced from the live tree before each job and deleted when the run ends —
+because Cargo keys workspace artifacts on the source path, and a fresh path per lens would rebuild
+workspace crates into the gate dir under names nothing reuses (DL-331). A resync rewrites, with a
 fresh mtime, every file that changed on either side, so a restored mutation can never look older than
-the artifact compiled from it. The lens applies the mutation there, runs the clause's own command there, pastes the
-red, names the assertion that caught it, and restores. It never edits the live repository — the
-property that made read-only QA worth keeping, now kept by a boundary instead of by denying the tool.
+the artifact compiled from it. **One supervisor per temp root:** slot paths are fixed, so the
+supervisor holds `cas-supervisor.lock` for its run, refuses to start while another holds it, and
+sweeps only slots at start; a manual `copies.py make` copy is never swept by a supervisor (DL-332).
+The lens applies the mutation there, runs the clause's own command there, pastes the red, names the
+assertion that caught it, and restores. It never edits the live repository.
 
 **WHY A CLONE AND NEVER A GIT WORKTREE.** `git worktree add` writes metadata into the real repository
 that outlives a killed job, and this worktree's `.git` is a FILE pointing at the bare repository's
 per-worktree state, so a copied `.git` would share the real index. A clone without `.git` touches git
 not at all, so deleting the directory leaves no trace.
 
-**WHY EACH LENS HAS ITS OWN COPY.** Two lenses mutating one tree observe each other's mutations —
-measured 2026-09-08, a proof twin watched four falsifier mutations land and was one step from a false
-BLOCKING. Separate copies make the pair launch together without that hazard, and neither can collide
+**WHY EACH LENS HAS ITS OWN COPY.** Two lenses mutating one tree observe each other's mutations, and
+a proof lens that watches a falsifier's mutation land reads it as a defect. Separate copies make the pair launch together without that hazard, and neither can collide
 with a builder working the live tree.
 
 **With no copy issued** — a manual Agent-tool dispatch that skipped `copies.py make` — the lens reports
 the mutation as OWED. It never reasons a mutation and calls it verified; a static argument is labelled
 SUSPECTED.
 
-**The rundir gate enforces the location** (`CASCADE_GATE_PROFILE=lens` plus `CASCADE_GATE_COPY`): a lens
-`Edit`/`Write` inside the live repository is refused; inside its copy or its scratch it is allowed.
+**For a Claude lens the rundir gate enforces the location** (`CASCADE_GATE_PROFILE=lens` plus
+`CASCADE_GATE_COPY`): an `Edit`/`Write`, or a shell `cp`/`mv`/`rm`/`touch`-class write, inside the live
+repository or into git metadata is refused, compared case-insensitively; inside its copy or its scratch
+it is allowed. **A codex lens has no hook**: `run_sol.sh` grants workspace-write on the live repository
+(`--add-dir "$REPO"`, needed for `node.py`), so its confinement to the copy is prompt-bound and is
+checked by the supervisor's `tree_drift` delta and the orchestrator's effect-level compare.
 
 **Falsifiable:** a lens edit that lands in the live repository; a lens verdict whose mutation evidence
 traces only to the builder; a mutation slot surviving its run, or a job starting on a slot not resynced
@@ -1006,27 +1011,13 @@ had drifted — one recorded 3 production symbols and shipped 5, another declare
 7 on a RISKY node. Every one had been narrated in a comment and none was visible to any tool, because
 `paths` and `sizing` were never corrected and `paths` is what the concurrent-write detector reads.
 
-**A MUTATION CLAUSE IS NOT GRADEABLE BY A QA TWIN. Route it to a lane that holds `Edit`.**
-The `cas_*_qa_proof` and `cas_*_qa_falsification` personas hold no write tool, and `subagent_gate.py`
-denies shell writes outside `docs/cascades/`. A twin sent to grade a mutation clause can only derive
-the mutant's fate from assertion bytes, which is INFERENCE — the thing §6.1 exists to reject.
-Three independent lanes reported this in one session, over nine clauses across two cascades, each
-correctly declaring the clause UNVERIFIED rather than passing it. **The twin's honest non-answer is
-the correct behaviour; the defect is the dispatch.** A prescribed-mutation clause is discharged by a
-`cas_rs_build` / `cas_fe_build` lane that applies the mutant, captures literal RED, restores, captures
-literal GREEN, and proves the restore with an empty `git diff` — and the twin then grades THAT
-evidence. Writing such a clause into a droplet without also scheduling the build lane leaves it
-permanently unverifiable.
+**A MUTATION CLAUSE IS GRADED BY THE LENS ITSELF, IN ITS ISSUED COPY (§6.3).** The lens applies the
+mutant, captures literal RED at a named assertion, restores, and captures GREEN — never deriving the
+mutant's fate from assertion bytes, which is INFERENCE, the thing §6.1 exists to reject. With no copy
+issued, the clause is reported OWED.
 
-**MEASURED.** Nine such clauses were routed to a build lane in one pass: **seven mutants went RED at
-a named assertion; TWO STAYED GREEN** — a documented-name oracle where DELETING a real name is
-structurally invisible, and a wire-name claim sitting outside every scanned surface.
-**But do NOT read those two as proof that a twin cannot infer.** A review refuted that reading
-against real bytes: the FALSIFICATION twin had already REFUTED both targets, naming the exact failure
-mode, in a commit PRECEDING the execution. The proof twin said supported, the falsification twin said
-refuted, and the node closed on the half that agreed. **The hole was accepting a split verdict** —
-see §5.4. Routing mutation clauses to a build lane remains correct and cheap; it is simply not what
-let those two through, and a fix aimed at the wrong cause leaves the real one open. A third case
+**A SPLIT VERDICT IS NOT A PASS.** A mutation that stays GREEN is a real finding, and a node must not
+close on the half of a lens pair that agreed while the other half refuted — see §5.4. A third case
 went further: a guard whose test rejects the literal string `debug_assert!` is passed by
 `if cfg!(debug_assertions) { assert!(..) }`, which is compiled out in release — so the exact
 condition the guard exists to prevent is restorable by a mutation the guard calls clean.

@@ -123,33 +123,112 @@ with tempfile.TemporaryDirectory() as t:
     checks.append(("the source tree is untouched by every slot operation",
                    lib.read_text() == "fn a() {}\n" and (src / ".git").exists()))
 
-# CARGO TRASH: only a target dir (CACHEDIR.TAG) with no held build lock is removable; anything else stays.
+# SLOT EDGES: a live change during the clone, nested caches, job-made root trash, a ctime-only restore.
 with tempfile.TemporaryDirectory() as t:
+    base = os.path.join(t, "tmp")
+    os.mkdir(base)
+    src = pathlib.Path(t) / "repo"
+    (src / "a").mkdir(parents=True)
+    (src / "a" / "f.rs").write_text("OLD\n")
+    nested = src / "crates" / "x" / "fuzz" / "target"
+    nested.mkdir(parents=True)
+    (nested / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+    (src / "vendor" / "dep" / ".git").mkdir(parents=True)
+    real_clone = copies._clone_into
+
+    def racing_clone(s, d):
+        real_clone(s, d)
+        (src / "a" / "f.rs").write_text("NEW-BYTES\n")
+    copies._clone_into = racing_clone
+    try:
+        slot = copies.Slot(0, src=str(src), base=base)
+        slot.ready()
+    finally:
+        copies._clone_into = real_clone
+    sp = pathlib.Path(slot.path)
+    slot.sync()
+    checks.append(("a live change during the first clone is picked up by the next sync",
+                   (sp / "a" / "f.rs").read_text() == "NEW-BYTES\n"))
+    checks.append(("nested Cargo targets and nested .git are never cloned into a slot",
+                   not (sp / "crates" / "x" / "fuzz" / "target").exists() and not (sp / "vendor" / "dep" / ".git").exists()
+                   and (sp / "crates" / "x" / "fuzz").is_dir()))
+    (sp / "target" / "debug").mkdir(parents=True)
+    slot.sync()
+    checks.append(("a target dir a job made at the slot root is removed on resync", not (sp / "target").exists()))
+    f = sp / "a" / "f.rs"
+    st = f.stat()
+    f.write_text("MUT-BYTES\n")  # same size as NEW-BYTES
+    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+    slot.sync()
+    checks.append(("a same-size mutation with its mtime put back is caught by ctime and restored",
+                   f.read_text() == "NEW-BYTES\n"))
+    # SWEEP AND LOCK: the supervisor sweeps slots only, and one supervisor holds a temp root at a time.
+    manual = copies.make_copy("agent-tool-lens", src=str(src), base=base)
+    os.mkdir(os.path.join(base, f"{copies.SLOT_PREFIX}7"))
+    gone = copies.sweep(base=base, slots_only=True)
+    checks.append(("a slots-only sweep never deletes a manual copy",
+                   os.path.isdir(manual) and slot.path in gone and len(gone) == 2))
+    first, second = copies.RunLock(base=base), copies.RunLock(base=base)
+    got_first = first.acquire()
+    got_second = second.acquire()
+    first.release()
+    checks.append(("a second supervisor cannot take the run lock while the first holds it",
+                   got_first and not got_second and second.acquire()))
+    second.release()
+    copies.remove_copy(manual, base=base)
+
+# CARGO TRASH: only a PURE, IDLE, UNPROTECTED Cargo target dir is removable; anything else stays.
+with tempfile.TemporaryDirectory() as t:
+    later = time.time() + 10 * copies.QUIET_SECONDS
+
+    def target(name, extra=()):
+        d = pathlib.Path(t) / name
+        (d / "debug").mkdir(parents=True)
+        (d / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+        (d / ".rustc_info.json").write_text("{}")
+        (d / "debug" / ".cargo-lock").write_text("")
+        for e in extra:
+            (d / e).write_text("x")
+        return d
     before = copies.tmp_entries([t])
-    tgt = pathlib.Path(t) / "one-off-target"
-    (tgt / "debug").mkdir(parents=True)
-    (tgt / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
-    (tgt / "debug" / ".cargo-lock").write_text("")
-    busy = pathlib.Path(t) / "busy-target"
-    (busy / "debug").mkdir(parents=True)
-    (busy / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
-    (busy / "debug" / ".cargo-lock").write_text("")
+    tgt = target("one-off-target")
+    busy = target("busy-target")
+    deep = target("deep-target")
+    (deep / "llvm-cov-target" / "aarch64-apple-darwin" / "debug").mkdir(parents=True)
+    (deep / "llvm-cov-target" / "aarch64-apple-darwin" / "debug" / ".cargo-build-lock").write_text("")
+    with_evidence = target("gate-with-verdict", extra=("PF-verdict.txt",))
+    standing = target("hylla-gate")
+    pytest_cache = pathlib.Path(t) / ".pytest_cache"
+    pytest_cache.mkdir()
+    (pytest_cache / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
     evidence = pathlib.Path(t) / "probe-evidence"
     evidence.mkdir()
     (evidence / "stdout.txt").write_text("red\n")
     new = copies.tmp_entries([t]) - before
-    checks.append(("tmp_entries sees what appeared", {os.path.basename(p) for p in new}
-                   == {"one-off-target", "busy-target", "probe-evidence"}))
-    checks.append(("only a CACHEDIR.TAG dir is a cargo target",
-                   copies.is_cargo_target(str(tgt)) and not copies.is_cargo_target(str(evidence))))
+    checks.append(("tmp_entries sees what appeared", len(new) == 7))
+    checks.append(("a pytest cache and an evidence dir are not Cargo targets",
+                   copies.is_cargo_target(str(tgt)) and not copies.is_cargo_target(str(pytest_cache))
+                   and not copies.is_cargo_target(str(evidence))))
+    checks.append(("a target dir holding a non-Cargo file at its root is kept as possible evidence",
+                   copies.remove_cargo_target(str(with_evidence), now=later)[0] is False and with_evidence.exists()))
+    checks.append(("a standing gate dir is never removed even when pure and idle",
+                   copies.remove_cargo_target(str(standing), protected=[str(standing)], now=later)[0] is False
+                   and standing.exists()))
     import fcntl  # noqa: E402
     with open(busy / "debug" / ".cargo-lock", "a") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         checks.append(("a target dir whose build lock is held is left alone",
-                       copies.remove_cargo_target(str(busy)) is False and busy.exists()))
-    checks.append(("an idle target dir is removed", copies.remove_cargo_target(str(tgt)) and not tgt.exists()))
+                       copies.remove_cargo_target(str(busy), now=later)[0] is False and busy.exists()))
+    with open(deep / "llvm-cov-target" / "aarch64-apple-darwin" / "debug" / ".cargo-build-lock", "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        checks.append(("a build lock held deep under llvm-cov-target is seen",
+                       copies.remove_cargo_target(str(deep), now=later)[0] is False and deep.exists()))
+    checks.append(("a target dir written within the quiet period is left alone",
+                   copies.remove_cargo_target(str(tgt))[0] is False and tgt.exists()))
+    checks.append(("an idle pure target dir is removed",
+                   copies.remove_cargo_target(str(tgt), now=later)[0] and not tgt.exists()))
     checks.append(("a non-target dir is never removed",
-                   copies.remove_cargo_target(str(evidence)) is False and evidence.exists()))
+                   copies.remove_cargo_target(str(evidence), now=later)[0] is False and evidence.exists()))
 
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")

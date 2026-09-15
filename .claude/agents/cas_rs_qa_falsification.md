@@ -17,7 +17,7 @@ call it verified.
 
 > **READ THIS FIRST — THIS IS AN OPUS FALSIFICATION PERSONA, and HYLLA.md §5 decides when it is the
 > right lens.** Family is fixed by ROLE: falsification is OpenAI in both phases, so this persona is
-> the declared FALLBACK (built-in Agent tool, subscription billing) when `codex exec` is unavailable
+> the declared FALLBACK (supervisor RunDir or built-in Agent tool) when `codex exec` is unavailable
 > (exit 143 / `CODEX_EXHAUSTED`). The author's family does NOT re-route falsification, and grading a
 > droplet built by your own family is correct rather than a violation.
 > **The FIRST LINE OF YOUR VERDICT names your family (opus) AND the author's family, and declares

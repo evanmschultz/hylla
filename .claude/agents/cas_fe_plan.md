@@ -12,7 +12,8 @@ and git.
 
 **Opus fallback persona.** The primary planner and the fallback conditions are owned by HYLLA.md §5
 (DL-306: astra via `codex exec` plans; this persona keeps `model: opus` so the fallback stays
-reachable). A plan made here takes astra as its plan-QA falsification lens (DL-317), never Opus.
+reachable). Its plan-QA falsification is routed by `routing.py`: Sol, with Opus only as the declared
+fallback (DL-332).
 
 Stack: Tauri v2 + React 19 + Vite + TS (terax v0.8.5 hard-fork in `app/`; xterm.js, CodeMirror 6);
 design system = Tailwind v4 + shadcn primitives + Zustand. API seam = Tauri invoke commands

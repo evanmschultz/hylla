@@ -124,7 +124,7 @@ Read those there. What you must ACT on here:
 5. **Droplet-level LLM QA on EVERY droplet (DL-213 repeals the RISKY-only tier).** Routine included.
    The deterministic gate is a FLOOR — it catches compile and test failure and nothing else, so it
    never substituted for the lens. **RISKY droplets additionally get an executed probe and a
-   cross-family Sol lens.**
+   Sol falsification lens.**
 6. **Planner-level build-QA.** Once all direct children are complete and their deterministic gates
    green, run the node's build-QA twins in parallel. Both pass → report complete upward.
 
@@ -194,36 +194,36 @@ only on a risky record. Claude models are pinned by full id, and Fable launches 
 model (otherwise Haiku runs silently) and is judged against `modelUsage` when it finishes:
 - **ok** — exactly the routed model.
 - **fell back** — Fable moved to Opus 5 by the CLI: accepted and marked.
-- **failed** — an error, an unreadable log, no model: a planner or lens retries once on its declared
-  fallback; a builder is reported, never retried over its partial edits.
+- **failed** — an error, an unreadable log, no model: a planner, lens or investigate run retries ONCE
+  on its declared fallback (the same model where the fallback is the primary); a builder is reported,
+  never retried over its partial edits. No retry once the run is stopping.
 - **escalate** — ANY model the route never declared, Opus 4.8 included: the node gets a
-  `MODEL-ESCALATION` comment, nothing new launches, and the supervisor exits 3. **Take it to the
-  developer; do not re-run around it.**
+  `MODEL-ESCALATION` comment, nothing launches after it — no new work and no retry, even of a failure
+  in the same poll — running jobs drain, and the supervisor exits 3. **Take it to the developer; do not
+  re-run around it.** A usage limit drains the same way, exit 0.
+
+`CASCADE_CODEX_EXHAUSTED` takes `1` or `0` and refuses anything else; a route with no declared effort,
+an empty `@`, or a role named twice refuses at startup.
 
 A failed run is not a refuted plan: refutation still goes to repair. **A plan that came from a
 fallback, ours or the CLI's, is marked `PLANNER-FALLBACK` on its record, and both its plan lenses then
 run at xhigh with a brief that re-derives every anchor, edge, sizing figure and falsifier.**
 
-**No trash (DL-331).** Supervised lenses and planners work in SLOTS (`copies.SlotPool`): one fixed
-path per concurrent job, resynced before each job so Cargo reuses that path's artifacts, deleted when
-the run ends. At run end the supervisor also deletes any idle Cargo target dir (`CACHEDIR.TAG`) that
-appeared in a temp root during the run, lists every other new temp entry under `tmp_left_for_human`
-without touching it, and reports gate-dir sizes against `CASCADE_GATE_BUDGET_GIB` (default 40).
+**No trash (DL-331, DL-332).** Supervised lenses and planners work in SLOTS (`copies.SlotPool`): one
+fixed path per concurrent job, resynced before each job so Cargo reuses that path's artifacts, deleted
+when the run ends — normally, on a signal, or on any exception. **One supervisor per temp root**: it
+holds `cas-supervisor.lock`, refuses to start while another holds it, and sweeps only slots at start,
+never a manual `copies.py make` copy. At run end it deletes a new temp-root dir only when it is a PURE
+Cargo target dir (`CACHEDIR.TAG` and `.rustc_info.json`, nothing at its root Cargo did not put there),
+not a standing gate dir, holding no build lock at any depth, and unwritten for 10 minutes. Every other
+new temp entry is listed under `tmp_left_for_human` with the reason, untouched. Gate-dir sizes are
+reported against `CASCADE_GATE_BUDGET_GIB` (default 40). **The two standing gate dirs are never deleted.**
 
 An unknown role, model or effort REFUSES. A routed fallback states its model family on line 1.
 **Every lens is issued its own mutation copy** (`copies.py`, methodology §6.3); for a manual Agent-tool
 lens run `python3 -B .claude/skills/cascade/copies.py make <label>` first, name the path in the note,
-and `copies.py remove <path>` after. Codex agents are reached through `run_sol.sh`; its flag set is:
-
-```
-CARGO_TARGET_DIR=/private/tmp/hylla-gate \
-codex exec -m gpt-5.6-sol -c model_reasoning_effort="high" \
-  --ignore-user-config --ephemeral --strict-config --skip-git-repo-check \
-  -c project_doc_max_bytes=0 \
-  -c sandbox_workspace_write.network_access=true \
-  -s workspace-write --add-dir /private/tmp/hylla-gate \
-  --json "$(python3 -B .claude/skills/cascade/brief.py <dir> --id <node> --persona codex)" < /dev/null
-```
+and `copies.py remove <path>` after. Codex agents are reached through `run_sol.sh`, which is the
+authority for the flag set — read it there rather than from a copy here.
 
 **RENDER THE BRIEF, NEVER WRITE ONE.** `brief.py` emits the dispatch text from the record's own
 bytes — objective, acceptance, validation_plan, paths, context_blocks — plus fixed boilerplate.
@@ -377,15 +377,15 @@ target is complete` — so the state is VISIBLE, but visibility is not repair.
 
 Keep the raw JSONL as a durable artifact outside model context; promote it into `docs/evidence/`
 when it backs an accepted verdict. The `cas_*_qa_falsification`
-personas run on opus through the built-in Agent tool (subscription billing, never `claude -p` or
-`ANTHROPIC_API_KEY`). They are a routed falsification lens where HYLLA.md §5 names Opus — a Sol-built
-droplet (DL-318), or an astra plan's plan-QA where DL-317 allows Sol OR Opus with no priority — and
-the declared FALLBACK elsewhere when codex is
-unavailable (exit 143 / `CODEX_EXHAUSTED`). Record lens and author families on line 1; a same-family
-pair is not an independent lens.
+personas are the declared Opus FALLBACK for falsification (DL-332: falsification is OpenAI in both
+phases), taken when codex is unavailable (exit 143 / `CODEX_EXHAUSTED`). `supervise.py` launches them
+headless in a RunDir (`claude -p` with the API-key variables stripped, never `--bare`); a manual
+dispatch uses the built-in Agent tool. Record lens and author families on line 1 — a same-family pair
+is a caution for the reader, never a routing rule.
 
 **Builder model, effort and write tools: HYLLA.md §5** (DL-318 — Sol via `codex exec`, MEDIUM
-routine, HIGH on RISKY or complex, `apply_patch` only; Opus LOW is the declared fallback).
+routine, HIGH on RISKY or complex, `apply_patch` only; the declared fallback is Opus LOW routine,
+MEDIUM on RISKY).
 The builder does NOT author its own size measurement — the planner sets it, plan-QA and build-QA
 re-derive it. Treat a builder `BLOCKED` on the one-oracle rules — acceptance no single observable
 serves, acceptance an inert change satisfies, cannot build and pass `clippy -D warnings` alone — as

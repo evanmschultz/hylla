@@ -360,7 +360,8 @@ class _Proc:
         return 0
 
 
-def _drive(usage, role="planner", route=None):
+def _drive(usage, role="planner", route=None, first=None):
+    """`first`: {node: result json} dispatched together in cycle 1, instead of the single N."""
     marks, rows_seen = [], {"n": 0}
     saved = {k: getattr(supervise, k) for k in ("plan_work", "dispatch_role", "mark_model_escalation",
                                                "mark_planner_fallback", "tree_lines", "POLL_SECONDS", "SLOT_POOL")}
@@ -374,17 +375,26 @@ def _drive(usage, role="planner", route=None):
         pathlib.Path(cap).write_text(json.dumps({"result": "done", "modelUsage": {m: {} for m in usage}}))
 
         # N is offered first; M only once N has finished, so M launching means the loop kept going.
-        def plan_work(dirs, only, recs_by_dir):
-            recs_by_dir[t] = {"N": {"id": "N"}, "M": {"id": "M"}}
-            rows_seen["n"] += 1
-            return [(t, "decompose", "N", ("N",))] if rows_seen["n"] == 1 else [(t, "decompose", "M", ("M",))]
+        caps = {}
+        for node, result in (first or {}).items():
+            caps[node] = os.path.join(t, f"{node}.claude.json")
+            pathlib.Path(caps[node]).write_text(json.dumps(result))
+        firsts = list(first or {"N": None})
 
-        def dispatch_role(role_, **kw):
-            marks.append(("dispatched", kw["node"]))
+        def plan_work(dirs, only, recs_by_dir):
+            recs_by_dir[t] = {n: {"id": n} for n in firsts + ["M"]}
+            rows_seen["n"] += 1
+            return ([(t, "decompose", n, (n,)) for n in firsts] if rows_seen["n"] == 1
+                    else [(t, "decompose", "M", ("M",))])
+
+        def dispatch_role(*args, **kw):
+            role_ = args[0] if args else kw.pop("role")
+            marks.append(("dispatched", kw["node"]) + (("retry",) if kw.get("force_route") else ()))
             slot = supervise.SLOT_POOL.acquire()
-            j = supervise.Job(role_, kw["node"], "fable", _Proc(), None, None)
-            j.route, j.capture, j.slot, j.copy = route, cap, slot, slot.path
-            j.spec = dict(kw, role=role_)
+            j = supervise.Job(role_, kw["node"], "fable", _Proc(), None, caps.get(kw["node"]))
+            j.route = kw.get("force_route") or route
+            j.capture, j.slot, j.copy = caps.get(kw["node"], cap), slot, slot.path
+            j.spec = {k: v for k, v in dict(kw, role=role_).items() if k not in ("force_route", "dry")}
             return supervise.Launch(job=j)
 
         supervise.plan_work = plan_work
@@ -416,6 +426,50 @@ checks.append(("a CLI fallback to Opus 5 keeps the run going and marks the plan 
                and ("dispatched", "M") in _marks))
 _state, _stop, _marks, _free, _closed = _drive(["claude-fable-5-1"], route=_fable)
 checks.append(("a clean Fable run marks nothing", not [m for m in _marks if m[0] != "dispatched"]))
+
+# SAME POLL: a failed run listed BEFORE an escalating one is not retried, whatever the job order.
+_fail = {"is_error": True, "result": "API error 529 overloaded", "modelUsage": {}}
+_state, _stop, _marks, _free, _closed = _drive([], route=_fable, first={
+    "A": _fail, "N": {"result": "x", "modelUsage": {"claude-opus-4-8": {}}}})
+checks.append(("a failure beside an escalation in the same poll is never retried, and nothing launches after",
+               "MODEL ESCALATION" in (_stop or "") and not [m for m in _marks if "retry" in m]
+               and ("dispatched", "M") not in _marks))
+# A USAGE LIMIT DRAINS: the failed run it killed is not retried into the same limit.
+_state, _stop, _marks, _free, _closed = _drive([], route=_fable, first={
+    "L": {"is_error": True, "result": "Claude AI usage limit reached", "modelUsage": {}}})
+checks.append(("a run killed by a usage limit is not retried and the loop drains",
+               "USAGE LIMIT" in (_stop or "") and not [m for m in _marks if "retry" in m]))
+# AN ORDINARY FAILURE RETRIES ONCE, AND THE RETRY IS NEVER RETRIED.
+_state, _stop, _marks, _free, _closed = _drive([], route=_fable, first={"A": _fail})
+checks.append(("an ordinary failure retries exactly once", _marks.count(("dispatched", "A", "retry")) == 1))
+
+# THE CLI FALLBACK FLAG: Fable carries --fallback-model claude-opus-5; Opus 5 carries none.
+_fa = supervise.claude_argv("p", _fable["model_id"], "high", "s", "st", "m", cli_fallback_id=_fable["cli_fallback_id"])
+_op = supervise.claude_argv("p", "claude-opus-5", "high", "s", "st", "m", cli_fallback_id=None)
+checks.append(("a Fable launch passes --fallback-model claude-opus-5 and an Opus launch passes none",
+               _fa[_fa.index("--fallback-model") + 1] == "claude-opus-5" and "--fallback-model" not in _op))
+
+# ANY EXIT FROM THE LOOP CLEANS UP: an exception reaps, deletes slots, releases the run lock, re-raises.
+_saved = {"plan_work": supervise.plan_work}
+with tempfile.TemporaryDirectory() as _t:
+    def _boom(dirs, only, recs_by_dir):
+        raise ValueError("unparsable record")
+    supervise.plan_work = _boom
+    _orig_root = supervise.copies.root
+    supervise.copies.root = lambda: _t
+    try:
+        _raised = False
+        try:
+            supervise.supervise([_t], _t, os.path.join(_t, "s.json"), 2, set(), False, 1)
+        except ValueError:
+            _raised = True
+        _relock = supervise.copies.RunLock(base=_t)
+        checks.append(("an exception in the loop is re-raised after cleanup, the lock released and status written",
+                       _raised and _relock.acquire() and "ValueError" in json.loads(pathlib.Path(_t, "s.json").read_text())["stop_reason"]))
+        _relock.release()
+    finally:
+        supervise.plan_work = _saved["plan_work"]
+        supervise.copies.root = _orig_root
 
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")

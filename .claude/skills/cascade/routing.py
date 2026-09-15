@@ -97,16 +97,19 @@ def is_complex(role, rec):
 
 def parse_spec(spec):
     """`role=model[@effort],…` -> {role: (model, effort|None)}; `all` expands to every role."""
-    out, everyone = {}, None
+    out, everyone, seen = {}, None, set()
     for part in filter(None, (p.strip() for p in (spec or "").split(","))):
         if "=" not in part:
             raise RouteError(f"route {part!r} is not role=model")
         role, target = (x.strip() for x in part.split("=", 1))
-        model, _, effort = target.partition("@")
+        model, at, effort = target.partition("@")
         if model not in MODELS:
             raise RouteError(f"route {part!r}: unknown model {model!r} (known: {sorted(MODELS)})")
-        if effort and effort not in EFFORTS:
+        if at and effort not in EFFORTS:
             raise RouteError(f"route {part!r}: unknown effort {effort!r} (known: {list(EFFORTS)})")
+        if role in seen:
+            raise RouteError(f"route {part!r}: {role!r} is routed twice in one spec")
+        seen.add(role)
         if role == "all":
             everyone = (model, effort or None)
         elif role in ROLES:
@@ -122,10 +125,24 @@ def parse_spec(spec):
 def overrides(cli_specs=(), environ=None):
     """The effective overrides: environment first, each `--route` argument layered over it."""
     env = os.environ if environ is None else environ
+    _exhausted(env)
     merged = parse_spec(env.get("CASCADE_ROUTE", ""))
     for spec in cli_specs:
         merged.update(parse_spec(spec))
+    # Refused at startup, not at the first dispatch: a route with no effort would otherwise surface
+    # as one failed row while the rest of the run reads as healthy.
+    for role, (model, pinned) in merged.items():
+        if not pinned and (role, model) not in EFFORT:
+            raise RouteError(f"no effort declared for role {role!r} on model {model!r}; pin one with "
+                             f"{role}={model}@<effort>")
     return merged
+
+
+def _exhausted(env):
+    value = env.get("CASCADE_CODEX_EXHAUSTED", "")
+    if value not in ("", "0", "1"):
+        raise RouteError(f"CASCADE_CODEX_EXHAUSTED={value!r}: set 1 or 0, nothing else")
+    return value == "1"
 
 
 def resolve(role, rec, routes=None, environ=None):
@@ -137,10 +154,10 @@ def resolve(role, rec, routes=None, environ=None):
     spec = ROLES[role]
     complex_ = is_complex(role, rec)
     default = spec["complex"] if complex_ and "complex" in spec else spec["primary"]
-    model, pinned = default, None
-    if role in routes:
+    model, pinned, explicit = default, None, role in routes
+    if explicit:
         model, pinned = routes[role]
-    elif env.get("CASCADE_CODEX_EXHAUSTED") == "1" and MODELS[model]["runner"] == "codex":
+    elif _exhausted(env) and MODELS[model]["runner"] == "codex":
         model = spec["fallback"]
     pair = EFFORT.get((role, model))
     if pair is None and not pinned:
@@ -148,7 +165,8 @@ def resolve(role, rec, routes=None, environ=None):
                          f"{role}={model}@<effort>")
     risky = is_risky(rec)
     effort = pinned or (pair or ("", ""))[1 if risky else 0]
-    return _route(model, effort, fallback=model == spec["fallback"] and model != default,
+    # An explicit route is a choice, not a fallback: it is neither declared nor marked as one.
+    return _route(model, effort, fallback=not explicit and model == spec["fallback"] and model != default,
                   complex_=complex_, risky=risky)
 
 
@@ -160,10 +178,14 @@ def _route(model, effort, *, fallback, complex_, risky):
 
 
 def fallback_of(role, route):
-    """The route to retry on when `route`'s model could not run: the role's declared fallback."""
+    """The ONE retry for a run that failed: the role's declared fallback, which may be the same model.
+
+    `retry` marks it so it is never retried again; `fallback` stays true only when the model changed
+    or the failed route was already a fallback.
+    """
     model = ROLES[role]["fallback"]
-    if model == route["model"]:
-        return None
     pair = EFFORT.get((role, model))
-    return _route(model, pair[1 if route.get("risky") else 0], fallback=True,
-                  complex_=route.get("complex", False), risky=route.get("risky", False))
+    return dict(_route(model, pair[1 if route.get("risky") else 0],
+                       fallback=model != route["model"] or bool(route.get("fallback")),
+                       complex_=route.get("complex", False), risky=route.get("risky", False)),
+                retry=True)

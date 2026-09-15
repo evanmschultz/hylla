@@ -12,7 +12,8 @@ and git.
 
 **Opus fallback persona.** The primary planner and the fallback conditions are owned by HYLLA.md §5
 (DL-306: astra via `codex exec` plans; this persona keeps `model: opus` so the fallback stays
-reachable). A plan made here takes astra as its plan-QA falsification lens (DL-317), never Opus.
+reachable). Its plan-QA falsification is routed by `routing.py`: Sol, with Opus only as the declared
+fallback (DL-332).
 
 
 ## Test scope is a SCHEDULING constraint you own (METHODOLOGY §2.3)

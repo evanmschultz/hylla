@@ -1,8 +1,6 @@
 """Isolated mutation copies: where a review lens breaks the code, watches the test go red, and restores.
 
-Both lenses mutate, in any family (developer ruling 2026-09-15, superseding DL-291's read-only clause
-for mutation): a lens never edits the live tree, and two lenses never share one — each gets its own
-clone, discarded when it finishes.
+Both lenses mutate, in any family: a lens never edits the live tree, and two lenses never share a copy.
 
 A COPY IS A FILESYSTEM CLONE, NEVER A GIT WORKTREE. `git worktree add` writes metadata into the real
 repository that outlives a crashed job, and this worktree's `.git` is a FILE pointing at the bare
@@ -84,34 +82,68 @@ def tmp_entries(roots=None):
     return out
 
 
+# What Cargo itself puts at a target dir's root. Anything else there — a verdict, a mutant, a probe's
+# stdout — may be evidence, so a dir carrying it is never deleted.
+CARGO_ROOT_ENTRIES = frozenset({
+    "CACHEDIR.TAG", ".rustc_info.json", ".future-incompat-report.json", ".package-cache",
+    ".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock",
+    "debug", "release", "doc", "tmp", "nextest", "llvm-cov-target", "package", "criterion", "build",
+})
+LOCK_NAMES = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
+# Artifact trees hold no locks and are huge; walking them would make every check a full scan.
+LOCKLESS_DIRS = frozenset({"deps", "build", "incremental", ".fingerprint", "examples"})
+QUIET_SECONDS = 600
+
+
+def _is_triple(name):
+    return name.count("-") >= 2 and name.replace("-", "").replace("_", "").isalnum()
+
+
 def is_cargo_target(path):
-    """A Cargo target dir marks itself with CACHEDIR.TAG; a repo copy or an evidence dir does not."""
-    return (not os.path.islink(path) and os.path.isdir(path)
-            and os.path.isfile(os.path.join(path, "CACHEDIR.TAG")))
-
-
-def _build_locks(path, depth=2):
-    top = path.rstrip(os.sep).count(os.sep)
-    for dirpath, dirnames, filenames in os.walk(path):
-        if dirpath.count(os.sep) - top >= depth:
-            dirnames[:] = []
-        if ".cargo-lock" in filenames:
-            yield os.path.join(dirpath, ".cargo-lock")
-
-
-def remove_cargo_target(path):
-    """Delete a Cargo target dir unless a build holds its lock; True when it is gone."""
-    if not is_cargo_target(path):
+    """A Cargo target dir: CACHEDIR.TAG plus `.rustc_info.json`, and nothing at its root Cargo did not put there."""
+    if os.path.islink(path) or not os.path.isdir(path):
         return False
-    for lock in _build_locks(path):
+    try:
+        entries = os.listdir(path)
+    except OSError:
+        return False
+    return ("CACHEDIR.TAG" in entries and ".rustc_info.json" in entries
+            and all(e in CARGO_ROOT_ENTRIES or _is_triple(e) for e in entries))
+
+
+def _busy(path, now=None):
+    """Why a target dir must be left alone: a held build lock, or a write within QUIET_SECONDS."""
+    now = time.time() if now is None else now
+    for dirpath, dirnames, filenames in os.walk(path):
+        dirnames[:] = [d for d in dirnames if d not in LOCKLESS_DIRS]
         try:
-            with open(lock, "a") as fh:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                fcntl.flock(fh, fcntl.LOCK_UN)
+            if now - os.stat(dirpath).st_mtime < QUIET_SECONDS:
+                return f"written within {QUIET_SECONDS}s: {dirpath}"
         except OSError:
-            return False
+            return f"unreadable: {dirpath}"
+        for name in filenames:
+            if name in LOCK_NAMES:
+                try:
+                    with open(os.path.join(dirpath, name), "a") as fh:
+                        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        fcntl.flock(fh, fcntl.LOCK_UN)
+                except OSError:
+                    return f"build lock held: {os.path.join(dirpath, name)}"
+    return None
+
+
+def remove_cargo_target(path, protected=(), now=None):
+    """Delete an idle Cargo target dir; (removed, reason) — reason names why it was kept."""
+    real = os.path.realpath(path)
+    if any(real == os.path.realpath(p) for p in protected):
+        return False, "a standing gate dir, never deleted"
+    if not is_cargo_target(path):
+        return False, "not a pure Cargo target dir"
+    busy = _busy(path, now=now)
+    if busy:
+        return False, busy
     shutil.rmtree(path, ignore_errors=True)
-    return not os.path.exists(path)
+    return not os.path.exists(path), None
 
 
 def size_gib(path):
@@ -134,17 +166,32 @@ def _sig(path):
     return ("O",)
 
 
-def scan(top):
-    """{relative path: signature} for `top` minus EXCLUDE at its root; symlinked dirs are not entered."""
+def _excluded(dirpath, name, at_root):
+    """EXCLUDE at the root; a nested `.git` or Cargo target dir anywhere."""
+    if at_root and name in EXCLUDE:
+        return True
+    p = os.path.join(dirpath, name)
+    return (name == ".git" or (name == "target" and os.path.isfile(os.path.join(p, "CACHEDIR.TAG")))) \
+        and not os.path.islink(p)
+
+
+def scan(top, excluded=None):
+    """{relative path: signature} for `top` minus excluded entries; symlinked dirs are not entered.
+
+    `excluded`, when a list, collects the relative paths skipped, so a slot can delete what a job
+    left there.
+    """
     out = {}
     for dirpath, dirnames, filenames in os.walk(top):
         rel_dir = os.path.relpath(dirpath, top)
         at_root = rel_dir == "."
         kept = []
         for name in dirnames + filenames:
-            if at_root and name in EXCLUDE:
-                continue
             rel = name if at_root else os.path.join(rel_dir, name)
+            if _excluded(dirpath, name, at_root):
+                if excluded is not None:
+                    excluded.append(rel)
+                continue
             try:
                 out[rel] = _sig(os.path.join(dirpath, name))
             except FileNotFoundError:
@@ -182,21 +229,31 @@ class Slot:
     def ready(self):
         """Create the slot or resync it; returns the number of entries rewritten."""
         if not os.path.isdir(self.path):
+            # THE LIVE SCAN COMES FIRST. A file that changes while the clone runs then differs from
+            # the recorded live signature, so the next sync rewrites it instead of trusting the clone.
+            live = scan(self.src)
             os.mkdir(self.path)
             try:
                 _clone_into(self.src, self.path)
+                nested = []
+                scan(self.path, nested)
+                for rel in nested:
+                    _clear(os.path.join(self.path, rel))
                 _stamp_fresh(self.path)
             except BaseException:
                 self.remove()
                 raise
-            live, mine = scan(self.src), scan(self.path)
+            mine = scan(self.path)
             self.manifest = {rel: (sig, mine.get(rel)) for rel, sig in live.items()}
             return len(live)
         return self.sync()
 
     def sync(self):
-        live, mine = scan(self.src), scan(self.path)
+        trash = []
+        live, mine = scan(self.src), scan(self.path, trash)
         for rel in sorted(set(mine) - set(live), key=lambda r: r.count(os.sep), reverse=True):
+            _clear(os.path.join(self.path, rel))
+        for rel in trash:
             _clear(os.path.join(self.path, rel))
         rewritten, manifest = 0, {}
         for rel in sorted(live, key=lambda r: r.count(os.sep)):
@@ -213,12 +270,17 @@ class Slot:
                 continue
             # Rewritten, never cloned: a fresh write is what gives the file a new mtime.
             _clear(dest)
-            if want[0] == "L":
-                os.symlink(want[1], dest)
-            elif want[0] == "F":
-                shutil.copyfile(os.path.join(self.src, rel), dest)
-                os.chmod(dest, want[4])
-            else:
+            try:
+                if want[0] == "L":
+                    os.symlink(want[1], dest)
+                elif want[0] == "F":
+                    shutil.copyfile(os.path.join(self.src, rel), dest)
+                    os.chmod(dest, want[4])
+                else:
+                    continue
+            except FileNotFoundError:
+                # Deleted from the live tree mid-sync: absent here too, and unrecorded, so the next
+                # sync decides from a fresh scan.
                 continue
             rewritten += 1
             manifest[rel] = (want, _sig(dest))
@@ -274,15 +336,43 @@ def remove_copy(path, base=None):
     return not os.path.exists(path)
 
 
-def sweep(base=None):
-    """Delete every copy under the temp root; run at supervisor start, when none can be in use."""
+def sweep(base=None, slots_only=False):
+    """Delete copies under the temp root. The supervisor sweeps SLOTS only, under the run lock; a manual
+    `copies.py make` copy may be in use by an Agent-tool lens, so only an explicit `copies.py sweep`
+    deletes those."""
     parent = base or root()
     gone = []
     for entry in sorted(os.listdir(parent)):
         p = os.path.join(parent, entry)
-        if entry.startswith(PREFIX) and os.path.isdir(p) and remove_copy(p, base=base):
+        wanted = entry.startswith(SLOT_PREFIX if slots_only else PREFIX)
+        if wanted and os.path.isdir(p) and remove_copy(p, base=base):
             gone.append(p)
     return gone
+
+
+class RunLock:
+    """One supervisor per temp root: slot paths are fixed, so a second run would share and sweep them."""
+
+    def __init__(self, base=None):
+        self.path = os.path.join(base or root(), "cas-supervisor.lock")
+        self.fh = None
+
+    def acquire(self):
+        """True when this process now holds the lock; False when another supervisor does."""
+        self.fh = open(self.path, "a")
+        try:
+            fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.fh.close()
+            self.fh = None
+            return False
+        return True
+
+    def release(self):
+        if self.fh:
+            fcntl.flock(self.fh, fcntl.LOCK_UN)
+            self.fh.close()
+            self.fh = None
 
 
 if __name__ == "__main__":
@@ -294,6 +384,9 @@ if __name__ == "__main__":
     elif args[:1] == ["remove"] and len(args) == 2:
         print("removed" if remove_copy(args[1]) else "NOT removed")
     elif args == ["sweep"]:
+        if not RunLock().acquire():
+            print("a supervisor holds the run lock; its slots are in use — not sweeping")
+            raise SystemExit(1)
         print(f"swept {len(sweep())}")
     else:
         print(__doc__)

@@ -20,6 +20,7 @@ write path, and the orchestrator's effect-level compare. This closes the careles
 adversarial one, and is worth having for exactly that.
 """
 
+import glob
 import json
 import os
 import re
@@ -31,13 +32,29 @@ FILE_TOOLS = frozenset({"Write", "Edit", "NotebookEdit"})
 
 READ_ONLY_GIT = frozenset({
     "diff", "status", "log", "show", "blame", "describe", "rev-parse", "rev-list",
-    "ls-files", "ls-tree", "cat-file", "for-each-ref", "shortlog", "grep", "config",
+    "ls-files", "ls-tree", "cat-file", "for-each-ref", "shortlog", "grep",
 })
+
+# `git config` both reads and writes; only an ALLOWLISTED flag set is a read, so an unrecognised
+# flag (a write mode nobody listed) is refused rather than let through.
+CONFIG_READ_FLAGS = frozenset({"--get", "--get-all", "--list", "-l", "--get-regexp"})
+CONFIG_MODIFIER_FLAGS = frozenset({
+    "--show-origin", "--show-scope", "--null", "-z", "--name-only", "--local", "--global",
+    "--system", "--worktree", "--includes", "--no-includes", "--bool", "--int", "--path",
+    "--bool-or-int", "--expiry-date",
+})
+CONFIG_READ_VERBS = frozenset({"get", "list"})
 
 # A shell-mediated write leaves no `Edit` row to audit, which is why these are refused outright
 # rather than left to the persona's restraint (HYLLA.md §12).
 SHELL_WRITE = re.compile(r"(^|[\s;&|])(sed\s+-i|tee\b|dd\b)|>>?\s*[^\s&|]", re.I)
 
+# Commands whose path arguments are write targets; checked against the same profile rule as the file
+# tools so a shell spelling cannot reach a path an `Edit` would be refused.
+PATH_WRITERS = frozenset({"cp", "mv", "install", "ln", "rsync", "touch", "rm", "mkdir", "truncate", "chmod"})
+# Tokens that precede the real command without being it.
+COMMAND_WRAPPERS = frozenset({"env", "sudo", "command", "nohup", "time", "exec", "xargs", "nice"})
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 
@@ -46,30 +63,107 @@ QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 #           CASCADE_GATE_COPY, the isolated clone it mutates — never the live tree.
 #   builder may write code inside the repository, but never a cascade record, the tooling under
 #           .claude, or git metadata; records go through node.py and git is the orchestrator's.
+#   Both    never write git metadata, which for a worktree lives OUTSIDE the repository.
 BUILDER_DENIED = ("docs/cascades", ".claude", ".git")
 
 
+def resolve(path, cwd=None):
+    """Absolute, symlink-resolved path; a not-yet-existing tail hangs off its nearest existing parent."""
+    path = os.path.expanduser(path)
+    if not os.path.isabs(path):
+        path = os.path.join(cwd or os.getcwd(), path)
+    path = os.path.normpath(path)
+    tail = []
+    head = path
+    while not os.path.lexists(head):
+        parent, name = os.path.split(head)
+        if parent == head:
+            break
+        tail.append(name)
+        head = parent
+    return os.path.join(os.path.realpath(head), *reversed(tail))
+
+
+def _key(path):
+    # APFS is case-insensitive: two spellings differing only in case are one file.
+    return os.path.realpath(path).casefold()
+
+
 def _inside(path, root):
-    root = os.path.realpath(root)
-    return path == root or path.startswith(root + os.sep)
+    path, root = _key(path), _key(root)
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
-def file_write_refusal(resolved, environ=None):
+def _read_gitdir_line(dotgit):
+    with open(dotgit) as f:
+        text = f.read()
+    if not text.startswith("gitdir:"):
+        raise ValueError(f"{dotgit} is not a gitdir pointer")
+    return os.path.realpath(os.path.join(os.path.dirname(dotgit), text[len("gitdir:"):].strip()))
+
+
+def git_layout(repo):
+    """(gitdir, common dir, worktree roots) read from disk; raises when it cannot be read."""
+    dotgit = os.path.join(repo, ".git")
+    if os.path.isdir(dotgit):
+        gitdir = common = os.path.realpath(dotgit)
+    else:
+        gitdir = _read_gitdir_line(dotgit)
+        with open(os.path.join(gitdir, "commondir")) as f:
+            common = os.path.realpath(os.path.join(gitdir, f.read().strip()))
+    roots = {os.path.realpath(repo)}
+    if os.path.basename(common) == ".git":
+        roots.add(os.path.dirname(common))
+    for pointer in glob.glob(os.path.join(common, "worktrees", "*", "gitdir")):
+        try:
+            with open(pointer) as f:
+                roots.add(os.path.dirname(os.path.realpath(f.read().strip())))
+        except OSError:
+            # An unreadable registration only shrinks the exempt set, which refuses more.
+            continue
+    return gitdir, common, sorted(roots)
+
+
+def git_metadata_refusal(resolved, repo):
+    try:
+        gitdir, common, roots = git_layout(repo)
+    except Exception as e:  # fail CLOSED: an unknown git layout could put metadata anywhere
+        return f"git metadata layout of {repo} is unreadable ({type(e).__name__}: {e})"
+    reason = "git metadata is the orchestrator's (HYLLA.md §6)"
+    if _inside(resolved, gitdir):
+        return reason
+    for root in roots:
+        if _inside(resolved, os.path.join(root, ".git")):
+            return reason
+    if _inside(resolved, common):
+        # A bare common dir can ENCLOSE its worktrees; code inside one is not metadata.
+        if any(_inside(resolved, root) for root in roots):
+            return None
+        return reason
+    return None
+
+
+def file_write_refusal(resolved, environ=None, repo=None):
     """None when the profile allows writing `resolved`, else the reason it is refused."""
     env = os.environ if environ is None else environ
     profile = env.get("CASCADE_GATE_PROFILE", "lens")
-    repo = os.path.realpath(REPO)
+    repo = os.path.realpath(REPO if repo is None else repo)
+    resolved = resolve(resolved)
+    if profile not in ("lens", "builder"):
+        return f"unknown CASCADE_GATE_PROFILE {profile!r}"
+    meta = git_metadata_refusal(resolved, repo)
+    if meta:
+        return meta
     if profile == "builder":
         if not _inside(resolved, repo):
             return None
-        rel = os.path.relpath(resolved, repo)
+        rel = os.path.relpath(_key(resolved), _key(repo))
         for prefix in BUILDER_DENIED:
-            if rel == prefix or rel.startswith(prefix + os.sep):
+            p = prefix.casefold()
+            if rel == p or rel.startswith(p + os.sep):
                 return (f"a builder writes code, never `{prefix}` — records go through `node.py` "
                         f"and git is the orchestrator's")
         return None
-    if profile != "lens":
-        return f"unknown CASCADE_GATE_PROFILE {profile!r}"
     copy = env.get("CASCADE_GATE_COPY", "")
     if copy and _inside(resolved, copy):
         return None
@@ -91,19 +185,63 @@ def deny(reason: str) -> None:
     raise SystemExit(0)
 
 
+def _is_git(tok):
+    return os.path.basename(tok) == "git"
+
+
+def git_refusal(args):
+    """Reason `git <args>` is refused, else None. `args` are the tokens after `git`."""
+    if any(a == "--output" or a.startswith("--output=") for a in args):
+        return "`--output` writes a file from a read-only git command"
+    positional = [a for a in args if not a.startswith("-")]
+    sub = positional[0] if positional else ""
+    if not sub:
+        return None
+    if sub == "config":
+        rest = args[args.index("config") + 1:]
+        flags = [a for a in rest if a.startswith("-")]
+        verbs = [a for a in rest if not a.startswith("-")]
+        if verbs and verbs[0] in CONFIG_READ_VERBS and all(f in CONFIG_MODIFIER_FLAGS for f in flags):
+            return None
+        if any(f in CONFIG_READ_FLAGS for f in flags) and all(
+                f in CONFIG_READ_FLAGS or f in CONFIG_MODIFIER_FLAGS for f in flags):
+            return None
+        return "`git config` without a pure read flag (`--get`, `--get-all`, `--list`, `-l`, `--get-regexp`)"
+    if sub not in READ_ONLY_GIT:
+        return f"`git {sub}` is orchestrator-only"
+    return None
+
+
+def _command_positions(toks):
+    """Indices of tokens standing in command position within one shell segment."""
+    out = []
+    i = 0
+    while i < len(toks) and (ASSIGNMENT.match(toks[i]) or os.path.basename(toks[i]) in COMMAND_WRAPPERS):
+        i += 1
+    if i < len(toks):
+        out.append(i)
+    for j, t in enumerate(toks):
+        if t in ("-exec", "-execdir", "-ok", "-okdir") and j + 1 < len(toks):
+            out.append(j + 1)
+    return out
+
+
 def main() -> None:
     raw = sys.stdin.read()
     if not raw.strip():
         deny("rundir_gate: empty hook payload — refusing rather than guessing what was asked")
     payload = json.loads(raw)
     tool = payload.get("tool_name")
+    cwd = payload.get("cwd") or os.getcwd()
 
     if tool in FILE_TOOLS:
-        target = (payload.get("tool_input") or {}).get("file_path") or ""
-        if target:
-            refusal = file_write_refusal(os.path.realpath(os.path.expanduser(target)))
-            if refusal:
-                deny(f"rundir_gate: {tool} targets {target}: {refusal}")
+        ti = payload.get("tool_input") or {}
+        for field in ("file_path", "notebook_path"):
+            target = ti.get(field) or ""
+            if target:
+                refusal = file_write_refusal(resolve(target, cwd))
+                if refusal:
+                    deny(f"rundir_gate: {tool} targets {target}: {refusal}")
         return
 
     if tool != "Bash":
@@ -118,18 +256,35 @@ def main() -> None:
         deny("rundir_gate: shell-mediated file write. Use the Write tool, which leaves an auditable "
              "row; `node.py` is the only path that may write a cascade record.")
 
-    for seg in re.split(r"[;&|]+|\$\(|`", cmd):
+    for seg in re.split(r"[;&|\n]+|\$\(|`", cmd):
         toks = []
         try:
             toks = shlex.split(seg)
         except ValueError:
             toks = seg.split()
         for i, t in enumerate(toks):
-            if t == "git" and i + 1 < len(toks):
-                sub = next((x for x in toks[i + 1:] if not x.startswith("-")), "")
-                if sub and sub not in READ_ONLY_GIT:
-                    deny(f"rundir_gate: read-only git in a lens RunDir — `git {sub}` is "
-                         f"orchestrator-only (HYLLA.md §6). Report what you found; do not land it.")
+            if _is_git(t) and i + 1 < len(toks):
+                reason = git_refusal(toks[i + 1:])
+                if reason:
+                    deny(f"rundir_gate: read-only git in a cascade RunDir — {reason} (HYLLA.md §6). "
+                         f"Report what you found; do not land it.")
+        for i in _command_positions(toks):
+            name = os.path.basename(toks[i])
+            if name not in PATH_WRITERS:
+                continue
+            args = [a for a in toks[i + 1:] if not a.startswith("-")]
+            if name == "truncate" and "-s" in toks[i + 1:] and args:
+                args = args[1:]
+            # A copy's SOURCE is read, not written: restoring a mutated file from the live tree into
+            # the copy is the lens's normal move. Only `mv` also writes (removes) its sources.
+            if name in ("cp", "install", "ln", "rsync") and args:
+                args = args[-1:]
+            elif name == "chmod" and args:
+                args = args[1:]
+            for arg in args:
+                refusal = file_write_refusal(resolve(arg, cwd))
+                if refusal:
+                    deny(f"rundir_gate: `{name}` touches {arg}: {refusal}")
 
 
 if __name__ == "__main__":

@@ -36,7 +36,7 @@ firing tests, but anything you read from before 2026-09-10 may carry their effec
 invoked by ABSOLUTE PATH — the relative spelling is refused by the gate, and a planner that hits that
 denial reads it as "planners may not write records" and hands back an unapplied repair.
 
-**MODEL POLICY lives in HYLLA.md §5 and nowhere else** (DL-306, DL-317, DL-318). Read the role
+**MODEL POLICY lives in HYLLA.md §5 and nowhere else** (DL-306, DL-318, DL-329–DL-332). Read the role
 table there before any dispatch.
 
 **RECONCILE BEFORE ANY BUILDER WAVE.** Seven droplets dispatched in one session came back "already
@@ -135,7 +135,7 @@ naming what it supersedes.
   which is exactly what the surviving `lane-a/b/c` did in this session. Minting a fresh branch costs
   two commands.
 - **DL-316** — only SUBSTANCE blocks a seal; a record-shape gap is MAJOR, never BLOCKING.
-- **DL-317, DL-318** — the model policy (HYLLA.md §5).
+- **DL-318, DL-329–DL-332** — the model policy (HYLLA.md §5); DL-332 supersedes DL-317.
 
 ### The premise audit, and why the first number was wrong
 

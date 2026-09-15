@@ -402,13 +402,13 @@ def route_note(role, route, own_id, scratch, copy):
                      f"line, and for a lens name the author's family too.")
     if copy and role == "planner":
         parts.append(
-            f"YOUR MUTATION COPY is {copy} — a clone of the tree taken at dispatch, with no .git. The "
+            f"YOUR MUTATION COPY is {copy} — synced from the live tree for this job, with no .git. The "
             f"RUN IT rule's mutations happen THERE: mutate the copy, run the clause's command in it, "
             f"paste the red. NEVER edit the live repository at {REPO}. Your records go through node.py "
             f"by its absolute path in {REPO}. Anything you leave in the copy is discarded when you finish.")
     elif copy:
         parts.append(
-            f"YOUR MUTATION COPY is {copy} — a clone of the tree taken at dispatch, with no .git. RUN "
+            f"YOUR MUTATION COPY is {copy} — synced from the live tree for this job, with no .git. RUN "
             f"your falsifier mutations THERE: break the code the clause protects, run the clause's own "
             f"command in that copy, paste the red and name the assertion that caught it, then restore. "
             f"Run every suite in the copy too. NEVER edit the live repository at {REPO}; read git state "
@@ -547,22 +547,23 @@ def launch_claude(persona, prompt_path, log_path, claim_on=None, effort=None, pr
     env["TMPDIR"] = os.path.join(rundir, "tmp")
     os.makedirs(env["TMPDIR"], exist_ok=True)
     log = open(log_path, "w", encoding="utf-8")
-    proc = subprocess.Popen(
-        ["claude", "-p", open(prompt_path, encoding="utf-8").read(),
-         "--model", model_id, "--effort", effort or persona_effort(persona), "--output-format", "json",
-         "--append-system-prompt-file", sysprompt,
-         "--add-dir", REPO]
-        + (["--fallback-model", cli_fallback_id] if cli_fallback_id else [])
-        + (["--add-dir", copy] if copy else [])
-        + [
-         # The RunDir's OWN declaration carries the permission set and the one MCP server this
-         # persona is entitled to. `--strict-mcp-config` is the gate: no other MCP configuration is
-         # consulted, so the researcher is unreachable by construction rather than by denial.
-         "--settings", spath,
-         "--mcp-config", mpath,
-         "--strict-mcp-config"],
-        stdout=log, stderr=subprocess.STDOUT, cwd=rundir, env=env, start_new_session=True)
+    argv = claude_argv(open(prompt_path, encoding="utf-8").read(), model_id,
+                       effort or persona_effort(persona), sysprompt, spath, mpath,
+                       copy=copy, cli_fallback_id=cli_fallback_id)
+    proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, cwd=rundir, env=env,
+                            start_new_session=True)
     return proc, rundir
+
+
+def claude_argv(prompt, model_id, effort, sysprompt, spath, mpath, copy=None, cli_fallback_id=None):
+    return (["claude", "-p", prompt, "--model", model_id, "--effort", effort, "--output-format", "json",
+             "--append-system-prompt-file", sysprompt, "--add-dir", REPO]
+            + (["--fallback-model", cli_fallback_id] if cli_fallback_id else [])
+            + (["--add-dir", copy] if copy else [])
+            # The RunDir's OWN declaration carries the permission set and the one MCP server this
+            # persona is entitled to. `--strict-mcp-config` is the gate: no other MCP configuration is
+            # consulted, so the researcher is unreachable by construction rather than by denial.
+            + ["--settings", spath, "--mcp-config", mpath, "--strict-mcp-config"])
 
 
 class Launch:
@@ -1003,19 +1004,32 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
 
         time.sleep(POLL_SECONDS)
         still, relaunched = [], []
+        done = [j for j in running if j.done()]
+        outcomes = {id(j): (run_outcome(j) if j.route and j.capture else ("ok", None)) for j in done}
+        # EVERY STOP SIGNAL IN THIS POLL IS READ BEFORE ANY RETRY. Judged job by job, a failure listed
+        # before the escalating job would already have relaunched.
+        for j in done:
+            state_, why_ = outcomes[id(j)]
+            if state_ == "escalate":
+                escalation = escalation or f"{j.node} ({j.kind}): {why_}"
+            hit = usage_limit(j.log)
+            if hit:
+                limit_hit = limit_hit or hit
         for j in running:
             if j.done():
                 row = {"node": j.node, "kind": j.kind, "rc": j.proc.returncode,
                        "elapsed_s": round(time.time() - j.started)}
                 if j.route:
                     row["route"] = f"{j.route['model']}@{j.route['effort']}"
-                state_, why_ = run_outcome(j) if j.route and j.capture else ("ok", None)
+                state_, why_ = outcomes[id(j)]
                 failure = why_ if state_ == "failed" else None
-                # A FAILED PRIMARY RETRIES ON THE DECLARED FALLBACK, for the roles that write only
-                # records or a copy. A builder is not retried: a dead builder may have left partial
-                # edits in the live tree, and a second builder over them is a human's call.
+                # A FAILED RUN RETRIES ONCE ON THE DECLARED FALLBACK, for the roles that write only
+                # records or a copy — never once the run is stopping. A builder is not retried: a dead
+                # builder may have left partial edits in the live tree, and a second builder over them
+                # is a human's call.
                 retry = None
-                if (failure and j.spec and j.spec["role"] in RETRY_ROLES and not j.route["fallback"]):
+                if (failure and j.spec and j.spec["role"] in RETRY_ROLES and not j.route.get("retry")
+                        and not escalation and not limit_hit):
                     retry = routing.fallback_of(j.spec["role"], j.route)
                 if j.rundir and os.path.isdir(j.rundir):
                     shutil.rmtree(j.rundir, ignore_errors=True)
@@ -1026,7 +1040,6 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                     if j.spec:
                         row["escalation_marked"] = mark_model_escalation(
                             j.spec["d"], j.spec["own_id"], j.route, why_) or "ok"
-                    escalation = escalation or f"{j.node} ({j.kind}): {why_}"
                 elif retry:
                     row["failed_route"] = failure
                     res = dispatch_role(dry=False, force_route=retry, **j.spec)
@@ -1057,7 +1070,6 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                     hit = usage_limit(j.log)
                     if hit:
                         row["limit"] = hit
-                        limit_hit = limit_hit or hit
                 finished.append(row)
             else:
                 still.append(j)
@@ -1074,40 +1086,56 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
     writing records, with nothing left to observe or audit them.
     """
     jobs = []
-    # A COPY LEFT BY A KILLED RUN IS NOBODY'S. One supervisor owns the copies, so at start none can be
-    # in use; sweeping here is what keeps a crash from leaving trash behind.
+    global SLOT_POOL
+    lock = None
     if not dry:
-        swept = copies.sweep()
+        # SLOT PATHS ARE FIXED, so a second supervisor on this temp root would share and sweep them.
+        lock = copies.RunLock()
+        if not lock.acquire():
+            die(f"another supervisor holds {lock.path}; one supervisor per temp root")
+        # A SLOT LEFT BY A KILLED RUN IS NOBODY'S: this process holds the lock, so none is in use.
+        swept = copies.sweep(slots_only=True)
         if swept:
-            print(f"swept {len(swept)} mutation copy(ies) left by an earlier run", flush=True)
+            print(f"swept {len(swept)} mutation slot(s) left by an earlier run", flush=True)
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, _raise_interrupted)
-    global SLOT_POOL
     SLOT_POOL = None if dry else copies.SlotPool(max_conc)
     tmp_before = copies.tmp_entries()
     try:
         state, stop_reason = _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles,
                                    jobs)
-    except Interrupted as e:
+    except BaseException as e:
+        # ANY EXIT FROM THE LOOP REAPS AND CLEANS: an unparsable record or a failed spawn raises
+        # something other than a signal, and leaving jobs running and slots on disk is the trash
+        # this function exists to prevent.
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         reaped = reap(jobs)
         for j in jobs:
             if j.rundir and os.path.isdir(j.rundir):
                 shutil.rmtree(j.rundir, ignore_errors=True)
-        print(f"\nINTERRUPTED by {e}: reaped {len(reaped)} job group(s): {', '.join(reaped)}")
+        print(f"\nSTOPPED ABNORMALLY ({type(e).__name__}: {e}): reaped {len(reaped)} job group(s): "
+              f"{', '.join(reaped)}")
         try:
             with open(status_path, encoding="utf-8") as fh:
                 state = json.load(fh)
         except (OSError, ValueError):
             state = {}
-        state.update({"stop_reason": f"interrupted by {e}", "reaped": reaped, "running": []})
-        state.update(clean_up(tmp_before))
+        state.update({"stop_reason": f"stopped by {type(e).__name__}: {e}", "reaped": reaped, "running": []})
+        if not dry:
+            state.update(clean_up(tmp_before))
         write_status(status_path, state)
-        return 130
+        if lock:
+            lock.release()
+        if state.get("model_escalation"):
+            return 3
+        if isinstance(e, Interrupted):
+            return 130
+        raise
     if not dry:
         state.update(clean_up(tmp_before))
         write_status(status_path, state)
+        lock.release()
     print(f"\nSTOPPED: {stop_reason}")
     print(f"status: {status_path}")
     for key in ("slots_removed", "cargo_trash_removed", "tmp_left_for_human", "gate_over_budget"):
@@ -1121,21 +1149,24 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
 def clean_up(tmp_before):
     """Leave no trash: delete every slot, the Cargo target dirs this run's agents minted, and report the rest.
 
-    Only a Cargo target dir (it carries CACHEDIR.TAG) that appeared during the run and holds no live
-    build lock is deleted: it is regenerable cache by construction. Anything else new in a temp root may
-    be evidence, so it is named for a human and left alone.
+    Deleted only: a PURE Cargo target dir (nothing at its root Cargo did not put there) that appeared
+    during the run, is not a standing gate dir, holds no build lock and was not written within the quiet
+    period. Anything else new in a temp root may be evidence or someone else's live work, so it is
+    named for a human with the reason and left alone.
     """
     out = {}
     if SLOT_POOL is not None:
         out["slots_removed"] = SLOT_POOL.close()
+    protected = GATE_DIRS + ((os.environ["CASCADE_GATE_DIR"],) if os.environ.get("CASCADE_GATE_DIR") else ())
     removed, left = [], []
     for path in sorted(copies.tmp_entries() - tmp_before):
-        if copies.is_copy(path):
+        if copies.is_copy(path) or os.path.basename(path) == "cas-supervisor.lock":
             continue
-        if copies.is_cargo_target(path):
-            (removed if copies.remove_cargo_target(path) else left).append(path)
+        gone, why = copies.remove_cargo_target(path, protected=protected)
+        if gone:
+            removed.append(path)
         else:
-            left.append(path)
+            left.append(f"{path} — {why}")
     out["cargo_trash_removed"], out["tmp_left_for_human"] = removed, left
     out["gate_dirs_gib"] = {d: copies.size_gib(d) for d in GATE_DIRS if os.path.isdir(d)}
     budget = float(os.environ.get("CASCADE_GATE_BUDGET_GIB", "40"))
