@@ -566,6 +566,27 @@ def tree_lines():
         return set()
 
 
+LIMIT_RE = re.compile(r"session limit|usage limit|rate.?limit", re.I)
+
+
+def usage_limit(log_path):
+    """The limit message an Opus job died on, or None.
+
+    A headless run that hits the account limit exits cleanly with `is_error` and one line of text, and
+    every launch after it dies the same way while claiming its node — measured: two overnight limit
+    windows stranded 26 claimed records. One hit drains the loop.
+    """
+    if not log_path or not os.path.isfile(log_path):
+        return None
+    try:
+        with open(log_path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    text = str(data.get("result") or "")
+    return text.strip()[:160] if data.get("is_error") and LIMIT_RE.search(text) else None
+
+
 def write_status(path, state):
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -588,6 +609,7 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
     # falsifier mutation from a concurrent builder's WIP, so it would be a data-loss mechanism.
     baseline = tree_lines()
     cycle = 0
+    limit_hit = None
     # Reported one cycle behind BY CONSTRUCTION: status is written before the dispatch loop runs.
     deferred_last = []
 
@@ -627,9 +649,10 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
         # THE CYCLE CAP STOPS LAUNCHING, NEVER RUNNING WORK. Breaking with jobs in flight orphans
         # them mid-write — measured: a builder died between its mutation and its restore. So the
         # cap drains: nothing new starts, and the loop exits once the last job reports.
-        draining = bool(max_cycles and cycle > max_cycles)
+        draining = bool(max_cycles and cycle > max_cycles) or bool(limit_hit)
         if draining and not running:
-            stop_reason = f"reached --max-cycles {max_cycles}; drained"
+            stop_reason = (f"USAGE LIMIT: {limit_hit}; drained" if limit_hit
+                           else f"reached --max-cycles {max_cycles}; drained")
             continue
 
         slots = 0 if draining else max_conc - len(running)
@@ -955,6 +978,10 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                 if getattr(j, "regrade", None) and j.proc.returncode == 0:
                     row["regrade"] = regrade_after_repair(*j.regrade)
                     forget_graded_round(j.node, row["regrade"], launched)
+                hit = usage_limit(j.log)
+                if hit:
+                    row["limit"] = hit
+                    limit_hit = limit_hit or hit
                 finished.append(row)
                 if j.rundir and os.path.isdir(j.rundir):
                     shutil.rmtree(j.rundir, ignore_errors=True)

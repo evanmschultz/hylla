@@ -86,6 +86,21 @@ def latest(recs: dict, target: str, kind: str, phase: str = "plan"):
     return (base, recs[base]) if base in recs else (None, None)
 
 
+def state(rec: dict):
+    """The dispatch state of a lens or investigation record.
+
+    A discharged refutation is satisfied. A record `in_progress` with NO outcome is an abandoned claim:
+    the supervisor claims before launch, so an agent that dies (a session limit, measured on 26 records
+    in one night) leaves it there, and reading it as running strands it forever. Within one supervisor
+    run the launched-key set still stops a live job being offered twice.
+    """
+    if rec.get("discharged"):
+        return "complete"
+    if rec.get("status") == "in_progress" and not rec.get("outcome"):
+        return "pending"
+    return rec.get("status")
+
+
 def plan_round(twin_id) -> int:
     """The round a twin id names: base is 1, `-rN` is N. A round past the DL-237 cap is still capped."""
     m = re.search(r"-r(\d+)$", twin_id or "")
@@ -193,8 +208,8 @@ def classify(recs: dict) -> dict:
             # past DL-237's cap, where no rerun is available. Treating it as outstanding reports a
             # closed cap as open work and sends a planner at a node that owes nothing. This mirrors
             # `check_nodes.rule_blocker_is_not_terminal`, which exempts the same shape.
-            ps = "complete" if prec.get("discharged") else prec.get("status")
-            fs = "complete" if frec.get("discharged") else frec.get("status")
+            ps = state(prec)
+            fs = state(frec)
             if "failed" in (ps, fs):
                 bad_id, bad = (fid, frec) if fs == "failed" else (pid, prec)
                 at_cap = plan_round(bad_id) >= 2
@@ -266,8 +281,8 @@ def classify(recs: dict) -> dict:
             if not prec or not frec:
                 out["seal"].append((nid, None, None))
                 continue
-            ps = "complete" if prec.get("discharged") else prec.get("status")
-            fs = "complete" if frec.get("discharged") else frec.get("status")
+            ps = state(prec)
+            fs = state(frec)
             if "failed" in (ps, fs):
                 bad_id, bad = (fid, frec) if fs == "failed" else (pid, prec)
                 at_cap = plan_round(bad_id) >= 2
@@ -284,7 +299,7 @@ def classify(recs: dict) -> dict:
                     if recs.get(b, {}).get("status") == "failed" and not recs.get(b, {}).get("discharged")]
             if dead:
                 out["stuck"].append((nid, f"blocked by TERMINAL {', '.join(dead[:2])}"))
-            elif n.get("status") == "pending" and not open_blockers(n):
+            elif state(n) == "pending" and not open_blockers(n):
                 out["investigate"].append((nid, None, None))
 
         elif kind == "build":
@@ -300,8 +315,8 @@ def classify(recs: dict) -> dict:
             dpid, dprec = latest(recs, nid, "proof")
             dfid, dfrec = latest(recs, nid, "falsification")
             if n.get("status") == "pending" and dprec and dfrec:
-                dps = "complete" if dprec.get("discharged") else dprec.get("status")
-                dfs = "complete" if dfrec.get("discharged") else dfrec.get("status")
+                dps = state(dprec)
+                dfs = state(dfrec)
                 if "failed" in (dps, dfs):
                     bad_id, bad = (dfid, dfrec) if dfs == "failed" else (dpid, dprec)
                     at_cap = plan_round(bad_id) >= 2
@@ -329,8 +344,8 @@ def classify(recs: dict) -> dict:
                 bfid, bfrec = latest(recs, nid, "falsification", "build")
                 if not bprec or not bfrec:
                     out["stuck"].append((nid, "build complete but no build-QA pair minted"))
-                elif "failed" in (bprec.get("status"), bfrec.get("status")):
-                    bad_id, bad = ((bfid, bfrec) if bfrec.get("status") == "failed"
+                elif "failed" in (state(bprec), state(bfrec)):
+                    bad_id, bad = ((bfid, bfrec) if state(bfrec) == "failed"
                                    else (bpid, bprec))
                     # NO CAP HERE: DL-237 and DL-292 rule on PLAN rounds only, and node.py mints a third
                     # build-QA round. Capping it parked a repairable droplet as needing a human.
@@ -342,10 +357,10 @@ def classify(recs: dict) -> dict:
                         out["repair"].append((nid, bad_id, findings(bad)))
                     else:
                         out["stuck"].append((nid, "build repair held — a seal in this cascade is open"))
-                elif "pending" in (bprec.get("status"), bfrec.get("status")):
+                elif "pending" in (state(bprec), state(bfrec)):
                     out["build_qa"].append((nid,
-                                            bpid if bprec.get("status") == "pending" else None,
-                                            bfid if bfrec.get("status") == "pending" else None))
+                                            bpid if state(bprec) == "pending" else None,
+                                            bfid if state(bfrec) == "pending" else None))
     return out
 
 

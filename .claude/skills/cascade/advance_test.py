@@ -214,6 +214,19 @@ c3 = classify(r3_recs)
 checks.append(("a refuted plan round 3 is capped, not repaired",
                [r[:2] for r in c3["capped"]] == [("P3", "P3-plan-qa-falsification-r3")] and c3["repair"] == []))
 
+# AN ABANDONED CLAIM (in_progress, no outcome) IS RE-OFFERED; a landed one is not.
+stale = recs(plan("SQ"), build("SQK") | {"parent": "SQ"},
+             twin("SQ", "proof", "in_progress"), twin("SQ", "falsification", "complete"))
+checks.append(("an in_progress lens with no outcome is offered again",
+               ("SQ", "SQ-plan-qa-proof", None) in classify(stale)["lens_pair"]))
+landed = recs(plan("SQ"), build("SQK") | {"parent": "SQ"},
+              twin("SQ", "proof", "in_progress") | {"outcome": {"verdict": "supported"}},
+              twin("SQ", "falsification", "complete"))
+checks.append(("an in_progress lens that landed an outcome is not re-offered",
+               classify(landed)["lens_pair"] == []))
+checks.append(("an abandoned research claim is offered again",
+               ("RQ", None, None) in classify(asker("in_progress"))["investigate"]))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)

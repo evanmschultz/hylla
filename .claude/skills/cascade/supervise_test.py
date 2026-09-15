@@ -251,6 +251,22 @@ checks.append(("planners and lenses think high, builders low",
                and supervise.persona_effort("cas_rs_qa_falsification") == "high"
                and supervise.persona_effort("cas_rs_build") == "low"))
 
+# A HEADLESS RUN THAT DIED ON THE ACCOUNT LIMIT IS RECOGNISED; a normal error or success is not.
+with tempfile.TemporaryDirectory() as _t:
+    def _log(obj):
+        p = pathlib.Path(_t) / f"l{len(list(pathlib.Path(_t).iterdir()))}.json"
+        p.write_text(json.dumps(obj))
+        return str(p)
+    checks.append(("session-limit death is recognised",
+                   "session limit" in (supervise.usage_limit(_log(
+                       {"is_error": True, "result": "You've hit your session limit · resets 6:30pm"})) or "")))
+    checks.append(("a successful run naming a limit in its text is not a limit death",
+                   supervise.usage_limit(_log({"is_error": False, "result": "the rate limit guard holds"})) is None))
+    checks.append(("an ordinary error is not a limit death",
+                   supervise.usage_limit(_log({"is_error": True, "result": "tool call failed"})) is None))
+    checks.append(("a missing or unreadable log is not a limit death",
+                   supervise.usage_limit(None) is None and supervise.usage_limit(str(pathlib.Path(_t) / "nope")) is None))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)
