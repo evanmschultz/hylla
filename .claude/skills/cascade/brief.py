@@ -190,11 +190,11 @@ bumped a version. New tooling is justified only when you can name the property t
 CANNOT see, and that name goes in the child's objective.
 
 **RUN IT. A REASON IS AN ARGUMENT; A RED IS EVIDENCE.** Before you write an acceptance clause whose
-oracle already exists in the tree, COPY the target to a scratch directory OUTSIDE the repository,
-mutate the COPY, run the clause's own command against it, and PASTE the red — then say what it went
+oracle already exists in the tree, mutate ONLY inside the isolated mutation copy your dispatch names
+(methodology §6.3), run the clause's own command there, and PASTE the red — then say what it went
 red ON, because a mutant that reds for a different reason than the clause claims is luck, not
-discrimination. You are read-only on the repository; the copy is how you execute without writing to
-it. Where the oracle cannot run yet, say so in `unknowns` and name what must exist first.
+discrimination. You never write the live repository. With no copy issued, record the run as OWED in
+`unknowns`; where the oracle cannot run yet, say so there and name what must exist first.
 
 **AND RUN EVERY TEST SELECTION ONCE BEFORE WRITING IT DOWN.** Quote every nextest `-E` expression, and
 record the count it actually selected. A command that selects zero tests reports `Starting 0 tests`

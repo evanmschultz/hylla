@@ -584,10 +584,10 @@ the number).
 
 | role | may run |
 |---|---|
-| planner | nothing on the live tree; clause commands only inside its issued mutation copy (§6.3). Read, `rg`, graphify, LSP |
+| planner | nothing that builds on the live tree, and `node.py` for its records; clause commands only inside its issued mutation copy (§6.3). Read, `rg`, graphify, LSP |
 | builder | everything needed to prove ITS OWN crates green, each `-p` scoped: `cargo fmt -p`, `cargo check -p`, `cargo clippy -p <crate> --all-targets --all-features -- -D warnings`, `cargo nextest run -p <crate> -E <filter>`. **Never the full gate** |
 | plan-QA | nothing on the live tree; mutations and clause commands only inside its issued mutation copy (§6.3) |
-| build-QA | the named tests of the node it verifies, re-run to confirm, PLUS the same `-p` scoped fmt and clippy — it is verifying the builder's green claim, so it runs what the builder claimed. No full gate |
+| build-QA | the named tests of the node it verifies, re-run to confirm, PLUS the same `-p` scoped fmt and clippy — it is verifying the builder's green claim, so it runs what the builder claimed — inside its issued mutation copy (§6.3), never the live tree. No full gate |
 | orchestrator / closeout | `cargo xtask ci`, coverage, and anything whole-workspace — **unique privilege, and only with NO builder in flight** |
 
 Every invocation pins `CARGO_TARGET_DIR` to a standing gate dir (§2.1, DL-167). A role running
@@ -845,7 +845,8 @@ model family the routing picked.
 
 **WHERE IT MUTATES IS THE WHOLE RULE.** Each lens dispatch is issued its OWN isolated copy by
 `.claude/skills/cascade/copies.py`: an APFS clone of the tree minus `.git`, `target` and
-`graphify-out` (and any nested `.git` or Cargo target dir). The supervisor issues SLOTS — one fixed
+`graphify-out`; a nested `.git`, or a nested `target` dir carrying CACHEDIR.TAG, is deleted from a slot
+after cloning and on every resync. The supervisor issues SLOTS — one fixed
 path per concurrent job, resynced from the live tree before each job and deleted when the run ends —
 because Cargo keys workspace artifacts on the source path, and a fresh path per lens would rebuild
 workspace crates into the gate dir under names nothing reuses (DL-331). A resync rewrites, with a
@@ -874,7 +875,9 @@ SUSPECTED.
 repository or into git metadata is refused, compared case-insensitively; inside its copy or its scratch
 it is allowed. **A codex lens has no hook**: `run_sol.sh` grants workspace-write on the live repository
 (`--add-dir "$REPO"`, needed for `node.py`), so its confinement to the copy is prompt-bound and is
-checked by the supervisor's `tree_drift` delta and the orchestrator's effect-level compare.
+checked by the supervisor's `tree_drift` delta and the orchestrator's effect-level compare — both read
+`git status --short`, so a write to a file already modified at baseline, or to an ignored path such as
+`docs/cascades/`, is invisible to them.
 
 **Falsifiable:** a lens edit that lands in the live repository; a lens verdict whose mutation evidence
 traces only to the builder; a mutation slot surviving its run, or a job starting on a slot not resynced
@@ -1017,12 +1020,11 @@ mutant's fate from assertion bytes, which is INFERENCE, the thing §6.1 exists t
 issued, the clause is reported OWED.
 
 **A SPLIT VERDICT IS NOT A PASS.** A mutation that stays GREEN is a real finding, and a node must not
-close on the half of a lens pair that agreed while the other half refuted — see §5.4. A third case
-went further: a guard whose test rejects the literal string `debug_assert!` is passed by
+close on the half of a lens pair that agreed while the other half refuted — see §5.4. A related case: a guard whose test rejects the literal string `debug_assert!` is passed by
 `if cfg!(debug_assertions) { assert!(..) }`, which is compiled out in release — so the exact
 condition the guard exists to prevent is restorable by a mutation the guard calls clean.
 **A test that grades a SPELLING rather than a SEMANTIC reads as sound under inspection and dies
-under execution.** That is the whole argument for the lane.
+under execution.** That is the whole argument for executing the mutation.
 
 **Falsifiable:** any acceptance clause naming a mutation without stating which assertion must catch
 it. Any mutation evidence that reports RED without naming the assertion that fired.

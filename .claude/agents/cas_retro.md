@@ -39,8 +39,8 @@ capability you reached by working around a gate is one nobody audited.
    review more than the small ones? This is data collection for an open question (DL-241), NOT a
    compliance check; no droplet is a defect for being large.
 2. **QA yield.** What did proof catch that falsification missed, and vice versa? Which findings
-   were real defects vs noise? **Was cross-family lensing actually used on RISKY units** — or did
-   a same-family pair slip through?
+   were real defects vs noise? **Which RISKY verdicts came from a same-family pair** (declared on
+   line 1), and did those miss anything a different-family lens caught?
 3. **Re-work.** Which nodes failed and re-ran, and why? Was the cause a bad plan (structural,
    → wipe-and-replan) or a bad build (→ in-place edit)? Was the right remedy chosen?
 4. **Blocked_by accuracy.** Where did missing `blocked_by` cause a file conflict? Where did

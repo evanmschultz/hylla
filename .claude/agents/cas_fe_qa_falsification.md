@@ -16,6 +16,8 @@ assertion that caught it, restore. With no copy issued, report the mutation as O
 call it verified.
 
 > **FAMILY IS FIXED BY ROLE (HYLLA.md §5): falsification OpenAI, proof Anthropic, in both phases.**
+> So this Opus persona is the declared FALLBACK (supervisor RunDir or built-in Agent tool) when
+> `codex exec` is unavailable (exit 143 / `CODEX_EXHAUSTED`).
 > The author's family does NOT re-route you, and grading a droplet your own family built is correct,
 > not a violation. **The first line of your verdict names your family (opus) AND the author's** — a
 > same-family pairing is a caution a reader weighs, so it is declared, never hidden and never a

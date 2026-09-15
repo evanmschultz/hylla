@@ -21,8 +21,8 @@ procedure; it adds nothing normative that those two do not already say.
 4. Refresh the graph: `graphify update .` if tracked files are newer than `graphify-out/graph.json`.
 5. Confirm the planner and both lenses that HYLLA.md §5 selects are live before any RISKY dispatch —
    `codex exec` authenticates from a fresh `~/.codex/auth.json` (astra, Sol). If it is unavailable,
-   take the declared Opus fallback and DECLARE it on line 1; never pair a same-family author and
-   falsification lens.
+   take the declared Opus fallback and DECLARE it on line 1, naming lens and author families (DL-332:
+   a same-family pair is a caution, never a violation).
 
 ## 1. Your job, and what you never do
 
@@ -169,8 +169,8 @@ Per HYLLA.md §5, before accepting ANY delegated result:
   report `setup_errors`, and a check for `validation_errors` reports every clean run as dirty.
 
 **WHICH MODEL RUNS EACH ROLE IS ROUTED, NEVER TYPED (DL-329).** `.claude/skills/cascade/routing.py`
-holds HYLLA §5's role table as data — planner astra, falsification Sol in both phases, proof Opus,
-builder Sol, investigate Opus, each with Opus as the declared fallback — and sets effort from the
+holds HYLLA §5's role table as data — planner Opus (tiered), falsification Sol in both phases, proof
+Opus, builder Sol, investigate Opus, each with Opus as the declared fallback — and sets effort from the
 record: ROUTINE vs RISKY (`risky: true`, or sizing past the complexity bound). `supervise.py` launches
 every role through it. Change a dispatch at call time, never by editing the table:
 
@@ -178,6 +178,9 @@ every role through it. Change a dispatch at call time, never by editing the tabl
 CASCADE_ROUTE="builder=opus,plan_falsification=opus@high" supervise.py …   # environment
 supervise.py --route all=opus --route build_falsification=sol …           # argument, wins
 CASCADE_CODEX_EXHAUSTED=1 supervise.py …                                  # codex roles → fallback
+CASCADE_PLANNER_FAMILY=openai supervise.py …                              # Sol/astra plan instead
+supervise.py --fable PG-B7 --fable LI-CORE …                              # name non-root big plans
+CASCADE_FABLE_SHARE=0.1 supervise.py …                                    # tighter big-planner cap
 ```
 
 **The supervisor resolves the route, not the agent.** It reads `CASCADE_ROUTE` and `--route` in its
@@ -186,38 +189,48 @@ does not matter that agents run headless in a RunDir or a mutation copy; they ne
 Scope follows the shell: `--route` or `VAR=… supervise.py` is one run; `export CASCADE_ROUTE=…` holds
 for every run in that shell until you `unset` it.
 
-**Planners scale with the plan (DL-330, DL-331).** A routine planner is astra; a COMPLEX one (risky, a
-cascade root, or 6+ acceptance clauses) is `claude-fable-5-1`, headless in a RunDir and never through
-the built-in Agent tool. COMPLEX picks the model, RISKY picks the effort: Fable runs at medium, and high
-only on a risky record. Claude models are pinned by full id, and Fable launches with
-`--fallback-model claude-opus-5`. Every Claude run pins the CLI's background helper to the run's own
-model (otherwise Haiku runs silently) and is judged against `modelUsage` when it finishes:
+**Planners scale with the plan, and the expensive model is rare (DL-333).** The normal planner is Opus
+5 at medium, one step up for a big-plan candidate (a cascade root, or an objective past 1100 characters)
+and one for risky: medium / high / xhigh. **Big plans go to `claude-fable-5-1`** (medium, high on risky),
+headless in a RunDir and never through the built-in Agent tool: every cascade root automatically, plus
+the candidates YOU name with `--fable ID`. The supervisor lists the rest under `big_plan_candidates` in
+its status — **read that list and decide**; nothing on a record predicts plan size except being a root.
+`CASCADE_FABLE_SHARE` (default 0.2) caps the big planner's share of a run's planner launches, never
+refusing the first. With `CASCADE_PLANNER_FAMILY=openai`, Sol plans tiered and astra takes only big AND
+risky plans.
+
+Claude models are pinned by full id, and Fable launches with `--fallback-model claude-opus-5`. A Fable
+brief states the code is our own project. Every headless Claude run sets
+`CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1` — otherwise a refusal-classifier flag silently re-runs the turn
+on Opus 4.8 — and pins the CLI's background helper to the run's own model (otherwise Haiku runs
+silently). Each run is judged against `modelUsage` and `stop_reason` when it finishes:
 - **ok** — exactly the routed model.
 - **fell back** — Fable moved to Opus 5 by the CLI: accepted and marked.
-- **failed** — an error, an unreadable log, no model: a planner, lens or investigate run retries ONCE
-  on its declared fallback (the same model where the fallback is the primary); a builder is reported,
-  never retried over its partial edits. No retry once the run is stopping.
+- **failed** — a classifier refusal, an error, an unreadable log, no model: a planner, lens or
+  investigate run retries ONCE on its declared fallback (the same model where the fallback is the
+  primary, keeping a pinned effort); a builder is reported, never retried over its partial edits. No
+  retry after an escalation, a usage limit, or once `--max-cycles` is draining.
 - **escalate** — ANY model the route never declared, Opus 4.8 included: the node gets a
   `MODEL-ESCALATION` comment, nothing launches after it — no new work and no retry, even of a failure
   in the same poll — running jobs drain, and the supervisor exits 3. **Take it to the developer; do not
   re-run around it.** A usage limit drains the same way, exit 0.
 
 `CASCADE_CODEX_EXHAUSTED` takes `1` or `0` and refuses anything else; a route with no declared effort,
-an empty `@`, or a role named twice refuses at startup.
+an empty `@`, a role named twice, Fable on any role but planning, an unknown planner family, or a share
+outside 0..1 refuses at startup.
 
 A failed run is not a refuted plan: refutation still goes to repair. **A plan that came from a
 fallback, ours or the CLI's, is marked `PLANNER-FALLBACK` on its record, and both its plan lenses then
 run at xhigh with a brief that re-derives every anchor, edge, sizing figure and falsifier.**
 
-**No trash (DL-331, DL-332).** Supervised lenses and planners work in SLOTS (`copies.SlotPool`): one
-fixed path per concurrent job, resynced before each job so Cargo reuses that path's artifacts, deleted
-when the run ends — normally, on a signal, or on any exception. **One supervisor per temp root**: it
-holds `cas-supervisor.lock`, refuses to start while another holds it, and sweeps only slots at start,
-never a manual `copies.py make` copy. At run end it deletes a new temp-root dir only when it is a PURE
-Cargo target dir (`CACHEDIR.TAG` and `.rustc_info.json`, nothing at its root Cargo did not put there),
-not a standing gate dir, holding no build lock at any depth, and unwritten for 10 minutes. Every other
-new temp entry is listed under `tmp_left_for_human` with the reason, untouched. Gate-dir sizes are
-reported against `CASCADE_GATE_BUDGET_GIB` (default 40). **The two standing gate dirs are never deleted.**
+**No trash, and nothing deleted that is not provably ours (DL-331–DL-333).** Supervised lenses and
+planners work in SLOTS (`copies.SlotPool`): one fixed path per concurrent job, resynced before each job
+so Cargo reuses that path's artifacts, deleted when the run ends — normally, on a signal, or on any
+exception. Every agent's `TMPDIR` is a per-job dir deleted when the job ends. **One supervisor per temp
+root**: it holds `cas-supervisor.lock`, refuses to start while another holds it, and sweeps only slots
+at start, never a manual `copies.py make` copy. Anything else that appeared in a temp root during the
+run is listed under `tmp_left_for_human` and never deleted — an in-use lane and trash look identical.
+Gate-dir sizes are reported against `CASCADE_GATE_BUDGET_GIB` (default 40).
 
 An unknown role, model or effort REFUSES. A routed fallback states its model family on line 1.
 **Every lens is issued its own mutation copy** (`copies.py`, methodology §6.3); for a manual Agent-tool

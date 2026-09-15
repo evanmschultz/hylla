@@ -177,58 +177,20 @@ with tempfile.TemporaryDirectory() as t:
     second.release()
     copies.remove_copy(manual, base=base)
 
-# CARGO TRASH: only a PURE, IDLE, UNPROTECTED Cargo target dir is removable; anything else stays.
+# MANUAL COPIES carry no nested caches either.
 with tempfile.TemporaryDirectory() as t:
-    later = time.time() + 10 * copies.QUIET_SECONDS
-
-    def target(name, extra=()):
-        d = pathlib.Path(t) / name
-        (d / "debug").mkdir(parents=True)
-        (d / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
-        (d / ".rustc_info.json").write_text("{}")
-        (d / "debug" / ".cargo-lock").write_text("")
-        for e in extra:
-            (d / e).write_text("x")
-        return d
+    base = os.path.join(t, "tmp")
+    os.mkdir(base)
+    src = pathlib.Path(t) / "repo"
+    (src / "crates" / "x" / "fuzz" / "target").mkdir(parents=True)
+    (src / "crates" / "x" / "fuzz" / "target" / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+    (src / "crates" / "x" / "fuzz" / "lib.rs").write_text("x\n")
+    mc = pathlib.Path(copies.make_copy("manual", src=str(src), base=base))
+    checks.append(("a manual copy drops nested Cargo targets and keeps sources",
+                   not (mc / "crates" / "x" / "fuzz" / "target").exists() and (mc / "crates" / "x" / "fuzz" / "lib.rs").exists()))
     before = copies.tmp_entries([t])
-    tgt = target("one-off-target")
-    busy = target("busy-target")
-    deep = target("deep-target")
-    (deep / "llvm-cov-target" / "aarch64-apple-darwin" / "debug").mkdir(parents=True)
-    (deep / "llvm-cov-target" / "aarch64-apple-darwin" / "debug" / ".cargo-build-lock").write_text("")
-    with_evidence = target("gate-with-verdict", extra=("PF-verdict.txt",))
-    standing = target("hylla-gate")
-    pytest_cache = pathlib.Path(t) / ".pytest_cache"
-    pytest_cache.mkdir()
-    (pytest_cache / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
-    evidence = pathlib.Path(t) / "probe-evidence"
-    evidence.mkdir()
-    (evidence / "stdout.txt").write_text("red\n")
-    new = copies.tmp_entries([t]) - before
-    checks.append(("tmp_entries sees what appeared", len(new) == 7))
-    checks.append(("a pytest cache and an evidence dir are not Cargo targets",
-                   copies.is_cargo_target(str(tgt)) and not copies.is_cargo_target(str(pytest_cache))
-                   and not copies.is_cargo_target(str(evidence))))
-    checks.append(("a target dir holding a non-Cargo file at its root is kept as possible evidence",
-                   copies.remove_cargo_target(str(with_evidence), now=later)[0] is False and with_evidence.exists()))
-    checks.append(("a standing gate dir is never removed even when pure and idle",
-                   copies.remove_cargo_target(str(standing), protected=[str(standing)], now=later)[0] is False
-                   and standing.exists()))
-    import fcntl  # noqa: E402
-    with open(busy / "debug" / ".cargo-lock", "a") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)
-        checks.append(("a target dir whose build lock is held is left alone",
-                       copies.remove_cargo_target(str(busy), now=later)[0] is False and busy.exists()))
-    with open(deep / "llvm-cov-target" / "aarch64-apple-darwin" / "debug" / ".cargo-build-lock", "a") as held:
-        fcntl.flock(held, fcntl.LOCK_EX)
-        checks.append(("a build lock held deep under llvm-cov-target is seen",
-                       copies.remove_cargo_target(str(deep), now=later)[0] is False and deep.exists()))
-    checks.append(("a target dir written within the quiet period is left alone",
-                   copies.remove_cargo_target(str(tgt))[0] is False and tgt.exists()))
-    checks.append(("an idle pure target dir is removed",
-                   copies.remove_cargo_target(str(tgt), now=later)[0] and not tgt.exists()))
-    checks.append(("a non-target dir is never removed",
-                   copies.remove_cargo_target(str(evidence), now=later)[0] is False and evidence.exists()))
+    (pathlib.Path(t) / "new-dir").mkdir()
+    checks.append(("tmp_entries sees what appeared", copies.tmp_entries([t]) - before == {os.path.join(os.path.realpath(t), "new-dir")}))
 
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")

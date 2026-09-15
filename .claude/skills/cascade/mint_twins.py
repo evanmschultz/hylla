@@ -102,13 +102,9 @@ for nid, n in sorted(records.items()):
             print(f"FAIL {tid}: {(r.stderr or r.stdout).strip()[:300]}")
         else:
             made += 1
-    # SERIALIZE THE PAIR — BUILD PHASE ONLY. Both twins of one target read the same tree and the
-    # falsification lens EXECUTES mutations against it, so running them together lets one twin's
-    # mutation reach the other's observation; that nearly produced a false BLOCKING once already.
-    # The proof twin goes first because it observes an unmutated tree.
-    # A PLAN-QA twin MUST carry no blocked_by: the seal blocks on every plan twin, so ordering the
-    # pair makes the seal's own pair a 2-cycle and the cascade unorderable (DL-236). Applying this
-    # to plan twins turned three GREEN cascades RED.
+    # THE PAIR IS NOT ORDERED. Each lens mutates only its own copy (methodology §6.3), so neither can
+    # observe the other's mutation. A PLAN-QA twin must carry no blocked_by at all: the seal blocks on
+    # every plan twin, so an edge inside the pair makes a 2-cycle and the cascade unorderable.
     pf = f"{nid}-{phase}-qa-proof"
     fa = f"{nid}-{phase}-qa-falsification"
     # A BUILD TWIN WAITS FOR ITS TARGET. Without this the proof twin has an empty `blocked_by` and
@@ -135,9 +131,6 @@ for nid, n in sorted(records.items()):
             if live != nid:
                 subprocess.run(["python3", "-B", NODE, "unblock", str(d), "--id", t, "--on", nid],
                                capture_output=True, text=True)
-    if phase == "build" and (d / f"{pf}.json").exists() and (d / f"{fa}.json").exists():
-        subprocess.run(["python3", "-B", NODE, "block", str(d), "--id", fa, "--on", pf],
-                       capture_output=True, text=True)
 
 # A twin carries its TARGET'S parent, so repairing a target's parent silently orphans both its
 # twins — and the validator then fires on the twins, not on the edit that caused it. Re-aligning by

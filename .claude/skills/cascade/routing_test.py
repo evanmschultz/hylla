@@ -25,29 +25,44 @@ routine = {"id": "R"}
 risky = {"id": "K", "risky": True}
 big = {"id": "B", "sizing": {"prod_loc": 400}}
 
-# DEFAULTS: primaries from HYLLA §5, effort scaled by risk.
+# PLANNERS: Opus by default, tiered medium -> high -> xhigh; the big planner only when the supervisor says so.
+root = {"id": "C", "structural_type": "cascade"}
+longobj = {"id": "L", "objective": "x" * (routing.LONG_OBJECTIVE + 1)}
 p = routing.resolve("planner", routine, environ={})
-checks.append(("planner defaults to astra at low", (p["model"], p["effort"], p["fallback"]) == ("astra", "low", False)))
-rp = routing.resolve("planner", risky, environ={})
-checks.append(("a risky planner runs Fable 5.1 by pinned id at high, never xhigh",
-               (rp["model"], rp["model_id"], rp["runner"], rp["effort"], rp["fallback"])
-               == ("fable", "claude-fable-5-1", "claude", "high", False)))
-root_p = routing.resolve("planner", {"structural_type": "cascade"}, environ={})
-checks.append(("a cascade root planner that is not risky runs Fable at medium",
-               (root_p["model"], root_p["effort"]) == ("fable", "medium")))
+checks.append(("a routine planner runs Opus 5 at medium", (p["model"], p["model_id"], p["effort"], p["fallback"]) == ("opus", "claude-opus-5", "medium", False)))
+checks.append(("a big-plan candidate or a risky planner steps Opus to high",
+               routing.resolve("planner", root, environ={})["effort"] == "high"
+               and routing.resolve("planner", longobj, environ={})["effort"] == "high"
+               and routing.resolve("planner", risky, environ={})["effort"] == "high"))
+checks.append(("a risky big-plan candidate on Opus runs xhigh",
+               routing.resolve("planner", dict(root, risky=True), environ={})["effort"] == "xhigh"))
+checks.append(("an acceptance count alone never changes the planner", routing.resolve("planner", {"acceptance": ["a"] * 20}, environ={})["effort"] == "medium"))
+rp = routing.resolve("planner", dict(root, risky=True), environ={}, big=True)
+checks.append(("a big risky planner runs Fable 5.1 by pinned id at high",
+               (rp["model"], rp["model_id"], rp["runner"], rp["effort"], rp["big"]) == ("fable", "claude-fable-5-1", "claude", "high", True)))
+checks.append(("a big planner that is not risky runs Fable at medium",
+               routing.resolve("planner", root, environ={}, big=True)["effort"] == "medium"))
 checks.append(("Fable declares Opus 5 as the CLI's own fallback model; other routes declare none",
-               rp["cli_fallback_id"] == "claude-opus-5" and p["cli_fallback_id"] is None
-               and routing.resolve("plan_proof", routine, environ={})["cli_fallback_id"] is None))
-checks.append(("a planner with six acceptance clauses is complex",
-               routing.resolve("planner", {"acceptance": ["a"] * 6}, environ={})["model"] == "fable"
-               and routing.resolve("planner", {"acceptance": ["a"] * 5}, environ={})["model"] == "astra"))
+               rp["cli_fallback_id"] == "claude-opus-5" and p["cli_fallback_id"] is None))
+fbk = routing.fallback_of("planner", rp)
+checks.append(("a failed Fable plan retries on Opus 5 by pinned id at the planner's tier effort",
+               (fbk["model"], fbk["model_id"], fbk["fallback"], fbk["effort"]) == ("opus", "claude-opus-5", True, "xhigh")))
+# OPENAI FAMILY: Sol plans, astra only when big AND risky; exhausted codex falls to the Anthropic family.
+oa = {"CASCADE_PLANNER_FAMILY": "openai"}
+checks.append(("the openai family plans on Sol, tiered", (lambda r: (r["model"], r["effort"]))(routing.resolve("planner", root, environ=oa)) == ("sol", "high")))
+checks.append(("astra takes a big plan only when it is also risky",
+               routing.resolve("planner", root, environ=oa, big=True)["model"] == "sol"
+               and routing.resolve("planner", dict(root, risky=True), environ=oa, big=True)["model"] == "astra"))
+checks.append(("exhausted codex sends the openai family's planner to Opus, declared a fallback",
+               (lambda r: (r["model"], r["fallback"]))(routing.resolve("planner", routine, environ=dict(oa, CASCADE_CODEX_EXHAUSTED="1"))) == ("opus", True)))
+checks.append(("an unknown planner family refuses", refuses(lambda: routing.planner_family({"CASCADE_PLANNER_FAMILY": "google"}))))
+checks.append(("a Fable share outside 0..1 refuses", refuses(lambda: routing.fable_share({"CASCADE_FABLE_SHARE": "1.5"}))))
+checks.append(("Fable may not be routed to any role but planning",
+               refuses(lambda: routing.parse_spec("builder=fable@high")) and refuses(lambda: routing.parse_spec("all=fable@high"))))
+pin = routing.fallback_of("planner", routing.resolve("planner", routine, routes=routing.parse_spec("planner=opus@max"), environ={}))
+checks.append(("a pinned effort survives the retry", pin["effort"] == "max"))
 checks.append(("complexity rules apply to planners only",
                routing.resolve("builder", {"structural_type": "cascade"}, environ={})["model"] == "sol"))
-fbk = routing.fallback_of("planner", rp)
-checks.append(("Fable's fallback is Opus 5 by pinned id, never an alias",
-               (fbk["model"], fbk["model_id"], fbk["fallback"], fbk["effort"]) == ("opus", "claude-opus-5", True, "high")))
-checks.append(("a non-risky root's fallback planner keeps the routine effort",
-               routing.fallback_of("planner", root_p)["effort"] == "medium"))
 checks.append(("a retry route is marked retry so it is never retried again", fbk.get("retry") is True))
 pr = routing.fallback_of("plan_proof", routing.resolve("plan_proof", routine, environ={}))
 checks.append(("a role whose fallback is its primary still gets one retry, not declared a fallback",
@@ -60,13 +75,10 @@ checks.append(("CASCADE_CODEX_EXHAUSTED refuses any value but 1 or 0",
 checks.append(("an empty effort pin refuses", refuses(lambda: routing.parse_spec("builder=opus@"))))
 checks.append(("a role routed twice in one spec refuses", refuses(lambda: routing.parse_spec("builder=opus,builder=sol"))))
 checks.append(("a route with no declared effort refuses at startup, not at dispatch",
-               refuses(lambda: routing.overrides(["all=fable"], environ={}))
-               and routing.overrides(["all=fable@medium"], environ={})["builder"] == ("fable", "medium")))
-checks.append(("exhausted codex leaves a complex Fable planner on Fable",
-               routing.resolve("planner", risky, environ={"CASCADE_CODEX_EXHAUSTED": "1"})["model"] == "fable"))
-checks.append(("exhausted codex sends a routine planner to Opus 5 as a fallback",
-               (lambda r: (r["model_id"], r["fallback"]))(routing.resolve("planner", routine, environ={"CASCADE_CODEX_EXHAUSTED": "1"}))
-               == ("claude-opus-5", True)))
+               refuses(lambda: routing.overrides(["plan_proof=astra"], environ={}))
+               and routing.overrides(["plan_proof=astra@medium"], environ={})["plan_proof"] == ("astra", "medium")))
+checks.append(("exhausted codex leaves a big Fable planner on Fable",
+               routing.resolve("planner", root, environ={"CASCADE_CODEX_EXHAUSTED": "1"}, big=True)["model"] == "fable"))
 checks.append(("no Claude model is an alias",
                all(m["model"].startswith("claude-") for m in routing.MODELS.values() if m["runner"] == "claude")))
 b = routing.resolve("builder", routine, environ={})
@@ -105,30 +117,30 @@ checks.append(("an undeclared role/model pair without a pin refuses",
                refuses(lambda: routing.resolve("plan_proof", routine, routes=routing.parse_spec("plan_proof=astra"), environ={}))))
 
 # EVERY DEFAULT AND FALLBACK HAS A DECLARED EFFORT PAIR.
-checks.append(("every role's primary, complex and fallback models carry an effort pair",
-               all((role, spec[k]) in routing.EFFORT for role, spec in routing.ROLES.items()
-                   for k in ("primary", "complex", "fallback") if k in spec)))
+checks.append(("every role's primary and fallback, and every family's planners, carry an effort pair",
+               all((role, spec[k]) in routing.EFFORT for role, spec in routing.ROLES.items() for k in ("primary", "fallback"))
+               and all(("planner", m) in routing.EFFORT for pair in routing.PLANNERS.values() for m in pair)))
 
 # DRIFT: the primaries match HYLLA.md §5's role table.
 hylla = (HERE.parent.parent.parent / "HYLLA.md").read_text(encoding="utf-8")
 rows = {m.group(1): m.group(2).strip('"') for m in re.finditer(r'^\s+([A-Za-z-]+),("[^"]*"|[^,]*),', hylla, re.M)}
-checks.append(("HYLLA planning row names astra", "gpt-6-astra" in rows.get("planning", "")
-               and routing.MODELS[routing.ROLES["planner"]["primary"]]["model"] == "gpt-6-astra"))
+checks.append(("HYLLA planning row names every family's normal and big planner by pinned id",
+               all(routing.MODELS[m]["model"] in rows.get("planning", "") for pair in routing.PLANNERS.values() for m in pair)
+               and routing.MODELS[routing.PLANNERS["anthropic"][0]]["model"] == "claude-opus-5"
+               and "MEDIUM" in rows.get("planning", "") and "XHIGH" in rows.get("planning", "")
+               and f"{int(routing.FABLE_SHARE * 100)}%" in rows.get("planning", "")))
 checks.append(("HYLLA builder row names sol", "gpt-5.6-sol" in rows.get("builder", "")
                and routing.MODELS[routing.ROLES["builder"]["primary"]]["model"] == "gpt-5.6-sol"))
 checks.append(("HYLLA qa-falsification row names sol", "sol" in rows.get("qa-falsification", "")
                and routing.ROLES["build_falsification"]["primary"] == "sol"))
 checks.append(("HYLLA qa-proof row names opus", rows.get("qa-proof", "").strip() == "opus"
                and routing.ROLES["build_proof"]["primary"] == "opus"))
-checks.append(("HYLLA names the complex planner and the fallbacks by the ids routing pins",
-               routing.MODELS[routing.ROLES["planner"]["complex"]]["model"] in rows.get("planning", "")
-               and routing.MODELS[routing.ROLES["planner"]["fallback"]]["model"] in rows.get("planning-FALLBACK", "")))
-checks.append(("HYLLA's fallback effort cells match routing's effort pairs",
-               "MEDIUM, HIGH on RISKY" in rows.get("planning-FALLBACK", "")
-               and routing.EFFORT[("planner", "opus")] == ("medium", "high")
-               and "LOW routine, MEDIUM on RISKY" in rows.get("builder-FALLBACK", "")
+checks.append(("HYLLA names the planning fallback by the id routing pins",
+               routing.MODELS[routing.ROLES["planner"]["fallback"]]["model"] in rows.get("planning-FALLBACK", "")))
+checks.append(("HYLLA's effort cells match routing's effort pairs",
+               "LOW routine, MEDIUM on RISKY" in rows.get("builder-FALLBACK", "")
                and routing.EFFORT[("builder", "opus")] == ("low", "medium")
-               and "MEDIUM, HIGH only on RISKY" in rows.get("planning", "")
+               and "claude-fable-5-1 MEDIUM, HIGH on RISKY" in rows.get("planning", "")
                and routing.EFFORT[("planner", "fable")] == ("medium", "high")))
 checks.append(("HYLLA planning and builder fallbacks name opus",
                "opus" in rows.get("planning-FALLBACK", "") and "opus" in rows.get("builder-FALLBACK", "")

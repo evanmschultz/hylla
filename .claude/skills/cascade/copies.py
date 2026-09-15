@@ -62,10 +62,19 @@ def make_copy(label, src=REPO, base=None):
     dest = tempfile.mkdtemp(prefix=f"{PREFIX}{safe}-", dir=base or root())
     try:
         _clone_into(src, dest)
+        _drop_nested(dest)
     except BaseException:
         remove_copy(dest, base=base)
         raise
     return dest
+
+
+def _drop_nested(dest):
+    """Delete a nested `.git` or Cargo target dir a clone carried: a lens needs neither, and both are large."""
+    nested = []
+    scan(dest, nested)
+    for rel in nested:
+        _clear(os.path.join(dest, rel))
 
 
 TMP_ROOTS = ("/private/tmp",)
@@ -82,68 +91,6 @@ def tmp_entries(roots=None):
     return out
 
 
-# What Cargo itself puts at a target dir's root. Anything else there — a verdict, a mutant, a probe's
-# stdout — may be evidence, so a dir carrying it is never deleted.
-CARGO_ROOT_ENTRIES = frozenset({
-    "CACHEDIR.TAG", ".rustc_info.json", ".future-incompat-report.json", ".package-cache",
-    ".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock",
-    "debug", "release", "doc", "tmp", "nextest", "llvm-cov-target", "package", "criterion", "build",
-})
-LOCK_NAMES = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
-# Artifact trees hold no locks and are huge; walking them would make every check a full scan.
-LOCKLESS_DIRS = frozenset({"deps", "build", "incremental", ".fingerprint", "examples"})
-QUIET_SECONDS = 600
-
-
-def _is_triple(name):
-    return name.count("-") >= 2 and name.replace("-", "").replace("_", "").isalnum()
-
-
-def is_cargo_target(path):
-    """A Cargo target dir: CACHEDIR.TAG plus `.rustc_info.json`, and nothing at its root Cargo did not put there."""
-    if os.path.islink(path) or not os.path.isdir(path):
-        return False
-    try:
-        entries = os.listdir(path)
-    except OSError:
-        return False
-    return ("CACHEDIR.TAG" in entries and ".rustc_info.json" in entries
-            and all(e in CARGO_ROOT_ENTRIES or _is_triple(e) for e in entries))
-
-
-def _busy(path, now=None):
-    """Why a target dir must be left alone: a held build lock, or a write within QUIET_SECONDS."""
-    now = time.time() if now is None else now
-    for dirpath, dirnames, filenames in os.walk(path):
-        dirnames[:] = [d for d in dirnames if d not in LOCKLESS_DIRS]
-        try:
-            if now - os.stat(dirpath).st_mtime < QUIET_SECONDS:
-                return f"written within {QUIET_SECONDS}s: {dirpath}"
-        except OSError:
-            return f"unreadable: {dirpath}"
-        for name in filenames:
-            if name in LOCK_NAMES:
-                try:
-                    with open(os.path.join(dirpath, name), "a") as fh:
-                        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        fcntl.flock(fh, fcntl.LOCK_UN)
-                except OSError:
-                    return f"build lock held: {os.path.join(dirpath, name)}"
-    return None
-
-
-def remove_cargo_target(path, protected=(), now=None):
-    """Delete an idle Cargo target dir; (removed, reason) — reason names why it was kept."""
-    real = os.path.realpath(path)
-    if any(real == os.path.realpath(p) for p in protected):
-        return False, "a standing gate dir, never deleted"
-    if not is_cargo_target(path):
-        return False, "not a pure Cargo target dir"
-    busy = _busy(path, now=now)
-    if busy:
-        return False, busy
-    shutil.rmtree(path, ignore_errors=True)
-    return not os.path.exists(path), None
 
 
 def size_gib(path):
@@ -235,10 +182,7 @@ class Slot:
             os.mkdir(self.path)
             try:
                 _clone_into(self.src, self.path)
-                nested = []
-                scan(self.path, nested)
-                for rel in nested:
-                    _clear(os.path.join(self.path, rel))
+                _drop_nested(self.path)
                 _stamp_fresh(self.path)
             except BaseException:
                 self.remove()

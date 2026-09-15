@@ -203,8 +203,8 @@ No edge without a concrete shared-file / must-exist-first dependency.
 5. **blocked_by**.
 6. **Deps needed** — new crates flagged to orch; builders NEVER add deps.
 7. **RISKY?** — **EVERY droplet gets proof ∥ falsification twins (DL-213); RISKY is not the
-   trigger for QA.** RISKY ADDITIONALLY buys an executed probe + a cross-family falsification lens
-   at HIGH effort, routed by phase and author per HYLLA.md §5.
+   trigger for QA.** RISKY ADDITIONALLY buys an executed probe + a falsification lens at HIGH
+   effort, routed by ROLE per HYLLA.md §5 (DL-332).
    Split at PLAN time when no single observable serves the whole acceptance array — never on a
    file count.
 

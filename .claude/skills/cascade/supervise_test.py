@@ -252,7 +252,7 @@ with tempfile.TemporaryDirectory() as _t:
         pathlib.Path(p).write_text(json.dumps(obj) if not isinstance(obj, str) else obj)
         return p
     ro = supervise.run_outcome
-    fable = supervise.routing.resolve("planner", {"risky": True}, environ={})
+    fable = supervise.routing.resolve("planner", {"risky": True, "structural_type": "cascade"}, environ={}, big=True)
     checks.append(("a run on its routed model is ok",
                    ro(_J(opus5, _cap({"result": "ok", "modelUsage": {"claude-opus-5": {}}}, "a.claude.json"))) == ("ok", None)))
     checks.append(("an Opus 5 run that landed on Opus 4.8 escalates",
@@ -414,7 +414,8 @@ def _drive(usage, role="planner", route=None, first=None):
     return state, stop, marks, free, closed
 
 
-_fable = supervise.routing.resolve("planner", {"risky": True}, environ={})
+_fable = supervise.routing.resolve("planner", {"risky": True, "structural_type": "cascade"}, environ={}, big=True)
+assert _fable["model"] == "fable"
 _state, _stop, _marks, _free, _closed = _drive(["claude-opus-4-8"], route=_fable)
 checks.append(("an Opus 4.8 substitution marks the node and launches nothing after it",
                "MODEL ESCALATION" in (_stop or "") and _state["model_escalation"]
@@ -442,6 +443,77 @@ checks.append(("a run killed by a usage limit is not retried and the loop drains
 # AN ORDINARY FAILURE RETRIES ONCE, AND THE RETRY IS NEVER RETRIED.
 _state, _stop, _marks, _free, _closed = _drive([], route=_fable, first={"A": _fail})
 checks.append(("an ordinary failure retries exactly once", _marks.count(("dispatched", "A", "retry")) == 1))
+
+# A RETRY IS TRACKED THE MOMENT IT LAUNCHES: an exception later in the same poll still finds it to reap.
+_saved2 = {k: getattr(supervise, k) for k in ("plan_work", "dispatch_role", "regrade_after_repair", "tree_lines",
+                                              "POLL_SECONDS", "SLOT_POOL")}
+with tempfile.TemporaryDirectory() as _t:
+    _base = os.path.join(_t, "tmp")
+    os.mkdir(_base)
+    (pathlib.Path(_t) / "repo").mkdir()
+    _fcap = os.path.join(_t, "A.claude.json")
+    pathlib.Path(_fcap).write_text(json.dumps(_fail))
+    _okcap = os.path.join(_t, "B.claude.json")
+    pathlib.Path(_okcap).write_text(json.dumps({"result": "x", "modelUsage": {"claude-fable-5-1": {}}}))
+    _seen = {"n": 0}
+
+    def _pw(dirs, only, recs_by_dir):
+        recs_by_dir[_t] = {"A": {}, "B": {}}
+        _seen["n"] += 1
+        return [(_t, "decompose", "A", ("A",)), (_t, "decompose", "B", ("B",))] if _seen["n"] == 1 else []
+
+    def _dr(*args, **kw):
+        role_ = args[0] if args else kw.pop("role")
+        j = supervise.Job(role_, kw["node"], "fable", _Proc() if not kw.get("force_route") else type("P", (), {"poll": lambda s: None, "returncode": None})(), None, None)
+        j.route = kw.get("force_route") or _fable
+        j.capture = _fcap if kw["node"] == "A" else _okcap
+        j.spec = {k: v for k, v in dict(kw, role=role_).items() if k not in ("force_route", "dry")}
+        if kw["node"] == "B":
+            j.regrade = ("d", "x")
+        return supervise.Launch(job=j)
+
+    def _boom2(*a):
+        raise RuntimeError("landing failed")
+    supervise.plan_work, supervise.dispatch_role, supervise.regrade_after_repair = _pw, _dr, _boom2
+    supervise.tree_lines, supervise.POLL_SECONDS = (lambda: set()), 0
+    supervise.SLOT_POOL = supervise.copies.SlotPool(2, src=os.path.join(_t, "repo"), base=_base)
+    _jobs = []
+    try:
+        try:
+            supervise._loop([_t], _t, os.path.join(_t, "s.json"), 2, set(), False, 5, _jobs)
+        except RuntimeError:
+            pass
+        checks.append(("a retry launched before an exception in the same poll is in the reapable job list",
+                       any(j.node == "A" and j.route.get("retry") for j in _jobs)))
+    finally:
+        for k, v in _saved2.items():
+            setattr(supervise, k, v)
+
+# BIG-PLANNER CHOICE: roots and named nodes want it; the share cap never refuses the first, then holds.
+_saved3 = (set(supervise.BIG_NODES), dict(supervise.PLANNER_LAUNCHES))
+supervise.BIG_NODES.clear()
+supervise.BIG_NODES.add("NAMED")
+supervise.PLANNER_LAUNCHES.update(all=0, big=0)
+checks.append(("a non-root, unnamed planner never gets the big planner", supervise.choose_big("X", {})[0] is False))
+checks.append(("the first root of a run gets the big planner", supervise.choose_big("R", {"structural_type": "cascade"}) == (True, None)))
+supervise.PLANNER_LAUNCHES.update(all=1, big=1)
+_second = supervise.choose_big("R2", {"structural_type": "cascade"})
+checks.append(("a second big plan beyond the 20% share is capped with a stated reason", _second[0] is False and "capped" in (_second[1] or "")))
+supervise.PLANNER_LAUNCHES.update(all=9, big=1)
+checks.append(("a named non-root planner gets the big planner while the share allows it", supervise.choose_big("NAMED", {}) == (True, None)))
+supervise.BIG_NODES.clear()
+supervise.BIG_NODES.update(_saved3[0])
+supervise.PLANNER_LAUNCHES.update(_saved3[1])
+# REFUSAL: a classifier refusal is a failed run, retried on the declared fallback; the refusal fallback is off.
+with tempfile.TemporaryDirectory() as _t:
+    _rc = os.path.join(_t, "r.claude.json")
+    pathlib.Path(_rc).write_text(json.dumps({"result": "", "stop_reason": "refusal", "modelUsage": {"claude-fable-5-1": {}}}))
+    checks.append(("a classifier refusal is a failed run, not ok", supervise.run_outcome(_J(_fable, _rc))[0] == "failed"))
+checks.append(("every headless Claude run disables the silent refusal fallback",
+               supervise.claude_env("claude-fable-5-1", base={})["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"] == "1"))
+checks.append(("a Fable brief states the code is our own project",
+               supervise.OWN_PROJECT_NOTE in supervise.route_note("planner", _fable, "X", "/tmp", None)
+               and supervise.OWN_PROJECT_NOTE not in supervise.route_note("planner", dict(_fable, model="opus"), "X", "/tmp", None)))
 
 # THE CLI FALLBACK FLAG: Fable carries --fallback-model claude-opus-5; Opus 5 carries none.
 _fa = supervise.claude_argv("p", _fable["model_id"], "high", "s", "st", "m", cli_fallback_id=_fable["cli_fallback_id"])

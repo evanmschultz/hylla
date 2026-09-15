@@ -208,6 +208,118 @@ with tempfile.TemporaryDirectory() as _copy:
                    run_gate({"tool_name": "Bash", "tool_input": {"command": f"mv {REPO}/HYLLA.md {_copy}/x"}},
                             CASCADE_GATE_COPY=_copy)))
 
+# ROUND 2 — holes a QA lens found by execution.
+SCR = "/private/tmp/claude-501/-Users-evanschultz-Developer-hylla-hylla-main/8a4d2c23-3928-47a8-93ff-483092322b04/scratchpad"
+with tempfile.TemporaryDirectory() as _t:
+    C = os.path.realpath(_t)
+    RUNDIR = os.path.join(C, "..")
+    lens = dict(CASCADE_GATE_COPY=C)
+    builder = dict(CASCADE_GATE_PROFILE="builder", CASCADE_GATE_COPY=C)
+
+    def deny_all(label, cmds, cwd=RUNDIR, env=lens):
+        for c in cmds:
+            attempt(f"{label}: {c}", lambda c=c: bash(c, cwd=cwd, **env))
+
+    def allow_all(label, cmds, cwd=RUNDIR, env=lens):
+        for c in cmds:
+            attempt(f"{label}: {c}", lambda c=c: not bash(c, cwd=cwd, **env))
+
+    # 1 — a same-command `cd` moves where relative targets land.
+    deny_all("R2-1 lens cd", [f"cd {REPO} && rm -rf crates/x", f"cd {REPO} && cp /tmp/x HYLLA.md",
+                              f"cd {REPO} && mv crates/a crates/b", f"pushd {REPO} && touch crates/x.rs",
+                              f"cd {REPO}; (cd {C}); rm HYLLA.md", "cd - && rm HYLLA.md", "cd && rm x",
+                              "cd $HOME && rm x"])
+    deny_all("R2-1 builder cd", [f"cd {REPO} && rm docs/cascades/x.json", f"cd {REPO}/.claude && touch hooks/x.py"], env=builder)
+    allow_all("R2-1 cd stays allowed", [f"cd {C} && rm crates/x.rs", f"cd {C} && touch a.rs"])
+
+    # 2 — rsync value-taking flags.
+    deny_all("R2-2 rsync", [f"rsync -a /tmp/x/ {REPO}/crates/ --exclude foo", f"rsync -a --exclude foo /tmp/x/ {REPO}/crates/",
+                            f"rsync -e ssh /tmp/x {REPO}/crates/ --filter '- a'"])
+    allow_all("R2-2 rsync into copy", [f"rsync -a {REPO}/crates/ {C}/crates/ --exclude target"])
+
+    # 3 — chmod mode beginning with `-`.
+    deny_all("R2-3 chmod", [f"chmod -w {REPO}/HYLLA.md", f"chmod -R -x {REPO}/xtask"])
+    allow_all("R2-3 chmod copy", [f"chmod -x {C}/a.sh", f"chmod -R +x {C}/a"])
+
+    # 4 — target-directory flags.
+    deny_all("R2-4 target dir", [f"cp -t {REPO}/crates /tmp/x.rs", f"cp --target-directory={REPO}/crates /tmp/x.rs",
+                                 f"cp --target-directory {REPO}/crates /tmp/x.rs", f"install -t {REPO}/crates /tmp/x.rs",
+                                 f"ln -t {REPO}/crates /tmp/x.rs", f"mv -t {C} {REPO}/HYLLA.md", f"cp -t{REPO}/crates /tmp/x"])
+    allow_all("R2-4 target dir copy", [f"cp -t {C}/crates {REPO}/crates/a.rs"])
+
+    # 5 — truncate size after the file.
+    deny_all("R2-5 truncate", [f"truncate {REPO}/HYLLA.md -s 0"])
+
+    # 6 — command position.
+    deny_all("R2-6 wrappers", [f"env -i rm {REPO}/HYLLA.md", f"env -u X A=1 rm {REPO}/HYLLA.md", f"nice -n 5 rm {REPO}/HYLLA.md",
+                               f"nohup rm {REPO}/HYLLA.md", f"time rm {REPO}/HYLLA.md", f"command rm {REPO}/HYLLA.md",
+                               f"exec rm {REPO}/HYLLA.md", f"for f in a b; do cp /tmp/x {REPO}/$f; done",
+                               f"if true; then rm {REPO}/HYLLA.md; fi", f"if false; then :; else rm {REPO}/HYLLA.md; fi",
+                               f"(rm {REPO}/HYLLA.md)", f"{{ rm {REPO}/HYLLA.md; }}", f"! rm {REPO}/HYLLA.md",
+                               f"bash -c 'rm {REPO}/HYLLA.md'", f"sh -c \"cd {REPO} && rm HYLLA.md\"",
+                               f"zsh -lc 'touch {REPO}/x'", f"bash -c 'echo x > {REPO}/HYLLA.md'",
+                               f"x=$(rm {REPO}/HYLLA.md)", f"echo \"$(rm {REPO}/HYLLA.md)\"",
+                               f"timeout 60 rm {REPO}/HYLLA.md"])
+    deny_all("R2-4 one-operand ln lands in cwd", ["ln -s /tmp/evil"], cwd=REPO)
+    deny_all("R2-6 xargs from repo cwd", ["ls | xargs rm", "ls | xargs -n 1 touch", f"cd {REPO} && ls | xargs rm"], cwd=REPO)
+    deny_all("R2-6 xargs after cd into repo", [f"cd {REPO} && ls | xargs rm"])
+    allow_all("R2-6 xargs from copy cwd", ["ls | xargs rm"], cwd=C)
+
+    # 7 — missing writers.
+    deny_all("R2-7 writers", [f"unlink {REPO}/HYLLA.md", f"find {REPO}/crates -name '*.rs' -delete",
+                              f"find {REPO}/crates -exec rm {{}} ;", f"sed -E -i 's/a/b/' {C}/x", f"sed 's/a/b/' -i {C}/x",
+                              f"sed -Ei 's/a/b/' {C}/x", f"sed --in-place 's/a/b/' {C}/x", f"perl -i -pe 's/a/b/' {C}/x",
+                              f"perl -pi -e 's/a/b/' {C}/x", f"perl -pie 's/a/b/' {C}/x"])
+    allow_all("R2-7 read-only kin", [f"sed -n '1,5p' {REPO}/HYLLA.md", f"find {REPO}/crates -name '*.rs'",
+                                     f"perl -ne 'print if /i/' {REPO}/HYLLA.md", f"find {C} -name '*.o' -delete"])
+
+    # 8 — git globals.
+    deny_all("R2-8 git exec", ["git -ccore.fsmonitor=touch_x status", "git -c core.pager=touch log",
+                               "git --config-env=core.pager=X log", "git grep -Otouch foo", "git grep -O foo",
+                               "git grep --open-files-in-pager=vim foo", f"git -C {REPO} commit -m x"], cwd=REPO)
+    allow_all("R2-8 git -C read", [f"git -C {REPO} diff HEAD~1 --stat", f"git -C {REPO} log --oneline -3",
+                                   f"git --git-dir {REPO}/.git --work-tree {REPO} status", "git --no-pager log -1",
+                                   "git grep -n foo"])
+
+    # 10 — /dev/null and fd duplication are not file writes.
+    allow_all("R2-10 redirects", ["cargo nextest run -p hylla-model 2>/dev/null", "cargo test >/dev/null",
+                                  "cargo test &>/dev/null", "cargo test 2>&1 | tail -5", "cargo test > /dev/null 2>&1"],
+              cwd=REPO, env=builder)
+    deny_all("R2-10 real redirects still refused", ["cargo test 2>err.txt", "cargo test &>out.log"], cwd=REPO, env=builder)
+
+    # Legitimate work stays allowed.
+    allow_all("R2 legit lens", [f"cp {REPO}/HYLLA.md {SCR}/v.md",
+                                f"python3 -B {REPO}/.claude/skills/cascade/node.py outcome {REPO}/docs/cascades/x --id X --evidence-file {SCR}/v.md",
+                                f"cd {C} && cargo nextest run -p hylla-model 2>&1 | tail -5",
+                                f"cp {REPO}/crates/a.rs {C}/crates/a.rs", f"git -C {REPO} log --oneline -3"])
+    attempt("R2 legit: lens Write verdict under scratch",
+            lambda: not run_gate({"tool_name": "Write", "cwd": RUNDIR, "tool_input": {"file_path": f"{SCR}/qa-tooling/v.md"}}, **lens))
+    attempt("R2 legit: builder Edit in crates/",
+            lambda: not run_gate({"tool_name": "Edit", "cwd": REPO, "tool_input": {"file_path": f"{REPO}/crates/hylla-model/src/lib.rs"}},
+                                 CASCADE_GATE_PROFILE="builder"))
+
+with tempfile.TemporaryDirectory() as t:
+    # 9 — sibling worktree lanes share the bare root.
+    bare = os.path.join(os.path.realpath(t), "bare")
+    for wt in ("main", "lane"):
+        os.makedirs(os.path.join(bare, "worktrees", wt))
+        os.makedirs(os.path.join(bare, wt, "src"))
+        with open(os.path.join(bare, wt, ".git"), "w") as f:
+            f.write(f"gitdir: {bare}/worktrees/{wt}\n")
+        with open(os.path.join(bare, "worktrees", wt, "commondir"), "w") as f:
+            f.write("../..\n")
+        with open(os.path.join(bare, "worktrees", wt, "gitdir"), "w") as f:
+            f.write(f"{bare}/{wt}/.git\n")
+    main_wt = os.path.join(bare, "main")
+
+    def sib(profile, rel):
+        return g.file_write_refusal(os.path.join(bare, rel), environ={"CASCADE_GATE_PROFILE": profile}, repo=main_wt)
+
+    attempt("R2-9 lens may not write a sibling lane", lambda: sib("lens", "lane/src/x.rs") is not None)
+    attempt("R2-9 builder may not write a sibling lane's code", lambda: sib("builder", "lane/src/x.rs") is not None)
+    attempt("R2-9 builder may not write a sibling lane's tooling", lambda: sib("builder", "lane/.claude/hooks/x.py") is not None)
+    attempt("R2-9 builder may still write its own worktree", lambda: sib("builder", "main/src/x.rs") is None)
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)
