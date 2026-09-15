@@ -13,7 +13,12 @@ kept the default would read as a working override.
 
 EFFORT FOLLOWS THE TASK, NOT THE MODEL. Every (role, model) pair carries a ROUTINE and a RISKY effort,
 and a record is RISKY when it says `risky: true` or its sizing marks it complex (prod_loc or test_loc
-past COMPLEX_LOC, or more than COMPLEX_FILES production files).
+past COMPLEX_LOC, or more than COMPLEX_FILES production files). COMPLEX picks the model and RISKY picks
+the effort, so a cascade root is planned on Fable at medium and only a risky plan earns Fable high.
+
+A MODEL MAY BE SUBSTITUTED BY THE CLI ITSELF. Fable is launched with `--fallback-model` naming Opus 5,
+so an overloaded Fable lands on the newest Opus by our declaration rather than on whatever the CLI
+would pick; any other substitution is an escalation, never a result (supervise.run_outcome).
 """
 
 import os
@@ -25,7 +30,7 @@ MODELS = {
     "sol": {"runner": "codex", "model": "gpt-5.6-sol"},
     "astra": {"runner": "codex", "model": "gpt-6-astra"},
     "opus": {"runner": "claude", "model": "claude-opus-5"},
-    "fable": {"runner": "claude", "model": "claude-fable-5-1"},
+    "fable": {"runner": "claude", "model": "claude-fable-5-1", "cli_fallback": "opus"},
 }
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -46,8 +51,8 @@ ROLES = {
 EFFORT = {
     ("planner", "astra"): ("low", "medium"),
     ("planner", "sol"): ("medium", "high"),
-    ("planner", "fable"): ("high", "xhigh"),
-    ("planner", "opus"): ("medium", "xhigh"),
+    ("planner", "fable"): ("medium", "high"),
+    ("planner", "opus"): ("medium", "high"),
     ("plan_falsification", "sol"): ("medium", "high"),
     ("plan_falsification", "astra"): ("medium", "high"),
     ("plan_falsification", "opus"): ("medium", "high"),
@@ -124,7 +129,7 @@ def overrides(cli_specs=(), environ=None):
 
 
 def resolve(role, rec, routes=None, environ=None):
-    """{'model', 'runner', 'model_id', 'effort', 'fallback'} for one dispatch of `role` on `rec`."""
+    """{'model', 'runner', 'model_id', 'effort', 'fallback', 'complex', 'risky', 'cli_fallback_id'}."""
     if role not in ROLES:
         raise RouteError(f"unknown role {role!r}")
     env = os.environ if environ is None else environ
@@ -141,10 +146,17 @@ def resolve(role, rec, routes=None, environ=None):
     if pair is None and not pinned:
         raise RouteError(f"no effort declared for role {role!r} on model {model!r}; pin one with "
                          f"{role}={model}@<effort>")
-    effort = pinned or (pair or ("", ""))[1 if complex_ else 0]
+    risky = is_risky(rec)
+    effort = pinned or (pair or ("", ""))[1 if risky else 0]
+    return _route(model, effort, fallback=model == spec["fallback"] and model != default,
+                  complex_=complex_, risky=risky)
+
+
+def _route(model, effort, *, fallback, complex_, risky):
+    cli = MODELS[model].get("cli_fallback")
     return {"model": model, "runner": MODELS[model]["runner"], "model_id": MODELS[model]["model"],
-            "effort": effort, "fallback": model == spec["fallback"] and model != default,
-            "complex": complex_}
+            "effort": effort, "fallback": fallback, "complex": complex_, "risky": risky,
+            "cli_fallback_id": MODELS[cli]["model"] if cli else None}
 
 
 def fallback_of(role, route):
@@ -153,6 +165,5 @@ def fallback_of(role, route):
     if model == route["model"]:
         return None
     pair = EFFORT.get((role, model))
-    return {"model": model, "runner": MODELS[model]["runner"], "model_id": MODELS[model]["model"],
-            "effort": pair[1 if route.get("complex") else 0], "fallback": True,
-            "complex": route.get("complex", False)}
+    return _route(model, pair[1 if route.get("risky") else 0], fallback=True,
+                  complex_=route.get("complex", False), risky=route.get("risky", False))

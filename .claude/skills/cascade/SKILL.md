@@ -186,15 +186,29 @@ does not matter that agents run headless in a RunDir or a mutation copy; they ne
 Scope follows the shell: `--route` or `VAR=… supervise.py` is one run; `export CASCADE_ROUTE=…` holds
 for every run in that shell until you `unset` it.
 
-**Planners scale with the plan (DL-330).** A routine planner is astra; a COMPLEX one (risky, a cascade
-root, or 6+ acceptance clauses) is `claude-fable-5-1` at high/xhigh, headless in a RunDir and never
-through the built-in Agent tool. Claude models are pinned by full id — the fallback is `claude-opus-5`,
-never the `opus` alias and never Opus 4.8. Every Claude run pins the CLI's background helper to the
-run's own model (otherwise Haiku runs silently) and is checked against `modelUsage` when it finishes:
-a run that errored or ran on any other model is a failed route. A failed planner or lens retries once
-on its declared fallback (a builder is reported, never retried over its partial edits). **A plan that
-came from a fallback is marked `PLANNER-FALLBACK` on its record, and both its plan lenses then run at
-xhigh with a brief that re-derives every anchor, edge, sizing figure and falsifier.**
+**Planners scale with the plan (DL-330, DL-331).** A routine planner is astra; a COMPLEX one (risky, a
+cascade root, or 6+ acceptance clauses) is `claude-fable-5-1`, headless in a RunDir and never through
+the built-in Agent tool. COMPLEX picks the model, RISKY picks the effort: Fable runs at medium, and high
+only on a risky record. Claude models are pinned by full id, and Fable launches with
+`--fallback-model claude-opus-5`. Every Claude run pins the CLI's background helper to the run's own
+model (otherwise Haiku runs silently) and is judged against `modelUsage` when it finishes:
+- **ok** — exactly the routed model.
+- **fell back** — Fable moved to Opus 5 by the CLI: accepted and marked.
+- **failed** — an error, an unreadable log, no model: a planner or lens retries once on its declared
+  fallback; a builder is reported, never retried over its partial edits.
+- **escalate** — ANY model the route never declared, Opus 4.8 included: the node gets a
+  `MODEL-ESCALATION` comment, nothing new launches, and the supervisor exits 3. **Take it to the
+  developer; do not re-run around it.**
+
+A failed run is not a refuted plan: refutation still goes to repair. **A plan that came from a
+fallback, ours or the CLI's, is marked `PLANNER-FALLBACK` on its record, and both its plan lenses then
+run at xhigh with a brief that re-derives every anchor, edge, sizing figure and falsifier.**
+
+**No trash (DL-331).** Supervised lenses and planners work in SLOTS (`copies.SlotPool`): one fixed
+path per concurrent job, resynced before each job so Cargo reuses that path's artifacts, deleted when
+the run ends. At run end the supervisor also deletes any idle Cargo target dir (`CACHEDIR.TAG`) that
+appeared in a temp root during the run, lists every other new temp entry under `tmp_left_for_human`
+without touching it, and reports gate-dir sizes against `CASCADE_GATE_BUDGET_GIB` (default 40).
 
 An unknown role, model or effort REFUSES. A routed fallback states its model family on line 1.
 **Every lens is issued its own mutation copy** (`copies.py`, methodology §6.3); for a manual Agent-tool

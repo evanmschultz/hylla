@@ -845,8 +845,12 @@ model family the routing picked.
 
 **WHERE IT MUTATES IS THE WHOLE RULE.** Each lens dispatch is issued its OWN isolated copy by
 `.claude/skills/cascade/copies.py`: an APFS clone of the tree minus `.git`, `target` and
-`graphify-out`, taken at dispatch and deleted when the lens finishes (a supervisor start sweeps any
-left by a crash). The lens applies the mutation there, runs the clause's own command there, pastes the
+`graphify-out`. The supervisor issues SLOTS — one fixed path per concurrent job, resynced from the live
+tree before each job and deleted when the run ends (a supervisor start sweeps any left by a crash) —
+because Cargo keys workspace artifacts on the source path, and a fresh path per lens rebuilt the
+workspace into the gate dir under names nothing reused or deleted (DL-331). A resync rewrites, with a
+fresh mtime, every file that changed on either side, so a restored mutation can never look older than
+the artifact compiled from it. The lens applies the mutation there, runs the clause's own command there, pastes the
 red, names the assertion that caught it, and restores. It never edits the live repository — the
 property that made read-only QA worth keeping, now kept by a boundary instead of by denying the tool.
 
@@ -868,8 +872,8 @@ SUSPECTED.
 `Edit`/`Write` inside the live repository is refused; inside its copy or its scratch it is allowed.
 
 **Falsifiable:** a lens edit that lands in the live repository; a lens verdict whose mutation evidence
-traces only to the builder; a mutation copy surviving its job; any git worktree or branch created to
-host a lens mutation.
+traces only to the builder; a mutation slot surviving its run, or a job starting on a slot not resynced
+from the live tree; any git worktree or branch created to host a lens mutation.
 
 ### 5.3b THE VERDICT KEYS ON **BLOCKING** — a graded finding set must not collapse into a binary refusal (measured 2026-09-01)
 

@@ -251,21 +251,32 @@ with tempfile.TemporaryDirectory() as _t:
         p = os.path.join(_t, name)
         pathlib.Path(p).write_text(json.dumps(obj) if not isinstance(obj, str) else obj)
         return p
-    checks.append(("a run on its routed model passes the model check",
-                   supervise.run_failure(_J(opus5, _cap({"result": "ok", "modelUsage": {"claude-opus-5": {}}}, "a.claude.json"))) is None))
-    checks.append(("a fallback that landed on Opus 4.8 fails the model check",
-                   "instead of claude-opus-5" in (supervise.run_failure(_J(opus5, _cap(
-                       {"result": "ok", "modelUsage": {"claude-opus-4-8": {}}}, "b.claude.json"))) or "")))
-    checks.append(("a stray helper model beside the routed one fails",
-                   "also ran" in (supervise.run_failure(_J(opus5, _cap(
-                       {"result": "ok", "modelUsage": {"claude-opus-5": {}, "claude-haiku-4-5-20251001": {}}}, "c.claude.json"))) or "")))
-    checks.append(("an error result fails",
-                   "error result" in (supervise.run_failure(_J(opus5, _cap({"is_error": True, "result": "limit"}, "d.claude.json"))) or "")))
+    ro = supervise.run_outcome
+    fable = supervise.routing.resolve("planner", {"risky": True}, environ={})
+    checks.append(("a run on its routed model is ok",
+                   ro(_J(opus5, _cap({"result": "ok", "modelUsage": {"claude-opus-5": {}}}, "a.claude.json"))) == ("ok", None)))
+    checks.append(("an Opus 5 run that landed on Opus 4.8 escalates",
+                   ro(_J(opus5, _cap({"result": "ok", "modelUsage": {"claude-opus-4-8": {}}}, "b.claude.json")))[0] == "escalate"))
+    checks.append(("a Fable run the CLI moved to Opus 4.8 escalates, never retries",
+                   ro(_J(fable, _cap({"result": "ok", "modelUsage": {"claude-opus-4-8": {}}}, "b2.claude.json")))[0] == "escalate"))
+    checks.append(("a Fable run the CLI moved to Opus 5 is accepted as fell_back",
+                   ro(_J(fable, _cap({"result": "ok", "modelUsage": {"claude-opus-5": {}}}, "b3.claude.json")))[0] == "fell_back"))
+    checks.append(("a Fable run that finished on Fable is ok",
+                   ro(_J(fable, _cap({"result": "ok", "modelUsage": {"claude-fable-5-1": {}}}, "b4.claude.json"))) == ("ok", None)))
+    checks.append(("an Opus 5 route may not land on its own Opus 5 fallback's sibling, Fable",
+                   ro(_J(opus5, _cap({"result": "ok", "modelUsage": {"claude-fable-5-1": {}}}, "b5.claude.json")))[0] == "escalate"))
+    checks.append(("a stray helper model beside the routed one escalates",
+                   ro(_J(opus5, _cap({"result": "ok", "modelUsage": {"claude-opus-5": {}, "claude-haiku-4-5-20251001": {}}},
+                                     "c.claude.json")))[0] == "escalate"))
+    checks.append(("an error result on no model is a failed run, retried",
+                   ro(_J(opus5, _cap({"is_error": True, "result": "limit"}, "d.claude.json")))[0] == "failed"))
+    checks.append(("an empty usage report is a failed run",
+                   ro(_J(opus5, _cap({"result": "ok", "modelUsage": {}}, "d2.claude.json")))[0] == "failed"))
     sol = {"runner": "codex", "model_id": "gpt-5.6-sol", "model": "sol", "effort": "high", "fallback": False}
     checks.append(("a codex capture with an error event fails",
-                   "error event" in (supervise.run_failure(_J(sol, _cap('{"type":"turn.failed"}\n', "e.jsonl"))) or "")))
-    checks.append(("a codex capture with a report passes",
-                   supervise.run_failure(_J(sol, _cap('{"type":"item.completed","item":{"text":"VERDICT: SUPPORTED"}}\n', "f.jsonl"))) is None))
+                   ro(_J(sol, _cap('{"type":"turn.failed"}\n', "e.jsonl")))[0] == "failed"))
+    checks.append(("a codex capture with a report is ok",
+                   ro(_J(sol, _cap('{"type":"item.completed","item":{"text":"VERDICT: SUPPORTED"}}\n', "f.jsonl"))) == ("ok", None)))
 
     # FALLBACK MARKER: written on the planner record, then read back as heightened scrutiny.
     _cd = pathlib.Path(_t) / "fx2"
@@ -339,6 +350,72 @@ with tempfile.TemporaryDirectory() as _t:
                    supervise.usage_limit(_log({"is_error": True, "result": "tool call failed"})) is None))
     checks.append(("a missing or unreadable log is not a limit death",
                    supervise.usage_limit(None) is None and supervise.usage_limit(str(pathlib.Path(_t) / "nope")) is None))
+
+# THE LOOP: an undeclared model drains the run for the developer, a CLI fallback to Opus 5 marks the
+# plan, and every slot a job held is back in the pool when the loop ends.
+class _Proc:
+    returncode = 0
+
+    def poll(self):
+        return 0
+
+
+def _drive(usage, role="planner", route=None):
+    marks, rows_seen = [], {"n": 0}
+    saved = {k: getattr(supervise, k) for k in ("plan_work", "dispatch_role", "mark_model_escalation",
+                                               "mark_planner_fallback", "tree_lines", "POLL_SECONDS", "SLOT_POOL")}
+    with tempfile.TemporaryDirectory() as t:
+        base = os.path.join(t, "tmp")
+        os.mkdir(base)
+        src = pathlib.Path(t) / "repo"
+        (src / "a").mkdir(parents=True)
+        (src / "a" / "f.rs").write_text("x\n")
+        cap = os.path.join(t, "run.claude.json")
+        pathlib.Path(cap).write_text(json.dumps({"result": "done", "modelUsage": {m: {} for m in usage}}))
+
+        # N is offered first; M only once N has finished, so M launching means the loop kept going.
+        def plan_work(dirs, only, recs_by_dir):
+            recs_by_dir[t] = {"N": {"id": "N"}, "M": {"id": "M"}}
+            rows_seen["n"] += 1
+            return [(t, "decompose", "N", ("N",))] if rows_seen["n"] == 1 else [(t, "decompose", "M", ("M",))]
+
+        def dispatch_role(role_, **kw):
+            marks.append(("dispatched", kw["node"]))
+            slot = supervise.SLOT_POOL.acquire()
+            j = supervise.Job(role_, kw["node"], "fable", _Proc(), None, None)
+            j.route, j.capture, j.slot, j.copy = route, cap, slot, slot.path
+            j.spec = dict(kw, role=role_)
+            return supervise.Launch(job=j)
+
+        supervise.plan_work = plan_work
+        supervise.dispatch_role = dispatch_role
+        supervise.mark_model_escalation = lambda d, n, r, why: marks.append(("escalation", n, why))
+        supervise.mark_planner_fallback = lambda d, n, r, why: marks.append(("fallback", n, r["model_id"]))
+        supervise.tree_lines = lambda: set()
+        supervise.POLL_SECONDS = 0
+        supervise.SLOT_POOL = supervise.copies.SlotPool(2, src=str(src), base=base)
+        try:
+            state, stop = supervise._loop([t], t, os.path.join(t, "status.json"), 2, set(), False, 5, [])
+            free = list(supervise.SLOT_POOL.free)
+            closed = supervise.SLOT_POOL.close() and not os.listdir(base)
+        finally:
+            for k, v in saved.items():
+                setattr(supervise, k, v)
+    return state, stop, marks, free, closed
+
+
+_fable = supervise.routing.resolve("planner", {"risky": True}, environ={})
+_state, _stop, _marks, _free, _closed = _drive(["claude-opus-4-8"], route=_fable)
+checks.append(("an Opus 4.8 substitution marks the node and launches nothing after it",
+               "MODEL ESCALATION" in (_stop or "") and _state["model_escalation"]
+               and [m[:2] for m in _marks] == [("dispatched", "N"), ("escalation", "N")]))
+checks.append(("the escalated job's slot is back in the pool and close leaves nothing", _free == [0, 1] and _closed))
+_state, _stop, _marks, _free, _closed = _drive(["claude-opus-5"], route=_fable)
+checks.append(("a CLI fallback to Opus 5 keeps the run going and marks the plan PLANNER-FALLBACK on Opus 5",
+               "MODEL ESCALATION" not in (_stop or "") and ("fallback", "N", "claude-opus-5") in _marks
+               and ("dispatched", "M") in _marks))
+_state, _stop, _marks, _free, _closed = _drive(["claude-fable-5-1"], route=_fable)
+checks.append(("a clean Fable run marks nothing", not [m for m in _marks if m[0] != "dispatched"]))
 
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")

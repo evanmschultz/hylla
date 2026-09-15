@@ -226,6 +226,10 @@ detection (HYLLA §7's graphify exit condition), because graphify has communitie
 - **Community detection** — TOPOLOGICAL detection, DL-173 R2 Unit B. Its former cascade (16) was
   closed on 2026-09-11 with 00-30, so it has NO live owner. Until it ships, the graphify-parity
   comparison cannot honestly be made.
+- **A declarable NON-AGENT command step in workflows** — cleanup and similar commands a user sets in
+  their own workflow (DL-331 item 5). No definition can declare one today, SPEC INV-209 locks the node
+  primitives at five, and the design (sixth primitive vs declared harness kind, gating, audit) is an
+  open developer fork. No record owns it.
 - **Everything deferred on purpose** — `docs/DEFERRED.md`. Deferred is not forgotten, and it is the
   first place to check before minting work that looks new.
 

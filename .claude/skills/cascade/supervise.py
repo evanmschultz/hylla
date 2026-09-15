@@ -45,6 +45,7 @@ import routing  # noqa: E402
 HOOKS = os.path.join(REPO, ".claude", "hooks")
 POLL_SECONDS = 20
 DEFAULT_MAX = 12
+GATE_DIRS = ("/private/tmp/hylla-gate", "/private/tmp/hylla-gate-tauri")
 
 
 def die(msg: str) -> None:
@@ -92,6 +93,7 @@ class Job:
         self.regrade: tuple | None = None
         self.land_build: tuple | None = None
         self.copy: str | None = None
+        self.slot: copies.Slot | None = None
         self.route: dict | None = None
         self.capture: str | None = None
         self.spec: dict | None = None
@@ -403,14 +405,14 @@ def route_note(role, route, own_id, scratch, copy):
             f"YOUR MUTATION COPY is {copy} — a clone of the tree taken at dispatch, with no .git. The "
             f"RUN IT rule's mutations happen THERE: mutate the copy, run the clause's command in it, "
             f"paste the red. NEVER edit the live repository at {REPO}. Your records go through node.py "
-            f"by its absolute path in {REPO}. The copy is deleted when you finish.")
+            f"by its absolute path in {REPO}. Anything you leave in the copy is discarded when you finish.")
     elif copy:
         parts.append(
             f"YOUR MUTATION COPY is {copy} — a clone of the tree taken at dispatch, with no .git. RUN "
             f"your falsifier mutations THERE: break the code the clause protects, run the clause's own "
             f"command in that copy, paste the red and name the assertion that caught it, then restore. "
             f"Run every suite in the copy too. NEVER edit the live repository at {REPO}; read git state "
-            f"from it only. The copy is deleted when you finish. Write your verdict with the Write tool "
+            f"from it only. Anything you leave in the copy is discarded when you finish. Write your verdict with the Write tool "
             f"under {scratch}, then land it with `node.py outcome --evidence-file` on YOUR OWN node id "
             f"{own_id}, invoking node.py by its absolute path in {REPO}.")
     return (" " + " ".join(parts)) if parts else ""
@@ -527,12 +529,12 @@ def claude_env(model_id, base=None):
 
 
 def launch_claude(persona, prompt_path, log_path, claim_on=None, effort=None, profile="lens",
-                  copy=None, model_id=None):
+                  copy=None, model_id=None, cli_fallback_id=None):
     """Headless Claude in a seeded RunDir, persona injected, inherited credentials stripped.
 
     `claim_on=(cascade_dir, node_id)` names the record the agent lands its outcome on; it is moved to
     `in_progress` first, so the landing is a legal transition. `effort` is the routed level; absent,
-    the persona's declared default applies.
+    the persona's declared default applies. `cli_fallback_id` is the one model the CLI may substitute.
     """
     if claim_on:
         err = claim(*claim_on)
@@ -541,12 +543,16 @@ def launch_claude(persona, prompt_path, log_path, claim_on=None, effort=None, pr
     rundir, sysprompt, spath, mpath = seed_rundir(persona, profile=profile, copy=copy)
     model_id = model_id or routing.MODELS["opus"]["model"]
     env = claude_env(model_id)
+    # A temp dir an agent mints lands inside its RunDir, which is deleted when the job ends.
+    env["TMPDIR"] = os.path.join(rundir, "tmp")
+    os.makedirs(env["TMPDIR"], exist_ok=True)
     log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(
         ["claude", "-p", open(prompt_path, encoding="utf-8").read(),
          "--model", model_id, "--effort", effort or persona_effort(persona), "--output-format", "json",
          "--append-system-prompt-file", sysprompt,
          "--add-dir", REPO]
+        + (["--fallback-model", cli_fallback_id] if cli_fallback_id else [])
         + (["--add-dir", copy] if copy else [])
         + [
          # The RunDir's OWN declaration carries the permission set and the one MCP server this
@@ -567,7 +573,10 @@ class Launch:
 
 
 PLANNER_FALLBACK_MARK = "PLANNER-FALLBACK"
+MODEL_ESCALATION_MARK = "MODEL-ESCALATION"
 RETRY_ROLES = frozenset({"planner", "investigate"}) | frozenset(LENS_ROLES)
+# Set by supervise() for the run; one slot per concurrent job.
+SLOT_POOL = None
 
 SCRUTINY_NOTE = (
     " THIS PLAN WAS PRODUCED BY A FALLBACK PLANNER (its record carries a PLANNER-FALLBACK comment), so it "
@@ -604,17 +613,20 @@ def dispatch_role(role, *, d, rel, node, rec, own_id, note, tag, scratch, dry, m
         bp, err = render_brief(rel, node, flags, scratch, note, tag=tag)
         return Launch(err=err) if err else Launch(dry=f"{role:20} {node:40} {route['model']}@{route['effort']}"
                                                   f"{' (fallback)' if route['fallback'] else ''}")
-    copy = None
+    copy = slot = None
     if role in LENS_ROLES or role == "planner":
+        if SLOT_POOL is None:
+            return Launch(err="no mutation slot pool; the supervisor opens one before dispatching")
         try:
-            copy = copies.make_copy(own_id)
+            slot = SLOT_POOL.acquire()
         except OSError as e:
-            return Launch(err=f"mutation copy failed: {e}")
+            return Launch(err=f"mutation slot failed: {e}")
+        copy = slot.path
     bp, err = render_brief(rel, node, flags, scratch, note + route_note(role, route, own_id, scratch, copy),
                            tag=tag)
     if not bp:
-        if copy:
-            copies.remove_copy(copy)
+        if slot:
+            SLOT_POOL.release(slot)
         return Launch(err=err)
     prefix = os.path.join(scratch, f"sup_{own_id}.{tag}")
     if role in LENS_ROLES or role == "investigate":
@@ -629,10 +641,12 @@ def dispatch_role(role, *, d, rel, node, rec, own_id, note, tag, scratch, dry, m
         log = prefix + ".claude.json"
         proc, rundir = launch_claude(claude_persona(role, node, rec), bp, log,
                                      effort=route["effort"], model_id=route["model_id"],
+                                     cli_fallback_id=route.get("cli_fallback_id"),
                                      profile="builder" if role == "builder" else "lens", copy=copy)
         job = Job(role, node, route["model"], proc, rundir, log, mutates=mutates, runs=runs)
         capture = log
     job.copy = copy
+    job.slot = slot
     job.route = route
     job.capture = capture
     job.spec = dict(role=role, d=d, rel=rel, node=node, rec=rec, own_id=own_id, note=base_note, tag=tag,
@@ -640,12 +654,17 @@ def dispatch_role(role, *, d, rel, node, rec, own_id, note, tag, scratch, dry, m
     return Launch(job=job)
 
 
-def run_failure(job):
-    """Why a finished run produced no usable work on its routed model, or None when it did.
+def run_outcome(job):
+    """(state, reason) for a finished run, judged against the model it was routed to.
 
-    Claude: an error result, or a usage report that does not name the model the run was sent to — a
-    run that quietly landed on another model is a failed route, not a result. Codex: an error event,
-    or a capture with no agent message.
+    A RUN FAILURE IS NOT A QA REFUTATION. This judges only whether the run produced work on a model we
+    declared; whether that work is right is the lenses' question.
+      ok         ran on exactly the routed model
+      fell_back  a Fable run the CLI moved to the declared `cli_fallback_id` (Opus 5): accepted, marked,
+                 graded harder
+      failed     errored, unreadable, or no model at all: retried once on the role's fallback
+      escalate   ran on ANY model we did not declare — an older Opus, a Haiku helper: the run stops for
+                 the developer, because the substitution is outside our control and its work is suspect
     """
     route = job.route or {}
     if route.get("runner") == "claude":
@@ -653,35 +672,50 @@ def run_failure(job):
             with open(job.capture, encoding="utf-8") as fh:
                 data = json.load(fh)
         except (OSError, ValueError, TypeError):
-            return "no readable result log"
+            return "failed", "no readable result log"
         used = sorted((data.get("modelUsage") or {}).keys())
+        want, alt = route.get("model_id"), route.get("cli_fallback_id")
+        undeclared = [m for m in used if m not in (want, alt)]
+        if undeclared:
+            return "escalate", f"ran {undeclared}, which the route {want} never declared (modelUsage {used})"
         if data.get("is_error"):
-            return f"error result: {str(data.get('result') or '')[:120]}"
-        if route.get("model_id") not in used:
-            return f"ran on {used or 'no model'} instead of {route.get('model_id')}"
-        stray = [m for m in used if m != route.get("model_id")]
-        if stray:
-            return f"also ran {stray} beside {route.get('model_id')}"
-        return None
+            return "failed", f"error result: {str(data.get('result') or '')[:120]}"
+        if not used:
+            return "failed", f"no model in modelUsage; routed to {want}"
+        if alt and alt in used:
+            return "fell_back", f"the CLI moved {want} to {alt} (modelUsage {used})"
+        return "ok", None
     try:
         with open(job.capture, encoding="utf-8") as fh:
             lines = fh.read().splitlines()
     except (OSError, TypeError):
-        return "no readable capture"
+        return "failed", "no readable capture"
     if any('"type":"error"' in ln or '"type":"turn.failed"' in ln for ln in lines):
-        return "codex error event in capture"
-    return None if last_agent_message(job.capture) else "no agent message in capture"
+        return "failed", "codex error event in capture"
+    return ("ok", None) if last_agent_message(job.capture) else ("failed", "no agent message in capture")
 
 
-def mark_planner_fallback(cascade_dir, node, route, reason):
-    """Record on the planner node that its plan came from a fallback, so both plan lenses grade harder."""
+def mark_model_escalation(cascade_dir, node, route, reason):
+    """Record on the node that its run landed on an undeclared model, so its work is not trusted."""
+    return _supervisor_comment(
+        cascade_dir, node, f"{MODEL_ESCALATION_MARK}: this node's {route.get('model_id')} run {reason}. "
+                           f"Anything that run wrote is suspect; the supervisor stopped for the developer.")
+
+
+def _supervisor_comment(cascade_dir, node, body):
     ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    body = (f"{PLANNER_FALLBACK_MARK}: this node was planned on {route['model_id']} at {route['effort']} "
-            f"effort, the declared fallback, because {reason}. Its plan-QA lenses run at heightened scrutiny.")
     r = subprocess.run([sys.executable, "-B", os.path.join(SKILL, "node.py"), "comment", cascade_dir,
                         "--id", node, "--author", "supervisor", "--ts", ts, "--body", body],
                        capture_output=True, text=True, cwd=REPO)
     return None if r.returncode == 0 else (r.stdout + r.stderr).strip()[-160:]
+
+
+def mark_planner_fallback(cascade_dir, node, route, reason):
+    """Record on the planner node that its plan came from a fallback, so both plan lenses grade harder."""
+    return _supervisor_comment(
+        cascade_dir, node, f"{PLANNER_FALLBACK_MARK}: this node was planned on {route['model_id']} at "
+                           f"{route['effort']} effort, the declared fallback, because {reason}. Its plan-QA "
+                           f"lenses run at heightened scrutiny.")
 
 
 def render_brief(cascade_rel, node, persona_flag, scratch, note, tag="x"):
@@ -782,6 +816,7 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
     baseline = tree_lines()
     cycle = 0
     limit_hit = None
+    escalation = None
     # Reported one cycle behind BY CONSTRUCTION: status is written before the dispatch loop runs.
     deferred_last = []
 
@@ -805,6 +840,7 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
             "actionable_now": [{"bucket": b, "node": n} for _d, b, n, _x in actionable][:40],
             "needs_human": [{"bucket": b, "node": n} for _d, b, n, _x in halting],
             "stop_reason": stop_reason,
+            "model_escalation": escalation,
             # WHY SOMETHING ACTIONABLE DID NOT LAUNCH. Without this a crate-conflict deferral is
             # indistinguishable from a stall, and the loop looks stuck while it is working.
             "deferred_crate_conflict": deferred_last,
@@ -814,16 +850,17 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
 
         if stop_reason:
             break
-        if not running and not actionable:
+        if not running and not actionable and not escalation and not limit_hit:
             stop_reason = ("nothing running and nothing actionable — "
                            + (f"{len(halting)} item(s) need a human" if halting else "tree at rest"))
             continue
         # THE CYCLE CAP STOPS LAUNCHING, NEVER RUNNING WORK. Breaking with jobs in flight orphans
         # them mid-write — measured: a builder died between its mutation and its restore. So the
         # cap drains: nothing new starts, and the loop exits once the last job reports.
-        draining = bool(max_cycles and cycle > max_cycles) or bool(limit_hit)
+        draining = bool(max_cycles and cycle > max_cycles) or bool(limit_hit) or bool(escalation)
         if draining and not running:
-            stop_reason = (f"USAGE LIMIT: {limit_hit}; drained" if limit_hit
+            stop_reason = (f"MODEL ESCALATION — needs the developer: {escalation}; drained" if escalation
+                           else f"USAGE LIMIT: {limit_hit}; drained" if limit_hit
                            else f"reached --max-cycles {max_cycles}; drained")
             continue
 
@@ -972,7 +1009,8 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                        "elapsed_s": round(time.time() - j.started)}
                 if j.route:
                     row["route"] = f"{j.route['model']}@{j.route['effort']}"
-                failure = run_failure(j) if j.route and j.capture else None
+                state_, why_ = run_outcome(j) if j.route and j.capture else ("ok", None)
+                failure = why_ if state_ == "failed" else None
                 # A FAILED PRIMARY RETRIES ON THE DECLARED FALLBACK, for the roles that write only
                 # records or a copy. A builder is not retried: a dead builder may have left partial
                 # edits in the live tree, and a second builder over them is a human's call.
@@ -981,9 +1019,15 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                     retry = routing.fallback_of(j.spec["role"], j.route)
                 if j.rundir and os.path.isdir(j.rundir):
                     shutil.rmtree(j.rundir, ignore_errors=True)
-                if j.copy:
-                    copies.remove_copy(j.copy)
-                if retry:
+                if j.slot and SLOT_POOL is not None:
+                    SLOT_POOL.release(j.slot)
+                if state_ == "escalate":
+                    row["model_escalation"] = why_
+                    if j.spec:
+                        row["escalation_marked"] = mark_model_escalation(
+                            j.spec["d"], j.spec["own_id"], j.route, why_) or "ok"
+                    escalation = escalation or f"{j.node} ({j.kind}): {why_}"
+                elif retry:
                     row["failed_route"] = failure
                     res = dispatch_role(dry=False, force_route=retry, **j.spec)
                     if res.job:
@@ -1000,10 +1044,16 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                     if getattr(j, "regrade", None) and j.proc.returncode == 0 and not failure:
                         row["regrade"] = regrade_after_repair(*j.regrade)
                         forget_graded_round(j.node, row["regrade"], launched)
+                    if state_ == "fell_back":
+                        row["cli_fell_back"] = why_
                     if (not failure and j.spec and j.spec["role"] == "planner" and j.route
-                            and j.route["fallback"]):
-                        why = getattr(j, "fallback_reason", None) or "the primary route was declared unavailable"
-                        row["fallback_marked"] = mark_planner_fallback(j.spec["d"], j.node, j.route, why) or "ok"
+                            and (j.route["fallback"] or state_ == "fell_back")):
+                        if state_ == "fell_back":
+                            mark_route, why = dict(j.route, model_id=j.route["cli_fallback_id"]), why_
+                        else:
+                            mark_route = j.route
+                            why = getattr(j, "fallback_reason", None) or "the primary route was declared unavailable"
+                        row["fallback_marked"] = mark_planner_fallback(j.spec["d"], j.node, mark_route, why) or "ok"
                     hit = usage_limit(j.log)
                     if hit:
                         row["limit"] = hit
@@ -1032,6 +1082,9 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
             print(f"swept {len(swept)} mutation copy(ies) left by an earlier run", flush=True)
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, _raise_interrupted)
+    global SLOT_POOL
+    SLOT_POOL = None if dry else copies.SlotPool(max_conc)
+    tmp_before = copies.tmp_entries()
     try:
         state, stop_reason = _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles,
                                    jobs)
@@ -1040,8 +1093,8 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         reaped = reap(jobs)
         for j in jobs:
-            if j.copy:
-                copies.remove_copy(j.copy)
+            if j.rundir and os.path.isdir(j.rundir):
+                shutil.rmtree(j.rundir, ignore_errors=True)
         print(f"\nINTERRUPTED by {e}: reaped {len(reaped)} job group(s): {', '.join(reaped)}")
         try:
             with open(status_path, encoding="utf-8") as fh:
@@ -1049,13 +1102,47 @@ def supervise(dirs, scratch, status_path, max_conc, only, dry, max_cycles):
         except (OSError, ValueError):
             state = {}
         state.update({"stop_reason": f"interrupted by {e}", "reaped": reaped, "running": []})
+        state.update(clean_up(tmp_before))
         write_status(status_path, state)
         return 130
+    if not dry:
+        state.update(clean_up(tmp_before))
+        write_status(status_path, state)
     print(f"\nSTOPPED: {stop_reason}")
     print(f"status: {status_path}")
+    for key in ("slots_removed", "cargo_trash_removed", "tmp_left_for_human", "gate_over_budget"):
+        if state.get(key):
+            print(f"  {key}: {state[key]}")
     for h in state["needs_human"]:
         print(f"  NEEDS HUMAN  {h['bucket']:9} {h['node']}")
-    return 0
+    return 3 if state.get("model_escalation") else 0
+
+
+def clean_up(tmp_before):
+    """Leave no trash: delete every slot, the Cargo target dirs this run's agents minted, and report the rest.
+
+    Only a Cargo target dir (it carries CACHEDIR.TAG) that appeared during the run and holds no live
+    build lock is deleted: it is regenerable cache by construction. Anything else new in a temp root may
+    be evidence, so it is named for a human and left alone.
+    """
+    out = {}
+    if SLOT_POOL is not None:
+        out["slots_removed"] = SLOT_POOL.close()
+    removed, left = [], []
+    for path in sorted(copies.tmp_entries() - tmp_before):
+        if copies.is_copy(path):
+            continue
+        if copies.is_cargo_target(path):
+            (removed if copies.remove_cargo_target(path) else left).append(path)
+        else:
+            left.append(path)
+    out["cargo_trash_removed"], out["tmp_left_for_human"] = removed, left
+    out["gate_dirs_gib"] = {d: copies.size_gib(d) for d in GATE_DIRS if os.path.isdir(d)}
+    budget = float(os.environ.get("CASCADE_GATE_BUDGET_GIB", "40"))
+    over = {d: s for d, s in out["gate_dirs_gib"].items() if s > budget}
+    out["gate_over_budget"] = (f"{over} past CASCADE_GATE_BUDGET_GIB={budget:g}; reclaim deliberately "
+                               f"(HYLLA §11)") if over else None
+    return out
 
 
 if __name__ == "__main__":

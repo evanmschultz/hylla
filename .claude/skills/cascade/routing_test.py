@@ -29,11 +29,15 @@ big = {"id": "B", "sizing": {"prod_loc": 400}}
 p = routing.resolve("planner", routine, environ={})
 checks.append(("planner defaults to astra at low", (p["model"], p["effort"], p["fallback"]) == ("astra", "low", False)))
 rp = routing.resolve("planner", risky, environ={})
-checks.append(("a risky planner runs Fable 5.1 by pinned id at xhigh",
+checks.append(("a risky planner runs Fable 5.1 by pinned id at high, never xhigh",
                (rp["model"], rp["model_id"], rp["runner"], rp["effort"], rp["fallback"])
-               == ("fable", "claude-fable-5-1", "claude", "xhigh", False)))
-checks.append(("a cascade root planner is complex and runs Fable",
-               routing.resolve("planner", {"structural_type": "cascade"}, environ={})["model"] == "fable"))
+               == ("fable", "claude-fable-5-1", "claude", "high", False)))
+root_p = routing.resolve("planner", {"structural_type": "cascade"}, environ={})
+checks.append(("a cascade root planner that is not risky runs Fable at medium",
+               (root_p["model"], root_p["effort"]) == ("fable", "medium")))
+checks.append(("Fable declares Opus 5 as the CLI's own fallback model; other routes declare none",
+               rp["cli_fallback_id"] == "claude-opus-5" and p["cli_fallback_id"] is None
+               and routing.resolve("plan_proof", routine, environ={})["cli_fallback_id"] is None))
 checks.append(("a planner with six acceptance clauses is complex",
                routing.resolve("planner", {"acceptance": ["a"] * 6}, environ={})["model"] == "fable"
                and routing.resolve("planner", {"acceptance": ["a"] * 5}, environ={})["model"] == "astra"))
@@ -41,7 +45,9 @@ checks.append(("complexity rules apply to planners only",
                routing.resolve("builder", {"structural_type": "cascade"}, environ={})["model"] == "sol"))
 fbk = routing.fallback_of("planner", rp)
 checks.append(("Fable's fallback is Opus 5 by pinned id, never an alias",
-               (fbk["model"], fbk["model_id"], fbk["fallback"], fbk["effort"]) == ("opus", "claude-opus-5", True, "xhigh")))
+               (fbk["model"], fbk["model_id"], fbk["fallback"], fbk["effort"]) == ("opus", "claude-opus-5", True, "high")))
+checks.append(("a non-risky root's fallback planner keeps the routine effort",
+               routing.fallback_of("planner", root_p)["effort"] == "medium"))
 checks.append(("a route already on its fallback has no further fallback",
                routing.fallback_of("planner", fbk) is None))
 checks.append(("exhausted codex leaves a complex Fable planner on Fable",
