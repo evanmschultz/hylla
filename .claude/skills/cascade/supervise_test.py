@@ -206,6 +206,23 @@ with tempfile.TemporaryDirectory() as tmp:
                    land_builder_outcome(tmp, "N", os.path.join(tmp, "missing.jsonl"), tmp)
                    .startswith("not landed")))
 
+# CODEX EXHAUSTED: falsification routes to the declared Opus persona and says it cannot mutate.
+import supervise  # noqa: E402
+
+supervise.CODEX_OUT = False
+f_flags, f_note, f_persona = supervise.falsification_dispatch("X-plan-qa-falsification", "X", "/s")
+checks.append(("codex available: falsification stays on codex",
+               f_persona is None and "--codex" in f_flags and f_note == ""))
+supervise.CODEX_OUT = True
+f_flags, f_note, f_persona = supervise.falsification_dispatch("CE-FE-X-plan-qa-falsification", "CE-FE-X", "/s")
+checks.append(("codex out: FE falsification routes to the Opus FE persona without --codex",
+               f_persona == "cas_fe_qa_falsification" and "--codex" not in f_flags
+               and "DECLARED FALLBACK" in f_note and "SUSPECTED" in f_note
+               and "CE-FE-X-plan-qa-falsification" in f_note))
+checks.append(("codex out: Rust falsification routes to the Rust persona",
+               supervise.falsification_dispatch("R-f", "R", "/s")[2] == "cas_rs_qa_falsification"))
+supervise.CODEX_OUT = False
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)

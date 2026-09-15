@@ -329,6 +329,33 @@ def launch_codex(model, brief_path, out_prefix, scratch):
                             start_new_session=True)
 
 
+# CODEX EXHAUSTION IS SILENT: `codex exec` exits with a usage-limit event and no work, so a supervisor
+# that keeps launching it burns every dispatch. HYLLA §5 declares Opus as the fallback for planning
+# and falsification; builders need Edit, which a RunDir lens profile denies, so they are held for an
+# orchestrator Agent-tool dispatch rather than launched here.
+CODEX_OUT = os.environ.get("CASCADE_CODEX_EXHAUSTED") == "1"
+
+FALLBACK_LENS_NOTE = (
+    " DECLARED FALLBACK (HYLLA §5 qa-falsification-FALLBACK): codex exec is unavailable, so this "
+    "falsification lens is Opus. State that on your verdict's first line, naming lens family Opus and "
+    "the author's family. You hold no Edit: do NOT attempt a falsifier mutation; discriminate "
+    "statically and label any such conclusion SUSPECTED, never VERIFIED. Write your verdict with the "
+    "Write tool under {scratch}, then land it with node.py outcome --evidence-file on YOUR OWN node "
+    "id {twin}.")
+
+
+def is_fe(node):
+    return "-FE" in node or "FE-" in node
+
+
+def falsification_dispatch(twin_id, node, scratch):
+    """(persona_flags, note_suffix, claude_persona) for a falsification leg; persona None means codex."""
+    if not CODEX_OUT:
+        return ["--persona", "lens", "--codex"], "", None
+    return (["--persona", "lens"], FALLBACK_LENS_NOTE.format(scratch=scratch, twin=twin_id),
+            "cas_fe_qa_falsification" if is_fe(node) else "cas_rs_qa_falsification")
+
+
 def seed_rundir(persona):
     """A RunDir seeded the way SPEC §1.1.30/§14.1 says a spawned agent gets one.
 
@@ -602,7 +629,13 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
             # Family is fixed by ROLE (HYLLA.md §5): the builder is Sol through `codex exec`,
             # rendered `--persona builder --codex`, because a codex builder writes through
             # `apply_patch` and holds no Edit.
-            if bucket == "builder":
+            if bucket in ("builder", "repair") and CODEX_OUT and (
+                    bucket == "builder" or (_rec.get("kind") == "build" and "-build-qa-" in (item[1] or ""))):
+                finished.append({"node": node, "result": "builder held: codex exhausted — dispatch the "
+                                 "declared Opus builder fallback through the Agent tool"})
+                launched.add((bucket, node))
+
+            elif bucket == "builder":
                 bp, err = render_brief(
                     rel, node, ["--persona", "builder", "--codex"], scratch,
                     "Supervised BUILD. Implement this droplet and nothing adjacent. Report BLOCKED "
@@ -659,15 +692,21 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                     first_leg_waiting(node, "build-qa-sol", "build_qa_opus", running, launched,
                                       finished)
                 elif bfid:
+                    flags, suffix, fb = falsification_dispatch(bfid, node, scratch)
                     bp, err = render_brief(
-                        rel, node, ["--persona", "lens", "--codex",
-                                    "--lens-kind", "qa-falsification",
-                                    "--qa-phase", "build"], scratch,
-                        f"Supervised BUILD-QA falsification. YOUR OWN node id is {bfid}. "
-                        f"After the three steps your role states, run your falsifier mutation, "
-                        f"observe it RED, and restore it.",
+                        rel, node, flags + ["--lens-kind", "qa-falsification",
+                                            "--qa-phase", "build"], scratch,
+                        (f"Supervised BUILD-QA falsification. YOUR OWN node id is {bfid}. "
+                         f"After the three steps your role states, run your falsifier mutation, "
+                         f"observe it RED, and restore it." if not fb else
+                         f"Supervised BUILD-QA falsification. YOUR OWN node id is {bfid}.") + suffix,
                         tag="bqfals")
-                    if bp and not dry:
+                    if bp and not dry and fb:
+                        log = os.path.join(scratch, f"sup_{bfid}.claude.json")
+                        proc, rundir = launch_claude(fb, bp, log)
+                        running.append(Job("build-qa-sol", node, "opus", proc, rundir, log,
+                                           mutates=set(), runs=_runs))
+                    elif bp and not dry:
                         running.append(Job("build-qa-sol", node, "sol",
                                            launch_codex("gpt-5.6-sol", bp,
                                                         os.path.join(scratch, f"sup_{bfid}"),
@@ -719,13 +758,17 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                 if fid and ("lens_sol", node) in launched:
                     first_leg_waiting(node, "lens-sol", "lens_opus", running, launched, finished)
                 elif fid:
+                    flags, suffix, fb = falsification_dispatch(fid, node, scratch)
                     bp, err = render_brief(rel, node,
-                                           ["--persona", "lens", "--codex",
-                                            "--lens-kind", "qa-falsification",
-                                            "--qa-phase", "plan"], scratch,
-                                           f"Supervised dispatch. YOUR OWN node id is {fid}.",
+                                           flags + ["--lens-kind", "qa-falsification",
+                                                    "--qa-phase", "plan"], scratch,
+                                           f"Supervised dispatch. YOUR OWN node id is {fid}." + suffix,
                                            tag="fals")
-                    if bp and not dry:
+                    if bp and not dry and fb:
+                        log = os.path.join(scratch, f"sup_{fid}.claude.json")
+                        proc, rundir = launch_claude(fb, bp, log)
+                        running.append(Job("lens-sol", node, "opus", proc, rundir, log))
+                    elif bp and not dry:
                         running.append(Job("lens-sol", node, "sol",
                                            launch_codex("gpt-5.6-sol", bp,
                                                         os.path.join(scratch, f"sup_{node}-f"), scratch),
@@ -829,13 +872,22 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                     note = ("Supervised dispatch. Create this node's children now; create none ONLY "
                             "if it is itself one atomic unit or an external dependency outside this "
                             "cascade must land first, and name that exactly.")
-                bp, err = render_brief(rel, node, ["--persona", "planner", "--codex"], scratch,
-                                       note, tag="plan")
+                if CODEX_OUT:
+                    note += (" DECLARED FALLBACK (HYLLA §5 planning-FALLBACK): codex exec is unavailable, "
+                             "so this planner is Opus; state that on your report's first line.")
+                bp, err = render_brief(rel, node, ["--persona", "planner"] + ([] if CODEX_OUT else ["--codex"]),
+                                       scratch, note, tag="plan")
                 if bp and not dry:
-                    job = Job(bucket, node, "astra",
-                              launch_codex("gpt-6-astra", bp,
-                                           os.path.join(scratch, f"sup_{node}"), scratch),
-                              None, None, mutates=_mut, runs=_runs)
+                    if CODEX_OUT:
+                        log = os.path.join(scratch, f"sup_{node}.plan.claude.json")
+                        proc, rundir = launch_claude("cas_fe_plan" if is_fe(node) else "cas_rs_plan",
+                                                     bp, log)
+                        job = Job(bucket, node, "opus", proc, rundir, log, mutates=_mut, runs=_runs)
+                    else:
+                        job = Job(bucket, node, "astra",
+                                  launch_codex("gpt-6-astra", bp,
+                                               os.path.join(scratch, f"sup_{node}"), scratch),
+                                  None, None, mutates=_mut, runs=_runs)
                     if bucket == "repair":
                         job.regrade = (d, item[1])
                     running.append(job)
