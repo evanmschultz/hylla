@@ -1,0 +1,283 @@
+CORPUS Rust root=/Users/evanschultz/Developer/hylla/hylla/main/crates files=365
+CORPUS Go root=/Users/evanschultz/Developer/hylla/laslig/main files=71
+CORPUS Python root=/Users/evanschultz/Developer/hylla/hylla/main/scripts files=0
+CORPUS Python root=/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills files=32
+CORPUS TS/TSX root=/Users/evanschultz/Developer/hylla/hylla/main/app/src files=461
+CORPUS JavaScript root=/Users/evanschultz/Developer/hylla/lagom/main files=6
+   FILE /Users/evanschultz/Developer/hylla/lagom/main/bin/fast-mcp.js
+   FILE /Users/evanschultz/Developer/hylla/lagom/main/crates/lagom-node/__test__/lenient-tooldef.test.mjs
+   FILE /Users/evanschultz/Developer/hylla/lagom/main/crates/lagom-node/__test__/real-mcp-parity.test.mjs
+   FILE /Users/evanschultz/Developer/hylla/lagom/main/crates/lagom-node/__test__/smoke.test.mjs
+   FILE /Users/evanschultz/Developer/hylla/lagom/main/crates/lagom-node/index.js
+   FILE /Users/evanschultz/Developer/hylla/lagom/main/parity/runners/node/run.mjs
+CORPUS JavaScript root=/Users/evanschultz/Developer/hylla/hylla/main/app/scripts files=1
+   FILE /Users/evanschultz/Developer/hylla/hylla/main/app/scripts/eager-graph.mjs
+
+PARSE_ERRORS=0 ORPHAN_BLOCKS(no same-kind same-range CST node)=0
+LANG_FILES {"go": 71, "javascript": 7, "python": 32, "rust": 365, "tsx": 162, "typescript": 299}
+FILES Rust total=365 roots=["/Users/evanschultz/Developer/hylla/hylla/main/crates(365)"] blocks_emitted=59334
+FILES Go total=71 roots=["/Users/evanschultz/Developer/hylla/laslig/main(71)"] blocks_emitted=1835
+FILES Python total=32 roots=["/Users/evanschultz/Developer/hylla/hylla/main/scripts(0)", "/Users/evanschultz/Developer/hylla/hylla/main/.claude/skills(32)"] blocks_emitted=419
+FILES Ts total=461 roots=["/Users/evanschultz/Developer/hylla/hylla/main/app/src(461)"] blocks_emitted=14792
+FILES Js total=7 roots=["/Users/evanschultz/Developer/hylla/lagom/main(6)", "/Users/evanschultz/Developer/hylla/hylla/main/app/scripts(1)"] blocks_emitted=219
+
+TABLE lang|construct|files|occ|covered|uncovered|misnamed_cover|misnamed_body|grouped_multi_ident|name_na(empty_name)
+ROW Rust|Module|365|521|521|0|0|0|0|0(0)
+ROW Rust|Import|365|3171|3171|0|0|0|0|3171(295)
+ROW Rust|Type|365|1139|1139|0|0|19|0|0(0)
+ROW Rust|ConstVar|365|605|605|0|0|7|0|0(0)
+ROW Rust|Field|365|4963|4963|0|0|0|0|0(0)
+ROW Rust|Func|365|7732|7732|0|0|0|0|0(0)
+ROW Go|Module|71|71|0|71|0|0|0|0(0)
+ROW Go|Import|71|68|68|0|0|0|0|68(68)
+ROW Go|Type|71|50|50|0|0|0|0|0(0)
+ROW Go|ConstVar|71|38|38|0|0|0|13|0(0)
+ROW Go|Field|71|202|202|0|3|0|0|0(0)
+ROW Go|Func|71|490|490|0|0|0|0|0(0)
+ROW Python|Module|32|0|0|0|0|0|0|0(0)
+ROW Python|Import|32|165|0|165|0|0|0|0(0)
+ROW Python|Type|32|5|5|0|0|0|0|0(0)
+ROW Python|ConstVar|32|413|0|413|0|0|0|0(0)
+ROW Python|Field|32|0|0|0|0|0|0|0(0)
+ROW Python|Func|32|354|354|0|0|0|0|0(0)
+ROW Ts|Module|461|0|0|0|0|0|0|0(0)
+ROW Ts|Import|461|1885|0|1885|0|0|0|0(0)
+ROW Ts|Type|461|712|712|0|0|119|0|0(0)
+ROW Ts|ConstVar|461|875|875|0|0|0|1|0(0)
+ROW Ts|Field|461|3697|102|3595|0|0|0|0(0)
+ROW Ts|Func|461|1879|1879|0|0|0|0|0(0)
+ROW Js|Module|7|0|0|0|0|0|0|0(0)
+ROW Js|Import|7|22|0|22|0|0|0|0(0)
+ROW Js|Type|7|0|0|0|0|0|0|0(0)
+ROW Js|ConstVar|7|64|64|0|0|0|2|0(0)
+ROW Js|Field|7|0|0|0|0|0|0|0(0)
+ROW Js|Func|7|10|10|0|0|0|0|0(0)
+
+KINDS lang|kind|occ|covered|uncovered|misnamed_cover|grouped|na(empty)
+KIND Rust|const_item|600|600|0|0|0|0(0)
+KIND Rust|enum_item|305|305|0|0|0|0(0)
+KIND Rust|enum_variant|1466|1466|0|0|0|0(0)
+KIND Rust|field_declaration|3497|3497|0|0|0|0(0)
+KIND Rust|function_item|7657|7657|0|0|0|0(0)
+KIND Rust|function_signature_item|75|75|0|0|0|0(0)
+KIND Rust|mod_item|521|521|0|0|0|0(0)
+KIND Rust|static_item|5|5|0|0|0|0(0)
+KIND Rust|struct_item|740|740|0|0|0|0(0)
+KIND Rust|trait_item|27|27|0|0|0|0(0)
+KIND Rust|type_item|67|67|0|0|0|0(0)
+KIND Rust|use_declaration|3171|3171|0|0|0|3171(295)
+KIND Go|const_declaration|25|25|0|0|13|0(0)
+KIND Go|field_declaration|202|202|0|3|0|0(0)
+   MIS /Users/evanschultz/Developer/hylla/laslig/main/internal/examples/render.go:596 expected="Buffer" got=["field_declaration=\"bytes\""]
+   MIS /Users/evanschultz/Developer/hylla/laslig/main/internal/examples/render_test.go:29 expected="Buffer" got=["field_declaration=\"bytes\""]
+   MIS /Users/evanschultz/Developer/hylla/laslig/main/internal/examples/run.go:24 expected="RWMutex" got=["field_declaration=\"sync\""]
+KIND Go|function_declaration|377|377|0|0|0|0(0)
+KIND Go|import_declaration|68|68|0|0|0|68(68)
+KIND Go|method_declaration|113|113|0|0|0|0(0)
+KIND Go|package_clause|71|0|71|0|0|0(0)
+   UNCOV /Users/evanschultz/Developer/hylla/laslig/main/.tmp/inspect_width2.go:1 package_clause `package main`
+   UNCOV /Users/evanschultz/Developer/hylla/laslig/main/.tmp/panel_print.go:1 package_clause `package main`
+KIND Go|type_declaration|50|50|0|0|0|0(0)
+KIND Go|var_declaration|13|13|0|0|0|0(0)
+KIND Python|assignment|413|0|413|0|0|0(0)
+   UNCOV /Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/advance.py:28 assignment `SKILL = os.path.dirname(os.path.abspath(__file__))`
+   UNCOV /Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/advance.py:32 assignment `REPO = os.path.dirname(os.path.dirname(os.path.dirname(SKILL)))`
+KIND Python|class_definition|5|5|0|0|0|0(0)
+KIND Python|function_definition|354|354|0|0|0|0(0)
+KIND Python|future_import_statement|2|0|2|0|0|0(0)
+   UNCOV /Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/check_nodes.py:5 future_import_statement `from __future__ import annotations`
+   UNCOV /Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/node_guard_test.py:16 future_import_statement `from __future__ import annotations`
+KIND Python|import_from_statement|16|0|16|0|0|0(0)
+   UNCOV /Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/advance_test.py:8 import_from_statement `from advance import seals_passed, classify`
+   UNCOV /Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/brief.py:31 import_from_statement `from node import BUILD_PREAMBLE, LENS_PREAMBLE`
+KIND Python|import_statement|147|0|147|0|0|0(0)
+   UNCOV /Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/advance.py:22 import_statement `import json`
+   UNCOV /Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/advance.py:23 import_statement `import os`
+KIND Ts|class_declaration|27|27|0|0|0|0(0)
+KIND Ts|function_declaration|1532|1532|0|0|0|0(0)
+KIND Ts|import_statement|1885|0|1885|0|0|0(0)
+   UNCOV /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/App.tsx:1 import_statement `import {`
+   UNCOV /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/App.tsx:6 import_statement `import { Toaster } from "@/components/ui/sonner";`
+KIND Ts|interface_declaration|80|80|0|0|0|0(0)
+KIND Ts|lexical_declaration|875|875|0|0|1|0(0)
+KIND Ts|method_definition|292|292|0|0|0|0(0)
+KIND Ts|method_signature|55|55|0|0|0|0(0)
+KIND Ts|property_signature|3595|0|3595|0|0|0(0)
+   UNCOV /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/components/CloseDialogs.tsx:15 property_signature `tabs: Tab[]`
+   UNCOV /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/components/CloseDialogs.tsx:16 property_signature `pendingCloseTab: number | null`
+KIND Ts|public_field_definition|102|102|0|0|0|0(0)
+KIND Ts|type_alias_declaration|605|605|0|0|0|0(0)
+KIND Js|function_declaration|10|10|0|0|0|0(0)
+KIND Js|import_statement|22|0|22|0|0|0(0)
+   UNCOV /Users/evanschultz/Developer/hylla/lagom/main/crates/lagom-node/__test__/lenient-tooldef.test.mjs:8 import_statement `import assert from "node:assert/strict";`
+   UNCOV /Users/evanschultz/Developer/hylla/lagom/main/crates/lagom-node/__test__/lenient-tooldef.test.mjs:9 import_statement `import { test } from "node:test";`
+KIND Js|lexical_declaration|64|64|0|0|2|0(0)
+
+UNMAPPED_EMITTED lang|block_kind|cst_parent|count|nonempty_name|misnamed_vs_parent_construct
+UNM Rust|attribute_item|block|28|28|0
+UNM Rust|attribute_item|declaration_list|3399|3399|0
+UNM Rust|attribute_item|enum_variant_list|861|861|0
+UNM Rust|attribute_item|field_declaration_list|250|250|0
+UNM Rust|attribute_item|field_initializer|6|6|0
+UNM Rust|attribute_item|ordered_field_declaration_list|176|176|0
+UNM Rust|attribute_item|source_file|1680|1680|0
+UNM Rust|const_item|block|89|89|0
+UNM Rust|function_modifiers|function_item|3097|0|0
+UNM Rust|function_modifiers|function_signature_item|36|0|0
+UNM Rust|generic_function|arguments|8|8|0
+UNM Rust|generic_function|call_expression|382|382|0
+UNM Rust|generic_function|const_item|1|1|1
+   S /Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-mcp/src/lib.rs:829 generic_function name="_assert_server_handler" parent_construct=Some((ConstVar, Some("_")))
+UNM Rust|higher_ranked_trait_bound|trait_bounds|1|1|0
+UNM Rust|impl_item|block|9|9|0
+UNM Rust|impl_item|declaration_list|61|61|0
+UNM Rust|impl_item|source_file|472|472|0
+UNM Rust|inner_attribute_item|source_file|4|4|0
+UNM Rust|let_declaration|block|22770|22715|0
+UNM Rust|macro_definition|block|3|3|0
+UNM Rust|macro_definition|declaration_list|1|1|0
+UNM Rust|macro_definition|source_file|2|2|0
+UNM Rust|removed_trait_bound|trait_bounds|9|9|0
+UNM Rust|static_item|block|5|5|0
+UNM Rust|struct_expression|arguments|2418|2418|0
+UNM Rust|struct_expression|array_expression|86|86|0
+UNM Rust|struct_expression|assignment_expression|7|7|0
+UNM Rust|struct_expression|block|601|601|0
+UNM Rust|struct_expression|closure_expression|331|331|0
+UNM Rust|struct_expression|const_item|6|6|6
+   S /Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-concept/src/analogy/verdict.rs:218 struct_expression name="Template" parent_construct=Some((ConstVar, Some("TASK_A")))
+   S /Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-concept/src/analogy/verdict.rs:235 struct_expression name="Template" parent_construct=Some((ConstVar, Some("TASK_B")))
+UNM Rust|struct_expression|field_expression|35|35|0
+UNM Rust|struct_expression|field_initializer|310|310|0
+UNM Rust|struct_expression|let_declaration|560|560|0
+UNM Rust|struct_expression|match_arm|52|52|0
+UNM Rust|struct_expression|reference_expression|57|57|0
+UNM Rust|struct_expression|return_expression|9|9|0
+UNM Rust|struct_expression|tuple_expression|38|38|0
+UNM Rust|struct_pattern|captured_pattern|13|13|0
+UNM Rust|struct_pattern|field_pattern|4|4|0
+UNM Rust|struct_pattern|let_condition|18|18|0
+UNM Rust|struct_pattern|let_declaration|70|70|0
+UNM Rust|struct_pattern|match_pattern|284|284|0
+UNM Rust|struct_pattern|or_pattern|102|102|0
+UNM Rust|struct_pattern|tuple_pattern|4|4|0
+UNM Rust|struct_pattern|tuple_struct_pattern|95|95|0
+UNM Rust|trait_bounds|associated_type|6|6|0
+UNM Rust|trait_bounds|trait_item|19|19|19
+   S /Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-checks/src/graphcheck.rs:39 trait_bounds name="Send" parent_construct=Some((Type, Some("GraphCheck")))
+   S /Users/evanschultz/Developer/hylla/hylla/main/crates/hylla-deps/src/manifest.rs:90 trait_bounds name="Send" parent_construct=Some((Type, Some("ManifestParser")))
+UNM Rust|trait_bounds|type_parameter|67|66|0
+UNM Rust|trait_bounds|where_predicate|364|364|0
+UNM Rust|tuple_struct_pattern|captured_pattern|1|1|0
+UNM Rust|tuple_struct_pattern|closure_parameters|1|1|0
+UNM Rust|tuple_struct_pattern|field_pattern|17|17|0
+UNM Rust|tuple_struct_pattern|let_condition|566|566|0
+UNM Rust|tuple_struct_pattern|let_declaration|194|194|0
+UNM Rust|tuple_struct_pattern|match_pattern|1090|1090|0
+UNM Rust|tuple_struct_pattern|or_pattern|85|85|0
+UNM Rust|tuple_struct_pattern|parameter|107|107|0
+UNM Rust|tuple_struct_pattern|tuple_pattern|140|140|0
+UNM Rust|tuple_struct_pattern|tuple_struct_pattern|96|96|0
+UNM Go|const_declaration|statement_list|4|4|0
+   S /Users/evanschultz/Developer/hylla/laslig/main/internal/examples/render_test.go:351 const_declaration name="raw" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/laslig/main/internal/examples/render_test.go:365 const_declaration name="raw" parent_construct=None
+UNM Go|short_var_declaration|for_clause|3|3|0
+   S /Users/evanschultz/Developer/hylla/laslig/main/gotestout/activity.go:317 short_var_declaration name="i" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/laslig/main/internal/examples/render.go:585 short_var_declaration name="index" parent_construct=None
+UNM Go|short_var_declaration|if_statement|266|266|0
+   S /Users/evanschultz/Developer/hylla/laslig/main/.tmp/panel_print.go:12 short_var_declaration name="err" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/laslig/main/.tmp/probe/main.go:18 short_var_declaration name="err" parent_construct=None
+UNM Go|short_var_declaration|statement_list|618|618|0
+   S /Users/evanschultz/Developer/hylla/laslig/main/.tmp/inspect_width2.go:18 short_var_declaration name="max" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/laslig/main/.tmp/inspect_width2.go:20 short_var_declaration name="w" parent_construct=None
+UNM Go|var_declaration|statement_list|96|96|0
+   S /Users/evanschultz/Developer/hylla/laslig/main/.tmp/inspect_width2.go:29 var_declaration name="buf" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/laslig/main/.tmp/probe/main.go:12 var_declaration name="buf" parent_construct=None
+UNM Python|decorated_definition|module|5|5|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/check_nodes.py:1032 decorated_definition name="_resolve" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/check_nodes.py:1185 decorated_definition name="_basename_hit" parent_construct=None
+UNM Python|with_item|with_clause|55|0|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/advance.py:56 with_item name="" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/.claude/skills/cascade/advance.py:446 with_item name="" parent_construct=None
+UNM Ts|ambient_declaration|program|1|0|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/features/graph/spike/fpsProbe.ts:23 ambient_declaration name="" parent_construct=None
+UNM Ts|arrow_function|arguments|3309|762|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/App.tsx:149 arrow_function name="" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/App.tsx:150 arrow_function name="activeId" parent_construct=None
+UNM Ts|arrow_function|array|1|0|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/modules/terminal/lib/useTerminalSession.ts:622 arrow_function name="" parent_construct=None
+UNM Ts|arrow_function|arrow_function|10|1|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/components/ai-elements/chat-code.tsx:218 arrow_function name="" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/components/ai-elements/chat-code.tsx:249 arrow_function name="" parent_construct=None
+UNM Ts|arrow_function|assignment_expression|28|13|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/features/graph/toGraphology.ts:140 arrow_function name="resolve" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/modules/ai/hooks/useWhisperRecording.ts:139 arrow_function name="" parent_construct=None
+UNM Ts|arrow_function|jsx_expression|459|207|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/App.tsx:992 arrow_function name="" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/App.tsx:999 arrow_function name="" parent_construct=None
+UNM Ts|arrow_function|pair|570|227|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/App.tsx:409 arrow_function name="" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/App.tsx:655 arrow_function name="openCommandPalette" parent_construct=None
+UNM Ts|arrow_function|parenthesized_expression|31|2|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/App.tsx:571 arrow_function name="" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/components/CloseDialogs.tsx:119 arrow_function name="" parent_construct=None
+UNM Ts|arrow_function|required_parameter|2|1|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/modules/explorer/lib/useFileTree.ts:123 arrow_function name="WatchLeaseSession" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/settings/sections/ThemesSection.tsx:145 arrow_function name="" parent_construct=None
+UNM Ts|arrow_function|return_statement|115|17|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/App.tsx:1073 arrow_function name="setLspNavigator" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/components/WorkspaceInputBar.tsx:103 arrow_function name="" parent_construct=None
+UNM Ts|arrow_function|ternary_expression|7|6|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/App.tsx:1079 arrow_function name="" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/modules/lsp/lib/locationsPanel.ts:30 arrow_function name="createPanel" parent_construct=None
+UNM Ts|arrow_function|variable_declarator|302|35|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/components/WorkspaceInputBar.tsx:86 arrow_function name="" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/components/WorkspaceInputBar.tsx:100 arrow_function name="" parent_construct=None
+UNM Ts|class|arguments|3|0|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/modules/editor/lib/colorSwatches.ts:111 class name="" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/modules/editor/lib/markdownExtras.ts:53 class name="" parent_construct=None
+UNM Ts|class|augmented_assignment_expression|1|0|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/settings/sections/HarnessSection.test.tsx:30 class name="" parent_construct=None
+UNM Ts|class_body|class|4|4|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/modules/editor/lib/colorSwatches.ts:111 class_body name="decorations" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/modules/editor/lib/markdownExtras.ts:53 class_body name="decorations" parent_construct=None
+UNM Ts|class_body|class_declaration|27|27|27
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/features/graph/main.tsx:48 class_body name="state" parent_construct=Some((Type, Some("GraphErrorBoundary")))
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/features/graph/useSearch.ts:102 class_body name="client" parent_construct=Some((Type, Some("SearchRunner")))
+UNM Ts|class_heritage|class_declaration|14|12|12
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/features/graph/main.tsx:45 class_heritage name="" parent_construct=Some((Type, Some("GraphErrorBoundary")))
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/features/kanban/board.ts:48 class_heritage name="Error" parent_construct=Some((Type, Some("KanbanTaxonomyError")))
+UNM Ts|function_expression|arguments|24|24|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/components/ai-elements/chat-code.tsx:126 function_expression name="HighlightedPre" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/modules/ai/components/AiChat.tsx:76 function_expression name="ContextChips" parent_construct=None
+UNM Ts|implements_clause|class_heritage|4|4|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/lib/hylla/client.ts:262 implements_clause name="HyllaClient" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/modules/editor/lib/autocomplete/inlineExtension.ts:269 implements_clause name="PluginValue" parent_construct=None
+UNM Ts|interface_body|interface_declaration|80|80|80
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/components/ai-elements/context.tsx:21 interface_body name="usedTokens" parent_construct=Some((Type, Some("ContextSchema")))
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/components/ai-elements/message.tsx:114 interface_body name="currentBranch" parent_construct=Some((Type, Some("MessageBranchContextType")))
+UNM Ts|lexical_declaration|for_statement|74|74|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/components/ai-elements/chat-code-lezer.ts:199 lexical_declaration name="i" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/features/graph/GraphCanvas.tsx:668 lexical_declaration name="index" parent_construct=None
+UNM Ts|lexical_declaration|statement_block|6118|5678|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/App.tsx:104 lexical_declaration name="" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/app/App.tsx:146 lexical_declaration name="tabsRef" parent_construct=None
+UNM Ts|namespace_import|import_clause|40|40|0
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/components/ui/alert-dialog.tsx:1 namespace_import name="React" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/hylla/main/app/src/components/ui/alert.tsx:1 namespace_import name="React" parent_construct=None
+UNM Js|arrow_function|arguments|25|8|0
+   S /Users/evanschultz/Developer/hylla/lagom/main/bin/fast-mcp.js:7 arrow_function name="line" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/lagom/main/crates/lagom-node/__test__/lenient-tooldef.test.mjs:22 arrow_function name="" parent_construct=None
+UNM Js|arrow_function|variable_declarator|10|5|0
+   S /Users/evanschultz/Developer/hylla/lagom/main/bin/fast-mcp.js:6 arrow_function name="o" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/lagom/main/crates/lagom-node/index.js:10 arrow_function name="" parent_construct=None
+UNM Js|lexical_declaration|for_statement|1|1|0
+   S /Users/evanschultz/Developer/hylla/lagom/main/crates/lagom-node/index.js:607 lexical_declaration name="i" parent_construct=None
+UNM Js|lexical_declaration|statement_block|109|109|0
+   S /Users/evanschultz/Developer/hylla/lagom/main/bin/fast-mcp.js:8 lexical_declaration name="m" parent_construct=None
+   S /Users/evanschultz/Developer/hylla/lagom/main/bin/fast-mcp.js:20 lexical_declaration name="a" parent_construct=None
+MAPPED_KINDS Rust ["mod_item", "use_declaration", "extern_crate_declaration", "struct_item", "enum_item", "union_item", "trait_item", "type_item", "const_item", "static_item", "field_declaration", "enum_variant", "function_item", "function_signature_item"]
+MAPPED_KINDS Go ["package_clause", "import_declaration", "type_declaration", "const_declaration", "var_declaration", "field_declaration", "method_elem", "method_spec", "function_declaration", "method_declaration"]
+MAPPED_KINDS Python ["import_statement", "import_from_statement", "future_import_statement", "class_definition", "function_definition", "assignment"]
+MAPPED_KINDS Ts ["internal_module", "module", "import_statement", "interface_declaration", "type_alias_declaration", "enum_declaration", "class_declaration", "abstract_class_declaration", "lexical_declaration", "variable_declaration", "public_field_definition", "property_signature", "property_identifier(enum_body)", "enum_assignment", "function_declaration", "generator_function_declaration", "function_signature", "method_definition", "method_signature", "abstract_method_signature"]
+MAPPED_KINDS Js ["import_statement", "class_declaration", "lexical_declaration", "variable_declaration", "field_definition", "function_declaration", "generator_function_declaration", "method_definition"]

@@ -1,0 +1,10 @@
+[package]
+name = "mq"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+path = "../../shared/lib.rs"
+
+[dependencies]
+hylla-model = { path = "../hylla-model", optional = true }

@@ -1,0 +1,7 @@
+[package]
+name = "mq"
+version.workspace = true
+edition = "2024"
+
+[lib]
+path = "../../shared/lib.rs"
