@@ -29,6 +29,21 @@ pub mod view;
 /// block itself lives in, so this needs no `tools/mod.rs` beyond the
 /// per-tool files and this declaration.
 pub mod tools {
+    /// `hylla_admin_group_{create,get,list,delete}` — construction-stage
+    /// orch-only prompt-group administration.
+    pub mod admin_groups;
+    /// `hylla_admin_harness_{upsert,list,delete}` — construction-stage
+    /// orch-only harness-profile administration.
+    pub mod admin_harnesses;
+    /// `hylla_admin_prompt_{upsert,get,list,delete}` — construction-stage
+    /// orch-only prompt-template administration.
+    pub mod admin_prompts;
+    /// `hylla_admin_routes_{set,list}` — construction-stage orch-only agent
+    /// route administration.
+    pub mod admin_routes;
+    /// `hylla_admin_workflow_{upsert,get,list}` — construction-stage
+    /// orch-only workflow-definition administration.
+    pub mod admin_workflows;
     /// Graphify-parity analytics tools: `hylla_god_nodes`,
     /// `hylla_shortest_path`, `hylla_graph_stats`, `hylla_concept_group`.
     pub mod analytics;
@@ -652,6 +667,11 @@ impl HyllaServer {
             + Self::ingest_tool_router()
             + Self::audit_tool_router()
             + Self::settings_tool_router()
+            + Self::admin_prompts_tool_router()
+            + Self::admin_groups_tool_router()
+            + Self::admin_workflows_tool_router()
+            + Self::admin_harnesses_tool_router()
+            + Self::admin_routes_tool_router()
     }
 
     /// The live router's full tool set, filtered down to what this server's
@@ -2888,6 +2908,26 @@ mod tests {
     #[test]
     fn every_tools_module_header_states_exactly_the_wire_surface_that_file_routes() {
         const HEADERS: &[(&str, &str)] = &[
+            (
+                "tools/admin_groups.rs",
+                include_str!("tools/admin_groups.rs"),
+            ),
+            (
+                "tools/admin_harnesses.rs",
+                include_str!("tools/admin_harnesses.rs"),
+            ),
+            (
+                "tools/admin_prompts.rs",
+                include_str!("tools/admin_prompts.rs"),
+            ),
+            (
+                "tools/admin_routes.rs",
+                include_str!("tools/admin_routes.rs"),
+            ),
+            (
+                "tools/admin_workflows.rs",
+                include_str!("tools/admin_workflows.rs"),
+            ),
             ("tools/analytics.rs", include_str!("tools/analytics.rs")),
             ("tools/audit.rs", include_str!("tools/audit.rs")),
             ("tools/concepts.rs", include_str!("tools/concepts.rs")),

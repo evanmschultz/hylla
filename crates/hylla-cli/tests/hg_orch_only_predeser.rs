@@ -348,10 +348,7 @@ fn synthesize_valid(
 
     match type_name {
         "object" => {
-            let properties = schema
-                .get("properties")
-                .and_then(Value::as_object)
-                .unwrap_or_else(|| panic!("{wire_name}: object has no properties map at {path}"));
+            let properties = schema.get("properties").and_then(Value::as_object);
             let required = schema
                 .get("required")
                 .and_then(Value::as_array)
@@ -362,9 +359,11 @@ fn synthesize_valid(
                 let required_name = required_name.as_str().unwrap_or_else(|| {
                     panic!("{wire_name}: non-string required entry at {path}: {required_name}")
                 });
-                let property = properties.get(required_name).unwrap_or_else(|| {
-                    panic!("{wire_name}: required property {required_name:?} absent at {path}")
-                });
+                let property = properties
+                    .and_then(|properties| properties.get(required_name))
+                    .unwrap_or_else(|| {
+                        panic!("{wire_name}: required property {required_name:?} absent at {path}")
+                    });
                 let property_path = format!("{path}.properties.{required_name}");
                 object.insert(
                     required_name.to_owned(),
@@ -524,11 +523,34 @@ fn tool_name(tool: &Value) -> &str {
         .unwrap_or_else(|| panic!("advertised tool has no string name: {tool}"))
 }
 
-fn assert_successful_tool_result(wire_name: &str, response: &Value) {
-    assert!(
-        response.get("error").is_none(),
-        "{wire_name}: schema-derived valid witness reached a JSON-RPC error: {response}"
-    );
+fn assert_unbound_valid_response(wire_name: &str, response: &Value) {
+    if response.get("error").is_some() {
+        assert!(
+            response.get("result").is_none(),
+            "{wire_name}: typed Unsupported response also carried a result: {response}"
+        );
+        assert_eq!(
+            response.pointer("/error/code"),
+            Some(&json!(-32603)),
+            "{wire_name}: unbound valid witness reached an unrelated JSON-RPC error: {response}"
+        );
+        assert_eq!(
+            response.pointer("/error/data/hylla_error"),
+            Some(&json!("admin-storage-unsupported")),
+            "{wire_name}: unbound valid witness error was not typed construction-stage Unsupported: {response}"
+        );
+        for field in ["family", "operation"] {
+            assert!(
+                response
+                    .pointer(&format!("/error/data/{field}"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.is_empty()),
+                "{wire_name}: typed Unsupported response has no nonempty {field}: {response}"
+            );
+        }
+        return;
+    }
+
     let result = response
         .get("result")
         .unwrap_or_else(|| panic!("{wire_name}: valid witness has no result: {response}"));
@@ -781,7 +803,7 @@ fn every_sm_op_refuses_before_deserialization() {
             panic!("{wire_name}: advertised tool has no inputSchema: {advertised_tool}")
         });
         let valid = synthesize_valid(schema, schema, wire_name, "$", 0);
-        assert_successful_tool_result(wire_name, &unbound.call(next_id, wire_name, valid.clone()));
+        assert_unbound_valid_response(wire_name, &unbound.call(next_id, wire_name, valid.clone()));
         next_id += 1;
 
         let mut calibrated = None;

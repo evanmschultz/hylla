@@ -60,12 +60,11 @@ pub enum AuthorityClass {
     /// PRIVILEGED (`hylla_ingest`): mints new snapshots — the full-tier-only
     /// ingest authority, above every scoped read/write class.
     P,
-    /// SETTINGS-ADMIN, ORCH-ONLY (`hylla_settings_model_{set,get,list}`, EM4B/
-    /// DL-89): the per-algo model-tiering config family. UNLIKE every other
-    /// class, its rule is the INVERSE of a lagom pin — there is NO Sm pin a
-    /// policy can mint, so a lagom-BOUND (gated) spawn is STRUCTURALLY refused
-    /// (config-mutation-free, §7.7/§5.4) for the WHOLE family, READS included:
-    /// only the orchestrator's own UNBOUND serve reaches it. The gate is
+    /// SETTINGS-ADMIN, ORCH-ONLY (`hylla_settings_model_*` and
+    /// `hylla_admin_*`). UNLIKE every other class, its rule is the INVERSE of
+    /// a lagom pin — there is NO Sm pin a policy can mint, so a lagom-BOUND
+    /// (gated) spawn is STRUCTURALLY refused for the WHOLE family, READS
+    /// included: only the orchestrator's own UNBOUND serve reaches it. The gate is
     /// [`crate::authority_gate::enforce_orch_only`] (bound = deny). It spans a
     /// mutating `set` AND the non-mutating `get`/`list` reads because the
     /// authority is the orch-only DOMAIN, not the read/write axis — a read here
@@ -90,10 +89,10 @@ pub enum ToolCategory {
     Gdd,
     /// Privileged ingest lifecycle.
     Ingest,
-    /// Orch-only settings-admin family (`hylla_settings_model_*`, EM4B/DL-89) —
-    /// its OWN doc heading so the generated surface never misfiles a
-    /// config-admin write under a read heading. Doc-grouping only; the runtime
-    /// authority is [`AuthorityClass::Sm`] (orch-only), independent of this.
+    /// Orch-only settings/admin families (`hylla_settings_model_*` and
+    /// `hylla_admin_*`) — their OWN doc heading so the generated surface never
+    /// misfiles a config-admin write under a read heading. Doc-grouping only;
+    /// runtime authority is [`AuthorityClass::Sm`], independent of this.
     Settings,
 }
 
@@ -248,6 +247,139 @@ pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         wire_name: "hylla_settings_model_list",
         summary: "Orch-only: lists every persisted per-algo model-tiering setting from settings.db.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    // Construction-stage administrative declaration surface. These entries are
+    // live because their routers and typed Unsupported handlers are live; the
+    // ordered storage leaves replace only behavior. Sm is enforced by the
+    // shared ServerHandler dispatcher, while this inventory records
+    // classification only.
+    ToolSpec {
+        wire_name: "hylla_admin_prompt_upsert",
+        summary: "Orch-only: declares or replaces one keyed prompt template.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_prompt_get",
+        summary: "Orch-only: fetches one prompt template by group, node type, and action.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_prompt_list",
+        summary: "Orch-only: lists prompt templates, optionally within one declared group.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_prompt_delete",
+        summary: "Orch-only: deletes one prompt template by group, node type, and action.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_group_create",
+        summary: "Orch-only: creates or refreshes one declared prompt group.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_group_get",
+        summary: "Orch-only: fetches one declared prompt group.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_group_list",
+        summary: "Orch-only: lists declared prompt groups with explicit truncation only.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_group_delete",
+        summary: "Orch-only: deletes one prompt group when no template still references it.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_workflow_upsert",
+        summary: "Orch-only: validates and upserts a caller-supplied workflow declaration.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_workflow_get",
+        summary: "Orch-only: fetches one validated workflow declaration by id.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_workflow_list",
+        summary: "Orch-only: lists declared workflows with explicit truncation only.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_harness_upsert",
+        summary: "Orch-only: validates and upserts one caller-supplied harness profile.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_harness_list",
+        summary: "Orch-only: lists harness profiles with explicit truncation only.",
+        category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_harness_delete",
+        summary: "Orch-only: deletes one harness profile by name.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_routes_set",
+        summary: "Orch-only: validates and sets one caller-supplied agent route.",
+        category: ToolCategory::Settings,
+        mutating: true,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_admin_routes_list",
+        summary: "Orch-only: lists agent routes with explicit truncation only.",
         category: ToolCategory::Settings,
         mutating: false,
         authority: AuthorityClass::Sm,
@@ -654,8 +786,9 @@ mod tests {
         );
     }
 
-    /// EM4B INVENTORY LOCK: the set of `AuthorityClass::Sm` (orch-only
-    /// settings-admin) tools IS exactly the `hylla_settings_model_*` family.
+    /// Sm INVENTORY LOCK: the set of `AuthorityClass::Sm` (orch-only
+    /// settings-admin) tools is exactly the model-settings and declaration-
+    /// administration families.
     /// The shared dispatcher enforces Sm; this expected-name list detects
     /// inventory/classification drift only and deliberately does NOT prove
     /// dispatch wiring or handler placement.
@@ -670,6 +803,22 @@ mod tests {
             "hylla_settings_model_set",
             "hylla_settings_model_get",
             "hylla_settings_model_list",
+            "hylla_admin_prompt_upsert",
+            "hylla_admin_prompt_get",
+            "hylla_admin_prompt_list",
+            "hylla_admin_prompt_delete",
+            "hylla_admin_group_create",
+            "hylla_admin_group_get",
+            "hylla_admin_group_list",
+            "hylla_admin_group_delete",
+            "hylla_admin_workflow_upsert",
+            "hylla_admin_workflow_get",
+            "hylla_admin_workflow_list",
+            "hylla_admin_harness_upsert",
+            "hylla_admin_harness_list",
+            "hylla_admin_harness_delete",
+            "hylla_admin_routes_set",
+            "hylla_admin_routes_list",
         ]
         .into_iter()
         .collect();
@@ -749,6 +898,22 @@ mod tests {
             ("hylla_settings_model_set", Sm),
             ("hylla_settings_model_get", Sm),
             ("hylla_settings_model_list", Sm),
+            ("hylla_admin_prompt_upsert", Sm),
+            ("hylla_admin_prompt_get", Sm),
+            ("hylla_admin_prompt_list", Sm),
+            ("hylla_admin_prompt_delete", Sm),
+            ("hylla_admin_group_create", Sm),
+            ("hylla_admin_group_get", Sm),
+            ("hylla_admin_group_list", Sm),
+            ("hylla_admin_group_delete", Sm),
+            ("hylla_admin_workflow_upsert", Sm),
+            ("hylla_admin_workflow_get", Sm),
+            ("hylla_admin_workflow_list", Sm),
+            ("hylla_admin_harness_upsert", Sm),
+            ("hylla_admin_harness_list", Sm),
+            ("hylla_admin_harness_delete", Sm),
+            ("hylla_admin_routes_set", Sm),
+            ("hylla_admin_routes_list", Sm),
             ("hylla_enrichment_context", R),
             ("hylla_submit_summary", Wm),
             ("hylla_enrichment_ready", R),
