@@ -13,6 +13,7 @@ become a PASS.
 
 import argparse
 import datetime
+import hashlib
 import json
 import pathlib
 import re
@@ -60,9 +61,20 @@ def main():
     ap.add_argument("--dir", required=True, help="cascade directory")
     ap.add_argument("--id", required=True, help="the QA twin node id this verdict belongs to")
     ap.add_argument("--jsonl", required=True, type=pathlib.Path)
-    ap.add_argument("--evidence", help="repo-relative path to promote the verdict text to")
+    # KEPT ONLY TO REFUSE. It wrote a bare path into `outcome.evidence` and created that path's
+    # target AFTER the node write, so any failure in between left a record addressing a file
+    # that never appeared.
+    ap.add_argument("--evidence", help=argparse.SUPPRESS)
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
+
+    if a.evidence is not None:
+        die("--evidence is gone. It recorded a PATH as an evidence element and created that "
+            "file only after the node write, so a failure in between left the record addressing "
+            "a file that never appeared — one production source of the 175 dangling addresses "
+            "measured in this tree. The verdict text itself already lands on the node through "
+            "--evidence-file, and the capture is named on the node with its sha256 and byte "
+            "count. Re-run without the flag.")
 
     if not a.jsonl.exists():
         die(f"{a.jsonl}: no capture")
@@ -82,10 +94,14 @@ def main():
     # target's outcome.evidence" must find findings in both. Storing the head alone made those
     # two lens families produce structurally different records for one field, and a round told to
     # re-test the prior findings would have re-tested a verdict token.
-    evidence = []
-    if a.evidence:
-        evidence.append(a.evidence)
-    evidence.append(f"raw capture retained outside the repo at {a.jsonl}")
+    # THE CAPTURE IS NAMED IN A SENTENCE, NEVER AS AN ADDRESS. A sentence carrying the size and
+    # the digest cannot dangle: if the file moves or is reclaimed the record still says what the
+    # stream was and what it hashed to, which is what makes §5's fails-closed test RUNNABLE —
+    # re-hash and compare. A bare path that vanishes cannot distinguish "stream missing" from
+    # "stream never existed".
+    raw = a.jsonl.read_bytes()
+    evidence = [f"raw capture {a.jsonl.name}, {len(raw)} bytes, sha256 "
+                f"{hashlib.sha256(raw).hexdigest()}, retained at {a.jsonl}"]
 
     cmd = [sys.executable, "-B", str(NODE), "outcome", a.dir, "--id", a.id,
            "--verdict", verdict, "--status", status,
@@ -122,18 +138,11 @@ def main():
             print((step.stdout or step.stderr).strip())
             raise SystemExit(step.returncode)
 
-    # THE NODE WRITE COMES FIRST. node.py refuses a second outcome — correctly, outcomes are
-    # written once — and promoting the evidence file before that refusal left a real artifact
-    # attached to a landing that never happened, which reads as though the node points at it.
     r = subprocess.run(cmd, capture_output=True, text=True)
     print((r.stdout or r.stderr).strip())
     if r.returncode != 0:
         raise SystemExit(r.returncode)
 
-    if a.evidence:
-        dest = pathlib.Path(a.evidence)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(verdict_text)
     print(f"sol_record: {a.id} -> {verdict}/{status}")
 
 

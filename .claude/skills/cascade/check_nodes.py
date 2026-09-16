@@ -2438,6 +2438,61 @@ def rule_sizing_matches_its_latest_rederivation(nid, n):
             f"`node.py sizing`; the historical entry stays as the drift record")
 sweep(rule_sizing_matches_its_latest_rederivation, sort=True)
 
+# EVIDENCE IS THE FINDING, NEVER ITS ADDRESS. `node.py` refuses new pointers at the write; this
+# is where the ones already landed become visible. A path is a promise that a file exists, and
+# measured over this tree 175 of 495 such promises were already broken — 58 of them under a
+# `complete` verdict, so the node reads as graded while carrying nothing, which is §5's
+# fails-closed condition already landed and unreported.
+# THE PATTERN IS A COPY OF `node.py`'s AND MUST STAY BYTE-IDENTICAL — `check_nodes_test.py` asserts
+# it. A guard refusing what this rule ignores teaches authors the checker is the one that is wrong.
+PATH_ONLY = re.compile(r"^[A-Za-z0-9_./~@+-]+/[A-Za-z0-9_./@+-]+(:\d+(-\d+)?)?$")
+_LINE_SUFFIX = re.compile(r":\d+(-\d+)?$")
+
+
+def _is_pointer(value) -> bool:
+    """The WHOLE value is an address. Narrow by construction: a newline or a fifth word clears
+    it before the pattern is consulted, which is what keeps the 1609 entries that QUOTE a path
+    inside a finding out of this rule."""
+    if not isinstance(value, str):
+        return False
+    t = value.strip()
+    return not ("\n" in t or len(t.split()) > 4 or not PATH_ONLY.match(t.split(": ")[-1]))
+
+
+def _pointer_target(value: str) -> str:
+    return _LINE_SUFFIX.sub("", value.strip().split(": ")[-1])
+
+
+# SCOPED TO `outcome.evidence` AND `comments[].body`. `context_blocks[].ref` is a code coordinate
+# and IS a path by design — 8116 of them — so scanning it would bury every true hit and the rule
+# would be switched off, which is worse than not having it.
+def rule_evidence_is_a_finding_not_an_address(nid, n):
+    ev = (n.get("outcome") or {}).get("evidence")
+    items = [ev] if isinstance(ev, str) else (ev if isinstance(ev, list) else [])
+    ptrs = [(i, e) for i, e in enumerate(items) if _is_pointer(e)]
+    gone = [(i, e) for i, e in ptrs if not (REPO / _pointer_target(e)).exists()]
+    # BLOCKING only where the record is left holding NOTHING: every element is an address and
+    # every address resolves to nothing. A pointer beside real content is cosmetic, and a pointer
+    # whose target survives is still recoverable.
+    blocking = bool(items) and len(gone) == len(items)
+    for i, e in ptrs:
+        line = (f"{nid}: outcome.evidence[{i}] is a PATH, not a finding: {e!r}"
+                + ("  (target MISSING)" if (i, e) in gone else ""))
+        (problems if blocking else advisories).append(line)
+    if blocking:
+        problems.append(
+            f"{nid}: outcome.evidence is ENTIRELY pointers and every target is missing — this "
+            f"record carries NO evidence under a `{n.get('status')}` verdict (HYLLA §5 fails "
+            f"closed). Re-run the lens, or land the verdict text itself with "
+            f"`node.py outcome --evidence-file`")
+    for i, c in enumerate(n.get("comments") or []):
+        if isinstance(c, dict) and _is_pointer(c.get("body")):
+            b = c["body"]
+            advisories.append(
+                f"{nid}: comments[{i}].body is a PATH, not a finding: {b!r}"
+                + ("  (target MISSING)" if not (REPO / _pointer_target(b)).exists() else ""))
+sweep(rule_evidence_is_a_finding_not_an_address, sort=True)
+
 print(f"nodes={len(nodes)}  qa_nodes={len(qa)}  problems={len(problems)}  "
       f"advisories={len(advisories)}")
 for p in problems: print("  FAIL:", p)

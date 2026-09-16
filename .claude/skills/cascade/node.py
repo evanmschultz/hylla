@@ -720,24 +720,53 @@ def prose(inline, path, what):
         die(f"give exactly one of --{what} or --{what}-file")
     if path is not None:
         p = pathlib.Path(path).resolve()
-        # The body is EVIDENCE, so its source must survive the session that wrote it. A
-        # scratchpad path is session-local and gone by the next one, which leaves the record
-        # holding a ruling whose working copy no reader can ever find. `docs/evidence/` is
-        # version controlled; the temp dir is not, and the difference is only visible later.
+        # The bytes land on the node, so the file is a TRANSPORT. Its source is still required
+        # to be re-readable by whoever checks the record later: a scratchpad path is
+        # session-local and gone by the next session, so a body whose only copy lived there can
+        # never be compared against what landed.
         root = _repo_root(p)
         if root is None or "/tmp/" in p.as_posix():
-            die(f"--{what}-file reads {p}, outside the repository. A body is evidence and "
-                f"belongs somewhere durable — write it under docs/evidence/ and pass that "
-                f"path, so the record and its source stay together.")
+            die(f"--{what}-file reads {p}, outside the repository. Write it somewhere inside "
+                f"the repository and pass that path to --{what}-file, which reads the BYTES "
+                f"onto the node — the file is a transport, not the record.")
         return p.read_text(encoding="utf-8").rstrip("\n")
     if BACKTICK_RUN.search(inline):
         die(f"--{what} contains a backtick pair; a shell may already have "
             f"eaten its contents. Use --{what}-file, which cannot be "
             f"substituted.")
+    _refuse_pointer(inline, what)
     return inline
 
 
 BACKTICK_RUN = re.compile(r"`[^`]*`")
+
+# A single token carrying a slash, optionally `:line` or `:line-line`. No space is admitted, so
+# anything with a verb in it is out by construction.
+PATH_ONLY = re.compile(r"^[A-Za-z0-9_./~@+-]+/[A-Za-z0-9_./@+-]+(:\d+(-\d+)?)?$")
+
+
+def _refuse_pointer(value: str, flag: str) -> None:
+    """An evidence element is the FINDING, never the address of the finding.
+
+    A path is a promise that a file exists. Measured over this tree: 495 elements were a bare
+    path and 175 of those promises were already broken, 58 of them under a `complete` verdict —
+    the node reads as graded and carries nothing, which is a §5 fails-closed violation that had
+    already landed and that nothing reported. Content cannot dangle.
+
+    NARROW BY CONSTRUCTION, because the false positive is the expensive direction: 1609 real
+    entries quote a path inside a sentence and every one must still land. A newline or a fifth
+    word clears the entry before the pattern is ever consulted, so only an entry that IS a path,
+    or a short `label: path`, can reach the refusal.
+    """
+    t = value.strip()
+    if "\n" in t or len(t.split()) > 4 or not PATH_ONLY.match(t.split(": ")[-1]):
+        return
+    die(f"--{flag} got {t!r}, which is a PATH, not a finding. Evidence is CONTENT ON THE NODE: "
+        f"pass the text itself with --{flag}-file {t.split(': ')[-1]}, which reads the bytes and "
+        f"stores them here. If the artifact is a raw capture too large to inline, inline the "
+        f"VERDICT TEXT and name the capture inside a sentence that also gives its sha256 and "
+        f"byte count — a sentence is content and survives the file; a bare path is an address, "
+        f"and 35% of the addresses in this tree point at nothing.")
 
 
 def cmd_comment(a):
@@ -844,6 +873,7 @@ def cmd_outcome(a):
         if BACKTICK_RUN.search(item):
             die("--evidence contains a backtick pair; a shell may already "
                 "have eaten its contents. Use --evidence-file or --evidence-stdin.")
+        _refuse_pointer(item, "evidence")
     for path in (a.evidence_file or []):
         evidence.append(
             pathlib.Path(path).read_text(encoding="utf-8").rstrip("\n"))
@@ -857,6 +887,9 @@ def cmd_outcome(a):
         if not piped.strip():
             die("--evidence-stdin read nothing. A verdict that reached this writer empty is "
                 "a FAILED run, never a silent pass: re-run the lens and pipe its text.")
+        # The same field reached by a third route, so the same refusal. A route left open
+        # re-creates the defect the other two now refuse.
+        _refuse_pointer(piped, "evidence-stdin")
         evidence.append(piped)
     n["outcome"] = {"verdict": a.verdict, "evidence": evidence, "ts": a.ts}
     n["status"] = a.status

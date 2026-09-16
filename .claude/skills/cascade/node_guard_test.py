@@ -30,6 +30,12 @@ SCRATCH = HERE / ".node_guard_scratch"
 TICK = chr(96)
 TICKED = f"names {TICK}hylla.ingest.fabricated{TICK} literally"
 
+POINTER = "docs/evidence/TR_R1_SOL_TR_INDEX.txt"
+MENTIONS = (f"Raw capture {POINTER}, 4765 bytes, sha256 9f2c. VERDICT: SUPPORTED -- "
+            "the lens re-derived every cited line.")
+SCRATCH_MENTION = ("EXECUTED: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run "
+                   "-p hylla-ingest -> PASS 3/3")
+
 SEED = {
     "id": "GUARD", "cascade": "guard", "parent": None,
     "structural_type": "droplet", "kind": "build", "lens": None,
@@ -116,6 +122,64 @@ def main() -> int:
     fresh()
     check(run(*outcome, "--evidence", "plain evidence line").returncode == 0,
           "FALSE POSITIVE: plain inline evidence refused")
+
+    # POINTERS. An evidence element is the FINDING, never the ADDRESS of one. Measured over
+    # 8965 records: 495 elements were a bare path and 175 of those pointed at nothing, 58 of
+    # them under a `complete` verdict — a node reading as graded while carrying no finding.
+    # Both directions cost here too, and the FALSE POSITIVE is the expensive one: 1609 real
+    # entries quote a path inside a sentence and every one must still land.
+    fresh()
+    r = run(*outcome, "--evidence", POINTER)
+    check(r.returncode != 0, "FALSE NEGATIVE: bare path accepted as --evidence")
+    # POSITIVE CONTROL ON THE ORACLE ITSELF. `returncode != 0` is satisfied by any refusal in
+    # this writer, so the arm above passes even when the pointer guard is absent and something
+    # unrelated died. Reading the message back is what proves WHICH guard spoke, and that it
+    # named the one-token fix an agent holding the path can act on.
+    check("--evidence-file" in r.stderr and "PATH" in r.stderr,
+          f"refusal did not come from the pointer guard: {r.stderr!r}")
+
+    fresh()
+    check(run(*outcome, "--evidence", f"capture: {POINTER}").returncode != 0,
+          "FALSE NEGATIVE: `label: path` accepted as --evidence")
+
+    fresh()
+    check(run(*outcome, "--evidence", MENTIONS).returncode == 0,
+          "FALSE POSITIVE: docs/evidence path inside a sentence refused")
+
+    fresh()
+    check(run(*outcome, "--evidence", SCRATCH_MENTION).returncode == 0,
+          "FALSE POSITIVE: scratch path inside a command line refused")
+
+    fresh()
+    src.write_text(f"VERDICT: SUPPORTED\nre-derived every cited line at {POINTER}",
+                   encoding="utf-8")
+    r = run(*outcome, "--evidence-file", str(src))
+    got = (record().get("outcome") or {}).get("evidence") or []
+    check(r.returncode == 0 and got == [src.read_text()],
+          f"--evidence-file stopped storing the bytes it reads: {got!r}")
+
+    # THE THIRD ROUTE TO THE SAME FIELD. A route left unguarded re-creates what the other two
+    # refuse, so the piped arm is tested rather than assumed.
+    fresh()
+    piped = subprocess.run([sys.executable, "-B", str(NODE), *outcome, "--evidence-stdin"],
+                           input=POINTER, capture_output=True, text=True)
+    check(piped.returncode != 0 and "PATH" in piped.stderr,
+          f"FALSE NEGATIVE: bare path accepted through --evidence-stdin: {piped.stderr!r}")
+
+    fresh()
+    piped = subprocess.run([sys.executable, "-B", str(NODE), *outcome, "--evidence-stdin"],
+                           input=MENTIONS, capture_output=True, text=True)
+    check(piped.returncode == 0,
+          f"FALSE POSITIVE: a real piped verdict refused: {piped.stderr!r}")
+
+    # The inline arm of `prose` shares the detector, not the code path.
+    fresh()
+    check(run(*comment, "--body", POINTER).returncode != 0,
+          "FALSE NEGATIVE: bare path accepted as --body")
+
+    fresh()
+    check(run(*comment, "--body", MENTIONS).returncode == 0,
+          "FALSE POSITIVE: path inside a sentence refused as --body")
 
     shutil.rmtree(SCRATCH, ignore_errors=True)
     if failures:

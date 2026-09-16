@@ -32,6 +32,32 @@ FX_BLOCK = {"kind": "code", "ref": ".claude/skills/cascade/check_nodes.py:1",
             "anchor_state": "existing", "anchor_text": "#!/usr/bin/env python3"}
 
 
+# The pointer cases. LIVE_POINTER names a file this repository tracks, so "target exists" is
+# decided by the tree rather than by the suite minting its own answer; MISSING_POINTER carries a
+# name no tree will ever hold.
+MISSING_POINTER = "docs/evidence/POINTER_FIXTURE_THAT_NEVER_EXISTED.txt"
+LIVE_POINTER = ".claude/skills/cascade/check_nodes.py"
+FINDING = ("Raw capture docs/evidence/POINTER_FIXTURE_THAT_NEVER_EXISTED.txt, 4765 bytes, "
+           "sha256 9f2c. VERDICT: SUPPORTED -- re-derived every cited line.")
+
+
+def pointer_pattern_agrees() -> bool:
+    """`node.py` and the checker must call the same shapes a pointer.
+
+    The two files hold their own copy — the checker is standalone by design and importing 99 KB
+    of writer to read one constant is the larger coupling. A copy drifts silently, so the
+    agreement is asserted rather than assumed: a guard that refuses what the checker ignores
+    teaches authors that the checker is wrong.
+    """
+    pat = re.compile(r"^PATH_ONLY = (re\.compile\(.*\))$", re.M)
+    found = {f: pat.search((HERE / f).read_text()) for f in ("node.py", "check_nodes.py")}
+    ok = all(found.values()) and len({m.group(1) for m in found.values() if m}) == 1
+    print(f"{'ok  ' if ok else 'FAIL'}  [DRIFT] node.py and check_nodes.py share one PATH_ONLY")
+    if not ok:
+        print("        " + repr({f: m.group(1) if m else None for f, m in found.items()}))
+    return ok
+
+
 def _rec(**kw):
     """A schema-complete record; <kw> overrides. Defaults carry NO file:line prose.
 
@@ -2137,6 +2163,51 @@ RESULTS = [
                                        "evidence": "fixture: lens refuted"}))),
                     complete("PC-SEAL.json")(d)),
          absent="is FAILED and therefore terminal"),
+
+    # --- EVIDENCE IS THE FINDING, NEVER ITS ADDRESS. `node.py` refuses new pointers at the
+    # write; this rule is where the ones already landed become visible. The severity split is
+    # the whole point: a pointer beside real content is cosmetic, while a pointer that is a
+    # record's ONLY evidence and resolves to nothing means the node reads as graded and carries
+    # nothing — §5 fails closed, and 58 such nodes are `complete` in this tree.
+    case("[POINTER] evidence that is ONLY a dangling path is BLOCKING", "RED",
+         lambda d: edit(d, "PC-plan-qa-proof.json", lambda n: (
+             n.__setitem__("status", "complete"),
+             n.__setitem__("outcome", {"verdict": "supported", "ts": "2026-09-09",
+                                       "evidence": [MISSING_POINTER]}))),
+         needle=["FAIL: PC-plan-qa-proof: outcome.evidence[0] is a PATH, not a finding",
+                 "(target MISSING)",
+                 "carries NO evidence under a `complete` verdict"]),
+    case("[POINTER] a pointer beside real content is an ADVISORY, not a RED", "GREEN",
+         lambda d: edit(d, "PC-plan-qa-proof.json", lambda n: (
+             n.__setitem__("status", "complete"),
+             n.__setitem__("outcome", {"verdict": "supported", "ts": "2026-09-09",
+                                       "evidence": [MISSING_POINTER, FINDING]}))),
+         needle="ADVISORY: PC-plan-qa-proof: outcome.evidence[0] is a PATH, not a finding",
+         absent="carries NO evidence"),
+    case("[POINTER] a sole pointer whose target EXISTS is an ADVISORY", "GREEN",
+         lambda d: edit(d, "PC-plan-qa-proof.json", lambda n: (
+             n.__setitem__("status", "complete"),
+             n.__setitem__("outcome", {"verdict": "supported", "ts": "2026-09-09",
+                                       "evidence": [LIVE_POINTER]}))),
+         needle="ADVISORY: PC-plan-qa-proof: outcome.evidence[0] is a PATH",
+         absent=["(target MISSING)", "carries NO evidence"]),
+    # THE FALSE-POSITIVE DIRECTION IS THE EXPENSIVE ONE. 1609 real entries quote a path inside a
+    # sentence, and 8116 `context_blocks[].ref` values ARE paths by design — a rule that flagged
+    # either would be switched off, which is worse than not having it.
+    case("[POINTER] a path quoted inside a finding is not flagged", "GREEN",
+         lambda d: edit(d, "PC-plan-qa-proof.json", lambda n: (
+             n.__setitem__("status", "complete"),
+             n.__setitem__("outcome", {"verdict": "supported", "ts": "2026-09-09",
+                                       "evidence": [FINDING]}))),
+         absent="is a PATH, not a finding"),
+    case("[POINTER] context_blocks[].ref is a code coordinate and is never flagged", "GREEN",
+         lambda d: None, absent="is a PATH, not a finding"),
+    case("[POINTER] a comment body that is a bare path is reported", "GREEN",
+         lambda d: edit(d, "PC-B2.json", lambda n: n.__setitem__(
+             "comments", [{"ts": "2026-09-09", "author": "orch", "body": MISSING_POINTER}])),
+         needle="ADVISORY: PC-B2: comments[0].body is a PATH, not a finding"),
+
+    pointer_pattern_agrees(),
 ]
 
 print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")

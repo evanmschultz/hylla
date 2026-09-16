@@ -182,10 +182,15 @@ not record did not happen, however good the prose you returned.
 
     python3 -B .claude/skills/cascade/node.py outcome <dir> --id <YOUR node id> \
         --verdict <supported|refuted> --status <complete|failed> --ts <UTC> \
-        --evidence <path or one-line finding> [--evidence ...]
+        --evidence-file <the file you wrote with the Write tool> [--evidence-file ...]
 
 **A refuting verdict is `--status failed`, never `complete` (DL-212).** `node.py` enforces it.
-Findings that must survive go in `--evidence` entries or a `comment` on your own node, with
+**Evidence is the FINDING, never its address.** Write your verdict text to a file with the Write
+tool and pass `--evidence-file`; `node.py` reads the BYTES onto the node in one action. A bare
+path as an evidence value is REFUSED — 175 of the 495 paths recorded that way in this tree point
+at nothing, 58 of them under a `complete` verdict. If a raw capture is too large to inline,
+inline the VERDICT TEXT and name the capture in a sentence carrying its sha256 and byte count.
+Findings that must survive go in evidence entries or a `comment` on your own node, with
 exact `file:line`. A finding that lives only in your reply is lost the moment the reply is read.
 
 **WRITE YOUR OWN NODE ONLY.** Never set a field on the node you are grading, and never on a
@@ -198,7 +203,7 @@ evidence lives:
 
     VERDICT: REFUTED · node TR-INDEX-plan-qa-falsification · 3 BLOCKING, 2 MAJOR
     recorded: docs/cascades/20-.../TR-INDEX-plan-qa-falsification.json
-    evidence: docs/evidence/TR_R1_SOL_TR_INDEX.txt
+    evidence: inlined on the node (3.4 KB verdict text)
 
 Do NOT restate your findings in prose. Every paragraph you return is spent from the
 orchestrator's context, which is the scarcest resource in a wave running thirty agents. The

@@ -340,8 +340,14 @@ Check `wc -l` first — 80+ lines means it ran; a 0-exit EMPTY file is a FAILED 
 
 ```
 python3 -B .claude/skills/cascade/sol_record.py --dir docs/cascades/<name> \
-  --id <the QA twin node id> --jsonl <capture>.jsonl --evidence docs/evidence/<NAME>.txt
+  --id <the QA twin node id> --jsonl <capture>.jsonl
 ```
+
+**There is no evidence PATH to pass.** The verdict text is inlined on the node, and the capture is
+named on it in a sentence carrying the capture's byte count and sha256 — a sentence cannot dangle,
+so a reclaimed or moved capture leaves a record that still says what the stream was and what it
+hashed to. `--evidence` is refused: it recorded an address and created its target after the node
+write, so a failure between the two left a record pointing at a file that never appeared.
 
 Sol runs read-only because it grades a tree it must not be able to edit, which strands its verdict
 in a JSONL. An orchestrator who retypes it becomes a stenographer, and every finding lands in the
@@ -390,7 +396,9 @@ graph the droplet is done. `check_nodes.py` does catch it — it reports each tw
 target is complete` — so the state is VISIBLE, but visibility is not repair.
 
 Keep the raw JSONL as a durable artifact outside model context; promote it into `docs/evidence/`
-when it backs an accepted verdict. The `cas_*_qa_falsification`
+when it backs an accepted verdict. **The promotion is provenance, never the record** — the accepted
+verdict already lives on the node as text, beside the capture's name, byte count and sha256, so a
+promotion that never happens costs no evidence. The `cas_*_qa_falsification`
 personas are the declared Opus FALLBACK for falsification (DL-332: falsification is OpenAI in both
 phases), taken when codex is unavailable (exit 143 / `CODEX_EXHAUSTED`). `supervise.py` launches them
 headless in a RunDir (`claude -p` with the API-key variables stripped, never `--bare`); a manual
