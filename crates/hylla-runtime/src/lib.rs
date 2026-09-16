@@ -24,6 +24,13 @@
 
 pub mod admission;
 
+/// Generation prompt: the declared `(group, node_type, action)` key → a spawn's task text.
+///
+/// Owns the only route from a persisted `prompt_templates` body to `SpawnInputs.task_text`.
+/// `hylla-harness` cannot read `hylla-settings`, so the delivery belongs above both — here. An
+/// undeclared group and an undeclared template are DISTINCT typed refusals; neither is defaulted.
+pub mod generation_prompt;
+
 /// Upstream: the LIVE `tools/list` probe supplying a route's real tool definitions.
 ///
 /// Owns the only production `ToolDef` producer. The in-process MCP registry cannot serve here —
