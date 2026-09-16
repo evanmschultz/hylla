@@ -107,8 +107,10 @@ def _escalations(cascade: str, recs: dict[str, Record]) -> list[dict[str, str]]:
     """
     out: list[dict[str, str]] = []
     for nid, rec in sorted(recs.items()):
+        # APPEND ORDER IS CAUSAL ORDER; `ts` IS NOT. Every comment is appended by node.py, so the
+        # array is the one clock every writer shares. Agents choose their own `ts` and round it,
+        # which put a reply BEFORE the ask it answered and left the ask open on the board forever.
         comments = [c for c in (rec.get("comments") or []) if isinstance(c, dict)]
-        comments.sort(key=lambda c: str(c.get("ts") or ""))
         # A REPLY FROM THE PERSON ASKED CLOSES THE ASK. Without this rule a thread could never be
         # cleared: the developer's "do I need to do anything?" pointed at the orchestrator, the
         # orchestrator's "no" pointed back, and both stayed on the board forever.

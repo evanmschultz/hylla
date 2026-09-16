@@ -64,6 +64,13 @@ def fixtures(root: str) -> None:
          "receiver": "user"},
         {"ts": "2026-06-02T00:00:00Z", "author": "evan", "body": "yes"},
     ])
+    # An agent-chosen clock puts the reply BEFORE the ask; append order says it came after, and
+    # append order is the only clock every writer shares.
+    write(esc, "R-3", comments=[
+        {"ts": "2026-06-05T00:00:00Z", "author": "planner", "body": "orchestrator, apply this",
+         "receiver": "orch"},
+        {"ts": "2026-06-04T23:00:00Z", "author": "orch", "body": "applied"},
+    ])
     # Answered WITH a new ask back: the thread flips to the other party rather than closing.
     write(esc, "R-2", comments=[
         {"ts": "2026-06-01T00:00:00Z", "author": "orch", "body": "do you want this?",
@@ -125,6 +132,8 @@ def run(root: str) -> None:
           sorted(e["id"] for e in esc) == ["A-1", "D-2", "E-1", "R-2"], json.dumps(esc))
     check("a reply from the person asked CLOSES the ask (user/evan are one principal)",
           not any(e["id"] == "R-1" for e in esc), json.dumps([e["id"] for e in esc]))
+    check("append order beats an agent-chosen ts: a later reply with an EARLIER ts still closes",
+          not any(e["id"] == "R-3" for e in esc), json.dumps([e["id"] for e in esc]))
     r2 = next((e for e in esc if e["id"] == "R-2"), None)
     check("a reply that asks back flips the thread to the other party",
           r2 is not None and r2["receiver"] == "orch" and r2["author"] == "evan", json.dumps(r2))
