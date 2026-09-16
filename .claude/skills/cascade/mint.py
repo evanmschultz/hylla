@@ -1,4 +1,6 @@
-"""Mint planner-authored children through node.py with an argv LIST, never a shell string.
+"""SUPERSEDED: mint_spec.py is the one spec-driven writer over node.py.
+
+Mint planner-authored children through node.py with an argv LIST, never a shell string.
 
 The planners' field text carries backticks, curly and straight apostrophes, and em dashes. Passing
 any of that through a shell is how a `--body` once executed `cargo clean` and deleted 38 GiB. An

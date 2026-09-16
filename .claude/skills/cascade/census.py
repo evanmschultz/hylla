@@ -1,4 +1,6 @@
-"""Whole-repo cascade census: what is live, what is wedged, what is finished.
+"""SUPERSEDED: proto/project.board reports every cascade's frontier through advance.classify.
+
+Whole-repo cascade census: what is live, what is wedged, what is finished.
 
 The question this answers is "did earlier work get lost while attention moved elsewhere". Records
 are the state authority (state never lives in prose), so the answer must be derived from them

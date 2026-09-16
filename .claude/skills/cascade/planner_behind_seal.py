@@ -1,4 +1,6 @@
-"""Is any kind=plan node transitively ordered BEHIND the seal?
+"""ORPHANED, NOT SUPERSEDED: no check_nodes rule covers a kind=plan node behind the seal — rule_build_is_behind_the_seal reads kind=build only, so retiring this file drops the coverage.
+
+Is any kind=plan node transitively ordered BEHIND the seal?
 
 DL-212 requires planning to COMPLETE before the seal, so a planner behind the barrier can never
 run — it is the defect that capped AP-M in cascade 40, found there by a LENS and not by the

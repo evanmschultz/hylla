@@ -1,0 +1,5 @@
+# Build output and caches. The webroot is produced by tsc plus the asset copies; committing it
+# would let a stale bundle outlive the source that made it.
+web/dist/
+__pycache__/
+*.pyc

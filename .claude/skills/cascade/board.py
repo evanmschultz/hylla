@@ -1,4 +1,6 @@
-"""The cascade board: see the work, click a node, answer on it — and the orchestrator hears you.
+"""SUPERSEDED: proto/server.py serves the board and proto/project.py projects it.
+
+The cascade board: see the work, click a node, answer on it — and the orchestrator hears you.
 
 WHY THIS EXISTS. Cascade state is 8,000+ JSON records. The developer cannot read them, so every
 decision reaches him as prose in a chat window, where his answer arrives without the node it is about

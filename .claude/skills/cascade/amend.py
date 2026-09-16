@@ -1,4 +1,6 @@
-"""Apply a planner's AMENDED field set to existing records, through node.py, via argv lists.
+"""SUPERSEDED: mint_spec.py is the one spec-driven writer over node.py.
+
+Apply a planner's AMENDED field set to existing records, through node.py, via argv lists.
 
 Amending rather than re-minting is what the planner specified, and it keeps the node's identity
 and its comment history — including the developer ruling — attached to the same record.

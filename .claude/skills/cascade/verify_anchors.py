@@ -1,4 +1,6 @@
-"""Re-derive every context_block anchor in a cascade against real bytes.
+"""SUPERSEDED: check_nodes.rule_existing_anchor_resolves owns the anchor re-derivation.
+
+Re-derive every context_block anchor in a cascade against real bytes.
 
 A planner's `anchor_state: existing` is a CLAIM (methodology §11.1b). Line numbers drift, so the
 check is: does anchor_text occur in the named file at all, and is the recorded line still right?

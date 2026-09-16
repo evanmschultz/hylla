@@ -769,11 +769,37 @@ def _refuse_pointer(value: str, flag: str) -> None:
         f"and 35% of the addresses in this tree point at nothing.")
 
 
+def _comment_body(a) -> str:
+    """The body, from exactly one of three routes.
+
+    STDIN IS EXEMPT FROM THE BACKTICK REFUSAL, and that is the whole reason it exists. The refusal
+    guards an ARGV value, where an unescaped backtick is command substitution a shell already ran
+    before this process started. A pipe traverses no shell word-splitting, so the bytes arrive as
+    written and refusing them would forbid the one route that cannot be eaten — which is why 13 call
+    sites were writing a file whose only purpose was carrying text past that guard.
+    """
+    routes = [a.body is not None, a.body_file is not None, getattr(a, "body_stdin", False)]
+    if sum(routes) != 1:
+        die("give exactly one of --body, --body-file or --body-stdin")
+    if getattr(a, "body_stdin", False):
+        piped = sys.stdin.read().rstrip("\n")
+        if not piped.strip():
+            die("--body-stdin read nothing. A comment that reached this writer empty is a FAILED "
+                "run, never a silent append: re-issue it with the text on stdin.")
+        return piped
+    return prose(a.body, a.body_file, "body")
+
+
 def cmd_comment(a):
     f, n = load(pathlib.Path(a.dir), a.id)
-    n.setdefault("comments", []).append(
-        {"ts": a.ts, "author": a.author,
-         "body": prose(a.body, a.body_file, "body")})
+    entry = {"ts": a.ts, "author": a.author, "body": _comment_body(a)}
+    # Absent rather than null when unused: a key present on every comment makes every existing
+    # record disagree with every new one, and `escalate: false` reads as a decision nobody made.
+    if getattr(a, "receiver", None):
+        entry["receiver"] = a.receiver
+    if getattr(a, "escalate", False):
+        entry["escalate"] = True
+    n.setdefault("comments", []).append(entry)
     save(f, n)
 
 
@@ -1767,6 +1793,13 @@ m = common(sub.add_parser("comment"))
 m.add_argument("--author", required=True)
 m.add_argument("--body", default=None)
 m.add_argument("--body-file", dest="body_file", default=None)
+m.add_argument("--body-stdin", dest="body_stdin", action="store_true",
+               help="read the body from stdin, so an agent lands its own words with no "
+                    "intermediate file and no shell substitution to escape")
+m.add_argument("--receiver", default=None,
+               help="who the comment is addressed to; stored on the entry when given")
+m.add_argument("--escalate", action="store_true",
+               help="mark the entry as an escalation awaiting an answer")
 m.add_argument("--ts", required=True)
 m.set_defaults(fn=cmd_comment)
 

@@ -1,4 +1,6 @@
-"""Repair two structural defects in the freshly-minted cascade 40 tree.
+"""SUPERSEDED: check_nodes.rule_twin_is_its_targets_sibling and rule_build_is_behind_the_seal refuse both defects at the source.
+
+Repair two structural defects in the freshly-minted cascade 40 tree.
 
 1. A QA twin is its target's SIBLING, never its child (FORMAT.md:133-135) — otherwise the
    parent-children-complete invariant makes a target wait on its own lens. The shape was copied

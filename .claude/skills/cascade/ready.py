@@ -1,4 +1,6 @@
-"""Which BUILD droplets could a builder be dispatched to right now?
+"""SUPERSEDED: advance.classify's `builder` bucket owns this predicate, and gates it on the seal.
+
+Which BUILD droplets could a builder be dispatched to right now?
 
 READY = not terminal, every blocker complete. Filtered to `kind: build` because those are the ones
 a builder takes; a ready plan node needs a planner and a ready QA node needs a lens.

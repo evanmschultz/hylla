@@ -1,4 +1,6 @@
-"""Tests for the cascade board: columns come from advance, one write route, the channel carries it.
+"""SUPERSEDED: proto/server_test.py and proto/project_test.py cover the prototype board.
+
+Tests for the cascade board: columns come from advance, one write route, the channel carries it.
 
     python3 -B .claude/skills/cascade/board_test.py
 """
