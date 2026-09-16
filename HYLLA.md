@@ -550,6 +550,9 @@ if [ "${GATE_BLIND_SURFACES:-1}" = 1 ]; then
     --manifest-path app/src-tauri/Cargo.toml --all-targets
   step tauri-test  env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run \
     --manifest-path app/src-tauri/Cargo.toml --no-fail-fast
+  # The src project has no runtime consumer, so it is checked here by name (DL-335);
+  # `test:e2e` below checks only the e2e project.
+  step fe-types env -C app node_modules/.bin/tsc --noEmit -p tsconfig.json
   step e2e   env -C app pnpm test:e2e
 else
   echo "SKIPPED TIER: tauri + e2e (GATE_BLIND_SURFACES=0)"
@@ -617,10 +620,12 @@ that could only prove nothing. Record checking runs LOCALLY, where the records l
 Hylla's own workflows and kanban carry the work; do not reinstate a CI tier for it.
 `lint` + `test` are the six Rust commands: `xtask env-guard`, `xtask test-doubles-guard`, `cargo fmt --all -- --check`, `cargo
 clippy --all-targets --all-features --workspace -D warnings`, `cargo nextest run --no-run`, and
-`cargo nextest run --no-fail-fast`. `frontend-static` adds `tsc --noEmit -p tsconfig.e2e.json` and
-`biome lint ./src ./tests`, both invoked from `node_modules/.bin` — **never through a `pnpm` script,
-because the script indirection has masked an exit status and this job's whole value is that a
-non-zero status reaches the workflow conclusion.**
+`cargo nextest run --no-fail-fast`. `frontend-static` adds `tsc --noEmit -p tsconfig.json`,
+`tsc --noEmit -p tsconfig.e2e.json` and `biome lint ./src ./tests`, all invoked from
+`node_modules/.bin` — **never through a `pnpm` script, because the script indirection has masked an
+exit status and this job's whole value is that a non-zero status reaches the workflow conclusion.**
+The `src` project is in that list because nothing else reaches it: `test:e2e` checks only the e2e
+project, so a `src` module no spec imports is type-checked by no other step (DL-335).
 **IT STILL DOES NOT RUN doctests, coverage, `xtask size`, `tauri-check`, `tauri-test`, or `pnpm
 test:e2e`.** A `compile_fail` seam lock, a size regression, a Tauri arity break and every RUNTIME FE
 contract remain invisible to it. **Never treat a green CI as evidence for anything outside that list
@@ -629,14 +634,18 @@ contract remain invisible to it. **Never treat a green CI as evidence for anythi
 **(1) `biome` EXITS 0 ON WARNINGS.** `app/tests/e2e/kanban.spec.ts` already emits a warn-level
 `style/noNonNullAssertion` at HEAD, so the job is green today and catches **error-level rules ONLY**.
 `--error-on-warnings` is deliberately NOT set: it would go red immediately and diverge from
-`app/package.json`'s `lint` script, which the CI step matches byte for byte.
-**(2) `app/biome.json`'s `includes` NARROWS THE POPULATION BELOW "`./src ./tests`".** It excludes
-`src/components/ui/**` and `src/components/ai-elements/**` and sets `vcs.useIgnoreFile`. This is not
-theoretical: **`app/src/components/ui/spinner.tsx` contains a `// @ts-ignore`** — the very
-ERROR-level `suspicious/noTsIgnore` rule the tier relies on — and the job does NOT flag it. Parity
-with the local script still holds, since both read the same narrowed config.
+`app/package.json`'s `lint` script, which the CI step matches byte for byte. **A rule the ban depends
+on is therefore promoted to `error` BY NAME** — `suspicious/noExplicitAny` and `suspicious/noTsIgnore`
+both are (DL-335); a rule left at `warn` enforces nothing.
+**(2) `vcs.useIgnoreFile` STILL SUBTRACTS GITIGNORED FILES FROM "`./src ./tests`".** `app/biome.json`'s
+`files.includes` carries NO directory exclusion — `src/components/ui/**` and
+`src/components/ai-elements/**` are linted like everything else, because an error-level rule aimed
+away from the only file that violates it checks ZERO files and reports green (DL-335). Vendored
+shadcn and ai-elements files are therefore in scope; a violation in one is fixed by a typed wrapper
+in `modules/` or a reasoned `@ts-expect-error`, never by a hand-edit a regeneration discards.
 **⚠ `biome` OVER `tests/` WAS NEVER PART OF THIS GATE, so do not describe CI as duplicating it.** The
-§2.1 recipe's only FE step is `step e2e env -C app pnpm test:e2e`, and `test:e2e` is
+§2.1 recipe's FE steps are `fe-types` (`tsc --noEmit -p tsconfig.json` over the application source)
+and `step e2e env -C app pnpm test:e2e`, and `test:e2e` is
 `tsc --noEmit -p tsconfig.e2e.json && playwright test` — **no biome anywhere.** So the lint half was
 enforced by NEITHER root CI nor this gate until `frontend-static` landed; only the tsc half was ever
 covered here. **Do not read a green `frontend-static` as "the frontend lints clean".**
@@ -937,15 +946,17 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
 > (`docs/cascades/16-…-community-detection`, DL-173 R2 Unit B) — graphify has communities and Hylla
 > does not, so until that ships the comparison cannot honestly be made. Vector search is the axis
 > where Hylla is already ahead: graphify cannot do it at all.
-> **CASCADE RECORDS ARE DELIBERATELY OUTSIDE THE GRAPH, AND THAT IS NOT A GAP.** Graphify indexes
-> code. Records are transient process state and become Hylla's own storage once it dogfoods —
-> queryable, with real deprecation, so an agent searching sees CURRENT state and history stays
-> reachable without polluting the answer. **Never read "graphify is fresh" as saying anything about
-> record accuracy; it indexes zero records.** Do not add records to the graph, and do not mint a
-> parallel prose index of them.
-> *Falsifiable: cascade records appearing in `graphify-out/graph.json`; a claim that Hylla reaches
-> graphify parity while no topological community detection ships; graphify retained after both exit
-> conditions are proven.*
+> **CASCADE RECORDS ARE DELIBERATELY OUTSIDE THE CORPUS GRAPH AND OUTSIDE GRAPHIFY, AND THAT IS NOT
+> A GAP.** Graphify indexes code, and the corpus graph holds code and content (SPEC INV-213). Records
+> are transient process state and become Hylla's own WORK GRAPH once it dogfoods — a graph of its
+> own, same storage, same traversal, same viewer as the corpus graph, never merged into a corpus
+> query (DL-336) — queryable, with real deprecation, so an agent searching sees CURRENT state and
+> history stays reachable without polluting the answer. **Never read "graphify is fresh" as saying
+> anything about record accuracy; it indexes zero records.** Do not add records to graphify's graph
+> or to the corpus graph, and do not mint a parallel prose index of them.
+> *Falsifiable: cascade records appearing in `graphify-out/graph.json`; a work-graph node returned
+> by a corpus query; a claim that Hylla reaches graphify parity while no topological community
+> detection ships; graphify retained after both exit conditions are proven.*
 
 ## 8. Rust development rules
 

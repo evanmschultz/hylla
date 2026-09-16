@@ -144,10 +144,10 @@ jobs:
             - name: Run tests
               run: cargo nextest run --locked --all-features --workspace --no-fail-fast
 
-    # Frontend static tier: the e2e TypeScript project + the biome lint over the
-    # linted directories. Both are otherwise enforced ONLY by the local HYLLA.md
-    # §2.1 gate, so a contributor without it lands a type error or a lint error in
-    # app/tests invisibly. Deliberately STATIC: no Playwright, no devserver, no
+    # Frontend static tier: both TypeScript projects (src + e2e) + the biome lint
+    # over the linted directories. The src project is checked here because no
+    # runtime step reaches it: a module no e2e spec imports is otherwise
+    # type-checked by nothing. Deliberately STATIC: no Playwright, no devserver, no
     # corpus, no secret — those need three processes and a fixture and are a
     # separate decision (§2.1 GATE_BLIND_SURFACES).
     #
@@ -156,7 +156,7 @@ jobs:
     # status, and the job's whole value is that a non-zero status reaches the
     # workflow conclusion.
     frontend-static:
-        name: frontend (e2e type-check · biome lint)
+        name: frontend (src type-check · e2e type-check · biome lint)
         runs-on: ubuntu-latest
         timeout-minutes: 15
         defaults:
@@ -183,6 +183,9 @@ jobs:
 
             - name: Install frontend dependencies
               run: pnpm install --frozen-lockfile
+
+            - name: src type-check
+              run: node_modules/.bin/tsc --noEmit -p tsconfig.json
 
             - name: e2e type-check
               run: node_modules/.bin/tsc --noEmit -p tsconfig.e2e.json
