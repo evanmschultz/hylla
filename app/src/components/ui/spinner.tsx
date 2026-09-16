@@ -2,11 +2,15 @@ import { cn } from "@/lib/utils";
 import { Loading03Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
-function Spinner({ className, ...props }: React.ComponentProps<"svg">) {
+function Spinner({
+  className,
+  ...props
+}: Omit<React.ComponentProps<"svg">, "strokeWidth"> & {
+  strokeWidth?: number;
+}) {
   return (
     <HugeiconsIcon
       icon={Loading03Icon}
-      // @ts-ignore
       strokeWidth={2}
       role="status"
       aria-label="Loading"
