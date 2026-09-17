@@ -133,7 +133,13 @@ argv = ["python3", "-B", NODE, "create", str(d),
         "holds. A discharge whose finding still holds is a finding against this seal, however the "
         "checker treats the discharged blocker.",
         "--validation-plan",
-        f"python3 -B .claude/skills/cascade/check_nodes.py {d} must report RESULT: GREEN",
+        # A segment seal cannot demand a whole-cascade GREEN: the siblings it exists to build ahead
+        # of are the ones still red, so the item could never pass.
+        (f"python3 -B .claude/skills/cascade/check_nodes.py {d} must report no FAIL row naming an "
+         f"id inside segment {segment} (this seal, its twins, the segment's records and their "
+         f"twins); check_nodes has no segment mode, so out-of-segment rows are read and ignored"
+         if segment is not None else
+         f"python3 -B .claude/skills/cascade/check_nodes.py {d} must report RESULT: GREEN"),
         "--validation-plan",
         "Re-derive the blocked_by graph from the records rather than from any planner's edge list "
         "(methodology §9.1 rule 4).",
