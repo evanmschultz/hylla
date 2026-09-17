@@ -71,6 +71,22 @@ def fixtures(root: str) -> None:
          "receiver": "orch"},
         {"ts": "2026-06-04T23:00:00Z", "author": "orch", "body": "applied"},
     ])
+    # The asker takes it back: a comment addressed to oneself withdraws the open ask.
+    write(esc, "R-4", comments=[
+        {"ts": "2026-06-06T00:00:00Z", "author": "orch", "body": "evan, rule this", "receiver": "evan"},
+        {"ts": "2026-06-06T01:00:00Z", "author": "orch", "body": "withdrawn, ruled by his blanket answer",
+         "receiver": "orch"},
+    ])
+    # The orchestrator takes over an agent's ask to the developer: orch -> orch withdraws it.
+    write(esc, "R-5", comments=[
+        {"ts": "2026-06-07T00:00:00Z", "author": "cas_rs_plan", "body": "evan, which home?", "receiver": "evan"},
+        {"ts": "2026-06-07T01:00:00Z", "author": "orch", "body": "ruled A; not his to answer", "receiver": "orch"},
+    ])
+    # A planner cannot withdraw on the developer's behalf what another agent asked.
+    write(esc, "R-6", comments=[
+        {"ts": "2026-06-08T00:00:00Z", "author": "cas_rs_plan", "body": "evan, which home?", "receiver": "evan"},
+        {"ts": "2026-06-08T01:00:00Z", "author": "cas_fe_plan", "body": "nothing", "receiver": "cas_fe_plan"},
+    ])
     # Answered WITH a new ask back: the thread flips to the other party rather than closing.
     write(esc, "R-2", comments=[
         {"ts": "2026-06-01T00:00:00Z", "author": "orch", "body": "do you want this?",
@@ -129,11 +145,17 @@ def run(root: str) -> None:
 
     esc = b["escalated"]
     check("waiting-on carries flagged AND addressed records, never a plain comment",
-          sorted(e["id"] for e in esc) == ["A-1", "D-2", "E-1", "R-2"], json.dumps(esc))
+          sorted(e["id"] for e in esc) == ["A-1", "D-2", "E-1", "R-2", "R-6"], json.dumps(esc))
     check("a reply from the person asked CLOSES the ask (user/evan are one principal)",
           not any(e["id"] == "R-1" for e in esc), json.dumps([e["id"] for e in esc]))
     check("append order beats an agent-chosen ts: a later reply with an EARLIER ts still closes",
           not any(e["id"] == "R-3" for e in esc), json.dumps([e["id"] for e in esc]))
+    check("a comment addressed to oneself WITHDRAWS the asker's open ask",
+          not any(e["id"] == "R-4" for e in esc), json.dumps([e["id"] for e in esc]))
+    check("orch -> orch withdraws an agent's ask addressed to the developer",
+          not any(e["id"] == "R-5" for e in esc), json.dumps([e["id"] for e in esc]))
+    check("a third party addressing itself withdraws nothing",
+          any(e["id"] == "R-6" and e["principal"] == "evan" for e in esc), json.dumps([e["id"] for e in esc]))
     r2 = next((e for e in esc if e["id"] == "R-2"), None)
     check("a reply that asks back flips the thread to the other party",
           r2 is not None and r2["receiver"] == "orch" and r2["author"] == "evan", json.dumps(r2))

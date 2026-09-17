@@ -10,6 +10,7 @@ import type {
   BucketName,
   CascadeSummary,
   CommentPost,
+  EscalatedEntry,
   NodeRecord,
   NodeResponse,
 } from "./types.js";
@@ -278,9 +279,17 @@ export function mountBoard(root: HTMLElement): BoardView {
   alertButton.type = "button";
   alertButton.hidden = true;
   alertButton.addEventListener("click", () => {
-    const first = data.escalated[0];
+    const first = forMe()[0];
     if (first !== undefined) void openNode(first.cascade, first.id);
   });
+
+  // THE DEVELOPER SEES ONLY WHAT IS ADDRESSED TO HIM. Every addressed comment used to land in his
+  // strip, so an agent's report to the orchestrator read as a question for him and he answered
+  // two of them. The rest is the orchestrator's queue, folded, never the headline count.
+  const ME = "evan";
+  function forMe(): readonly EscalatedEntry[] {
+    return data.escalated.filter((e) => e.principal === ME);
+  }
 
   const header = document.querySelector(".top");
   if (header instanceof HTMLElement) {
@@ -336,7 +345,7 @@ export function mountBoard(root: HTMLElement): BoardView {
     metaNodes.textContent = String(scoped.reduce((acc, c) => acc + c.total, 0));
     metaCascades.textContent = String(scoped.length);
 
-    const waiting = data.escalated.length;
+    const waiting = forMe().length;
     alertButton.hidden = waiting === 0;
     alertButton.replaceChildren(
       el("span", "escalated-bang", "⚠"),
@@ -348,31 +357,46 @@ export function mountBoard(root: HTMLElement): BoardView {
 
   function renderEscalated(): void {
     escalatedStrip.replaceChildren();
-    if (data.escalated.length === 0) {
+    const mine = forMe();
+    const others = data.escalated.filter((e) => e.principal !== ME);
+    if (mine.length === 0 && others.length === 0) {
       escalatedStrip.hidden = true;
       return;
     }
     escalatedStrip.hidden = false;
-    const head = el("div", "escalated-head");
-    head.append(
-      el("span", "escalated-bang", "⚠"),
-      el("span", "escalated-title", `${String(data.escalated.length)} escalated — waiting on you`),
-    );
-    escalatedStrip.append(head);
-    for (const e of data.escalated) {
-      const item = el("button", "escalated-item");
-      item.type = "button";
-      const line = el("div", "escalated-line");
-      line.append(
-        el("span", "escalated-id", `${e.cascade} / ${e.id}`),
-        el("span", "escalated-to", e.receiver === "" ? "unrouted" : `→ ${e.receiver}`),
+    if (mine.length > 0) {
+      const head = el("div", "escalated-head");
+      head.append(
+        el("span", "escalated-bang", "⚠"),
+        el("span", "escalated-title", `${String(mine.length)} waiting on you`),
       );
-      item.append(line, el("div", "escalated-body", e.body), el("div", "escalated-ts", e.ts));
-      item.addEventListener("click", () => {
-        void openNode(e.cascade, e.id);
-      });
-      escalatedStrip.append(item);
+      escalatedStrip.append(head);
+      for (const e of mine) escalatedStrip.append(escalatedItem(e));
     }
+    if (others.length > 0) {
+      const fold = document.createElement("details");
+      fold.className = "escalated-queue";
+      const summary = document.createElement("summary");
+      summary.textContent = `${String(others.length)} in other queues (orch, agents) — not yours`;
+      fold.append(summary);
+      for (const e of others) fold.append(escalatedItem(e));
+      escalatedStrip.append(fold);
+    }
+  }
+
+  function escalatedItem(e: EscalatedEntry): HTMLButtonElement {
+    const item = el("button", "escalated-item");
+    item.type = "button";
+    const line = el("div", "escalated-line");
+    line.append(
+      el("span", "escalated-id", `${e.cascade} / ${e.id}`),
+      el("span", "escalated-to", e.receiver === "" ? "unrouted" : `→ ${e.receiver}`),
+    );
+    item.append(line, el("div", "escalated-body", e.body), el("div", "escalated-ts", e.ts));
+    item.addEventListener("click", () => {
+      void openNode(e.cascade, e.id);
+    });
+    return item;
   }
 
   // -- chips ----------------------------------------------------------------

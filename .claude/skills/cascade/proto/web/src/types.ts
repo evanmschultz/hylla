@@ -17,6 +17,8 @@ export interface EscalatedEntry {
   readonly id: string;
   readonly title: string;
   readonly receiver: string;
+  /** The receiver after the server's principal aliasing — what "for me" is decided on. */
+  readonly principal: string;
   readonly body: string;
   readonly ts: string;
 }
@@ -256,6 +258,7 @@ export function parseBoardData(v: unknown): BoardData | null {
       id: str(entry["id"]),
       title: str(entry["title"]),
       receiver: str(entry["receiver"]),
+      principal: str(entry["principal"]),
       body: str(entry["body"]),
       ts: str(entry["ts"]),
     });

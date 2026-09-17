@@ -114,17 +114,34 @@ def _escalations(cascade: str, recs: dict[str, Record]) -> list[dict[str, str]]:
         # A REPLY FROM THE PERSON ASKED CLOSES THE ASK. Without this rule a thread could never be
         # cleared: the developer's "do I need to do anything?" pointed at the orchestrator, the
         # orchestrator's "no" pointed back, and both stayed on the board forever.
+        # A COMMENT ADDRESSED TO ONESELF IS A WITHDRAWAL. The asker has no other way to take an ask
+        # back — the developer answered eleven forks with one sentence, and the asker must be able
+        # to clear the other ten without the developer typing on each. The orchestrator may also
+        # withdraw ANY ask addressed to the developer: routing what reaches him is the
+        # orchestrator's job, and an agent's ask he never needed to see is the orchestrator's to
+        # take over.
         open_ask: dict[str, Any] | None = None
         for c in comments:
             author = _principal(c.get("author"))
+            receiver = _principal(c.get("receiver"))
             if open_ask is not None and author == _principal(open_ask.get("receiver")):
                 open_ask = None
-            if c.get("escalate") or str(c.get("receiver") or "").strip():
+            if receiver and author == receiver:
+                # Addressed to oneself is never an ask; nobody else is waiting.
+                if open_ask is not None and (
+                        author == _principal(open_ask.get("author"))
+                        or (author == "orch" and _principal(open_ask.get("receiver")) == "evan")):
+                    open_ask = None
+                continue
+            if c.get("escalate") or receiver:
                 open_ask = c
         if open_ask is None:
             continue
+        # `principal` is the receiver after aliasing, so a viewer can fold "not for me" without
+        # knowing the three spellings of the developer or the two of the orchestrator.
         out.append({"cascade": cascade, "id": nid, "title": str(rec.get("title") or ""),
                     "receiver": str(open_ask.get("receiver") or ""),
+                    "principal": _principal(open_ask.get("receiver")),
                     "author": str(open_ask.get("author") or ""),
                     "escalate": "yes" if open_ask.get("escalate") else "no",
                     "body": str(open_ask.get("body") or ""), "ts": str(open_ask.get("ts") or "")})
