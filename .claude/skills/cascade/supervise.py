@@ -394,6 +394,8 @@ def claude_persona(role, node, rec):
     rs_fe = "fe" if is_fe(node) else "rs"
     if role == "investigate":
         return advance.INVESTIGATE[rec.get("kind")]
+    if role == "audit":
+        return "cas_audit"
     return {"planner": f"cas_{rs_fe}_plan", "builder": f"cas_{rs_fe}_build",
             "plan_falsification": f"cas_{rs_fe}_qa_falsification",
             "build_falsification": f"cas_{rs_fe}_qa_falsification",
@@ -411,6 +413,8 @@ def brief_flags(role, runner):
         return ["--persona", "lens"] + codex + ["--lens-kind", kind, "--qa-phase", phase]
     if role == "investigate":
         return ["--persona", "codex"]
+    if role == "audit":
+        return ["--persona", "lens"]
     return ["--persona", role] + codex
 
 
@@ -630,6 +634,22 @@ SCRUTINY_NOTE = (
     "gets heightened scrutiny: re-derive EVERY cited path, symbol and line against the bytes; check every "
     "ownership claim, blocked_by edge, sizing figure and falsifier; run every test selection; and treat any "
     "claim you could not verify as a finding, never as a pass.")
+
+# The subject is the SYSTEM, not the plan: two lens rounds already graded the plan (DL-292).
+AUDIT_NOTE = (
+    "Supervised DL-292 ROOT-CAUSE AUDIT. The two-round plan-QA cap fired in {cascade} on: {nodes}. Do NOT "
+    "re-grade those plans and do NOT repair them - two lens rounds already did. Your subject is the SYSTEM "
+    "that let authors keep writing refutable contracts: read every capped record's two refuting verdicts and "
+    "its repair comments, and find the SHARED cause - a doc or ruling that misleads, a brief or persona "
+    "instruction, a record premise that is false at bytes, a tooling limit (a verb that cannot write a field, "
+    "a checker rule that fires on quoted text), or a decomposition that cannot converge because the clause "
+    "has no executable observable (DL-237: then the answer is SPLIT or BUILD the stable half, never a third "
+    "round). For each cause: name it with file:line evidence, say whether it is fixable in docs/tooling "
+    "(and exactly how), and whether each capped node should be (a) superseded with a repaired contract, "
+    "(b) split, (c) built as its stable half, or (d) sent to the developer as a question with options and a "
+    "recommendation. Read-only: write your report with the Write tool under {scratch}, then post it as ONE "
+    "node.py comment on the cascade root with --receiver orch. Create no nodes, edit no record field, never "
+    "git.")
 
 
 def planner_fell_back(rec):
@@ -897,15 +917,19 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
     while True:
         cycle += 1
         rows = plan_work(dirs, only, recs_by_dir)
-        halting = [r for r in rows if r[1] in ("capped", "stuck")]
+        # A CAPPED NODE IS NOT A HUMAN'S TO UNBLOCK (DL-292): the cap obliges a ROOT-CAUSE AUDIT of the
+        # system, dispatched here, ONE per cascade however many of its planners capped, because the
+        # cause is shared. Only what the audit cannot fix reaches the developer, through its report.
+        halting = [r for r in rows if r[1] == "stuck"]
         # KEYED BY (bucket, node), NOT node. A node that was dispatched as `lens_pair` and comes
         # back REFUTED must be offered again as `repair` — that follow-up is the whole reason this
         # loop exists. Keying on node alone marked it done forever and the supervisor reported
         # "nothing actionable" while two fresh refutations sat unrepaired. Measured.
         actionable = [r for r in rows
-                      if r[1] in ("lens_pair", "repair", "decompose", "build_qa", "builder",
-                                  "investigate")
-                      and pending_work(r[1], r[2], r[3], launched)]
+                      if (r[1] in ("lens_pair", "repair", "decompose", "build_qa", "builder",
+                                   "investigate")
+                          and pending_work(r[1], r[2], r[3], launched))
+                      or (r[1] == "capped" and ("audit", r[0]) not in launched)]
 
         state = {
             "cycle": cycle, "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -990,6 +1014,14 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                              "return.", "build", "builder")
                 if job:
                     job.land_build = (d, node, job.capture, scratch)
+
+            elif bucket == "capped":
+                if ("audit", d) in launched:
+                    continue
+                capped_here = sorted(n for d_, b, n, _x in rows if d_ == d and b == "capped")
+                launch("audit", node, AUDIT_NOTE.format(cascade=rel, nodes=", ".join(capped_here),
+                                                        scratch=scratch), "audit", "audit")
+                launched.add(("audit", d))
 
             elif bucket == "investigate":
                 launch("investigate", node,

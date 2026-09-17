@@ -53,7 +53,13 @@ ROLES = {
     "build_falsification": {"primary": "sol", "fallback": "opus"},
     "build_proof": {"primary": "opus", "fallback": "opus"},
     "investigate": {"primary": "opus", "fallback": "opus"},
+    # The DL-292 cap exit: one read-only root-cause audit of the SYSTEM per capped cascade.
+    "audit": {"primary": "opus", "fallback": "opus"},
 }
+
+# A lens grades a contract; SIZE does not make grading harder, only the declared risk does. Builders
+# keep the size bump because a large change is harder to WRITE.
+LENS_ROLES = frozenset({"plan_falsification", "plan_proof", "build_falsification", "build_proof"})
 
 # (routine, risky) per role and model. A normal planner's pair is its floor; `planner_effort` tiers it.
 EFFORT = {
@@ -76,6 +82,7 @@ EFFORT = {
     ("build_proof", "sol"): ("medium", "high"),
     ("investigate", "opus"): ("medium", "high"),
     ("investigate", "sol"): ("medium", "high"),
+    ("audit", "opus"): ("medium", "high"),
 }
 
 COMPLEX_LOC = 200
@@ -225,6 +232,8 @@ def resolve(role, rec, routes=None, environ=None, big=False):
         effort = pinned
     elif role == "planner" and not use_big:
         effort = planner_effort(rec)
+    elif role in LENS_ROLES:
+        effort = pair[1 if rec.get("risky") else 0]
     else:
         effort = pair[1 if risky else 0]
     return _route(model, effort, fallback=fallback, big=use_big, risky=risky, pinned=bool(pinned),

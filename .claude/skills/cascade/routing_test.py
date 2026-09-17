@@ -84,6 +84,14 @@ checks.append(("no Claude model is an alias",
 b = routing.resolve("builder", routine, environ={})
 checks.append(("builder defaults to sol at medium", (b["model"], b["runner"], b["effort"]) == ("sol", "codex", "medium")))
 checks.append(("a complex droplet counts as risky", routing.resolve("builder", big, environ={})["effort"] == "high"))
+checks.append(("a complex but unflagged record keeps its lenses at medium",
+               {routing.resolve(r, big, environ={})["effort"]
+                for r in ("plan_falsification", "plan_proof", "build_falsification", "build_proof")} == {"medium"}))
+checks.append(("a risky-flagged record raises its lenses to high",
+               {routing.resolve(r, dict(routine, risky=True), environ={})["effort"]
+                for r in ("plan_falsification", "plan_proof", "build_falsification", "build_proof")} == {"high"}))
+checks.append(("the cap-exit audit runs on opus at medium", (lambda a: (a["model"], a["effort"]))(
+               routing.resolve("audit", routine, environ={})) == ("opus", "medium")))
 checks.append(("falsification defaults to sol in both phases",
                {routing.resolve(r, routine, environ={})["model"] for r in ("plan_falsification", "build_falsification")} == {"sol"}))
 checks.append(("proof defaults to opus in both phases",
