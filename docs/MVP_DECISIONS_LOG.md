@@ -12523,7 +12523,7 @@ not read "zero copyleft" as covering the npm tree.
 a GPL/AGPL crate reaching the shipped binary; `r-efi` recorded as a copyleft violation; a claim that
 the npm transitive tree has been licence-swept.*
 
-## DL-309 · COMMUNITY DETECTION — two-level map equation, UNDIRECTED, PRNG-free (dev-delegated 2026-09-09)
+## DL-309 · COMMUNITY DETECTION — hierarchical map equation, UNDIRECTED, PRNG-free (dev-delegated 2026-09-09)
 
 **AMENDS DL-173 R2. Its CONCLUSION stands; its RATIONALE is superseded and its flow model is now
 RULED.** R2 chose the map equation because it is *"the semantically right objective for `imports` (a
