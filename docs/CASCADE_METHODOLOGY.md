@@ -1203,6 +1203,11 @@ been built.
    unordered cargo/Playwright pair released by the same blocker, invisible to the file-based
    collision rule because the two droplets write different files.*
 
+**AT THE CAP, AUDIT THE SYSTEM BEFORE ANYTHING ELSE (DL-292, DL-338).** When round 2 still refutes,
+the next dispatch is ONE root-cause audit per cascade — never a repair-then-supersede straight onto a
+fresh lens pair, which resets the round count and circles. The audit names the shared cause and, per
+capped node, one exit: supersede with a repaired contract, split, build the stable half, or ask.
+
 **WHAT A CHECKER CAN AND CANNOT CLOSE — do not conflate them.** A mechanical post-repair re-check
 closes **4 of 6** unique defect classes above; the remaining 2 are byte-false PREMISES and need a
 lens. Shipping only the checker buys an instrument that reads as if it closed everything.
