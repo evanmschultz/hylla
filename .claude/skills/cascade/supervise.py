@@ -282,9 +282,11 @@ def land_builder_outcome(cascade_dir, node, jsonl_path, scratch):
     lenses at work the builder itself said is not finished.
     """
     text = last_agent_message(jsonl_path).strip()
-    first = text.splitlines()[0] if text else ""
-    if "VERDICT: SUPPORTED" not in first:
-        return f"not landed: builder first line {first[:80]!r}"
+    # A FALLBACK BUILDER DECLARES ITS MODEL ON LINE ONE (HYLLA §5), so the token may follow it.
+    # The window stays small: a token deep in the prose may be a quoted falsifier, not the result.
+    head = [ln for ln in text.splitlines() if ln.strip()][:3]
+    if not any(ln.lstrip("# ").startswith("VERDICT: SUPPORTED") for ln in head):
+        return f"not landed: no leading VERDICT: SUPPORTED in {' | '.join(head)[:120]!r}"
     ev = os.path.join(scratch, f"sup_{node}-b.report.txt")
     with open(ev, "w", encoding="utf-8") as fh:
         fh.write(text + "\n")

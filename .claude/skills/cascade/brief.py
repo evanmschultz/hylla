@@ -70,7 +70,9 @@ READ what you need through the same tool rather than dumping whole records: `nod
 
 WRITE NOTHING ELSE under `docs/`: only your own node's outcome, through `node.py`. You never grade a node other than your own target, never touch another record, and never edit the record you are grading."""
 
-WRITE_BUILDER = """DO NOT WRITE, CREATE OR MODIFY ANY CASCADE RECORD, and do not run `node.py`. You do not record your own outcome and you do not set your own status: a node that grades itself has no independent lens, and `complete` is terminal and cannot be repaired. The orchestrator lands your outcome. Your writes are CODE, inside the `paths` this record declares."""
+WRITE_BUILDER = """DO NOT WRITE, CREATE OR MODIFY ANY CASCADE RECORD, and do not run `node.py`. You do not record your own outcome and you do not set your own status: a node that grades itself has no independent lens, and `complete` is terminal and cannot be repaired. The orchestrator lands your outcome. Your writes are CODE, inside the `paths` this record declares.
+
+Your report opens with the model line if you are a fallback, then `VERDICT: SUPPORTED` (the oracle is green and the diff stays inside `paths`) or `VERDICT: BLOCKED` with the reason, on its own line. Without that token your report is not landed and build-QA never starts."""
 
 WRITE_PLANNER = """YOUR OUTPUT IS RECORDS, NOT PROSE. Create every child you decompose to by RUNNING `node.py create <dir> ...` — one call per child, with its full field set. A record you only describe in your report does not exist, and nobody will transcribe it for you.
 
