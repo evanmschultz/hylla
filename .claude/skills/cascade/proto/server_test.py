@@ -403,6 +403,51 @@ def test_event_stream(webroot: Path) -> None:
     )
 
 
+def test_record_watch() -> None:
+    """The watcher publishes on a record change and stays silent otherwise.
+
+    WHY BOTH HALVES: a watcher that fires on every tick looks identical to a working one when
+    you only check that an event arrived, and it would wake every viewer forever.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        cascade = root / "01-fixture"
+        cascade.mkdir()
+        rec = cascade / "A.json"
+        rec.write_text('{"id": "A"}', encoding="utf-8")
+
+        first = server.records_fingerprint(str(root))
+        check("fingerprint counts a record", first[0] == 1, str(first))
+        check("fingerprint is stable when nothing changes",
+              server.records_fingerprint(str(root)) == first, "fingerprint moved on its own")
+
+        rec.write_text('{"id": "A", "status": "complete"}', encoding="utf-8")
+        changed = server.records_fingerprint(str(root))
+        check("fingerprint moves when a record is rewritten", changed != first,
+              f"{first} -> {changed}")
+
+        (cascade / ".hidden.json").write_text("{}", encoding="utf-8")
+        (cascade / "notes.txt").write_text("x", encoding="utf-8")
+        check("dotfiles and non-records are ignored",
+              server.records_fingerprint(str(root))[0] == 1, "non-record counted")
+
+        hub_sub = server._HUB.subscribe()
+        stop, thread = server.watch_records(str(root), interval=0.05)
+        try:
+            (cascade / "B.json").write_text('{"id": "B"}', encoding="utf-8")
+            got = hub_sub.q.get(timeout=3.0)
+            check("a record write publishes a board event", got[1] == "board", str(got))
+            check("the watcher is a daemon thread", thread.daemon, "watcher would block exit")
+            time.sleep(0.3)
+            check("no further event without a change", hub_sub.q.empty(),
+                  "watcher republishes on every tick")
+        finally:
+            stop.set()
+            server._HUB.unsubscribe(hub_sub)
+        thread.join(timeout=2.0)
+        check("the watcher stops when asked", not thread.is_alive(), "watcher outlived its stop")
+
+
 def main() -> int:
     _install_stubs()
     with tempfile.TemporaryDirectory() as tmp:
@@ -426,6 +471,7 @@ def main() -> int:
         test_routes(webroot)
         test_comment_route(webroot)
         test_event_stream(webroot)
+        test_record_watch()
 
     print(f"RESULT: {'FAIL' if FAILURES else 'PASS'}")
     if FAILURES:

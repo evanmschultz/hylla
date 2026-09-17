@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib
 import json
 import mimetypes
+import os
 import queue
 import socket
 import sys
@@ -144,6 +145,63 @@ def publish(event_type: str, payload: dict[str, Any]) -> None:
 def shutdown_streams() -> None:
     """Release every open stream so the process can exit."""
     _HUB.close_all()
+
+
+def records_fingerprint(cascades_root: str) -> tuple[int, float, int]:
+    """(record count, newest mtime, total bytes) across every cascade directory.
+
+    Cheap enough to run every few seconds: one `scandir` per cascade dir, no file is opened.
+    Bytes are in the tuple because an edit that preserves both the count and the mtime second
+    still moves the size, and `node.py` rewrites a record wholesale.
+    """
+    count, newest, size = 0, 0.0, 0
+    try:
+        dirs = [e.path for e in os.scandir(cascades_root) if e.is_dir()]
+    except OSError:
+        return (0, 0.0, 0)
+    for d in dirs:
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            continue
+        for e in entries:
+            if not e.name.endswith(".json") or e.name.startswith("."):
+                continue
+            try:
+                st = e.stat()
+            except OSError:
+                continue
+            count += 1
+            size += st.st_size
+            newest = max(newest, st.st_mtime)
+    return (count, newest, size)
+
+
+def watch_records(cascades_root: str, interval: float = 3.0, stop: threading.Event | None = None):
+    """Publish a `board` event whenever the records change on disk.
+
+    WHY THIS EXISTS: agents write records through `node.py`, which knows nothing about this
+    server, so without a watcher the ONLY publisher is a board comment and every viewer shows
+    stale work. Polling a fingerprint is the simple thing that works for every writer, including
+    ones that never import this module.
+    """
+    stop = stop or threading.Event()
+    thread = threading.Thread(
+        target=_watch_loop, args=(cascades_root, interval, stop), daemon=True,
+        name="cascade-record-watch")
+    thread.start()
+    return stop, thread
+
+
+def _watch_loop(cascades_root: str, interval: float, stop: threading.Event) -> None:
+    last = records_fingerprint(cascades_root)
+    while not stop.wait(interval):
+        current = records_fingerprint(cascades_root)
+        if current == last:
+            continue
+        publish("board", {"reason": "records changed", "records": current[0],
+                          "bytes": current[2]})
+        last = current
 
 
 def encode_event(eid: int, event_type: str, data: str) -> bytes:
@@ -406,17 +464,22 @@ def _main(argv: list[str]) -> int:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8787)
     ap.add_argument("--lan", action="store_true", help="bind 0.0.0.0 and print the LAN URL")
+    ap.add_argument("--watch-interval", type=float, default=3.0,
+                    help="seconds between record-change scans; a `board` event publishes on change")
     args = ap.parse_args(argv)
 
     host = "0.0.0.0" if args.lan else args.host
     srv = make_server(args.cascades_root, host, args.port, args.webroot)
     shown = lan_ip() if args.lan else host
+    stop_watch, _watcher = watch_records(args.cascades_root, interval=args.watch_interval)
     _log(f"serving http://{shown}:{args.port} from {args.webroot}")
+    _log(f"watching records every {args.watch_interval:g}s")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        stop_watch.set()
         shutdown_streams()
         srv.shutdown()
         srv.server_close()
