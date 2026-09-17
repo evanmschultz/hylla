@@ -13358,3 +13358,14 @@ A code node reaching an embedding-enabled path in a mode that PROMISED it a summ
 3. **The two-round cap fires a ROOT-CAUSE AUDIT, one per cascade, before any successor is minted** (DL-292 part 2). The audit's subject is the SYSTEM — docs, rulings, briefs, personas, record premises, tooling — and it returns, per capped node: supersede with a repaired contract, SPLIT, BUILD the stable half (DL-237 part 2), or a developer question with a recommendation. `supervise.py` dispatches it; a capped node is no longer parked as needing a human. **Superseding a capped planner onto a fresh lens pair without that audit is the circling the cap exists to stop.**
 
 *Falsifiable: three dispatch workflows in flight at once; an unflagged record's lens dispatched above medium; a DL-292 successor minted with no root-cause audit report on its cascade root.*
+
+## DL-339 · A STABLE SUBTREE MAY SEAL AND BUILD ON ITS OWN — THE SEAL BARRIER IS PER SEGMENT, NOT PER CASCADE (dev-ruled 2026-09-17)
+
+**AMENDS DL-212 (the unconditional whole-tree seal) and HYLLA's standing order 2 ("THE SEAL before any builder anywhere"); implements DL-237 part 2 ("SPLIT the cascade or BUILD the stable half").** Thirteen DL-292 root-cause audits found 38 of 78 capped lineages stable enough to build while their siblings still circle on plan-QA over code that does not exist; a whole-cascade seal holds all 38 behind the rest indefinitely. Developer, offered per-segment seal, cascade split, or whole-tree seal: chose **per-segment seal**.
+
+1. **A SEGMENT SEAL is a `kind=seal` record whose scope is ONE subtree** (a named segment root and its descendants). It is blocked_by every CURRENT-round plan-QA twin inside that subtree, and both seal lenses grade that subtree whole — acyclicity, file ownership, composition into the segment root's acceptance — exactly as DL-212 grades a cascade.
+2. **A builder may dispatch once the seal whose scope contains it has passed.** A cascade may hold several segment seals; each droplet belongs to exactly one. The whole-cascade seal remains the default when no segment seal is declared.
+3. **The barrier is unchanged in kind:** no builder in a segment dispatches before that segment's seal passes, and a planner still never dispatches behind a seal. Cross-segment edges still bind: a droplet blocked_by a droplet in another segment waits for it.
+4. **Closure is still whole-cascade:** the cascade root completes only when every segment's children complete; a segment building early does not relax that.
+
+*Falsifiable: a builder dispatched whose containing segment seal has not passed; a segment seal passing while a current-round plan-QA twin inside its scope is pending or refuted; a droplet contained by two segment seals, or by none while segment seals exist.*

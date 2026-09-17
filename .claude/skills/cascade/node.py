@@ -1250,7 +1250,21 @@ _SUBSTANCE = ("DL-316 — ONLY SUBSTANCE BLOCKS. A BLOCKING must name a defect t
               "CODE wrong, an acceptance no test can fail, a falsifier that cannot discriminate, "
               "or a claim the codebase does not support. A gap in the RECORD'S OWN SHAPE — absent "
               "or wrong sizing, empty unknowns, a wrong flag, a missing anchor — is MAJOR: report "
-              "it, it is owed, but it does NOT hold the seal. ")
+              "it, it is owed, but it does NOT hold the seal. What a record SAYS about itself "
+              "(rationale, bookkeeping, ledger prose) is MAJOR; only a false claim an ORACLE "
+              "DEPENDS ON can block. "
+              "DL-237 — A PLAN LENS BLOCKS ONLY ON A DEFECT THE PLAN CAUSES, and only within five "
+              "questions: anchors resolve; sizing is honest against real bytes; acceptance is "
+              "falsifiable; ordering is sound and acyclic; composition covers the parent's "
+              "acceptance. Anything else is MAJOR at most. "
+              "WHEN THE ORACLE TARGETS CODE THAT DOES NOT EXIST YET (its test selects 0, or the "
+              "symbol is new), 'a builder could write a conformant but wrong implementation' is "
+              "MAJOR and becomes a mandatory build-QA falsifier — never BLOCKING: build-QA owns that "
+              "class, against real code. "
+              "A same-seam check that can only refuse is a GUARD and owes no falsifier of its own; "
+              "if you believe it needs one, report SPLIT, not BLOCKING. "
+              "A domain with no total executable form ends at ONE named recogniser plus a stated "
+              "residual (methodology 2.9b); do not block on the residual. ")
 # THE CLOSING QUESTION IS THE PHASE. A plan lens grades a contract nobody has executed; a build
 # lens grades code that exists. Handing the build lens the hypothetical re-grades the plan and
 # leaves the diff ungraded, which is the whole defect this split exists to close.
