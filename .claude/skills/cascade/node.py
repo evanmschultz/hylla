@@ -1204,8 +1204,41 @@ def cmd_block(a):
     if a.on in blockers:
         die(f"{a.id} is already blocked_by {a.on!r} — an existing edge is refused, never "
             f"silently collapsed. Current blocked_by: {blockers}")
+    loop = _blocker_path(d, a.on, a.id)
+    if loop:
+        die(f"{a.id} blocked_by {a.on!r} closes a CYCLE: {' -> '.join([a.id] + loop)}. A node "
+            f"on a blocker loop can never start, and check_nodes only reports it after the "
+            f"write. Nothing was written; cut the loop elsewhere or order the pair the other way")
     blockers.append(a.on)
     save(f, n)
+
+
+def _blocker_path(d: pathlib.Path, start: str, goal: str):
+    """-> the blocked_by chain from <start> to <goal>, both inclusive, or None.
+
+    An edge `goal blocked_by start` closes a cycle exactly when <goal> is already reachable from
+    <start> along blocked_by. Asking only about the NEW edge, rather than draining the whole
+    graph as check_nodes does, keeps a tree that already holds an unrelated loop repairable —
+    a whole-graph drain would refuse every edge in it, including the ones that cut the loop.
+    Blockers collapse to a set for the same reason the checker's drain does: a duplicate edge
+    changes no reachability.
+    """
+    graph = {nid: {b for b in (n.get("blocked_by") or []) if isinstance(b, str)}
+             for nid, (_f, n) in _records(d).items()}
+    prev, stack = {start: None}, [start]
+    while stack:
+        cur = stack.pop()
+        if cur == goal:
+            path = []
+            while cur is not None:
+                path.append(cur)
+                cur = prev[cur]
+            return path[::-1]
+        for nxt in sorted(graph.get(cur, ())):
+            if nxt not in prev:
+                prev[nxt] = cur
+                stack.append(nxt)
+    return None
 
 
 def cmd_unblock(a):
@@ -1582,6 +1615,46 @@ def cmd_rerun(a):
         print(f"NOTE no node was blocked_by {a.id} — nothing to re-point")
 
 
+AUDIT_AUTHOR = "cas_audit"
+
+
+def _refuse_capped_supersede_without_audit(recs: dict, nid: str, old: dict) -> None:
+    """A planner or seal refuted at the cap is superseded only after the root-cause audit landed.
+
+    The cap exists to stop the same contract circling on plan-QA, and superseding straight onto a
+    fresh round-1 pair restarts that circle under a new id — the audit is what turns a cap into a
+    change of the SYSTEM rather than of the id. The evidence is read where DL-292 puts it, on the
+    cascade root, so it cannot be satisfied by a note on the record being retired.
+
+    The id is matched as a whole TOKEN: a longer sibling id contains a shorter one, so a substring
+    test lets an audit of `X-A2` clear the supersession of `X-A`.
+    """
+    if old.get("kind") not in ("plan", "seal"):
+        return
+    capped = re.compile(rf"^{re.escape(nid)}-plan-qa-(?:proof|falsification)-r(\d+)$")
+    refuted = sorted(t for t, (_f, n) in recs.items()
+                     if (m := capped.match(t)) and int(m.group(1)) >= MAX_ROUND
+                     and n.get("status") == "failed")
+    if not refuted:
+        return
+    roots = [n for _f, n in recs.values()
+             if n.get("structural_type") == "cascade" and not n.get("superseded_by")]
+    if not roots:
+        roots = [n for _f, n in recs.values() if n.get("parent") is None]
+    named = re.compile(rf"(?<![\w-]){re.escape(nid)}(?![\w-])")
+    for root in roots:
+        for c in root.get("comments") or []:
+            if (isinstance(c, dict) and c.get("author") == AUDIT_AUTHOR
+                    and isinstance(c.get("body"), str) and named.search(c["body"])):
+                return
+    die(f"{nid} was refuted at the DL-237 cap ({', '.join(refuted)}), and DL-292/DL-338 require a "
+        f"ROOT-CAUSE AUDIT before any successor is minted. Missing: a comment by author "
+        f"{AUDIT_AUTHOR!r} on the cascade root "
+        f"({', '.join(sorted(str(r.get('id')) for r in roots)) or 'none found'}) whose body names "
+        f"{nid}. Superseding without it restarts the circle the cap exists to stop; nothing was "
+        f"written")
+
+
 def cmd_supersede(a) -> None:
     """Retire a node onto a NAMED successor, moving every dependent in one pass.
 
@@ -1624,6 +1697,7 @@ def cmd_supersede(a) -> None:
     if new.get("status") in ("complete", "failed"):
         die(f"--onto {a.onto!r} is {new.get('status')!r} and terminal — a successor must be able "
             f"to run, or the dependents move from one dead blocker to another")
+    _refuse_capped_supersede_without_audit(recs, a.id, old)
 
     # Validate every move before writing any of them.
     moves = []

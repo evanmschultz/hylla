@@ -223,6 +223,44 @@ def second_seal():
     return go
 
 
+def segmented(whole=True, moved=("PC-B2", "PC-B3"), seg_blockers=None, droplet_on="PC-SSEAL",
+              outer=False):
+    """Split the fixture into a sealed segment PC-SEG beside (or instead of) the whole seal.
+
+    <moved> builders re-parent under PC-SEG and wait on <droplet_on>. <whole>=False retires the
+    whole-cascade seal; <outer>=True instead re-scopes it to the cascade ROOT, so two segment seals
+    nest and the inner one must win for its own droplets. <seg_blockers> overrides the segment
+    seal's edges, which is how a case removes the one edge it is about.
+    """
+    twins = [f"PC-SEG-plan-qa-{l}" for l in ("proof", "falsification")]
+
+    def go(d):
+        recs = [_rec(id="PC-SEG", parent="PC", structural_type="segment", kind="plan",
+                     title="A segment stable enough to build")]
+        for lens, tid in zip(("proof", "falsification"), twins):
+            recs.append(_rec(id=tid, parent="PC", structural_type="droplet", kind=f"qa-{lens}",
+                             target_id="PC-SEG", qa_phase="plan",
+                             title=f"Plan-QA {lens} of the segment"))
+        recs.append(_rec(id="PC-SSEAL", structural_type="confluence", kind="seal",
+                         target_id="PC-SEG", title="Segment seal",
+                         blocked_by=list(twins if seg_blockers is None else seg_blockers)))
+        for r in recs:
+            (d / f"{r['id']}.json").write_text(json.dumps(r, indent=2))
+        for b in moved:
+            edit(d, f"{b}.json", lambda n: (n.__setitem__("parent", "PC-SEG"),
+                                            n.__setitem__("blocked_by", [droplet_on])))
+        if outer:
+            edit(d, "PC-SEAL.json", lambda n: (n.__setitem__("target_id", "PC"),
+                                               n.__setitem__("blocked_by",
+                                                             n["blocked_by"] + twins)))
+        elif whole:
+            edit(d, "PC-SEAL.json",
+                 lambda n: n.__setitem__("blocked_by", n["blocked_by"] + twins))
+        else:
+            (d / "PC-SEAL.json").unlink()
+    return go
+
+
 def comment(name, body):
     """Append one comment, as `node.py comment` writes it."""
     return lambda d: edit(d, name, lambda n: n.setdefault("comments", []).append(
@@ -1945,6 +1983,46 @@ RESULTS = [
          lambda d: (second_seal()(d),
                     edit(d, "PC-SEAL.json", lambda n: n.__setitem__("superseded_by", "PC-NOPE"))),
          needle="2 seal nodes"),
+
+    # --- A SEGMENT SEAL BARS ONE SUBTREE (DL-339). A stable segment builds behind its own seal
+    # while its siblings are still being planned; the whole-cascade seal would hold it behind them.
+    case("[SEG] a segment seal beside the whole seal, each droplet behind its own scope", "GREEN",
+         segmented(), absent=["seal nodes", "not transitively blocked_by"]),
+    case("[SEG] segment seals alone cover the cascade when they nest to the root", "GREEN",
+         segmented(outer=True), absent=["seal nodes", "not transitively blocked_by"]),
+    case("[SEG] a segment seal missing an in-scope twin is RED", "RED",
+         segmented(seg_blockers=["PC-SEG-plan-qa-proof"]),
+         needle="segment seal over 'PC-SEG' must be blocked_by EVERY current-round plan-QA twin "
+                "in that subtree — missing ['PC-SEG-plan-qa-falsification']"),
+    case("[SEG] a segment seal owes the CURRENT round, not the superseded one", "RED",
+         lambda d: (segmented()(d), rerun_stub(d, "PC-SEG-plan-qa-falsification"),
+                    edit(d, "PC-SSEAL.json", lambda n: n.__setitem__(
+                        "blocked_by", ["PC-SEG-plan-qa-proof", "PC-SEG-plan-qa-falsification"]))),
+         needle="missing ['PC-SEG-plan-qa-falsification-r2']"),
+    case("[SEG] a segment seal repointed at the current round is GREEN", "GREEN",
+         lambda d: (segmented()(d), rerun_stub(d, "PC-SEG-plan-qa-falsification")),
+         absent="segment seal over"),
+    case("[SEG] a droplet in a segment must reach THAT segment's seal", "RED",
+         segmented(droplet_on="PC-SEAL"),
+         needle="PC-B2: build droplet is not transitively blocked_by the seal 'PC-SSEAL'"),
+    case("[SEG] with only segment seals, a droplet outside every segment is RED", "RED",
+         segmented(whole=False),
+         needle="PC-B1: build droplet is contained by NO seal scope"),
+    case("[SEG] two live seals over one segment root is RED", "RED",
+         lambda d: (segmented()(d), (d / "PC-SSEAL2.json").write_text(json.dumps(
+             {**json.loads((d / "PC-SSEAL.json").read_text()), "id": "PC-SSEAL2"}, indent=2))),
+         needle="segment root 'PC-SEG' is scoped by 2 live seals"),
+    case("[SEG] a segment seal whose target resolves to nothing is RED", "RED",
+         lambda d: (segmented()(d), edit(d, "PC-SSEAL.json",
+                                         lambda n: n.__setitem__("target_id", "PC-NOPE"))),
+         needle="segment seal target_id 'PC-NOPE' RESOLVES TO NO RECORD"),
+    case("[SEG] two whole-cascade seals beside a segment seal is RED", "RED",
+         lambda d: (segmented()(d), (d / "SEAL2.json").write_text(json.dumps(
+             {**json.loads((d / "PC-SEAL.json").read_text()), "id": "SEAL2"}, indent=2))),
+         needle="2 whole-cascade seal nodes beside its segment seals"),
+    case("[SEG] a COMPLETE segment seal over an open in-scope lens is RED", "RED",
+         lambda d: (segmented()(d), complete("PC-SSEAL.json")(d)),
+         needle="PC-SSEAL: seal is COMPLETE while 2 blocker(s) are not"),
 
     # --- AN ESCALATION IS NOT CLOSED UNTIL IT IS A NODE. The measured loop: a planner correctly
     # refuses to mint into another planner's scope and writes the gap down; nobody routes it; the

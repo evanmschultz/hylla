@@ -227,6 +227,58 @@ checks.append(("an in_progress lens that landed an outcome is not re-offered",
 checks.append(("an abandoned research claim is offered again",
                ("RQ", None, None) in classify(asker("in_progress"))["investigate"]))
 
+# A SEGMENT SEAL RELEASES ITS OWN SUBTREE AND NOTHING ELSE (DL-339).
+def seg_seal(nid, status, root):
+    return seal(nid, status) | {"target_id": root}
+
+
+def under(nid, parent):
+    return build(nid) | {"parent": parent}
+
+
+def segments(seg_status, whole_status, *extra):
+    return recs(plan("R"), plan("G", parent="R"), seal("W", whole_status),
+                seg_seal("GS", seg_status, "G"), under("IN", "G"), under("OUT", "R"), *extra)
+
+
+open_whole = classify(segments("complete", "pending"))["builder"]
+checks.append(("a droplet under a passed segment seal is offered while the whole seal is open",
+               ("IN", None, None) in open_whole))
+checks.append(("a droplet outside the segment still waits on the open whole seal",
+               ("OUT", None, None) not in open_whole))
+open_seg = classify(segments("pending", "complete"))["builder"]
+checks.append(("a droplet under an open segment seal is held though the whole seal passed",
+               ("IN", None, None) not in open_seg and ("OUT", None, None) in open_seg))
+nested = classify(segments("complete", "pending", plan("H", parent="G"),
+                           seg_seal("HS", "pending", "H"), under("DEEP", "H")))["builder"]
+checks.append(("the NEAREST segment seal decides: an open inner seal holds its droplet",
+               ("DEEP", None, None) not in nested and ("IN", None, None) in nested))
+orphan = classify(recs(plan("R"), plan("G", parent="R"), seg_seal("GS", "complete", "G"),
+                       under("OUT", "R")))["builder"]
+checks.append(("with only segment seals, a droplet in no scope is never offered", orphan == []))
+
+deep_bad = under("IN", "G") | {"status": "in_progress", "outcome": {"verdict": "supported"}}
+rep = classify(recs(plan("R"), plan("G", parent="R"), seal("W", "pending"),
+                    seg_seal("GS", "complete", "G"), deep_bad,
+                    twin("IN", "proof", "complete", phase="build"),
+                    twin("IN", "falsification", "failed", phase="build")))
+checks.append(("a build repair under a passed segment seal is offered while the whole seal is open",
+               [r[:2] for r in rep["repair"]] == [("IN", "IN-build-qa-falsification")]))
+
+
+def seg_ready(*extra):
+    s = seg_seal("GS", "pending", "G")
+    s["blocked_by"] = ["G-plan-qa-proof", "G-plan-qa-falsification"]
+    return classify(recs(plan("R"), plan("G", parent="R"), s, under("IN", "G"),
+                         twin("G", "proof", "complete"), twin("G", "falsification", "complete"),
+                         *extra))["seal"]
+
+
+checks.append(("a segment seal is offered while a childless planner OUTSIDE its scope waits",
+               ("GS", None, None) in seg_ready(plan("ELSE", parent="R"))))
+checks.append(("a segment seal is held by a childless planner INSIDE its scope",
+               ("GS", None, None) not in seg_ready(plan("SUB", parent="G"))))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)

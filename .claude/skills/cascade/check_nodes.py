@@ -21,6 +21,11 @@ LIST_FIELDS_ALWAYS = ("blocked_by", "acceptance", "unknowns", "context_blocks",
 # there are no commands for the rule to have read.
 LIST_FIELDS_PLANNER = ("paths", "crates", "validation_plan")
 
+# The CURRENT lens round is read by the dispatcher's own rule, so a segment seal is held to the
+# round a builder's release is actually decided on — a second copy of that rule could disagree.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from advance import latest as _latest  # noqa: E402
+
 # OPTIONS ARE FLAGS, NEVER ENVIRONMENT. `.claude/hooks/subagent_gate.py` denies an env assignment
 # prefixed to an exempt script, so an env-only switch is unreachable to every planner and QA
 # persona — exactly the readers a backlog listing is written for.
@@ -496,6 +501,65 @@ plan_twins |= {k for k, n in nodes.items()
                if n.get("kind") in ("qa-proof", "qa-falsification")
                and n.get("qa_phase") == "plan"}
 seals = []
+# Live SEGMENT seals (DL-339): seal id -> the segment root whose subtree it bars.
+segment_seals = {}
+
+
+def _subtree(root):
+    """<root> and every record whose parent chain reaches it. Cycle-safe: a parent ring is
+    reported by its own rule, and a walk that followed it here would never return."""
+    out = set()
+    for nid in nodes:
+        seen, cur = set(), nid
+        while cur and cur not in seen:
+            if cur == root:
+                out.add(nid)
+                break
+            seen.add(cur)
+            cur = nodes.get(cur, {}).get("parent")
+    return out
+
+
+def _check_segment_seal(nid, n):
+    """A segment seal bars ONE subtree, so it owes exactly that subtree's CURRENT plan-QA rounds.
+
+    The CURRENT round, read the way the dispatcher reads it (`advance.latest`), because that is
+    the lens whose verdict decides whether the segment is sound; a superseded round graded a
+    contract that no longer exists. A FAILED current round is still owed: leaving it out would let
+    the seal pass over a refuted planner, and the dead-blocker rule then names the repair.
+    Twins OUTSIDE the scope are deliberately not demanded — waiting on them is exactly the
+    whole-cascade hold DL-339 lifts.
+    """
+    root = n.get("target_id")
+    if root not in nodes:
+        problems.append(f"{nid}: segment seal target_id {root!r} RESOLVES TO NO RECORD — a seal "
+                        f"scoped to nothing bars no builder while every builder in the cascade "
+                        f"reads as covered")
+        return
+    if nodes[root].get("superseded_by") in nodes:
+        problems.append(f"{nid}: segment seal scopes {root!r}, which is SUPERSEDED by "
+                        f"{nodes[root]['superseded_by']!r} — the retired root's subtree moved to "
+                        f"its successor, so re-scope the seal there")
+        return
+    segment_seals[nid] = root
+    want = set()
+    for m in sorted(_subtree(root)):
+        rec = nodes[m]
+        if rec.get("kind") not in ("plan", "build") or rec.get("superseded_by") in nodes:
+            continue
+        for lens in ("proof", "falsification"):
+            tid, _t = _latest(nodes, m, lens)
+            if tid is None and rec.get("kind") == "plan":
+                # EXPECTED, not found: a planner's pair is owed whether or not it was minted, the
+                # same principle the whole-cascade coverage below applies.
+                tid = f"{m}-plan-qa-{lens}"
+            if tid is not None:
+                want.add(tid)
+    missing = want - set(n.get("blocked_by") or [])
+    if missing:
+        problems.append(f"{nid}: segment seal over {root!r} must be blocked_by EVERY current-round "
+                        f"plan-QA twin in that subtree — missing {sorted(missing)}. A partial "
+                        f"seal opens while a lens in its scope is still running")
 
 
 def rule_seal_blocks_every_plan_twin(nid, n):
@@ -507,6 +571,12 @@ def rule_seal_blocks_every_plan_twin(nid, n):
     # was performing, with no sanctioned way back. The successor must EXIST: a stamp naming nothing
     # would retire the barrier and leave the cascade with none.
     if n.get("superseded_by") in nodes:
+        return
+    # A SEAL NAMING A target_id BARS ONE SUBTREE (DL-339), and its coverage duty is that subtree's;
+    # holding it to the whole-cascade duty would make a segment seal as slow as the seal it splits.
+    if n.get("target_id"):
+        _check_segment_seal(nid, n)
+        _closed_over_open(nid, n)
         return
     # Counted HERE, before any edge check can `continue` past it. Counting at the bottom meant a
     # seal with a missing-twin problem was ALSO reported as not existing — one cause, two errors,
@@ -547,6 +617,10 @@ def rule_seal_blocks_every_plan_twin(nid, n):
                         f"missing {sorted(missing)}. A partial seal opens while a lens is still "
                         f"running")
         return
+    _closed_over_open(nid, n)
+
+
+def _closed_over_open(nid, n):
     # A CLOSED SEAL OVER OPEN LENSES. Sealing then minting a new sub-plan adds plan-QA twins BEHIND
     # a barrier already marked complete, so the wiring check passes and every builder downstream is
     # released over lenses that never ran. Measured: six such twins under a `complete` seal.
@@ -559,7 +633,23 @@ def rule_seal_blocks_every_plan_twin(nid, n):
                 f"{nid}: seal is COMPLETE while {len(still_open)} blocker(s) are not — "
                 f"{still_open[:6]}. Reopen it; a lifted seal releases every builder behind it")
 sweep(rule_seal_blocks_every_plan_twin)
-if len(seals) != 1:
+# ONE SCOPE PER SEGMENT ROOT. Two seals over the same root contain the same droplets twice, and a
+# droplet whose barrier depends on which seal a reader picks has no barrier anyone can state.
+_roots_sealed = {}
+for _s, _r in sorted(segment_seals.items()):
+    _roots_sealed.setdefault(_r, []).append(_s)
+for _r, _ss in sorted(_roots_sealed.items()):
+    if len(_ss) > 1:
+        problems.append(f"segment root {_r!r} is scoped by {len(_ss)} live seals {_ss} — every "
+                        f"droplet under it would be contained twice. Keep one; supersede the rest")
+# Segment seals REPLACE the whole-cascade one where they are declared, so with any present the
+# whole-cascade seal becomes optional — the droplets outside every segment are then what it bars,
+# and the containment rule below reports any droplet left with no seal at all.
+if segment_seals and len(seals) > 1:
+    problems.append(f"cascade has {len(seals)} whole-cascade seal nodes beside its segment seals, "
+                    f"at most one allowed: a droplet outside every segment must be contained by "
+                    f"exactly one scope")
+elif not segment_seals and len(seals) != 1:
     problems.append(f"cascade has {len(seals)} seal nodes, exactly one required: a "
                     f"structural_type 'confluence' of kind 'seal' blocked_by every plan-QA twin. "
                     f"Required of EVERY cascade, not only ones already holding build droplets — "
@@ -856,25 +946,50 @@ for _path, _owners in sorted(_shares.items()):
 # A builder off the seal's downstream set can dispatch while a plan-QA lens is still open,
 # whatever else blocks it. Distance is irrelevant — a builder may inherit the barrier through
 # any chain of blockers — so only REACHABILITY binds, never a direct edge.
-if len(seals) == 1:
-    sealed = downstream_of(seals[0])
+# Each droplet answers to the seal whose scope CONTAINS it (DL-339): the nearest ancestor that is a
+# segment root, else the whole-cascade seal. Nearest wins so a nested segment can seal ahead of the
+# segment around it, and a droplet is never contained twice.
+_seal_of_root = {r: ss[0] for r, ss in _roots_sealed.items()}
+_downstream = {}
 
-    def rule_build_is_behind_the_seal(nid, n):
-        if n.get("kind") != "build" or n.get("structural_type") != "droplet":
-            return
-        # A TERMINAL DROPLET CANNOT DISPATCH, so "it may dispatch before planning closes" is FALSE of
-        # it and this rule has nothing to protect. The hazard is about SCHEDULING; a `complete` or
-        # `failed` droplet's blocker chain is history. Firing here demands that finished work be
-        # re-ordered behind a seal minted after it ran — which is either impossible or a lie, and a
-        # planner already recorded it as an accepted checker gap rather than adding a meaningless
-        # edge to a dead node.
-        if n.get("status") in ("complete", "failed"):
-            return
-        if nid not in sealed:
-            problems.append(f"{nid}: build droplet is not transitively blocked_by the seal "
-                            f"{seals[0]!r} — follow its blocked_by chain and the barrier is "
-                            f"never reached, so it may dispatch before planning closes (DL-236)")
-    sweep(rule_build_is_behind_the_seal)
+
+def containing_seal(nid):
+    seen, cur = set(), nid
+    while cur and cur not in seen:
+        if cur in _seal_of_root:
+            return _seal_of_root[cur]
+        seen.add(cur)
+        cur = nodes.get(cur, {}).get("parent")
+    return seals[0] if len(seals) == 1 else None
+
+
+def rule_build_is_behind_the_seal(nid, n):
+    if n.get("kind") != "build" or n.get("structural_type") != "droplet":
+        return
+    # A TERMINAL DROPLET CANNOT DISPATCH, so "it may dispatch before planning closes" is FALSE of
+    # it and this rule has nothing to protect. The hazard is about SCHEDULING; a `complete` or
+    # `failed` droplet's blocker chain is history. Firing here demands that finished work be
+    # re-ordered behind a seal minted after it ran — which is either impossible or a lie, and a
+    # planner already recorded it as an accepted checker gap rather than adding a meaningless
+    # edge to a dead node.
+    if n.get("status") in ("complete", "failed") or n.get("superseded_by") in nodes:
+        return
+    seal = containing_seal(nid)
+    if seal is None:
+        # With no segment seal the count rule above already named the missing barrier; saying
+        # it again per droplet is one cause reported N times.
+        if segment_seals:
+            problems.append(f"{nid}: build droplet is contained by NO seal scope — it sits under "
+                            f"no sealed segment root and the cascade holds no whole-cascade "
+                            f"seal, so nothing bars it before planning closes (DL-339)")
+        return
+    if seal not in _downstream:
+        _downstream[seal] = downstream_of(seal)
+    if nid not in _downstream[seal]:
+        problems.append(f"{nid}: build droplet is not transitively blocked_by the seal "
+                        f"{seal!r} — follow its blocked_by chain and the barrier is "
+                        f"never reached, so it may dispatch before planning closes (DL-236)")
+sweep(rule_build_is_behind_the_seal)
 
 # FORMAT.md: unknown keys are a validation error, not a warning.
 KNOWN = set(REQUIRED) | set(PLANNER_FIELDS) | {

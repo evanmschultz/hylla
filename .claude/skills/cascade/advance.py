@@ -154,12 +154,55 @@ def seals_passed(recs: dict) -> bool:
     return bool(live) and all(s.get("status") == "complete" for s in live)
 
 
+def within(recs: dict, nid: str, root: str) -> bool:
+    """True when <root> is <nid> or on its parent chain. Cycle-safe: a parent ring ends the walk."""
+    seen, cur = set(), nid
+    while cur and cur not in seen:
+        if cur == root:
+            return True
+        seen.add(cur)
+        cur = (recs.get(cur) or {}).get("parent")
+    return False
+
+
+def containing_seal(recs: dict, nid: str):
+    """The live seal whose scope holds <nid> (DL-339), or None.
+
+    The nearest ancestor that is a SEGMENT ROOT wins — a seal naming it in `target_id` — so a
+    nested segment seals ahead of the segment around it. Past every segment root the droplet
+    answers to the whole-cascade seal, the one live seal naming no target.
+    """
+    live = [n for n in recs.values() if n.get("kind") == "seal" and not n.get("superseded_by")]
+    by_root = {}
+    for s in sorted(live, key=lambda s: s["id"]):
+        if s.get("target_id"):
+            by_root.setdefault(s["target_id"], s["id"])
+    seen, cur = set(), nid
+    while cur and cur not in seen:
+        if cur in by_root:
+            return by_root[cur]
+        seen.add(cur)
+        cur = (recs.get(cur) or {}).get("parent")
+    whole = [s["id"] for s in live if not s.get("target_id")]
+    return whole[0] if len(whole) == 1 else None
+
+
+def seal_passed_for(recs: dict, nid: str) -> bool:
+    """True when the seal containing <nid> is complete.
+
+    PER DROPLET, because a segment seal releases only its own subtree: reading every live seal
+    held a stable segment behind siblings still circling on plan-QA, the hold DL-339 lifts. A
+    droplet contained by no seal has not passed — no barrier is not an open barrier.
+    """
+    sid = containing_seal(recs, nid)
+    return sid is not None and recs[sid].get("status") == "complete"
+
+
 def classify(recs: dict) -> dict:
     """Bucket every live node by the ONE action it owes. A node owes at most one."""
     out = {k: [] for k in
            ("seal", "lens_pair", "decompose", "repair", "capped", "builder", "build_qa", "investigate",
             "stuck")}
-    seal_ok = seals_passed(recs)
 
     def open_blockers(node):
         return [b for b in (node.get("blocked_by") or [])
@@ -271,10 +314,14 @@ def classify(recs: dict) -> dict:
             # A PLANNER WITH NO CHILDREN HAS NOT PLANNED. Its twins can all be complete while the
             # tree below it is empty, and a sweep over that tree grades nothing — measured: a
             # cascade root decomposed to zero children and its seal ran both lenses anyway.
+            # A SEGMENT SEAL WAITS ONLY ON ITS OWN SUBTREE'S PLANNERS (DL-339): a childless planner
+            # elsewhere has not planned work this seal releases, so it cannot hold it.
+            scope = n.get("target_id")
             if [p for p in recs.values()
                 if p.get("kind") == "plan" and not superseded(p, recs)
                 and p.get("status") not in ("complete", "failed")
-                and not children.get(p["id"])]:
+                and not children.get(p["id"])
+                and (not scope or within(recs, p["id"], scope))]:
                 continue
             pid, prec = latest(recs, nid, "proof")
             fid, frec = latest(recs, nid, "falsification")
@@ -327,6 +374,9 @@ def classify(recs: dict) -> dict:
                                              dfid if dfs == "pending" else None))
                     continue
             unmet = [b for b in blockers if recs.get(b, {}).get("status") != "complete"]
+            # THE BARRIER IS THE SEAL WHOSE SCOPE HOLDS THIS DROPLET (DL-339), not every seal in
+            # the cascade: a segment that sealed builds while its siblings are still planned.
+            seal_ok = seal_passed_for(recs, nid)
             if n.get("status") == "pending" and not unmet and seal_ok:
                 out["builder"].append((nid, None, None))
             # A BUILD THAT IS DONE OWES ITS TWINS, AUTOMATICALLY. DL-213 puts droplet QA on EVERY
@@ -356,7 +406,7 @@ def classify(recs: dict) -> dict:
                     if seal_ok:
                         out["repair"].append((nid, bad_id, findings(bad)))
                     else:
-                        out["stuck"].append((nid, "build repair held — a seal in this cascade is open"))
+                        out["stuck"].append((nid, "build repair held — the seal containing it is open"))
                 elif "pending" in (state(bprec), state(bfrec)):
                     out["build_qa"].append((nid,
                                             bpid if state(bprec) == "pending" else None,
@@ -411,6 +461,12 @@ def report(d: str, emit: bool, only: set) -> int:
             print(f"      finding: {text.splitlines()[0][:150]}")
 
     for nid, _p, _f in buckets["seal"]:
+        scope = recs[nid].get("target_id")
+        if scope:
+            print(f"  SEAL        {nid}  (segment {scope} planned, blockers satisfied — DL-339)")
+            print(f"      mint its twin pair and sweep the {scope} subtree; NO builder under it "
+                  "dispatches until both lenses pass")
+            continue
         print(f"  SEAL        {nid}  (planning complete, blockers satisfied — THE DL-212 BARRIER)")
         print("      mint its twin pair and run the whole-tree sweep; NO builder dispatches "
               "anywhere in this cascade until both lenses pass")

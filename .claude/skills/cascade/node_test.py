@@ -2114,6 +2114,44 @@ def regen_twins_refreshes_a_preamble_drifted_twin_whose_acceptance_matches() -> 
     return ok
 
 
+def capped_supersede(label, expect, comments=(), twin="PC-CAP-plan-qa-falsification-r2",
+                     kind="plan", out_has=None):
+    """Supersede PC-CAP onto PC-CAP2 with <twin> refuted; <comments> land on the root first.
+
+    The records are written whole rather than minted through `create`, because the state under
+    test — a lens failed at round two — takes a rerun chain `create` cannot reach in one step, and
+    the gate reads only what is on disk.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = pathlib.Path(tmp) / "c"
+        build_fixture(dst)
+        extra = [_rec(id="PC-CAP", parent="PC", kind=kind, structural_type="segment"),
+                 _rec(id="PC-CAP2", parent="PC", kind=kind, structural_type="segment"),
+                 _rec(id=twin, kind="qa-falsification", target_id="PC-CAP", qa_phase="plan",
+                      parent="PC", status="failed",
+                      outcome={"verdict": "refuted", "ts": "2026-09-17"})]
+        for r in extra:
+            (dst / f"{r['id']}.json").write_text(json.dumps(r, indent=2) + "\n")
+        for author, body in comments:
+            rc, out = run(dst, "comment", "--id", "PC", "--author", author, "--body", body,
+                          "--ts", "2026-09-17")
+            if rc:
+                print(f"FAIL  [setup ] {label} — comment refused: {out.strip()[:160]}")
+                return False
+        was = digest(dst)
+        rc, out = run(dst, "supersede", "--id", "PC-CAP", "--onto", "PC-CAP2")
+        got = "REFUSE" if rc else "OK"
+        ok = got == expect and (out_has is None or out_has in out)
+        if ok and expect == "REFUSE":
+            ok = digest(dst) == was
+        if ok and expect == "OK":
+            ok = node(dst, "PC-CAP").get("superseded_by") == "PC-CAP2"
+        print(f"{'ok  ' if ok else 'FAIL'}  [{expect:6}] {label}")
+        if not ok:
+            print("        " + out.strip().replace("\n", "\n        ")[:300])
+        return ok
+
+
 def _json_file(payload):
     """A durable JSON file for a `--values-json` case. Not deleted: the case names it by path and
     the runner reads it after this returns, so a context-managed temp would be gone by then."""
@@ -2613,7 +2651,10 @@ R = [
     # happened, and an orchestrator and a proof lens both believed the tree over the timestamps.
     case("supersede does not rewrite a COMPLETE node's blocker history", "OK",
          "supersede", "--id", "PC-B1", "--onto", "PC-B2",
-         pre=[("block", "--id", "PC-P0", "--on", "PC-B1"),
+         # PC-B1 already waits on PC-P0 in the fixture, so that edge goes first: the reverse edge
+         # this case needs would otherwise close a loop, which `block` refuses.
+         pre=[("unblock", "--id", "PC-B1", "--on", "PC-P0"),
+              ("block", "--id", "PC-P0", "--on", "PC-B1"),
               ("set", "--id", "PC-P0", "--field", "status", "--value", "in_progress"),
               ("outcome", "--id", "PC-P0", "--verdict", "supported", "--status", "complete",
                "--ts", "2026-09-10", "--evidence", "completed behind the original blocker")],
@@ -2625,6 +2666,40 @@ R = [
          "supersede", "--id", "PC-B1", "--onto", "PC-B2",
          pre=[("set", "--id", "PC-B2", "--field", "parent", "--value", "PC-B1")],
          after=lambda d: node(d, "PC-B2")["parent"] != "PC-B2"),
+
+    # --- THE CAP FIRES AN AUDIT BEFORE ANY SUCCESSOR (DL-292, DL-338). Superseding a capped
+    # planner straight onto a fresh lens pair restarts the circle under a new id. ---
+    capped_supersede("a planner refuted at round 2 REFUSES supersede with no audit on the root",
+                     "REFUSE", out_has="ROOT-CAUSE AUDIT"),
+    capped_supersede("a cas_audit comment on the root naming the planner admits the supersede",
+                     "OK", comments=[("cas_audit", "Root cause for PC-CAP: brief drift. "
+                                      "Recommend supersede with a repaired contract.")]),
+    capped_supersede("an audit naming only a LONGER sibling id does not clear the planner",
+                     "REFUSE", comments=[("cas_audit", "Root cause for PC-CAP2 only.")],
+                     out_has="ROOT-CAUSE AUDIT"),
+    capped_supersede("a comment naming the planner by any author but cas_audit does not clear it",
+                     "REFUSE", comments=[("orchestrator", "PC-CAP audited, supersede it.")],
+                     out_has="ROOT-CAUSE AUDIT"),
+    capped_supersede("a seal refuted at round 2 is gated the same way", "REFUSE", kind="seal",
+                     out_has="ROOT-CAUSE AUDIT"),
+    # CONTROLS: the gate is the cap's, so round one and non-planner kinds pass untouched.
+    capped_supersede("a planner refuted only at round 1 supersedes without an audit", "OK",
+                     twin="PC-CAP-plan-qa-falsification"),
+    capped_supersede("a build droplet with a failed round-2 lens is not audit-gated", "OK",
+                     kind="build"),
+
+    # --- A BLOCKER LOOP IS REFUSED AT THE WRITE. A node on one can never start, and the checker
+    # only reports it after the record already holds the edge. ---
+    case("a block that closes a two-node cycle is REFUSED and the tree is byte-identical",
+         "REFUSE", "block", "--id", "PC", "--on", "PC-plan-qa-proof",
+         out_has="closes a CYCLE: PC -> PC-plan-qa-proof -> PC", unchanged=True),
+    case("a block that closes a longer cycle names the whole loop", "REFUSE",
+         "block", "--id", "PC-P0", "--on", "PC-B2",
+         pre=[("block", "--id", "PC-B2", "--on", "PC-B1")],
+         out_has="closes a CYCLE: PC-P0 -> PC-B2 -> PC-B1 -> PC-P0", unchanged=True),
+    case("the same edge with no path back is accepted — the control", "OK",
+         "block", "--id", "PC-P0", "--on", "PC-B2",
+         after=lambda d: node(d, "PC-P0")["blocked_by"] == ["PC-B2"]),
 
     # --- `kind` REPAIR. Opened deliberately after a batch of twins was minted through the wrong
     # tool and landed as `build`; `kind` is not otherwise settable because a wrong value corrupts
