@@ -449,10 +449,26 @@ class BoardServer(ThreadingHTTPServer):
     # Without this a single held stream keeps the interpreter alive.
     daemon_threads = True
     allow_reuse_address = True
+    # Set by `make_server`; stopping it ends the record watcher.
+    stop_watch: threading.Event | None = None
+
+    def server_close(self) -> None:
+        if self.stop_watch is not None:
+            self.stop_watch.set()
+        super().server_close()
 
 
-def make_server(cascades_root: str, host: str, port: int, webroot: str) -> BoardServer:
-    return BoardServer((host, port), make_handler(cascades_root, webroot))
+def make_server(cascades_root: str, host: str, port: int, webroot: str,
+                watch_interval: float = 3.0) -> BoardServer:
+    """Build the server AND start its record watcher.
+
+    THE WATCHER BELONGS HERE, NOT IN `_main`: the `cascade serve` CLI calls this function
+    directly, so a watcher started only in this module's entry point never runs for the command
+    anyone actually types — measured, the stream stayed silent through a real record write.
+    """
+    srv = BoardServer((host, port), make_handler(cascades_root, webroot))
+    srv.stop_watch, _thread = watch_records(cascades_root, interval=watch_interval)
+    return srv
 
 
 def _main(argv: list[str]) -> int:
@@ -469,9 +485,9 @@ def _main(argv: list[str]) -> int:
     args = ap.parse_args(argv)
 
     host = "0.0.0.0" if args.lan else args.host
-    srv = make_server(args.cascades_root, host, args.port, args.webroot)
+    srv = make_server(args.cascades_root, host, args.port, args.webroot,
+                      watch_interval=args.watch_interval)
     shown = lan_ip() if args.lan else host
-    stop_watch, _watcher = watch_records(args.cascades_root, interval=args.watch_interval)
     _log(f"serving http://{shown}:{args.port} from {args.webroot}")
     _log(f"watching records every {args.watch_interval:g}s")
     try:
@@ -479,7 +495,6 @@ def _main(argv: list[str]) -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        stop_watch.set()
         shutdown_streams()
         srv.shutdown()
         srv.server_close()

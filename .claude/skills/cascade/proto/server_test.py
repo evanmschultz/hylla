@@ -448,6 +448,35 @@ def test_record_watch() -> None:
         check("the watcher stops when asked", not thread.is_alive(), "watcher outlived its stop")
 
 
+def test_make_server_starts_the_watcher() -> None:
+    """`make_server` is what the `cascade serve` CLI calls, so the watcher must start THERE.
+
+    Measured: with the watcher started only in this module's `_main`, a real record write through
+    `node.py` published nothing, because the CLI never runs `_main`.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "01-fixture").mkdir()
+        (root / "web").mkdir()
+        srv = server.make_server(str(root), "127.0.0.1", 0, str(root / "web"), watch_interval=0.05)
+        try:
+            check("make_server exposes a watcher stop", srv.stop_watch is not None,
+                  "no stop handle — the CLI path would run unwatched")
+            names = [t.name for t in threading.enumerate()]
+            check("make_server started the record watcher",
+                  "cascade-record-watch" in names, str(names))
+            sub = server._HUB.subscribe()
+            try:
+                (root / "01-fixture" / "C.json").write_text('{"id": "C"}', encoding="utf-8")
+                got = sub.q.get(timeout=3.0)
+                check("a write reaches the stream through make_server", got[1] == "board", str(got))
+            finally:
+                server._HUB.unsubscribe(sub)
+        finally:
+            srv.server_close()
+        check("server_close stops the watcher", srv.stop_watch.is_set(), "watcher left running")
+
+
 def main() -> int:
     _install_stubs()
     with tempfile.TemporaryDirectory() as tmp:
@@ -472,6 +501,7 @@ def main() -> int:
         test_comment_route(webroot)
         test_event_stream(webroot)
         test_record_watch()
+        test_make_server_starts_the_watcher()
 
     print(f"RESULT: {'FAIL' if FAILURES else 'PASS'}")
     if FAILURES:
