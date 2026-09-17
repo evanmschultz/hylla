@@ -42,6 +42,8 @@ STANDING = """{write}
 
 **DO NOT BIND A LISTENING SOCKET.** No HTTP server, no capture endpoint, no proxy — not even on loopback. macOS raises a Local Network privacy prompt on ANY bind, which interrupts the developer with a security decision they did not ask for and cannot evaluate out of context. Measured: a research agent stood up a loopback capture server and the prompt reached the developer as an apparent network scan. If a task seems to need one, STOP and report what you needed it for; the orchestrator either authorizes it explicitly or finds another instrument. Running a test suite that binds its own port is different and is fine — this is about servers YOU write.
 
+**WHO YOU ADDRESS (DL-337).** A comment you need answered goes to the ORCHESTRATOR (`--receiver orch`), who rules it or takes it over. Address the developer (`--receiver evan`) ONLY for a product-direction fork the documents leave genuinely open AND on which you can state options but no recommendation, a destructive or outward action, or a cost he must accept. A report, a repair ledger, an owed-edit list or a question with a recommendation is NEVER his; everything he sees costs him a decision he did not need to make.
+
 **GRAPHIFY-FIRST IS A HARD RULE (HYLLA.md §7).** Before reading source, LOCATE with `graphify query "<question>"`, `graphify path <a> <b>` or `graphify explain <symbol>` against `graphify-out/graph.json`, then read the real bytes — the graph augments, never replaces them. Report how many graphify calls you made; zero is a process violation that voids the result. Cascade records are NOT in the graph by design, and `docs/cascades/` is gitignored, so `rg` needs `--no-ignore` to see them.
 
 Line numbers in this brief are HINTS to RE-DERIVE, never facts."""

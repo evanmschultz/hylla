@@ -120,11 +120,14 @@ def _escalations(cascade: str, recs: dict[str, Record]) -> list[dict[str, str]]:
         # withdraw ANY ask addressed to the developer: routing what reaches him is the
         # orchestrator's job, and an agent's ask he never needed to see is the orchestrator's to
         # take over.
+        # AN UNROUTED ESCALATION IS ADDRESSED TO THE ORCHESTRATOR. Routing is the orchestrator's
+        # job, so a flag with no receiver waits on him and his reply closes it; it never reaches the
+        # developer's strip on its own.
         open_ask: dict[str, Any] | None = None
         for c in comments:
             author = _principal(c.get("author"))
             receiver = _principal(c.get("receiver"))
-            if open_ask is not None and author == _principal(open_ask.get("receiver")):
+            if open_ask is not None and author == (_principal(open_ask.get("receiver")) or "orch"):
                 open_ask = None
             if receiver and author == receiver:
                 # Addressed to oneself is never an ask; nobody else is waiting.
@@ -141,7 +144,7 @@ def _escalations(cascade: str, recs: dict[str, Record]) -> list[dict[str, str]]:
         # knowing the three spellings of the developer or the two of the orchestrator.
         out.append({"cascade": cascade, "id": nid, "title": str(rec.get("title") or ""),
                     "receiver": str(open_ask.get("receiver") or ""),
-                    "principal": _principal(open_ask.get("receiver")),
+                    "principal": _principal(open_ask.get("receiver")) or "orch",
                     "author": str(open_ask.get("author") or ""),
                     "escalate": "yes" if open_ask.get("escalate") else "no",
                     "body": str(open_ask.get("body") or ""), "ts": str(open_ask.get("ts") or "")})

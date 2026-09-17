@@ -87,6 +87,11 @@ def fixtures(root: str) -> None:
         {"ts": "2026-06-08T00:00:00Z", "author": "cas_rs_plan", "body": "evan, which home?", "receiver": "evan"},
         {"ts": "2026-06-08T01:00:00Z", "author": "cas_fe_plan", "body": "nothing", "receiver": "cas_fe_plan"},
     ])
+    # An unrouted flag waits on the orchestrator and his reply closes it.
+    write(esc, "R-7", comments=[
+        {"ts": "2026-06-09T00:00:00Z", "author": "builder", "body": "help", "escalate": True},
+        {"ts": "2026-06-09T01:00:00Z", "author": "orch", "body": "routed, done"},
+    ])
     # Answered WITH a new ask back: the thread flips to the other party rather than closing.
     write(esc, "R-2", comments=[
         {"ts": "2026-06-01T00:00:00Z", "author": "orch", "body": "do you want this?",
@@ -154,6 +159,10 @@ def run(root: str) -> None:
           not any(e["id"] == "R-4" for e in esc), json.dumps([e["id"] for e in esc]))
     check("orch -> orch withdraws an agent's ask addressed to the developer",
           not any(e["id"] == "R-5" for e in esc), json.dumps([e["id"] for e in esc]))
+    check("an unrouted flag is the orchestrator's and his reply closes it",
+          not any(e["id"] == "R-7" for e in esc), json.dumps([e["id"] for e in esc]))
+    check("an unrouted flag carries principal orch, never the developer",
+          all(e["principal"] == "orch" for e in esc if e["receiver"] == ""), json.dumps(esc))
     check("a third party addressing itself withdraws nothing",
           any(e["id"] == "R-6" and e["principal"] == "evan" for e in esc), json.dumps([e["id"] for e in esc]))
     r2 = next((e for e in esc if e["id"] == "R-2"), None)
