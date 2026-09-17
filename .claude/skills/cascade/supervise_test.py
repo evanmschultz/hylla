@@ -137,6 +137,33 @@ with tempfile.TemporaryDirectory() as tmp:
     if alive(target_gc):
         os.kill(target_gc, signal.SIGKILL)
 
+from supervise import reap_leftovers  # noqa: E402
+
+# A FINISHED LEADER CAN LEAVE ITS GROUP BEHIND: the orphan must die before the slot is reused.
+with tempfile.TemporaryDirectory() as tmp:
+    pf = os.path.join(tmp, "o.pid")
+    leader = subprocess.Popen(["/bin/sh", "-c", f"sleep 300 & echo $! > {pf}"],
+                              start_new_session=True, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    leader.wait()
+    for _ in range(50):
+        if os.path.exists(pf) and open(pf).read().strip():
+            break
+        time.sleep(0.1)
+    orphan = int(open(pf).read().strip())
+    _, keep_gc = grandchild_job("KEEP", os.path.join(tmp, "k.pid"), True)
+    # POSITIVE CONTROL: the orphan outlived its exited leader, so there is something to reap.
+    checks.append(("a finished leader leaves its background child running", alive(orphan)))
+    emptied = reap_leftovers(leader.pid, grace=2)
+    time.sleep(0.2)
+    checks.append(("reap_leftovers kills a finished job's orphaned group",
+                   emptied and not alive(orphan)))
+    checks.append(("reap_leftovers leaves another group alone", alive(keep_gc)))
+    checks.append(("reap_leftovers on an empty group reports empty", reap_leftovers(leader.pid, grace=1)))
+    for p in (orphan, keep_gc):
+        if alive(p):
+            os.kill(p, signal.SIGKILL)
+
 # A REPAIR BRIEF CARRIES THE WHOLE REFUTATION. The BLOCKING lines sit after the lens preamble, so
 # the observable is a marker placed past any plausible prefix cut.
 from supervise import refutation_block, sibling_lens  # noqa: E402

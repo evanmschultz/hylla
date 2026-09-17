@@ -192,6 +192,33 @@ def reap(jobs, grace=REAP_GRACE_SECONDS):
     return [j.node for j in live]
 
 
+def reap_leftovers(pgid, grace=REAP_GRACE_SECONDS):
+    """Kill what a FINISHED job left in its process group; True when the group is empty.
+
+    The leader exiting does not end the group: an agent's background tool shell outlives it and keeps
+    writing into the mutation copy, which the pool then hands to the next lens.
+    """
+    def alive():
+        try:
+            os.killpg(pgid, 0)
+            return True
+        except (ProcessLookupError, PermissionError):
+            return False
+    if not alive():
+        return True
+    os.killpg(pgid, signal.SIGTERM)
+    deadline = time.time() + grace
+    while time.time() < deadline and alive():
+        time.sleep(0.2)
+    if alive():
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        time.sleep(0.2)
+    return not alive()
+
+
 class Interrupted(Exception):
     pass
 
@@ -1181,7 +1208,13 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                     if d and os.path.isdir(d):
                         shutil.rmtree(d, ignore_errors=True)
                 if j.slot and SLOT_POOL is not None:
-                    SLOT_POOL.release(j.slot)
+                    # A slot whose group will not die stays out of the pool: handing it on is the
+                    # cross-lens contamination the slot exists to prevent.
+                    pgid = getattr(j.proc, "pid", None)
+                    if pgid is None or reap_leftovers(pgid):
+                        SLOT_POOL.release(j.slot)
+                    else:
+                        row["slot_withheld"] = f"process group {j.proc.pid} survived SIGKILL"
                 if state_ == "escalate":
                     row["model_escalation"] = why_
                     if j.spec:
