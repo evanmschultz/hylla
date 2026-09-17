@@ -818,7 +818,9 @@ BANNED[1]: "NEVER haiku or luna, including as the CLI's background helper model 
   reconciliation rides with the next code wave and NEVER triggers a full Rust/hosted-CI cycle by
   itself. Stop earlier ONLY for: design fork docs cannot resolve · hard blocker ·
   destructive/outward action outside the approved flow · QA verdict needing human ruling. WF-4
-  G12 = mandatory stop + major handoff; NEVER auto-advance past it.
+  G12 = mandatory stop + major handoff; NEVER auto-advance past it. **A fork the orchestrator can
+  state a recommendation on is the ORCHESTRATOR'S to rule, marked on the record; it reaches the
+  developer only when options exist and no recommendation does (DL-337 item 10).**
 - Adversarial review = parallel pair (proof ∥ falsification) after EVERY dispatch. Self-reported
   "pass" is not authoritative: parent verifies real bytes, diffs, named test/probe output;
   missing required edits/tests = did not happen → re-dispatch. Zero graphify-first calls =
