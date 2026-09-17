@@ -212,8 +212,16 @@ def refutation_block(recs, twin_id):
     body = max((e for e in ev if isinstance(e, str)), key=len, default="").strip()
     if not body:
         body = "(the lens recorded no evidence text — read its record before repairing anything)"
-    return (f"\n\nREFUTING LENS: {twin_id}. Its full verdict follows; every BLOCKING and MAJOR in it "
-            f"is in scope.\n----- BEGIN VERDICT -----\n{body}\n----- END VERDICT -----")
+    # ONLY BLOCKING IS REPAIRED AT PLAN TIME (DL-237 part 1). Repairing every MAJOR grew each contract
+    # round over round and handed the next lens a larger ungraded surface — measured in five capped
+    # cascades. A lens's proposed wording is an ungraded claim, not a contract to paste.
+    return (f"\n\nREFUTING LENS: {twin_id}. Its full verdict follows. Only its BLOCKING findings are in "
+            f"scope: repair each on EVERY field and record that carries the claim (title, objective, "
+            f"acceptance, validation_plan, unknowns, context_blocks labels), never only the one quoted. "
+            f"MAJOR and MINOR findings go into unknowns as ROUTED-TO-BUILD, not into acceptance. A "
+            f"wording or shape the lens proposes is an UNGRADED claim: re-derive it at bytes before "
+            f"adopting it, and name any adopted text in unknowns for the next grader."
+            f"\n----- BEGIN VERDICT -----\n{body}\n----- END VERDICT -----")
 
 
 def pending_work(bucket, nid, item, launched):
