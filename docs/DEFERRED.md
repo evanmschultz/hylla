@@ -21,7 +21,7 @@ roadmap[22]{id,what,why_deferred,unblocked_by}:
   RM10,"db sharding / multi-db files — LOCAL AND ORG BOTH (dev-ruled 2026-09-12: sharding is a declared OPTION for LOCAL use, not only an org-scale concern; a personal corpus may outgrow one file and must shard without moving to a server)","ALL four index mechanisms single-file-assuming today (FTS5 bm25 non-comparable across files, per-file ANN, BFS stops at shard boundary, per-file snapshot monotonicity) — cross-cutting redesign not adapter tweak. THE MVP OBLIGATION IS FORWARD-COMPATIBILITY, NOT SHARDING: MVP ships single-file, but must not bake in assumptions that make the redesign a rewrite. Four named constraints, each falsifiable against MVP code — (a) the storage TRAIT must express traversal as a SET-BASED/k-hop operation, because `EdgeQuery.from` being a single `Option<NodeId>` makes a frontier expansion INEXPRESSIBLE and forces every caller to fetch-and-loop, a shape that survives any engine port; (b) no caller may assume ONE writer, ONE file or free transactions — `apply_cas`'s contract naming `BEGIN IMMEDIATE`, and the ConceptMutation predicate requiring zero live `expresses` edges across the ENTIRE database inside the write txn, are the two that force a distributed transaction; (c) the partition key must be the `(artifact_id, branch)` pair already carried by `ArtifactRef`, and nothing may depend on cross-artifact atomicity that key cannot give; (d) ranking must not assume globally comparable scores — FTS5 bm25 is not comparable across files, so a blend that silently compares them breaks at the first shard","post-MVP redesign unit; Q-future: cross-shard embedding+graph indexing. The forward-compat constraints (a)-(d) are MVP-BINDING and are the cheap half — none requires sharding to land, each is a defect if violated now"
   RM11,"NebulaGraph adapter","community v3.8.0 lacks native vector+FTS (v5 = Enterprise-only), server-only cluster breaks embedded/no-Docker tenet, nGQL has no transactions (apply() atomicity), Rust clients stale","nebula community reaching vector/FTS/txn parity OR product need; seam guard held NOW (no libsql-FTS5/transaction assumptions in callers)"
   RM12,"concept-mapping + weight refinement loop","continual-improvement track, not a shippable unit","post-MVP cadence"
-  RM13,"mobile app + rmux/tmux over ssh (tailscale)","depends on stable desktop MVP + api surface","MVP shipped"
+  RM13,"rmux/tmux over ssh (tailscale) — the MOBILE APP half is PROMOTED INTO MVP by DL-340 and no longer waits here","depends on stable desktop MVP + api surface","MVP shipped"
   RM14,"fuller version-ordering algorithm for CODE (dev 2026-07-13): detect the scheme the code ACTUALLY uses — semver when present, but NEVER force semver onto non-semver code (calver, editions, plain tags); ordering algos per scheme — community input explicitly invited (this is where the community RFC lands)","MVP bit-pack suffices for semver release ordering; per-scheme detection + full precedence (prerelease chains, build metadata) needs its own design track","V-units shipped + community RFC"
   RM15,"back-in-time/go-back ingest of older versions writ large (relaxes SPEC §3.7 forward-only; SPEC §12.20 = the SPEC-side carrier)","forward-only + as_of time-travel reads cover MVP; retro-ingest needs snapshot-allocation + window-rewrite design","dedicated design unit post-MVP"
   RM16,"external-commit detection/reconcile (commits made outside hylla_gdd_commit) + optional 'hylla gdd install-hooks' pre-commit guard (defense-in-depth, SPEC §12.21)","MVP REQUIRES only the ingest reconcile path to refuse on working rows — fail-loud report, no auto-clean (DL-234, SPEC INV-077; the shipped pipeline still deletes them, which is owed as a code fix); proactive detection = roadmap","post-MVP; watcher overlaps SPEC §12.15"
@@ -1359,3 +1359,50 @@ tier in the gate.
 
 **Falsifiable:** a staleness check that mutates a manifest rather than reporting; a compiled notion of
 "current" a user cannot override by declaration; this shipping before the definition substrate exists.
+
+## RM39 · DESKTOP SHELL DEFECTS FOUND BY DOGFOODING THE APP (dev-observed 2026-09-17)
+
+Found within the first hour of running the app as the developer's daily terminal. None blocks
+dogfooding; all are real and must not be lost.
+
+1. **A terminal font name that matches nothing FAILS SILENTLY.** `src/lib/fonts.ts`
+   `resolveFontFamily` quotes the user's family and appends a fallback chain, so an unmatched name
+   renders the fallback with no signal. Measured: macOS registers `IosevkaTerm Nerd Font Mono`, the
+   developer entered the abbreviation `IosevkaTerm NFM` that Ghostty accepts, and the app silently
+   used JetBrains Mono — indistinguishable from the setting not saving. **Against NO SILENT
+   anything:** the setting surface must report that a family did not resolve, and should offer the
+   families actually installed.
+2. **Copy plays the system error sound** on the copy shortcut, so a successful copy sounds like a
+   failure.
+3. **The sidebar is only a file browser plus source control.** It owes: TWO independent sidebars,
+   each movable to either side.
+4. **The sidebar opened on the bare orchestration root while the terminal was at `~`.** It followed
+   later when the shell moved into the worktree. The initial root is derived from something other
+   than the terminal's actual cwd, and the two must agree at first paint.
+
+## RM40 · A PROJECTS SIDEBAR THAT LAUNCHES AND WATCHES ORCHESTRATORS (dev-ruled 2026-09-17)
+
+**The shape the desktop app is aiming at, recorded now so the sidebar work is not designed twice.**
+Built for Claude Code FIRST, as the harness we actually run.
+
+1. **A PROJECTS list in the sidebar.** The user creates a project; it expands like a file tree into
+   the ORCHESTRATORS and branches running under it, with live state.
+2. **A META-ORCHESTRATOR LAUNCHES ORCHESTRATORS.** The user tells it to start work on a new branch;
+   through MCP that mints the branch, opens a new terminal instance, and auto-launches an
+   orchestrator there with its directive and pointers to the files and records it needs.
+3. **ORCHESTRATORS TALK TO EACH OTHER THROUGH THE KANBAN, over MCP**, exactly as agents already talk
+   to agents. No side channel, no private protocol — the board is the medium.
+4. **WHY IT BELONGS TO THE PRODUCT, not to scripts:** this is the declared-workflow substrate doing
+   its own job. A compiled notion of "project", "orchestrator" or "branch" would violate §1 the same
+   way a compiled workflow does; each is a user declaration the engine enforces.
+
+**Unblocked by:** the workflow engine's spawn path having a production caller (the harness is built
+and unplugged), plus the MCP surface for branch and terminal creation.
+
+## RM41 · HARVEST UPSTREAM TERAX FIXES WITHOUT LOSING OUR OVERRIDES (dev-ruled 2026-09-17)
+
+`app/` forks terax v0.8.5. Upstream has moved, and some defects we are living with are likely fixed
+there. **A research pass compares upstream's current tree against our fork and reports, per change,
+what it fixes and whether it collides with a Hylla override** — branding, data-dir resolution, the
+Hylla graph and kanban surfaces, capability wiring. **Adoption is SELECTIVE and per-change; a blanket
+merge would silently revert our own work**, which is the entire risk this entry exists to name.

@@ -13369,3 +13369,61 @@ A code node reaching an embedding-enabled path in a mode that PROMISED it a summ
 4. **Closure is still whole-cascade:** the cascade root completes only when every segment's children complete; a segment building early does not relax that.
 
 *Falsifiable: a builder dispatched whose containing segment seal has not passed; a segment seal passing while a current-round plan-QA twin inside its scope is pending or refuted; a droplet contained by two segment seals, or by none while segment seals exist.*
+
+## DL-340 · HYLLA MOBILE IS MVP, IT IS A TAURI SHELL, AND USER-BUILT CLIENT APPS RUN INSIDE IT (dev-ruled 2026-09-17)
+
+**PROMOTES `docs/DEFERRED.md` RM13 ("mobile app", gated on "MVP shipped") into MVP scope, and supersedes that gate.** Dogfooding put the developer away from the desk while Hylla runs work he must watch and answer; a viewer he can carry is what makes the orchestration usable, so it stops waiting on the desktop being finished.
+
+1. **THE MOBILE APP IS A TAURI v2 SHELL, not a native-screens client.** The requirement is a host that loads pages served by the user's own machine, grants them native capability, and lets the user build new surfaces WITHOUT shipping new phone code. That is a webview plus a declared capability bridge over a Rust core — the same shape as the desktop app and the same DECLARE-AND-ENFORCE rule as §1. A SwiftUI-only client was rejected: it would grow a private bridge and duplicate the desktop's views.
+2. **NATIVE CAPABILITY IS A DECLARED PLUGIN, NEVER COMPILED-IN BEHAVIOUR.** Apple Pencil inking, notifications and any other device surface reach a page ONLY as a capability its manifest declares and the shell enforces. Web pointer events already carry pressure and tilt; system-grade inking needs a Swift plugin, and that plugin is still reached by declaration.
+3. **TWO EDITIONS, ONE CODEBASE: full and lite.** Lite is the same shell with a narrower declared capability set — it RUNS existing client apps and cannot author or edit them. The split is a declaration, never a fork.
+4. **A USER-BUILT CLIENT APP IS ITS OWN PROJECT, NOT PART OF HYLLA.** The user creates a directory, usually version controlled, and writes the whole thing themselves; Hylla may help build it but nothing requires that. Hylla Mobile is the CLIENT that runs it, and Hylla the product is the data and process substrate behind it. Such an app reaches Hylla data only through a SCOPED, PINNED query surface (artifact, branch, snapshot/version as fixed arguments — the lagom authority model), never raw storage.
+5. **HYLLA OWES PUSH TO THE DEVICE.** A user must be able to leave a running process, use another app, and be told when that process needs them, then switch back. The engine already owes typed run events (DL-311); mobile delivery is the missing leg and is MVP with the shell.
+6. **The first client app we build ourselves is a LEARNING APP over an ingested corpus**, in its own repository, serving as the worked example and the proof that the contract is sufficient.
+
+**OPEN, each owed its own ruling and NOT settled here:** the NAME for these user-built apps ("artifact" is taken and inexact); the delivery route for notifications (Apple's push service needs a paid account, a key, and an outward network hop, against the standing never-publish rule); the trust boundary for user-authored pages running with real device capability; and offline/local-cache behaviour when the user's machine is unreachable.
+
+*Falsifiable: a compiled-in capability a client app cannot be denied by declaration; a client app reaching corpus data without a pinned scope; lite and full diverging into separate codebases; a mobile build shipping native code per user-authored app.*
+
+## DL-341 · THE VECTOR INDEX AND THE EMBEDDING WIDTH ARE DECLARATIONS, NOT COMPILED DEFAULTS (dev-ruled 2026-09-17)
+
+**A §1 HARDCODES-NOTHING violation, found by dogfooding.** Measured on `crates/hylla-log` at `embedding_dim=1536`: 581 nodes, 202 embeddings, **68.3 MB** of corpus — of which `dbstat` attributes **61.8 MB (97%) to `node_embeddings_vec_idx_shadow`** and 1.6 MB to the embeddings themselves. That is ~306 KB of index per 6 KB vector. Extrapolated over this repository the full-corpus run reached **25 GB** before it was stopped.
+
+1. **CAUSE, byte-verified:** every index creation site in `crates/hylla-storage-libsql/src/vector.rs` emits the bare `libsql_vector_idx(embedding)` form with NO parameters, so libsql applies its defaults — `max_neighbors` defaults to about `3*sqrt(dim)` (~117 neighbours at 1536) and neighbour vectors are stored UNCOMPRESSED. Turso documents `compress_neighbors` (float16/float8/int8/1-bit) and `max_neighbors` as index arguments, reporting ~3x space reduction from compression alone and ~8x from compression plus `max_neighbors=20`.
+2. **`compress_neighbors` and `max_neighbors` MUST be user declarations**, resolved like `embedding_dim` already is, never compiled constants. A recall/space trade-off the user cannot state is exactly the compiled policy §1 forbids, and here it decides 97% of corpus size.
+3. **THE PROVIDER `dimensions` REQUEST FIELD IS ALSO MISSING.** `crates/hylla-llm/src/openai_compat.rs` carries no `dimensions` field, so a model that can emit a narrower vector (text-embedding-3-small emits 512 or 1024 on request) cannot be asked for one; declaring a smaller `embedding_dim` would simply fail the width check. The declaration must reach the wire.
+4. **Neither default is wrong because its VALUE is wrong** — a fresh corpus may legitimately want maximum recall. They are wrong because no declaration can override them.
+
+*Falsifiable: an index created with parameters the user did not declare; a declared `compress_neighbors`/`max_neighbors`/`dimensions` that does not reach the DDL or the request body; a corpus whose index cost is not derivable from its declaration.*
+
+## DL-342 · MOBILE NOTIFICATIONS ARE FOREGROUND-ONLY AT MVP; THE OFFLINE CACHE IS A DECLARED LOCAL REPLICA (dev-ruled 2026-09-17)
+
+**Narrows DL-340 item 5 and settles its offline question.**
+
+1. **Notifications are delivered only while the client app is OPEN.** Apple's push service, a paid account and an outward network hop are NOT taken at MVP. When Hylla's own apps ship on the App Store, push is revisited with that account.
+2. **A LOCAL REPLICA IS THE OFFLINE STORY, and it is the user's choice.** The device may hold a copy of a corpus libsql database, so a client app keeps working with its data when the desktop is unreachable. Syncing two libsql databases between desktop and device is therefore an owed capability, not an accident.
+3. **WHAT OFFLINE CANNOT DO IS STATED, never papered over:** harness-spawned agent conversation needs the desktop, and a corpus the user did not replicate is simply absent. A user who wants chat while the desktop is down declares their own route to a model — that is their declaration, and Hylla enforces it like any other.
+4. **We ship TEMPLATES for both shapes** — a client app over a replicated corpus, and one over a user-declared remote route — as worked examples rather than prose.
+
+*Falsifiable: a background push path shipped at MVP; an offline claim for a corpus never replicated; a compiled-in model route used when the desktop is unreachable.*
+
+## DL-343 · A USER-BUILT CLIENT APP IS AN APPLET (dev-ruled 2026-09-17)
+
+**Closes the naming question DL-340 left open.** Offered app / applet / duk / station, the developer chose **applet**.
+
+1. **APPLET is the term, everywhere** — records, docs, tool names, the manifest, error text. It names both halves of what the thing is: a small program, and one that cannot run outside a host that grants it capability.
+2. **`artifact` is NOT available** and must never be reused for this: it is the harness/UI sense already in play, and `skill`, `workflow`, `lens`, `node`, `seal` and `workbench` are likewise taken by existing vocabulary.
+3. **An applet is its own project** (DL-340 item 4) — usually a directory under version control, authored by the user, running against a pinned corpus scope. Hylla Mobile is the host; Hylla the product is the substrate. Ours are examples, never a framework the user must adopt.
+
+*Falsifiable: user-built client apps called anything else in a shipped surface; `artifact` reused for an applet.*
+
+## DL-344 · NO `terax` IN CODE; THE NAME LIVES IN THE LICENCE AND IN OUR THANKS (dev-ruled 2026-09-17)
+
+`app/` is a hard fork of terax v0.8.5, vendored under Apache-2.0 with its LICENCE kept. The name currently appears across the shipped surface — settings keys, store filenames, keychain service, event names, injected shell-script names, user-visible strings.
+
+1. **NO `terax` ANYWHERE IN CODE OR IN A USER-VISIBLE SURFACE.** Identifiers, settings keys, store files, event names, service constants, window titles, log prefixes: all become Hylla's.
+2. **THE NAME STAYS EXACTLY TWO PLACES:** `app/LICENSE` and the attribution it requires, and our own documentation, where we CREDIT the terax authors by name and thank them for open-sourcing work this good. That thanks is a requirement of this ruling, not a courtesy line.
+3. **RENAMING A PERSISTED KEY MIGRATES ITS VALUE.** Settings, sessions, spaces and keychain entries already exist on the developer's machine under the old names; a rename that silently drops them is a data loss this ruling forbids. Each rename either migrates on read or is deferred with the reason stated.
+4. **Do it in ONE sweep per surface, not opportunistically**, so a half-renamed tree never has two spellings of the same key.
+
+*Falsifiable: `terax` in any shipped identifier, key, filename or user-visible string once this lands; a rename that abandons an existing persisted value; documentation that vendors the fork without crediting and thanking its authors.*
