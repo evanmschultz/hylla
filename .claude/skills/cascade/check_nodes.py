@@ -721,6 +721,11 @@ def rule_blocker_is_not_terminal(nid, n):
     for dep in n.get("blocked_by", []):
         if dep in nodes and nodes[dep].get("discharged"):
             continue
+        # A LENS ON A SUPERSEDED TARGET GRADES A RETIRED CONTRACT: the successor carries its own
+        # twins, so this one is history that was never going to run, not a stranded node.
+        if (dep == n.get("target_id") and str(n.get("kind", "")).startswith("qa")
+                and nodes[dep].get("superseded_by") in nodes):
+            continue
         if dep in nodes and nodes[dep].get("status") == "failed":
             problems.append(
                 f"{nid}: blocked_by {dep!r}, which is FAILED and therefore terminal — this node "

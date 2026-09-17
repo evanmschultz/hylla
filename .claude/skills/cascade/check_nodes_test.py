@@ -2231,6 +2231,15 @@ RESULTS = [
                                           "residual": "no lens has re-graded the tree"}))),
                     complete("PC-SEAL.json")(d)),
          needle="seal is COMPLETE while"),
+    # A LENS ON A SUPERSEDED TARGET is history the successor's own twins replace. POSITIVE CONTROL
+    # first: a failed target with NO successor still strands its twin.
+    case("[SUPERSEDED-TARGET] a twin on a failed, unsucceeded target still reports", "RED",
+         lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__("status", "failed")),
+         needle="PC-B1-build-qa-proof: blocked_by 'PC-B1', which is FAILED"),
+    case("[SUPERSEDED-TARGET] a twin on a superseded target is not reported", "RED",
+         lambda d: edit(d, "PC-B1.json", lambda n: (n.__setitem__("status", "failed"),
+                                                   n.__setitem__("superseded_by", "PC-B2"))),
+         absent="PC-B1-build-qa-proof: blocked_by 'PC-B1', which is FAILED"),
     # A COMPLETE NODE WAS NEVER WAITING TO START, so "can never start" is false about it. Its edge to
     # a failed record is history (a finished twin bound to the superseded target it graded), and the
     # ordering defect, if any, is the complete-before-blocker rule's to report — which still fires.

@@ -858,9 +858,24 @@ def plan_work(dirs, only, recs_by_dir):
                 rows.append((d, bucket, item[0], item))
         for nid, why in buckets["stuck"]:
             rows.append((d, "stuck", nid, why))
+        # AN AUDIT ALREADY ON THE ROOT ENDS THE CAP'S DISPATCH: re-auditing per run spends a second
+        # audit on the same cause. The node then waits on the orchestrator applying that audit's
+        # disposition, read from the same evidence `node.py supersede` accepts.
+        audited = audited_ids(recs)
         for item in buckets["capped"]:
-            rows.append((d, "capped", item[0], item))
+            rows.append((d, "audited" if item[0] in audited else "capped", item[0], item))
     return rows
+
+
+def audited_ids(recs):
+    """Ids named, as whole tokens, by a `cas_audit` comment on a live cascade root."""
+    roots = [n for n in recs.values()
+             if n.get("structural_type") == "cascade" and not n.get("superseded_by")]
+    bodies = [c["body"] for r in roots for c in r.get("comments") or []
+              if isinstance(c, dict) and c.get("author") == "cas_audit"
+              and isinstance(c.get("body"), str)]
+    return {nid for nid in recs
+            if any(re.search(rf"(?<![\w-]){re.escape(nid)}(?![\w-])", b) for b in bodies)}
 
 
 def tree_lines():
@@ -951,6 +966,7 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                 and not routing.is_root(recs_by_dir[d_].get(n, {})) and n not in BIG_NODES),
             "planner_launches": dict(PLANNER_LAUNCHES),
             "needs_human": [{"bucket": b, "node": n} for _d, b, n, _x in halting],
+            "audited_awaiting_orchestrator": sorted(n for _d, b, n, _x in rows if b == "audited"),
             "stop_reason": stop_reason,
             "model_escalation": escalation,
             # WHY SOMETHING ACTIONABLE DID NOT LAUNCH. Without this a crate-conflict deferral is
@@ -1331,10 +1347,12 @@ if __name__ == "__main__":
         if not os.path.isdir(a):
             die(f"{a} is not a directory")
     scratch = os.environ.get("CASCADE_SCRATCH") or ""
-    if not dry and not os.path.isdir(scratch):
-        die("CASCADE_SCRATCH must name an existing directory (briefs and captures land there)")
+    # A DRY RUN NEEDS IT TOO: it renders every brief and writes the status file, and without scratch
+    # the renders all refuse (reading as failed dispatches) while the status file lands in the CWD.
+    if not os.path.isdir(scratch):
+        die("CASCADE_SCRATCH must name an existing directory (briefs, captures and status land there)")
     # SCRATCH, NEVER THE CASCADE DIR, AND NEVER A CALLER-NAMED PATH: a status file beside the records
     # is a second writer into the one directory only node.py may write.
-    status = os.path.join(scratch or ".", f"supervise-status-{os.getpid()}.json")
+    status = os.path.join(scratch, f"supervise-status-{os.getpid()}.json")
     print(f"status: {status}", flush=True)
     raise SystemExit(supervise(argv, scratch, status, maxc, only, dry, cycles))
