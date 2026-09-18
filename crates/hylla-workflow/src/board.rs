@@ -223,6 +223,7 @@ mod tests {
             step_key: Some(step.into()),
             name,
             payload: json!({}),
+            caused_by: None,
         }
     }
 
@@ -264,6 +265,7 @@ mod tests {
             step_key: None,
             name,
             payload: json!({}),
+            caused_by: None,
         };
         let evs = vec![
             run_ev("01", EventName::RunStarted),

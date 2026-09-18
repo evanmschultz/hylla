@@ -1329,6 +1329,7 @@ mod tests {
             step_key: Some("root/a".into()),
             name: name.into(),
             payload,
+            caused_by: None,
         }
     }
 
