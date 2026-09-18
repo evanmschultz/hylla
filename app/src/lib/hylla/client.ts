@@ -31,6 +31,7 @@ import type {
   HarnessProfile,
   IngestRequest,
   IngestSummary,
+  KanbanBoard,
   ModelSettingWire,
   NodeDetail,
   NodeId,
@@ -252,6 +253,11 @@ export interface HyllaClient {
     runId?: string;
     limit?: number;
   }): Promise<WorkflowEventPage>;
+  /**
+   * The kanban board read from the work graph, columns from the declaration in
+   * declared order.
+   */
+  kanbanBoard(): Promise<KanbanBoard>;
 }
 
 /**
@@ -544,6 +550,13 @@ class HyllaTransportClient implements HyllaClient {
         limit: opts?.limit === undefined ? undefined : String(opts.limit),
       },
     });
+  }
+
+  async kanbanBoard(): Promise<KanbanBoard> {
+    const t = this.transport;
+    return t.kind === "tauri"
+      ? tauriInvoke("hylla_kanban_board")
+      : httpRequest(t.baseUrl, "/kanban_board");
   }
 }
 

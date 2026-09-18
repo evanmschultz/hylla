@@ -1,20 +1,15 @@
 /**
- * Kanban board UI (K8) — the live view over the durable workflow-event log.
- * Mounts from `main.tsx` (kanban.html window); rests entirely on
- * {@link useWorkflowEvents} (K7 poller) + the pure {@link foldBoard}/{@link deriveRuns}
- * projections (K3 board.ts), so the board is REBUILT FROM EVENTS on the FE with
- * zero backend fold state (board.rs:4-6 designed structure).
+ * Kanban board UI. Mounts from `main.tsx` (kanban.html window). The board is a
+ * projection of the work graph ({@link useKanbanBoard}, DL-336) with columns
+ * taken from the declaration (DL-312); run lifecycle status comes from the
+ * durable event log ({@link useWorkflowEvents}), since the run node carries none.
  *
- * WHY a run selector THEN a per-run board: `step_key` is unique only WITHIN a run
- * (board.rs:114-117), so folding must be pre-scoped to ONE run — the poller's
- * {@link UseWorkflowEvents.boardFor} filters by `run_id` before folding, and this
- * component never folds across runs. Selecting a run re-scopes the fold; it can
- * never bleed another run's cards in.
+ * WHY a run selector THEN a per-run board: `step_key` is unique only WITHIN a
+ * run, so the strip shows ONE run's cards and never bleeds another run's in.
  *
- * ERROR SURFACE (HYLLA.md §9): a rejected poll (backend unreachable) drives the
- * hook's retained `error`, rendered as a `[role="alert"][data-tone="error"]`
- * banner — never console-only. The poller keeps retrying underneath, so the
- * banner clears itself on the next successful poll without a reload.
+ * ERROR SURFACE (HYLLA.md §9): a rejected poll on either feed renders as a
+ * `[role="alert"][data-tone="error"]` banner — never console-only. The pollers
+ * keep retrying, so the banner clears itself on the next successful poll.
  */
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -29,7 +24,9 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import type { HyllaClient } from "@/lib/hylla";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
-import { type Column, KANBAN_COLUMNS, type RunStatus } from "./board";
+import type { RunStatus, RunSummary } from "./board";
+import { KanbanBoardView } from "./KanbanBoardView";
+import { useKanbanBoard } from "./useKanbanBoard";
 import { useWorkflowEvents } from "./useWorkflowEvents";
 
 /** Short, stable run-id suffix (last 6 chars) — disambiguates duplicate
@@ -46,19 +43,6 @@ function startedAtLabel(startedTsMs: number): string {
     ? new Date(startedTsMs).toLocaleTimeString()
     : "";
 }
-
-/** Human labels for the eight {@link KANBAN_COLUMNS} wire tokens (display only —
- * the `[data-column]` attribute always carries the stable snake_case token). */
-const COLUMN_LABELS: Record<Column, string> = {
-  backlog: "Backlog",
-  ready: "Ready",
-  running: "Running",
-  blocked: "Blocked",
-  waiting_on_human: "Waiting on human",
-  failed: "Failed",
-  skipped: "Skipped",
-  done: "Done",
-};
 
 /** Badge variant per run status; `failed` also carries `data-tone="error"` so
  * the error surface is assertable without coupling to the visual variant. */
@@ -91,29 +75,31 @@ function StatusBadge({ status }: { status: RunStatus }): ReactElement {
   );
 }
 
-/** One step card: `data-step-key` = the folded step instance; cards in the
- * `failed` column carry `data-tone="error"` (the "last-event tone" surface). */
-function StepCard({
-  stepKey,
-  column,
-}: {
-  stepKey: string;
-  column: Column;
-}): ReactElement {
-  const failed = column === "failed";
-  return (
-    <div
-      data-step-key={stepKey}
-      data-tone={failed ? "error" : undefined}
-      className={
-        "truncate rounded-md border bg-background px-2 py-1.5 text-xs font-medium " +
-        (failed ? "border-destructive/40 text-destructive" : "text-foreground")
-      }
-      title={stepKey}
-    >
-      {stepKey}
-    </div>
+/** A selector entry: `status` is `null` when the event log holds no row for the
+ * run — unknown is shown as unknown, never guessed. */
+type SelectorRun = Omit<RunSummary, "status"> & { status: RunStatus | null };
+
+/**
+ * The selector's runs: every work-graph run, with status and recency from the
+ * event log where the log has the run. A work-graph run the log lacks still
+ * lists — the board is the source of what exists — ranked after the logged ones.
+ */
+function selectorRuns(
+  boardRuns: { run_id: string; workflow: string }[],
+  logged: RunSummary[],
+): SelectorRun[] {
+  const byId = new Map(logged.map((r) => [r.runId, r]));
+  const merged: SelectorRun[] = boardRuns.map(
+    (r) =>
+      byId.get(r.run_id) ?? {
+        runId: r.run_id,
+        workflow: r.workflow === "" ? null : r.workflow,
+        status: null,
+        lastTsMs: 0,
+        startedTsMs: 0,
+      },
   );
+  return merged.sort((a, b) => b.lastTsMs - a.lastTsMs);
 }
 
 /**
@@ -129,13 +115,15 @@ export default function KanbanPage({
 }: {
   client?: HyllaClient;
 } = {}): ReactElement {
-  const { runs, error, loading, boardFor, events } = useWorkflowEvents(client);
+  const { runs, error: feedError, events } = useWorkflowEvents(client);
+  const { board, error: boardError } = useKanbanBoard(client);
+  const loading = board === null && boardError === null;
 
   // Newest-first (recency = `lastTsMs`) — the selector lists the freshest run at
   // the top and drives the default selection.
   const sortedRuns = useMemo(
-    () => [...runs].sort((a, b) => b.lastTsMs - a.lastTsMs),
-    [runs],
+    () => (board === null ? [] : selectorRuns(board.runs, runs)),
+    [board, runs],
   );
 
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
@@ -153,28 +141,10 @@ export default function KanbanPage({
 
   const selectedRun = sortedRuns.find((r) => r.runId === selectedRunId) ?? null;
 
-  // Fold the SELECTED run's slice only (never cross-run). `boardFor` closes over
-  // the latest React event snapshot and changes identity when that snapshot
-  // changes, so it is the board memo's single feed invalidation dependency.
-  const board = useMemo(
-    () => (selectedRun ? boardFor(selectedRun.runId) : null),
-    [selectedRun, boardFor],
-  );
-
-  // step_key → column, regrouped column → step_keys for column rendering.
-  const cardsByColumn = useMemo(() => {
-    const byCol = new Map<Column, string[]>();
-    if (board) {
-      for (const [stepKey, col] of board.columns) {
-        const arr = byCol.get(col) ?? [];
-        arr.push(stepKey);
-        byCol.set(col, arr);
-      }
-    }
-    return byCol;
-  }, [board]);
-
-  const hasCards = board !== null && board.columns.size > 0;
+  const runCards =
+    board === null || selectedRun === null
+      ? 0
+      : board.cards.filter((c) => c.run_id === selectedRun.runId).length;
 
   return (
     <main className="flex min-h-dvh flex-col gap-4 overflow-x-hidden p-4 md:p-6">
@@ -200,7 +170,7 @@ export default function KanbanPage({
                     <SelectItem
                       key={run.runId}
                       value={run.runId}
-                      data-run-status={run.status}
+                      data-run-status={run.status ?? undefined}
                     >
                       <span className="mr-2">{run.workflow ?? run.runId}</span>
                       {run.workflow !== null && (
@@ -209,7 +179,7 @@ export default function KanbanPage({
                         </span>
                       )}
                       <span className="mr-2 text-muted-foreground">
-                        {run.status}
+                        {run.status ?? "status unknown"}
                       </span>
                       {started !== "" && (
                         <span className="text-muted-foreground">{started}</span>
@@ -219,23 +189,36 @@ export default function KanbanPage({
                 })}
               </SelectContent>
             </Select>
-            {selectedRun && <StatusBadge status={selectedRun.status} />}
+            {selectedRun?.status != null && (
+              <StatusBadge status={selectedRun.status} />
+            )}
           </>
         )}
       </header>
 
-      {error !== null && (
+      {boardError !== null && (
         <Alert
           variant="destructive"
           data-tone="error"
           data-testid="kanban-error"
         >
-          <AlertTitle>Workflow feed unavailable</AlertTitle>
-          <AlertDescription>{error} — retrying…</AlertDescription>
+          <AlertTitle>Board unavailable</AlertTitle>
+          <AlertDescription>{boardError} — retrying…</AlertDescription>
         </Alert>
       )}
 
-      {loading && sortedRuns.length === 0 && error === null && (
+      {feedError !== null && (
+        <Alert
+          variant="destructive"
+          data-tone="error"
+          data-testid="kanban-feed-error"
+        >
+          <AlertTitle>Workflow feed unavailable</AlertTitle>
+          <AlertDescription>{feedError} — retrying…</AlertDescription>
+        </Alert>
+      )}
+
+      {loading && (
         <div
           className="flex flex-1 items-center justify-center"
           role="status"
@@ -245,55 +228,23 @@ export default function KanbanPage({
         </div>
       )}
 
-      {!loading && sortedRuns.length === 0 && error === null && (
+      {board !== null && sortedRuns.length === 0 && (
         <p className="text-muted-foreground" data-testid="kanban-empty">
           No workflow runs yet.
         </p>
       )}
 
-      {sortedRuns.length > 0 && (
+      {board !== null && selectedRun !== null && (
         <div
           className="flex min-h-0 flex-1 flex-col gap-3"
           data-testid="kanban-board"
         >
-          {/* Horizontal scroll-snap column strip: one-peek at 375, ~2-visible at
-              768, fixed-width all-8-with-overflow at 1280. The strip owns the
-              overflow so the page body never grows a horizontal scrollbar. */}
-          <div className="flex min-h-0 flex-1 snap-x snap-mandatory gap-3 overflow-x-auto pb-2">
-            {KANBAN_COLUMNS.map((col) => {
-              const cards = cardsByColumn.get(col) ?? [];
-              return (
-                <section
-                  key={col}
-                  data-column={col}
-                  aria-label={COLUMN_LABELS[col]}
-                  className="flex w-[78vw] shrink-0 snap-start flex-col gap-2 rounded-lg border bg-card/40 p-2 md:w-[44%] xl:w-56"
-                >
-                  <div className="flex items-center justify-between px-1">
-                    <span className="text-sm font-medium">
-                      {COLUMN_LABELS[col]}
-                    </span>
-                    <Badge
-                      variant="outline"
-                      data-testid={`kanban-count-${col}`}
-                    >
-                      {cards.length}
-                    </Badge>
-                  </div>
-                  <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
-                    {cards.map((stepKey) => (
-                      <StepCard key={stepKey} stepKey={stepKey} column={col} />
-                    ))}
-                  </div>
-                </section>
-              );
-            })}
-          </div>
+          <KanbanBoardView board={board} runId={selectedRun.runId} />
 
-          {!hasCards && (
+          {runCards === 0 && (
             <p className="text-muted-foreground" data-testid="kanban-guidance">
-              This run has no placed steps yet — the board fills as lifecycle
-              events arrive.
+              This run has no cards yet — the board fills as its steps are
+              projected into the work graph.
             </p>
           )}
 
@@ -301,8 +252,8 @@ export default function KanbanPage({
             className="text-xs text-muted-foreground"
             data-testid="kanban-footer"
           >
-            events: {events.length} · runs: {sortedRuns.length}
-            {board && <> · run version: {board.version}</>}
+            events: {events.length} · runs: {sortedRuns.length} · cards:{" "}
+            {runCards}
           </footer>
         </div>
       )}

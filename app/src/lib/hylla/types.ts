@@ -544,12 +544,8 @@ export interface TrustListing {
 /**
  * The CLOSED workflow-event taxonomy — a byte-exact mirror of the Rust golden
  * snapshot `EventName::ALL` (`crates/hylla-workflow/src/event.rs:510-531`), in
- * the EXACT wire order. WHY pinned here as a runtime array (not just a type):
- * the kanban fold (`features/kanban/board.ts`, K4) must exhaustively map every
- * name to a column, and its taxonomy-drift test iterates THIS list — so a
- * backend add/rename/drop surfaces as one failing FE test rather than a silent
- * unhandled event. `as const` freezes both the values and the tuple length so
- * {@link WorkflowEventName} derives from it (single source of truth).
+ * the EXACT wire order. `as const` freezes both the values and the tuple length
+ * so {@link WorkflowEventName} derives from it (single source of truth).
  */
 export const WORKFLOW_EVENT_NAMES = [
   "run_started",
@@ -611,6 +607,49 @@ export interface WorkflowEvent {
    * guarded). `unknown`, never `any` — a consumer narrows before use.
    */
   payload: unknown;
+  /** Id of the event that caused this one, or `null` when nothing caused it —
+   * the durable join that answers "why did this run". */
+  caused_by: string | null;
+}
+
+/** One declared board column — mirror of `hylla_fe_api::KanbanColumn`. */
+export interface KanbanColumn {
+  name: string;
+  position: number;
+}
+
+/** One run node of the work graph — mirror of `hylla_fe_api::KanbanRun`. */
+export interface KanbanRun {
+  /** Work-graph node id. */
+  id: string;
+  /** The run id the event log carries. */
+  run_id: string;
+  /** Owning workflow id; empty when the run named none. */
+  workflow: string;
+}
+
+/** One card at its current column — mirror of `hylla_fe_api::KanbanCard`. */
+export interface KanbanCard {
+  /** Work-graph node id. */
+  id: string;
+  run_id: string;
+  step_key: string;
+  /** The column the card's open window records; may be undeclared. */
+  column: string;
+  comments: number;
+  open_questions: number;
+}
+
+/**
+ * The kanban board read from the work graph — mirror of
+ * `hylla_fe_api::KanbanBoard`. `columns` is the DECLARATION, in declared order;
+ * a card naming a column outside it is still listed so the viewer can refuse it
+ * loudly.
+ */
+export interface KanbanBoard {
+  columns: KanbanColumn[];
+  runs: KanbanRun[];
+  cards: KanbanCard[];
 }
 
 /**

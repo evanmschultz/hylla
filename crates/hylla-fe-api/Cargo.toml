@@ -23,6 +23,9 @@ hylla-settings = { path = "../hylla-settings", optional = true }
 # crate; the HTTP shim must reach them or the browser would accept a definition
 # the desktop refuses.
 hylla-workflow = { path = "../hylla-workflow", optional = true }
+# `work-board` feature only: the kanban board is a projection of work.db, and
+# hylla-work binds the libsql adapter, so the contract build stays free of it.
+hylla-work = { path = "../hylla-work", optional = true }
 hylla-ingest = { path = "../hylla-ingest" }
 hylla-search = { path = "../hylla-search" }
 hylla-enrich = { path = "../hylla-enrich" }
@@ -42,7 +45,10 @@ tracing = { workspace = true }
 [features]
 # The FE HTTP route table as a library (`router` module), so every host serves
 # ONE set of routes. Adapter-free: the host supplies the `Arc<dyn FeApi>`.
-router = ["dep:hylla-settings", "dep:hylla-workflow"]
+router = ["work-board", "dep:hylla-settings", "dep:hylla-workflow"]
+# The kanban board read over work.db + the declared column vocabulary; the
+# desktop shell enables it alone because it serves IPC, not the route table.
+work-board = ["dep:hylla-settings", "dep:hylla-work"]
 # Enables the axum `devserver` bin (binds a concrete `LibsqlStorage` core).
 # Kept off the default set so `cargo check -p hylla-fe-api` links no adapter.
 devserver = ["router", "dep:hylla-storage-libsql"]

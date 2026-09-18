@@ -3616,7 +3616,9 @@ dependencies = [
  "hylla-log",
  "hylla-model",
  "hylla-search",
+ "hylla-settings",
  "hylla-storage",
+ "hylla-work",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -3776,6 +3778,22 @@ dependencies = [
  "smol_str",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "hylla-work"
+version = "0.1.0"
+dependencies = [
+ "camino",
+ "futures",
+ "hylla-config",
+ "hylla-model",
+ "hylla-storage",
+ "hylla-storage-libsql",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "uuid",
 ]
 
 [[package]]

@@ -32,7 +32,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use camino::Utf8PathBuf;
 use hylla_config::{Cascade, Resolved, models};
-use hylla_fe_api::{FeApi, IngestRequest, LiveFeApi};
+use hylla_fe_api::{FeApi, IngestRequest, LiveFeApi, WorkGraph};
 use hylla_ingest::ContentRuntimeError;
 use hylla_model::ArtifactRef;
 use hylla_settings::SettingsDb;
@@ -99,6 +99,21 @@ fn settings_db_path_arg() -> Result<Option<Utf8PathBuf>, BoxError> {
             let value = args.next().ok_or(
                 "--settings-db requires a path argument, e.g. --settings-db /path/to/settings.db",
             )?;
+            return Ok(Some(Utf8PathBuf::from(value)));
+        }
+    }
+    Ok(None)
+}
+
+/// `--work-db <path>`: the persistent `work.db` the kanban board reads. Absent =
+/// an in-memory work graph, empty until something writes to it.
+fn work_db_path_arg() -> Result<Option<Utf8PathBuf>, BoxError> {
+    let mut args = std::env::args();
+    while let Some(arg) = args.next() {
+        if arg == "--work-db" {
+            let value = args
+                .next()
+                .ok_or("--work-db requires a path argument, e.g. --work-db /path/to/work.db")?;
             return Ok(Some(Utf8PathBuf::from(value)));
         }
     }
@@ -401,7 +416,18 @@ async fn main() -> Result<(), BoxError> {
     };
     settings.seed_default_harness_profiles().await?;
 
-    let state = hylla_fe_api::router::RouterState::new(api, settings).await?;
+    let work = match work_db_path_arg()? {
+        Some(path) => {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            tracing::info!(%path, "opening persistent work.db");
+            WorkGraph::open_at(&path, &cascade).await?
+        }
+        None => WorkGraph::from_storage(LibsqlStorage::open_in_memory().await?).await?,
+    };
+
+    let state = hylla_fe_api::router::RouterState::new(api, settings, work).await?;
     let app = hylla_fe_api::router::router(state)
         // TERMINAL call: a layer covers only what was registered before it, so
         // anything chained after this line would escape the gate.

@@ -14,12 +14,20 @@ pub mod dto;
 /// build links no `hylla-settings`/`hylla-workflow`.
 #[cfg(feature = "router")]
 pub mod router;
+/// The kanban board read over `work.db`, feature-gated because `hylla-work`
+/// binds the storage adapter.
+#[cfg(feature = "work-board")]
+pub mod work_board;
+/// Re-exported so a host opens `work.db` through the seam it already holds,
+/// never a second dep edge that could resolve the path differently.
+#[cfg(feature = "work-board")]
+pub use hylla_work::{WorkError, WorkGraph};
 
 pub use api::{FeApi, LiveFeApi};
 pub use dto::{
     ArtifactSummary, DECL_LEVEL_EXCLUDED_KINDS, EnrichmentCoverage, FeError, GraphNode, GraphView,
-    GraphViewQuery, IngestRequest, IngestSummary, NodeDetail, WorkflowEvent, WorkflowEventPage,
-    parse_node_id, passes_decl_level_filter,
+    GraphViewQuery, IngestRequest, IngestSummary, KanbanBoard, KanbanCard, KanbanColumn, KanbanRun,
+    NodeDetail, WorkflowEvent, WorkflowEventPage, parse_node_id, passes_decl_level_filter,
 };
 /// DL-163: the ONE path by which `app/src-tauri` reaches the shared
 /// content-embedding resolver.

@@ -35,7 +35,8 @@ use std::collections::BTreeMap;
 
 use camino::Utf8PathBuf;
 use hylla_config::AlgoModelSetting;
-use hylla_fe_api::{WorkflowEvent, WorkflowEventPage};
+use hylla_fe_api::work_board::kanban_board;
+use hylla_fe_api::{KanbanBoard, WorkflowEvent, WorkflowEventPage};
 use hylla_settings::{
     model_setting_key, strip_model_setting_prefix, AgentRouteRow, ApiAuthMode, EventRow,
     HarnessProfile, OutputMode, SettingsDb,
@@ -410,6 +411,7 @@ fn event_row_to_wire(row: EventRow) -> WorkflowEvent {
         step_key: row.step_key,
         name: row.name,
         payload: row.payload,
+        caused_by: row.caused_by,
     }
 }
 
@@ -449,6 +451,15 @@ pub async fn hylla_workflow_events(
     limit: Option<usize>,
 ) -> Result<WorkflowEventPage, String> {
     workflow_events_impl(state.settings(), after.as_deref(), run_id.as_deref(), limit).await
+}
+
+/// The Tauri leg of the devserver's `GET /kanban_board`: the board read from
+/// `work.db`, columns from the declaration in declared order.
+#[tauri::command]
+pub async fn hylla_kanban_board(state: State<'_, HyllaState>) -> Result<KanbanBoard, String> {
+    kanban_board(state.work(), state.settings())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 // --- model settings ---------------------------------------------------------
