@@ -1379,6 +1379,15 @@ dogfooding; all are real and must not be lost.
 4. **The sidebar opened on the bare orchestration root while the terminal was at `~`.** It followed
    later when the shell moved into the worktree. The initial root is derived from something other
    than the terminal's actual cwd, and the two must agree at first paint.
+5. **Typing feels delayed and choppy, not native.** Observed running a Claude Code session in the
+   app's terminal. Terax renders xterm through its WebGL addon, so the expectation is native-grade
+   latency; the cause is unknown and may be ours (the fork's changes, the renderer pool, or an
+   agent-detection filter on the PTY read path) or the host. **Owed: a research pass comparing our
+   terminal input and render path against current upstream terax, plus a measured keystroke-to-paint
+   latency on both**, before anyone changes code. Per HYLLA §2, check upstream first.
+6. **The process macOS runs is named `terax`** (`Hylla.app/Contents/MacOS/terax`), so Activity
+   Monitor, crash reports and any process inspection show their name, not ours. Belongs to the
+   DL-344 rename sweep.
 
 ## RM40 · A PROJECTS SIDEBAR THAT LAUNCHES AND WATCHES ORCHESTRATORS (dev-ruled 2026-09-17)
 
