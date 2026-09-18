@@ -1,23 +1,31 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Hylla Mobile",
+  "productName": "Hylla",
   "version": "0.1.0",
   "identifier": "io.hylla.mobile",
   "build": {
-    "beforeDevCommand": "pnpm dev",
-    "devUrl": "http://localhost:1430",
-    "beforeBuildCommand": "pnpm build",
-    "frontendDist": "../dist"
+    "beforeDevCommand": {
+      "script": "pnpm exec vite --mode mobile --port 1430 --strictPort",
+      "cwd": "../../app",
+      "wait": false
+    },
+    "devUrl": "http://localhost:1430/mobile.html",
+    "beforeBuildCommand": {
+      "script": "pnpm run build:mobile",
+      "cwd": "../../app"
+    },
+    "frontendDist": "../../app/dist-mobile"
   },
   "app": {
     "windows": [
       {
         "label": "main",
-        "title": "Hylla Mobile"
+        "title": "Hylla",
+        "url": "mobile.html"
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; frame-src http: https:; object-src 'none'; base-uri 'self'; form-action 'self'"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost ws: http:; object-src 'none'; base-uri 'self'; form-action 'self'"
     }
   },
   "bundle": {

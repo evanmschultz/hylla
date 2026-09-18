@@ -10,7 +10,7 @@ configs:
 settingGroups:
   app:
     base:
-      PRODUCT_NAME: Hylla Mobile
+      PRODUCT_NAME: Hylla
       PRODUCT_BUNDLE_IDENTIFIER: io.hylla.mobile
 targetTemplates:
   app:

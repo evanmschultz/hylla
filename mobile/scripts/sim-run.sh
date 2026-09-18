@@ -2,6 +2,8 @@
 # Install a built .app on the BOOTED simulator, launch it, and prove it stays up.
 #
 #   sim-run.sh <path/to/App.app> <bundle-identifier>
+#   e.g. sim-run.sh 'src-tauri/gen/apple/build/arm64-sim/Hylla.app' io.hylla.mobile
+#        sim-run.sh 'src-tauri/gen/apple/build/arm64-sim/Hylla Dev.app' io.hylla.mobile.dev
 #
 # Prints `<identifier>: <pid>` (simctl launch's own line). Exits 0 only if
 # `kill -0 <pid>` still succeeds 10 s after launch — a shell that panics in

@@ -6,8 +6,10 @@
 	<dict>
 		<key>NSAllowsArbitraryLoadsInWebContent</key>
 		<true/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Hylla Mobile loads the board served by your own computer on the local network.</string>
+	<string>Hylla connects to the Hylla desktop app you paired with on your local network.</string>
 </dict>
 </plist>
