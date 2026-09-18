@@ -22,7 +22,7 @@
       "RemoteTrigger"
     ]
   },
-  "disableWorkflows": true,
+  "disableWorkflows": false,
   "hooks": {
     "PreToolUse": [
       {
