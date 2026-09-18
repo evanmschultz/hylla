@@ -77,6 +77,22 @@ Decided, load-bearing every wave:
   translations themselves user-definable (DL-158 — the translation half is unbuilt; HANDOFF carries no entry, so derive its state from the code).
   *The open conformance defects against this rule are inventoried in `docs/HANDOFF.md`, except the
   translation half above, whose state is derived from the code.*
+- **CODE INGEST IS LSP-FIRST, LEVEL-BUILT, ROOT-RELATIVE, BRANCH-TRUE AND SUMMARY-EMBEDDED (DL-345,
+  DL-346). THESE ARE THE FOUNDATION; EVERYTHING ELSE IN THE CORPUS STANDS ON THEM.** Measured
+  2026-09-17 as NOT BUILT, after being raised four-plus times and once deferred by an orchestrator
+  against the developer's ruling — read `docs/evidence/LSP_INGEST_ROOT_CAUSE_2026-09-17.md` before
+  touching ingest. (1) Cross-file edges, including `calls`, come from the language server; ingest
+  detects each language's server and FAILS LOUDLY when one is absent — static resolution is never a
+  complete graph. (2) Ingest is per language and builds nodes BY LEVEL, including above the file as
+  the language defines it (a Go package is a directory). (3) Path ids are relative to the project
+  root, never absolute. (4) Ingest reads the DECLARED branch, never an unverified directory. (5)
+  Summaries build bottom-up; containers embed ONLY their summary; functions and equivalents and above
+  are the embedded and summarized units, and statement-level nodes are graph-only by declared rule.
+  (6) Vector search is exact by default and never silently under-returns; the approximate index is a
+  declared, tested, benchmarked mode for large corpora. (7) Every retrieval claim is benchmarked
+  against known-good baselines. (8) Every agent uses Context7 as evidence (§8). **Only the developer
+  may defer any of these;** an orchestrator or planner deferral is void. *Falsifiable: the clauses of
+  DL-345 and DL-346.*
 - **Provider-not-decider CORE (SPEC §1.1.20, amended 2026-07-12).** Core crates supply grounded
   graph context; skills return graph-group + findings + `suggested_next` + UNKNOWNS — NEVER
   verdicts. HARNESS LAYER (workflow engine, harness runner, fusion, audit) = separate crates ON

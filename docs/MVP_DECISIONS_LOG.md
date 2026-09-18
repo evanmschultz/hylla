@@ -13463,3 +13463,40 @@ lost a fifth.
 produced with no language server running; a code corpus with no node above the file; a node id
 containing an absolute path; a container embedding raw content; an embedding-eligibility decision
 not traceable to a declaration; an agent route with no Context7 access.*
+
+## DL-346 · THE OTHER CORPUS FOUNDATIONS FOUND BROKEN BY DOGFOODING (dev-ruled 2026-09-17)
+
+**Companion to DL-345. Each item was measured on 2026-09-17; evidence under `docs/evidence/*_2026-09-17.md`.**
+These were recorded only on cascade records (not version controlled) or in conversation; this entry
+makes them durable.
+
+1. **INGEST INGESTS A BRANCH, NOT A DIRECTORY.** Today `walker.rs` walks whatever path it is given and
+   `git.rs` never reads the checked-out branch, so `--branch` is an unverified label and a worktree on
+   branch X ingested as `main` silently records X as main. Owed: a guard refusing when the checked-out
+   branch differs from the declared one, then reading the declared branch's committed tree from git
+   objects at its head, so untracked files and the dirty-tree question disappear by construction.
+2. **VECTOR SEARCH NEVER SILENTLY UNDER-RETURNS.** `vector.rs` passes `fetch_k = total` to
+   `vector_top_k` with a comment claiming a complete result; libsql caps the beam at `search_l`
+   (~200) and starts from a random row, measured returning 203-204 of 20,000 requested. The default
+   becomes exact search filtered by HEAD and scope (DL-345 item 6); the approximate index is a declared
+   mode that reports itself as approximate. The false comment is corrected.
+3. **EMBEDDING AND SUMMARY ELIGIBILITY FOLLOW THE UNIT, NOT THE PARSER.** Today 72% of vectors sit
+   below function level and statement kinds are queued for summaries (`hylla-enrich/src/policy.rs`
+   treats unknown kinds as summarizable). Functions and their equivalents and above are the embedded
+   and summarized units; statement-level nodes stay in the graph only. bage's over-eager outline
+   matcher is fixed upstream per DL-307.
+4. **THE LEAK AND PAIRING CHECKS GROUP BY THE ENCLOSING FUNCTION**, not the direct parent: a statement
+   node between them turns a correctly paired acquire and release into a false positive.
+5. **STORAGE DOES NOT DUPLICATE CONTENT.** Nested nodes each storing their parent's text (2.7x the
+   source), and the keyword index keeping a second full copy, are defects; content lives once, with
+   locators elsewhere, and the keyword index uses external content.
+6. **EVERY RETRIEVAL CLAIM IS BENCHMARKED AGAINST KNOWN-GOOD BASELINES.** A reproducible harness runs
+   standard code and document retrieval benchmarks (CoIR/CodeSearchNet, SWE-bench-style localization,
+   BEIR) against BM25, exact dense search, a real vector database, hybrid fusion, and grep-style agent
+   search; latency is compared only at matched accuracy; corpora, queries, model ids and raw results are
+   recorded. `docs/evidence/BENCHMARK_RESEARCH_2026-09-17.md` holds the plan.
+
+*Falsifiable: a code ingest whose declared branch differs from the checked-out one; a vector query
+returning fewer rows than exist for its filter with no truncation report; a statement-level node with
+an embedding or a summary; a pairing false positive caused by a statement node; content stored twice;
+a published retrieval number with no baseline run beside it.*
