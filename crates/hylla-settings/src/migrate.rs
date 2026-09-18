@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! EIGHTEEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! NINETEEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -30,7 +30,8 @@
 //! definitions, so the shipped composites become overridable defaults rather
 //! than the only ones that can exist, v18 `workflow_board_columns` and
 //! `workflow_event_names`, the declared event vocabulary seeded with the
-//! shipped default names and columns). Each
+//! shipped default names and columns, v19 `workflow_events.caused_by`, the
+//! recorded cause of each event). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -45,7 +46,7 @@ use serde_json::Value as JsonValue;
 use crate::{SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 19;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -695,6 +696,29 @@ INSERT OR IGNORE INTO workflow_event_names (name, scope, board_column) VALUES
     ('agent_promoted_to_audit', 'agent', NULL);
 "#;
 
+/// The v19 DDL: `workflow_events.caused_by`, the id of the event that caused
+/// this one. Ordering is not causality — an output-driven loop reproduces
+/// "event preceded activation" exactly — so only a recorded id can answer why
+/// a step ran.
+///
+/// NULLABLE with no `DEFAULT`: a row written before the column existed has no
+/// recorded cause, and inventing one would be a false join. `REFERENCES` the
+/// log itself so a cause that was never logged is refused at the write rather
+/// than stored as a dangling join; the log is append-only, so the reference
+/// can never be orphaned by a delete. The index serves the "what did event X
+/// cause" query without a full scan.
+///
+/// `ALTER ADD COLUMN` is not self-idempotent, so [`migrate`] guards it with a
+/// [`column_exists`] probe; the index is `IF NOT EXISTS`. FROZEN once shipped.
+const DDL_V19_COLUMN: &str = r#"
+ALTER TABLE workflow_events ADD COLUMN caused_by TEXT REFERENCES workflow_events(id);
+"#;
+
+/// The second half of the v19 step (see [`DDL_V19_COLUMN`]).
+const DDL_V19_INDEX: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_workflow_events_caused_by ON workflow_events (caused_by, id);
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -1259,7 +1283,19 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // CREATE-IF-NOT-EXISTS + INSERT OR IGNORE — self-idempotent.
             tx.execute_batch(DDL_V18).await?;
         }
-        // Unreachable while SCHEMA_VERSION == 18: every gap has a step above.
+        18 => {
+            // TWO guards, as on the `15` arm: a file that reached this step
+            // without the log has no event that could lack a cause, and a file
+            // left part-applied must re-enter cleanly. The index is
+            // self-idempotent but needs the column.
+            if table_exists(tx, "workflow_events").await? {
+                if !column_exists(tx, "workflow_events", "caused_by").await? {
+                    tx.execute_batch(DDL_V19_COLUMN).await?;
+                }
+                tx.execute_batch(DDL_V19_INDEX).await?;
+            }
+        }
+        // Unreachable while SCHEMA_VERSION == 19: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"
@@ -3776,6 +3812,72 @@ mod tests {
             carried_route(&conn).await,
             Some((V15_ROUTE.1.to_owned(), None))
         );
+    }
+
+    /// A REAL file at the PRE-CHANGE version 18 carrying one event row written
+    /// through the FROZEN v3 shape, which has no `caused_by` column.
+    async fn v18_file_with_legacy_event(dir: &tempfile::TempDir) -> Connection {
+        let db = Builder::new_local(dir.path().join("settings.db"))
+            .build()
+            .await
+            .expect("build");
+        let conn = db.connect().expect("connect");
+        conn.execute_batch(DDL_V3).await.expect("v3 ddl");
+        conn.execute_batch(DDL_V18).await.expect("v18 ddl");
+        conn.execute(
+            "INSERT INTO workflow_events (id, ts_ms, scope, run_id, workflow, step_key, name, \
+             payload) VALUES ('legacy', 1, 'run', 'r', 'wf', NULL, 'run_started', '{}')",
+            (),
+        )
+        .await
+        .expect("seed legacy event");
+        conn.execute_batch(&stamp_sql(18)).await.expect("stamp 18");
+        conn
+    }
+
+    /// THE ORACLE for the v19 step: a pre-column event survives, reads back
+    /// with NO recorded cause, and the causal index exists on the live file.
+    #[tokio::test]
+    async fn v19_legacy_event_reads_with_no_cause_and_the_index_exists() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        drop(v18_file_with_legacy_event(&dir).await);
+
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("migrate 18 -> 19");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
+
+        let log = db.events_after(None, None, None).await.expect("replay");
+        let rows: Vec<_> = log
+            .items
+            .iter()
+            .map(|e| (e.id.as_str(), e.caused_by.clone()))
+            .collect();
+        assert_eq!(rows, [("legacy", None)]);
+
+        let mut idx = db
+            .conn()
+            .query(
+                "SELECT name FROM sqlite_master WHERE type='index' AND name=?1",
+                ["idx_workflow_events_caused_by"],
+            )
+            .await
+            .expect("query index");
+        assert!(idx.next().await.expect("next").is_some(), "index missing");
+    }
+
+    /// The non-idempotent `ALTER ADD COLUMN` re-enters cleanly on replay.
+    #[tokio::test]
+    async fn v19_replays_cleanly_against_an_already_migrated_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = v18_file_with_legacy_event(&dir).await;
+        migrate(&conn).await.expect("first migrate");
+        let tx = begin_migration_tx(&conn).await.expect("step transaction");
+        apply_step(&tx, 18).await.expect("replayed v19 step");
+        tx.commit().await.expect("commit");
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
     }
 
     fn poisoned_stamp(version: i64) -> String {

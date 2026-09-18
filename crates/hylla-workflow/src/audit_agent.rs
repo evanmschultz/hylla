@@ -1239,6 +1239,7 @@ impl AuditReport {
                     "claimed": d.claimed,
                     "detail": d.detail,
                 }),
+                caused_by: None,
             })
             .collect()
     }

@@ -509,6 +509,7 @@ mod tests {
                         step_key: None,
                         name: "run_started".into(),
                         payload: serde_json::Value::Null,
+                        caused_by: None,
                     })
                     .await
                 })

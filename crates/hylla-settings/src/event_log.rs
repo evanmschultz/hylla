@@ -49,6 +49,10 @@ pub struct EventRow {
     pub name: String,
     /// Arbitrary per-event JSON payload (DB-gated `CHECK(json_valid)`).
     pub payload: Json,
+    /// Id of the logged event that caused this one. `None` = no recorded
+    /// cause, which is also how a row written before the column existed reads.
+    /// A cause that is not itself in the log is refused at append.
+    pub caused_by: Option<String>,
 }
 
 impl SettingsDb {
@@ -84,13 +88,14 @@ impl SettingsDb {
             opt_text(row.step_key.clone()),
             Value::Text(row.name.clone()),
             Value::Text(payload_text),
+            opt_text(row.caused_by.clone()),
         ];
         execute_with_lock_retry(
             || {
                 self.conn().execute(
                     "INSERT INTO workflow_events \
-                     (id, ts_ms, scope, run_id, workflow, step_key, name, payload) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                     (id, ts_ms, scope, run_id, workflow, step_key, name, payload, caused_by) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params.clone(),
                 )
             },
@@ -149,10 +154,7 @@ impl SettingsDb {
         OnRetry: FnMut(u32) -> RetryFuture,
         RetryFuture: Future<Output = ()>,
     {
-        let mut sql = String::from(
-            "SELECT id, ts_ms, scope, run_id, workflow, step_key, name, payload \
-             FROM workflow_events",
-        );
+        let mut sql = format!("SELECT {EVENT_COLUMNS} FROM workflow_events");
         let mut conds: Vec<String> = Vec::new();
         let mut params: Vec<Value> = Vec::new();
         if let Some(cursor) = after {
@@ -221,7 +223,37 @@ impl SettingsDb {
             }
         }
     }
+
+    /// Every event whose recorded cause is `cause`, in id (== emission) order,
+    /// drained whole. Answers from the `caused_by` column only: an event that
+    /// merely followed `cause` in the log is not returned, because ordering is
+    /// not causality.
+    ///
+    /// # Errors
+    /// [`SettingsError::LockRetryExhausted`] when contention outlasts the budget,
+    /// reconstruction, or driver failures.
+    pub async fn events_caused_by(&self, cause: &str) -> Result<Vec<EventRow>, SettingsError> {
+        let sql =
+            format!("SELECT {EVENT_COLUMNS} FROM workflow_events WHERE caused_by = ?1 ORDER BY id");
+        let params = vec![Value::Text(cause.to_string())];
+        let (mut rows, first) = query_cursor_with_lock_retry(
+            || self.conn().query(&sql, params.clone()),
+            |_| std::future::ready(()),
+        )
+        .await?;
+        let mut items = Vec::new();
+        let mut next = first;
+        while let Some(row) = next {
+            items.push(row_to_event(&row)?);
+            next = rows.next().await?;
+        }
+        Ok(items)
+    }
 }
+
+/// The full-column projection [`row_to_event`] decodes, positionally.
+const EVENT_COLUMNS: &str =
+    "id, ts_ms, scope, run_id, workflow, step_key, name, payload, caused_by";
 
 /// Nullable column binding — `None` must reach SQLite as NULL, never as an
 /// empty string, or the cursor filters would match a row that has no run.
@@ -239,6 +271,7 @@ fn row_to_event(row: &Row) -> Result<EventRow, SettingsError> {
     let step_key: Option<String> = row.get(5)?;
     let name: String = row.get(6)?;
     let payload_text: String = row.get(7)?;
+    let caused_by: Option<String> = row.get(8)?;
     Ok(EventRow {
         id,
         ts_ms,
@@ -248,6 +281,7 @@ fn row_to_event(row: &Row) -> Result<EventRow, SettingsError> {
         step_key,
         name,
         payload: serde_json::from_str(&payload_text)?,
+        caused_by,
     })
 }
 
@@ -428,7 +462,62 @@ mod tests {
             step_key: Some("s".into()),
             name: name.into(),
             payload: json!({}),
+            caused_by: None,
         }
+    }
+
+    /// The join is the recorded column, never adjacency: `c` follows `a` in
+    /// the log exactly as `b` does, yet only `b` names `a` as its cause.
+    #[tokio::test]
+    async fn events_caused_by_returns_the_recorded_join_not_log_neighbours() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.event_append(&row("a", "r", "human_gate_resumed"))
+            .await
+            .expect("cause");
+        db.event_append(&row("b", "r", "audit_discrepancy"))
+            .await
+            .expect("neighbour");
+        db.event_append(&EventRow {
+            caused_by: Some("a".into()),
+            ..row("c", "r", "step_started")
+        })
+        .await
+        .expect("effect");
+
+        let caused: Vec<_> = db
+            .events_caused_by("a")
+            .await
+            .expect("query")
+            .into_iter()
+            .map(|e| (e.id, e.caused_by))
+            .collect();
+        assert_eq!(caused, [("c".to_string(), Some("a".to_string()))]);
+        assert!(db.events_caused_by("b").await.expect("query").is_empty());
+
+        let replayed = db.events_after(None, None, None).await.expect("replay");
+        let causes: Vec<_> = replayed.items.iter().map(|e| e.caused_by.clone()).collect();
+        assert_eq!(causes, [None, None, Some("a".to_string())]);
+    }
+
+    /// A cause that was never logged is refused at the write, so the join can
+    /// never point at nothing.
+    #[tokio::test]
+    async fn a_cause_absent_from_the_log_is_refused() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let err = db
+            .event_append(&EventRow {
+                caused_by: Some("never-logged".into()),
+                ..row("x", "r", "step_started")
+            })
+            .await;
+        assert!(matches!(err, Err(SettingsError::Backend(_))), "{err:?}");
+        assert!(
+            db.events_after(None, None, None)
+                .await
+                .expect("replay")
+                .items
+                .is_empty()
+        );
     }
 
     /// Append + full-log replay from `"0"` returns every row in id order.

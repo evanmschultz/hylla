@@ -373,6 +373,11 @@ pub struct Event {
     pub name: EventName,
     /// Arbitrary per-event JSON payload.
     pub payload: Json,
+    /// The logged event that caused this one, when it was caused by one.
+    /// Ordering is not causality — an output-driven loop reproduces "event
+    /// preceded activation" exactly — so only this recorded id answers why an
+    /// activation happened. `None` for a row logged before causes were recorded.
+    pub caused_by: Option<EventId>,
 }
 
 impl Event {
@@ -387,6 +392,7 @@ impl Event {
             step_key: self.step_key.clone(),
             name: self.name.wire().to_string(),
             payload: self.payload.clone(),
+            caused_by: self.caused_by.as_ref().map(|c| c.0.clone()),
         }
     }
 
@@ -413,6 +419,7 @@ impl Event {
             step_key: row.step_key,
             name,
             payload: row.payload,
+            caused_by: row.caused_by.map(EventId),
         })
     }
 }
@@ -579,8 +586,17 @@ impl EventEmitter {
         payload: Json,
     ) -> Result<Event, EventError> {
         let name = self.resolve(name).await?;
-        self.emit_resolved(name, run_id, workflow, step_key, payload)
-            .await
+        self.emit_resolved(
+            name,
+            EventTarget {
+                run_id,
+                workflow,
+                step_key,
+            },
+            None,
+            payload,
+        )
+        .await
     }
 
     /// Resolves `name` against the declaration, mints an id, PERSISTS the
@@ -599,19 +615,50 @@ impl EventEmitter {
         step_key: Option<String>,
         payload: Json,
     ) -> Result<Event, EventError> {
-        let name = self.resolve(name.wire()).await?;
-        self.emit_resolved(name, run_id, workflow, step_key, payload)
+        self.emit_caused(name, None, run_id, workflow, step_key, payload)
             .await
     }
 
-    async fn emit_resolved(
+    /// [`Self::emit`] recording `caused_by` as the event that caused this one.
+    ///
+    /// # Errors
+    /// As [`Self::emit`]; a `caused_by` absent from the log is refused by the
+    /// store as [`EventError::Persist`], so a recorded cause always joins.
+    pub async fn emit_caused(
         &self,
         name: EventName,
+        caused_by: Option<EventId>,
         run_id: Option<String>,
         workflow: Option<String>,
         step_key: Option<String>,
         payload: Json,
     ) -> Result<Event, EventError> {
+        let name = self.resolve(name.wire()).await?;
+        self.emit_resolved(
+            name,
+            EventTarget {
+                run_id,
+                workflow,
+                step_key,
+            },
+            caused_by,
+            payload,
+        )
+        .await
+    }
+
+    async fn emit_resolved(
+        &self,
+        name: EventName,
+        target: EventTarget,
+        caused_by: Option<EventId>,
+        payload: Json,
+    ) -> Result<Event, EventError> {
+        let EventTarget {
+            run_id,
+            workflow,
+            step_key,
+        } = target;
         let ts_ms = now_unix_ms();
         // Hold the async lock across mint→persist→broadcast so concurrent emit()
         // on a shared &self serialize: broadcast delivery order == durable id
@@ -629,6 +676,7 @@ impl EventEmitter {
             step_key,
             name,
             payload,
+            caused_by,
         };
         // Persist FIRST — durable before observable.
         self.db.event_append(&event.to_row()).await?;
@@ -655,10 +703,7 @@ impl EventEmitter {
         limit: Option<usize>,
     ) -> Result<EventListing, EventError> {
         let rows = self.db.events_after(after, run, limit).await?;
-        let mut declared = BTreeMap::new();
-        for decl in self.db.vocab_event_list(None).await?.items {
-            declared.insert(decl.name.clone(), EventName::from_decl(&decl)?);
-        }
+        let declared = self.declared().await?;
         let mut items = Vec::with_capacity(rows.items.len());
         for row in rows.items {
             items.push(Event::from_row(row, &declared)?);
@@ -668,6 +713,35 @@ impl EventEmitter {
             truncated: rows.truncated,
         })
     }
+
+    /// Every event whose recorded cause is `cause`, in emission order. Reads the
+    /// recorded join only, so an event that merely followed `cause` in the log
+    /// is never returned.
+    ///
+    /// # Errors
+    /// As [`Self::events_after`].
+    pub async fn caused_by(&self, cause: &EventId) -> Result<Vec<Event>, EventError> {
+        let rows = self.db.events_caused_by(cause.as_str()).await?;
+        let declared = self.declared().await?;
+        rows.into_iter()
+            .map(|row| Event::from_row(row, &declared))
+            .collect()
+    }
+
+    async fn declared(&self) -> Result<BTreeMap<String, EventName>, EventError> {
+        let mut declared = BTreeMap::new();
+        for decl in self.db.vocab_event_list(None).await?.items {
+            declared.insert(decl.name.clone(), EventName::from_decl(&decl)?);
+        }
+        Ok(declared)
+    }
+}
+
+/// What an event targets; grouped so the emit path stays one argument per fact.
+struct EventTarget {
+    run_id: Option<String>,
+    workflow: Option<String>,
+    step_key: Option<String>,
 }
 
 /// A cursored slice of the event log: the events plus whether an explicit

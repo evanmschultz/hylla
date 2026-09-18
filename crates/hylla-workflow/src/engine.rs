@@ -55,7 +55,7 @@ use xxhash_rust::xxh64::xxh64;
 use crate::def::{
     Arm, Graph, Inputs, Node, PromptKey, WorkflowDefinition, conditional_input_hash, input_hash,
 };
-use crate::event::{EventEmitter, EventError, EventName};
+use crate::event::{EventEmitter, EventError, EventId, EventName};
 use crate::hooks::{HookError, HookKind, HookLimits, HookRuntime};
 use crate::selector::{Selector, StepKey, StepSeg};
 use crate::validate::{ValidationError, validate};
@@ -473,6 +473,7 @@ pub trait RunAdmission {
 ///         branch: "main".to_string(),
 ///         snapshot: 1,
 ///         hook_seed: 0,
+///         caused_by: None,
 ///     }
 /// }
 /// ```
@@ -515,9 +516,21 @@ pub struct RunSpec {
     /// cache miss (AC6/AC7). Threaded into each [`HookRuntime`]; leaf steps ignore
     /// it (no hook).
     hook_seed: u64,
+    /// The logged event this run was driven by, e.g. the answer that resumed a
+    /// suspended run. Recorded on `run_started` and on every step the run
+    /// activates before any of its own completions takes over as the cause.
+    caused_by: Option<EventId>,
 }
 
 impl RunSpec {
+    /// Records `cause` as the logged event this run is driven by — the answer
+    /// or resume event a resumed run exists because of. Scope stays exactly as
+    /// admitted; a cause adds provenance, never authority.
+    pub fn resumed_by(mut self, cause: EventId) -> Self {
+        self.caused_by = Some(cause);
+        self
+    }
+
     /// Mint the frozen run inputs from an admission proof.
     ///
     /// Every scope field is CARRIED THROUGH VERBATIM, never defaulted or
@@ -533,6 +546,7 @@ impl RunSpec {
             branch: admission.branch().to_string(),
             snapshot: admission.snapshot(),
             hook_seed,
+            caused_by: None,
         }
     }
 }
@@ -679,9 +693,13 @@ struct StepFailure {
     detail: String,
 }
 
-/// The outcome of executing one graph/node: either a value, a step-level failure,
-/// or an infra error.
-type NodeResult = Result<Value, StepOrEngine>;
+/// The logged event a node's activation or completion is attributed to.
+type Cause = Option<EventId>;
+
+/// The outcome of executing one graph/node: its value plus the event that
+/// completed it (what a successor made ready by it records as its cause), a
+/// step-level failure, or an infra error.
+type NodeResult = Result<(Value, Cause), StepOrEngine>;
 
 /// Union of the three ways a node/graph stops: a run-level step failure, an infra
 /// error, or cooperative cancellation. A real error (`Step`/`Engine`) always
@@ -734,23 +752,38 @@ struct RunCtx<S> {
 }
 
 impl<S> RunCtx<S> {
-    /// Emit one workflow event (run + workflow ids auto-filled).
+    /// Emit one workflow event with no recorded cause (run + workflow ids
+    /// auto-filled).
     async fn emit(
         &self,
         name: EventName,
         step_key: Option<String>,
         payload: Value,
-    ) -> Result<(), EngineError> {
-        self.emitter
-            .emit(
+    ) -> Result<EventId, EngineError> {
+        self.emit_caused(name, None, step_key, payload).await
+    }
+
+    /// Emit one workflow event recording `cause` — every activation the engine
+    /// performs names the event that made it happen.
+    async fn emit_caused(
+        &self,
+        name: EventName,
+        cause: Cause,
+        step_key: Option<String>,
+        payload: Value,
+    ) -> Result<EventId, EngineError> {
+        let event = self
+            .emitter
+            .emit_caused(
                 name,
+                cause,
                 Some(self.run_id.clone()),
                 Some(self.workflow_id.clone()),
                 step_key,
                 payload,
             )
             .await?;
-        Ok(())
+        Ok(event.id)
     }
 }
 
@@ -809,6 +842,7 @@ impl<S: AgentSpawner + 'static> Engine<S> {
             return Err(EngineError::EmptyRunField { field: "branch" });
         }
         let content_hash = format!("{:016x}", spec.definition.content_hash());
+        let resumed_by = spec.caused_by.clone();
 
         let ctx = Arc::new(RunCtx {
             run_id: spec.run_id.clone(),
@@ -825,13 +859,18 @@ impl<S: AgentSpawner + 'static> Engine<S> {
             cancel,
         });
 
-        ctx.emit(
-            EventName::RunStarted,
-            None,
-            json!({ "content_hash": content_hash }),
-        )
-        .await?;
+        let run_started = ctx
+            .emit_caused(
+                EventName::RunStarted,
+                resumed_by.clone(),
+                None,
+                json!({ "content_hash": content_hash }),
+            )
+            .await?;
 
+        // A resumed run's first activations exist because of the resume event
+        // itself, so they name it directly; a fresh run's name its start.
+        let root_cause = resumed_by.or(Some(run_started));
         // Execute the ROOT graph (an owned clone — the def is never re-read).
         let graph = spec.definition.graph.clone();
         let outcome = run_graph(
@@ -840,11 +879,12 @@ impl<S: AgentSpawner + 'static> Engine<S> {
             StepKey::new(),
             false,
             Arc::new(Vec::new()),
+            root_cause,
         )
         .await;
 
         match outcome {
-            Ok(output) => {
+            Ok((output, _)) => {
                 ctx.emit(EventName::WorkflowCompleted, None, json!({}))
                     .await?;
                 Ok(RunReport {
@@ -915,12 +955,17 @@ type Outputs = Arc<Mutex<BTreeMap<String, Value>>>;
 /// step-failure or cancel, scheduling stops + the token is cancelled, but every
 /// in-flight task is drained (join-all-only). Returns the scope's aggregate
 /// output `{node_id: output}`.
+///
+/// Causes: a node ready at scope entry is activated by `cause`; a node made
+/// ready later is activated by the completion that dropped its in-degree to 0.
+/// The scope completes with the last node that completed.
 fn run_graph<S: AgentSpawner + 'static>(
     ctx: Arc<RunCtx<S>>,
     graph: Graph,
     base_key: StepKey,
     sequential: bool,
     ancestors: Arc<Vec<Outputs>>,
+    cause: Cause,
 ) -> BoxFut<'static, NodeResult> {
     Box::pin(async move {
         if ctx.cancel.is_cancelled() {
@@ -950,28 +995,32 @@ fn run_graph<S: AgentSpawner + 'static>(
             }
             succ.entry(e.from.clone()).or_default().push(e.to.clone());
         }
-        // Ready set in declaration order (deterministic scheduling).
-        let mut ready: Vec<String> = graph
+        // Ready set in declaration order (deterministic scheduling), each with
+        // the event that activated it.
+        let mut ready: Vec<(String, Cause)> = graph
             .nodes
             .iter()
             .map(|n| n.id().to_string())
             .filter(|id| indeg.get(id).copied().unwrap_or(0) == 0)
+            .map(|id| (id, cause.clone()))
             .collect();
+        let mut completed_by = cause;
 
-        let mut set: JoinSet<Result<(String, Value), StepOrEngine>> = JoinSet::new();
+        let mut set: JoinSet<Result<(String, Value, Cause), StepOrEngine>> = JoinSet::new();
         let mut first_err: Option<StepOrEngine> = None;
 
         loop {
             // Schedule every ready node unless we are already failing/cancelling.
             if first_err.is_none() && !ctx.cancel.is_cancelled() {
-                for id in ready.drain(..) {
+                for (id, activated_by) in ready.drain(..) {
                     let node = nodes.get(&id).expect("ready id is a node").clone();
                     let ctx2 = ctx.clone();
                     let key = base_key.clone();
                     let scopes2 = scopes.clone();
                     set.spawn(async move {
-                        let out = run_node(ctx2, node.clone(), key, scopes2).await?;
-                        Ok((node.id().to_string(), out))
+                        let (out, done) =
+                            run_node(ctx2, node.clone(), key, scopes2, activated_by).await?;
+                        Ok((node.id().to_string(), out, done))
                     });
                 }
             } else {
@@ -983,18 +1032,19 @@ fn run_graph<S: AgentSpawner + 'static>(
             }
 
             match set.join_next().await {
-                Some(Ok(Ok((id, out)))) => {
+                Some(Ok(Ok((id, out, done)))) => {
                     scope.lock().expect("scope mutex").insert(id.clone(), out);
                     if let Some(children) = succ.get(&id) {
                         for c in children {
                             if let Some(d) = indeg.get_mut(c) {
                                 *d = d.saturating_sub(1);
                                 if *d == 0 {
-                                    ready.push(c.clone());
+                                    ready.push((c.clone(), done.clone()));
                                 }
                             }
                         }
                     }
+                    completed_by = done;
                 }
                 Some(Ok(Err(e))) => {
                     // Fail-fast: cancel so in-flight agent spawns tree-kill, but
@@ -1043,7 +1093,10 @@ fn run_graph<S: AgentSpawner + 'static>(
                 unexecuted,
             }));
         }
-        Ok(Value::Object(map.into_iter().collect::<Map<_, _>>()))
+        Ok((
+            Value::Object(map.into_iter().collect::<Map<_, _>>()),
+            completed_by,
+        ))
     })
 }
 
@@ -1053,6 +1106,7 @@ async fn run_node<S: AgentSpawner + 'static>(
     node: Node,
     base_key: StepKey,
     scopes: Arc<Vec<Outputs>>,
+    cause: Cause,
 ) -> NodeResult {
     // Compute the def hash BEFORE destructuring (leaf cache-key half).
     let step_def_hash = node.step_def_hash();
@@ -1070,15 +1124,15 @@ async fn run_node<S: AgentSpawner + 'static>(
                 inputs,
                 step_def_hash,
             };
-            run_leaf(ctx, key, leaf, scopes).await
+            run_leaf(ctx, key, leaf, scopes, cause).await
         }
         Node::Parallel { id, body } => {
             let key = base_key.push(StepSeg::Step(id));
-            run_graph(ctx, body, key, false, scopes).await
+            run_graph(ctx, body, key, false, scopes, cause).await
         }
         Node::Pipeline { id, body } => {
             let key = base_key.push(StepSeg::Step(id));
-            run_graph(ctx, body, key, true, scopes).await
+            run_graph(ctx, body, key, true, scopes, cause).await
         }
         Node::Loop {
             id,
@@ -1094,16 +1148,33 @@ async fn run_node<S: AgentSpawner + 'static>(
                     detail: "loop missing max_iterations post-validate".into(),
                 })
             })?;
+            // Each iteration is activated by the completion of the one before.
             let mut last = Value::Null;
+            let mut iteration_cause = cause;
             for n in 0..max {
                 let key = base_key.clone().push(StepSeg::LoopInstance(id.clone(), n));
-                last = run_graph(ctx.clone(), body.clone(), key, false, scopes.clone()).await?;
+                let (value, done) = run_graph(
+                    ctx.clone(),
+                    body.clone(),
+                    key,
+                    false,
+                    scopes.clone(),
+                    iteration_cause,
+                )
+                .await?;
+                last = value;
+                iteration_cause = done;
             }
-            Ok(last)
+            Ok((last, iteration_cause))
         }
         Node::Conditional { id, inputs, arms } => {
             let key = base_key.push(StepSeg::Step(id));
-            run_conditional(ctx, key, inputs, arms, step_def_hash, scopes).await
+            let decl = ConditionalDecl {
+                inputs,
+                arms,
+                step_def_hash,
+            };
+            run_conditional(ctx, key, decl, scopes, cause).await
         }
     }
 }
@@ -1153,11 +1224,15 @@ fn select_conditional_arm(
 async fn run_conditional<S: AgentSpawner + 'static>(
     ctx: Arc<RunCtx<S>>,
     key: StepKey,
-    inputs: Inputs,
-    arms: Vec<Arm>,
-    step_def_hash: u64,
+    decl: ConditionalDecl,
     scopes: Arc<Vec<Outputs>>,
+    cause: Cause,
 ) -> NodeResult {
+    let ConditionalDecl {
+        inputs,
+        arms,
+        step_def_hash,
+    } = decl;
     let key_str = key.render();
     let resolved = resolve_inputs(&inputs, &scopes, &key_str)?;
     let seed = ctx.hook_seed;
@@ -1167,19 +1242,7 @@ async fn run_conditional<S: AgentSpawner + 'static>(
     // arm re-execution entirely (AC6 conditional-completion cache). The seed is
     // folded into `ih`, so a re-seeded run misses (never reuses a stale branch).
     if let Some(cached) = ctx.cache.get(&ctx.run_id, &key_str, ih).await? {
-        ctx.emit(
-            EventName::StepScheduled,
-            Some(key_str.clone()),
-            json!({ "cached": true }),
-        )
-        .await?;
-        ctx.emit(
-            EventName::StepCompleted,
-            Some(key_str.clone()),
-            json!({ "cached": true }),
-        )
-        .await?;
-        return Ok(cached.output);
+        return replay_cached(&ctx, key_str, cached.output, cause).await;
     }
 
     if ctx.cancel.is_cancelled() {
@@ -1226,13 +1289,16 @@ async fn run_conditional<S: AgentSpawner + 'static>(
     };
 
     // Observability: which arm the predicate gate selected (reuses the existing
-    // `GatePassed` variant — no closed-set change).
-    ctx.emit(
-        EventName::GatePassed,
-        Some(key_str.clone()),
-        json!({ "arm_index": arm_index }),
-    )
-    .await?;
+    // `GatePassed` variant — no closed-set change). The selection is what
+    // activates the arm, so the arm's first steps name it.
+    let gate = ctx
+        .emit_caused(
+            EventName::GatePassed,
+            cause,
+            Some(key_str.clone()),
+            json!({ "arm_index": arm_index }),
+        )
+        .await?;
 
     // ONLY the selected arm's body spawns (AC3). Its nested leaves cache
     // individually; the conditional's own completion is cached below, so a resume
@@ -1242,14 +1308,48 @@ async fn run_conditional<S: AgentSpawner + 'static>(
         .nth(arm_index)
         .expect("selected arm index in range")
         .body;
-    let output = run_graph(ctx.clone(), body, key, false, scopes).await?;
+    let (output, done) = run_graph(ctx.clone(), body, key, false, scopes, Some(gate)).await?;
 
     let result = StepResult {
         output: output.clone(),
         hook_seed: Some(seed),
     };
     ctx.cache.put(&ctx.run_id, &key_str, ih, &result).await?;
-    Ok(output)
+    Ok((output, done))
+}
+
+/// A cache hit re-drives no work, so it originates no new cause: the replayed
+/// `step_scheduled` names the event that reached this step, and that same
+/// cause flows on to whatever the step makes ready. That is what lets a
+/// resumed run's first real activation name the resume event itself.
+async fn replay_cached<S>(
+    ctx: &RunCtx<S>,
+    key_str: String,
+    output: Value,
+    cause: Cause,
+) -> NodeResult {
+    ctx.emit_caused(
+        EventName::StepScheduled,
+        cause.clone(),
+        Some(key_str.clone()),
+        json!({ "cached": true }),
+    )
+    .await?;
+    ctx.emit(
+        EventName::StepCompleted,
+        Some(key_str),
+        json!({ "cached": true }),
+    )
+    .await?;
+    Ok((output, cause))
+}
+
+/// One conditional step's declared payload, carried into [`run_conditional`]
+/// as a unit.
+struct ConditionalDecl {
+    inputs: Inputs,
+    arms: Vec<Arm>,
+    step_def_hash: u64,
 }
 
 /// One agent step's declared payload, carried into [`run_leaf`] as a unit.
@@ -1269,6 +1369,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
     key: StepKey,
     leaf: Leaf,
     scopes: Arc<Vec<Outputs>>,
+    cause: Cause,
 ) -> NodeResult {
     let Leaf {
         agent_type,
@@ -1282,35 +1383,33 @@ async fn run_leaf<S: AgentSpawner + 'static>(
 
     // Cache hit → skip the spawn entirely.
     if let Some(cached) = ctx.cache.get(&ctx.run_id, &key_str, ih).await? {
-        ctx.emit(
-            EventName::StepScheduled,
-            Some(key_str.clone()),
-            json!({ "cached": true }),
-        )
-        .await?;
-        ctx.emit(
-            EventName::StepCompleted,
-            Some(key_str.clone()),
-            json!({ "cached": true }),
-        )
-        .await?;
-        return Ok(cached.output);
+        return replay_cached(&ctx, key_str, cached.output, cause).await;
     }
 
-    ctx.emit(EventName::StepScheduled, Some(key_str.clone()), json!({}))
-        .await?;
+    ctx.emit_caused(
+        EventName::StepScheduled,
+        cause.clone(),
+        Some(key_str.clone()),
+        json!({}),
+    )
+    .await?;
 
+    // The first attempt is started by whatever reached this step; each retry
+    // by the `step_retrying` that re-queued it.
+    let mut start_cause = cause;
     let mut attempt: u32 = 0;
     loop {
         if ctx.cancel.is_cancelled() {
             return Err(StepOrEngine::Cancelled);
         }
-        ctx.emit(
-            EventName::StepStarted,
-            Some(key_str.clone()),
-            json!({ "attempt": attempt }),
-        )
-        .await?;
+        let started = ctx
+            .emit_caused(
+                EventName::StepStarted,
+                start_cause.clone(),
+                Some(key_str.clone()),
+                json!({ "attempt": attempt }),
+            )
+            .await?;
 
         // Bounded concurrency: hold a permit across the spawn. RACE the acquire
         // against cancel — a step queued on a full semaphore when cancel fires
@@ -1332,8 +1431,9 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         if ctx.cancel.is_cancelled() {
             return Err(StepOrEngine::Cancelled);
         }
-        ctx.emit(
+        ctx.emit_caused(
             EventName::AgentSpawned,
+            Some(started.clone()),
             Some(key_str.clone()),
             json!({ "agent_type": agent_type }),
         )
@@ -1378,9 +1478,10 @@ async fn run_leaf<S: AgentSpawner + 'static>(
                     hook_seed: None,
                 };
                 ctx.cache.put(&ctx.run_id, &key_str, ih, &result).await?;
-                ctx.emit(EventName::StepCompleted, Some(key_str.clone()), json!({}))
+                let completed = ctx
+                    .emit(EventName::StepCompleted, Some(key_str.clone()), json!({}))
                     .await?;
-                return Ok(result.output);
+                return Ok((result.output, Some(completed)));
             }
             Err(e) => {
                 // A cancel that raced the spawn surfaces as a spawn `Err`; that
@@ -1391,12 +1492,15 @@ async fn run_leaf<S: AgentSpawner + 'static>(
                 }
                 if attempt < ctx.retry.max_retries {
                     attempt += 1;
-                    ctx.emit(
-                        EventName::StepRetrying,
-                        Some(key_str.clone()),
-                        json!({ "attempt": attempt }),
-                    )
-                    .await?;
+                    let retrying = ctx
+                        .emit_caused(
+                            EventName::StepRetrying,
+                            Some(started),
+                            Some(key_str.clone()),
+                            json!({ "attempt": attempt }),
+                        )
+                        .await?;
+                    start_cause = Some(retrying);
                     // Cancel-aware backoff: a cancel during the sleep aborts the
                     // retry at once rather than stalling up to `max_backoff_ms`
                     // (every task cancellable — HYLLA.md §8).
@@ -1684,6 +1788,7 @@ mod tests {
             branch: "main".into(),
             snapshot: 7,
             hook_seed: 0x00C0_FFEE,
+            caused_by: None,
         }
     }
 
@@ -2091,6 +2196,7 @@ mod tests {
                     branch: "feature/x".into(),
                     snapshot: 42,
                     hook_seed: 1,
+                    caused_by: None,
                 },
                 CancelToken::new(),
             )
@@ -2451,6 +2557,7 @@ mod tests {
             branch: "main".into(),
             snapshot: 7,
             hook_seed: seed,
+            caused_by: None,
         }
     }
 
@@ -3313,6 +3420,7 @@ mod tests {
                 branch: "main".into(),
                 snapshot: 7,
                 hook_seed: 0x00C0_FFEE,
+                caused_by: None,
             };
             // Blocks in s2 until the parent SIGKILLs this process.
             let _ = engine.run(spec, CancelToken::new()).await;
@@ -3532,5 +3640,172 @@ mod tests {
             .map(|r| r.step_key.clone())
             .collect();
         assert_eq!(keys, vec!["c/s2".to_string(), "c/s3".to_string()]);
+    }
+
+    // ---- DL-311 item 1: every activation durably records the event that caused it ----
+
+    /// The rows one run emitted after `after`, read back from settings.db itself.
+    async fn rows_after(
+        db: &SettingsDb,
+        after: &EventId,
+        run_id: &str,
+    ) -> Vec<hylla_settings::EventRow> {
+        db.events_after(Some(after.as_str()), Some(run_id), None)
+            .await
+            .expect("read back")
+            .items
+    }
+
+    /// The one row named `name` for step `step`.
+    fn row_for<'a>(
+        rows: &'a [hylla_settings::EventRow],
+        name: &str,
+        step: &str,
+    ) -> &'a hylla_settings::EventRow {
+        let mut hits = rows
+            .iter()
+            .filter(|r| r.name == name && r.step_key.as_deref() == Some(step));
+        let hit = hits
+            .next()
+            .unwrap_or_else(|| panic!("no {name} row for {step}"));
+        assert!(hits.next().is_none(), "more than one {name} row for {step}");
+        hit
+    }
+
+    /// A run over `chain_def(3)` whose `s1` fails, then an answer and an
+    /// unrelated event logged between the answer and the resume. Returns the
+    /// db, the answer, the neighbour, and the resumed run's rows.
+    async fn fail_answer_neighbour_resume(
+        run_id: &str,
+    ) -> (SettingsDb, Event, Event, Vec<hylla_settings::EventRow>) {
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+        let (_tmp, cache) = cache_dir();
+
+        let failing = FakeHarness::new(|req| {
+            if req.step_key == "s1" {
+                Behavior::Fail
+            } else {
+                Behavior::Ok(json!({ "v": 1 }), 0)
+            }
+        });
+        let first = Engine::new(
+            failing,
+            cache.clone(),
+            emitter.clone(),
+            4,
+            RetryPolicy::none(),
+        )
+        .run(spec(run_id, chain_def(3)), CancelToken::new())
+        .await
+        .expect("first run");
+        assert_eq!(first.status, RunStatus::Failed);
+
+        let answer = emitter
+            .emit(
+                EventName::HumanGateResumed,
+                Some(run_id.into()),
+                Some("wf-chain".into()),
+                Some("s1".into()),
+                json!({ "answer": "approve" }),
+            )
+            .await
+            .expect("answer");
+        let neighbour = emitter
+            .emit(
+                EventName::AuditDiscrepancy,
+                Some(run_id.into()),
+                None,
+                None,
+                json!({}),
+            )
+            .await
+            .expect("neighbour");
+
+        let healthy = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let resumed = Engine::new(healthy, cache, emitter, 4, RetryPolicy::none())
+            .run(
+                spec(run_id, chain_def(3)).resumed_by(answer.id.clone()),
+                CancelToken::new(),
+            )
+            .await
+            .expect("resumed run");
+        assert_eq!(resumed.status, RunStatus::Completed);
+
+        let rows = rows_after(&db, &neighbour.id, run_id).await;
+        (db, answer, neighbour, rows)
+    }
+
+    /// THE ORACLE: the step the answer re-activated records the answer's id, in
+    /// the durable row, and the caused-by query on that id returns it.
+    #[tokio::test]
+    async fn resumed_step_started_records_the_answer_event_as_its_cause() {
+        let (db, answer, _neighbour, rows) = fail_answer_neighbour_resume("run-cause").await;
+
+        let started = row_for(&rows, "step_started", "s1");
+        assert_eq!(started.caused_by.as_deref(), Some(answer.id.as_str()));
+
+        let caused: Vec<String> = db
+            .events_caused_by(answer.id.as_str())
+            .await
+            .expect("caused-by query")
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert!(
+            caused.contains(&started.id),
+            "caused-by({}) = {caused:?} lacks the resumed step_started {}",
+            answer.id.as_str(),
+            started.id
+        );
+    }
+
+    /// Ordering is not causality: the event logged BETWEEN the answer and the
+    /// resume immediately precedes every resumed row, yet caused none of them,
+    /// and the typed caused-by query on the answer does not return it.
+    #[tokio::test]
+    async fn an_ordering_only_neighbour_is_not_returned_as_caused() {
+        let (db, answer, neighbour, rows) = fail_answer_neighbour_resume("run-neighbour").await;
+        assert!(
+            answer.id < neighbour.id,
+            "the neighbour sits after the answer"
+        );
+        assert!(
+            rows.iter().all(|r| r.id > neighbour.id.0),
+            "every resumed row follows the neighbour"
+        );
+
+        assert!(
+            db.events_caused_by(neighbour.id.as_str())
+                .await
+                .expect("query")
+                .is_empty(),
+            "the neighbour caused nothing"
+        );
+
+        let emitter = EventEmitter::new(db, 16);
+        let caused = emitter.caused_by(&answer.id).await.expect("typed query");
+        assert!(!caused.is_empty(), "the answer caused the resume");
+        assert!(
+            caused.iter().all(|e| e.id != neighbour.id),
+            "the ordering-only neighbour came back as caused: {caused:?}"
+        );
+        assert!(
+            caused
+                .iter()
+                .all(|e| e.caused_by.as_ref() == Some(&answer.id)),
+            "every returned event names the answer: {caused:?}"
+        );
+    }
+
+    /// A step made ready by an upstream step's completion records THAT
+    /// completion, not the answer that resumed the run and not its neighbour.
+    #[tokio::test]
+    async fn a_step_started_by_an_upstream_completion_records_that_completion() {
+        let (_db, answer, _neighbour, rows) = fail_answer_neighbour_resume("run-upstream").await;
+        let completed = row_for(&rows, "step_completed", "s1");
+        let started = row_for(&rows, "step_started", "s2");
+        assert_eq!(started.caused_by.as_deref(), Some(completed.id.as_str()));
+        assert_ne!(started.caused_by.as_deref(), Some(answer.id.as_str()));
     }
 }
