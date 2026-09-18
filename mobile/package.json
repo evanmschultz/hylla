@@ -10,7 +10,11 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit -p tsconfig.json && vite build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "ios:build:sim": "rm -rf 'src-tauri/gen/apple/build/arm64-sim/Hylla Mobile.app' && tauri ios build --debug --target aarch64-sim --no-sign",
+    "ios:build:sim:dev": "rm -rf 'src-tauri/gen/apple/build/arm64-sim/Hylla Mobile Dev.app' && tauri ios build --debug --target aarch64-sim --no-sign --config src-tauri/tauri.dev.conf.json",
+    "ios:build": "tauri ios build",
+    "ios:build:dev": "tauri ios build --config src-tauri/tauri.dev.conf.json"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.11.1",
