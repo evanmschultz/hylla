@@ -96,6 +96,7 @@ mod tests {
                     agent_type: "enrichment".into(),
                     prompt: PromptKey::new("g", "enrichment", "summarize"),
                     inputs: Default::default(),
+                    gate: None,
                 })
                 .collect(),
             edges: vec![Edge {

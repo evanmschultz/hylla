@@ -173,6 +173,7 @@ fn agent(id: &str, ty: &str, inputs: Inputs) -> Node {
         agent_type: ty.into(),
         prompt: PromptKey::new("golden", ty, "run"),
         inputs,
+        gate: None,
     }
 }
 
