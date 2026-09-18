@@ -8,9 +8,29 @@
     <script type="module" src="/src/main.ts"></script>
   </head>
   <body>
-    <main id="app">
+    <main id="declare" hidden>
       <h1>Hylla Mobile</h1>
-      <p id="status"></p>
+      <p id="declare-message" role="status"></p>
+      <form id="declare-form">
+        <label for="board-url-input">Board URL</label>
+        <input
+          id="board-url-input"
+          type="url"
+          inputmode="url"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+          required
+        />
+        <button type="submit">Save</button>
+      </form>
     </main>
+    <section id="host" hidden>
+      <header>
+        <span id="declared-url"></span>
+        <button id="change" type="button">Change</button>
+      </header>
+      <iframe id="board" title="Board"></iframe>
+    </section>
   </body>
 </html>
