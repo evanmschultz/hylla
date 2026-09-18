@@ -156,6 +156,7 @@ fn definition_for(agent_type: &str) -> WorkflowDefinition {
                 agent_type: agent_type.to_string(),
                 prompt: PromptKey::new(PROMPT_GROUP, AGENT_TYPE, "summarize"),
                 inputs: Inputs::new(),
+                gate: None,
             }],
             edges: Vec::new(),
         },

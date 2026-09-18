@@ -38,7 +38,8 @@ use hylla_runtime::step::{probe_route_inputs, render_step_prompts};
 use hylla_runtime::work_projection::WorkProjection;
 use hylla_work::{Author, WorkGraph};
 use hylla_workflow::{
-    CancelToken, CompositeLibrary, EventEmitter, RetryPolicy, RunStatus, WorkflowDefinition,
+    CancelToken, CompositeLibrary, EventEmitter, RetryPolicy, RunStatus, SuspendedGate,
+    WorkflowDefinition,
 };
 use serde::Serialize;
 
@@ -114,6 +115,9 @@ pub struct WorkflowRunReport {
     /// Failure detail when the disposition is `failed`. Reported rather than
     /// dropped: a disposition whose reason is invisible is a silent cap.
     pub error: Option<String>,
+    /// The gate the run waits at when the disposition is `suspended`: without
+    /// it the caller could not name the gate an answer resumes.
+    pub suspended: Option<SuspendedGate>,
 }
 
 /// Admits the presented capability, resolves `args.workflow_id` to its declared
@@ -308,6 +312,7 @@ pub async fn run(
         run_id: driven.run_id,
         status: driven.status,
         error: driven.error,
+        suspended: driven.suspended,
     })
 }
 
@@ -637,6 +642,7 @@ mod tests {
                     agent_type: "enrichment".into(),
                     prompt: PromptKey::new(PROMPT_GROUP, "enrichment", "summarize"),
                     inputs: Inputs::new(),
+                    gate: None,
                 }],
                 edges: vec![],
             },

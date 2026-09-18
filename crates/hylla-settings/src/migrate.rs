@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! NINETEEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! TWENTY versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -31,7 +31,8 @@
 //! than the only ones that can exist, v18 `workflow_board_columns` and
 //! `workflow_event_names`, the declared event vocabulary seeded with the
 //! shipped default names and columns, v19 `workflow_events.caused_by`, the
-//! recorded cause of each event). Each
+//! recorded cause of each event, v20 `workflow_gates`, the durable continuation
+//! state of a run suspended at a human gate). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -46,7 +47,7 @@ use serde_json::Value as JsonValue;
 use crate::{SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 19;
+pub const SCHEMA_VERSION: i64 = 20;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -719,6 +720,41 @@ const DDL_V19_INDEX: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_workflow_events_caused_by ON workflow_events (caused_by, id);
 "#;
 
+/// The v20 DDL: `workflow_gates`, the durable continuation state of a run
+/// suspended at a declared human gate, plus the seeded `human_gate_expired`
+/// event the engine logs when a gate's declared timeout lapses.
+///
+/// A suspended run holds no process, so this row is what a restart resumes
+/// from; `(run_id, step_key)` is the PK because a gate is one step of one run.
+/// `status` enumerates the engine's own settlement states — NOT a user
+/// vocabulary — so a `CHECK` is the honest shape. Both event columns
+/// `REFERENCES` the append-only log, so a gate can never cite an event that was
+/// not logged. `human_gate_expired` moves no card (NULL column): the events the
+/// declared expiry action produces do.
+///
+/// Additive `CREATE TABLE IF NOT EXISTS` + `INSERT OR IGNORE` — self-idempotent.
+/// FROZEN once shipped.
+const DDL_V20: &str = r#"
+CREATE TABLE IF NOT EXISTS workflow_gates (
+    run_id        TEXT NOT NULL CHECK(length(run_id) > 0),
+    step_key      TEXT NOT NULL CHECK(length(step_key) > 0),
+    workflow_id   TEXT NOT NULL,
+    recipient     TEXT NOT NULL CHECK(length(recipient) > 0),
+    timeout_ms    INTEGER NOT NULL CHECK(timeout_ms > 0),
+    deadline_ms   INTEGER NOT NULL,
+    on_expiry     TEXT NOT NULL CHECK(json_valid(on_expiry)),
+    waiting_event TEXT NOT NULL REFERENCES workflow_events(id),
+    status        TEXT NOT NULL CHECK(status IN ('waiting', 'answered', 'expired')),
+    answer        TEXT CHECK(answer IS NULL OR json_valid(answer)),
+    settled_event TEXT REFERENCES workflow_events(id),
+    uuid          TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6)))),
+    PRIMARY KEY (run_id, step_key)
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_gates_waiting ON workflow_gates (status, deadline_ms);
+INSERT OR IGNORE INTO workflow_event_names (name, scope, board_column) VALUES
+    ('human_gate_expired', 'gate', NULL);
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -1295,7 +1331,11 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
                 tx.execute_batch(DDL_V19_INDEX).await?;
             }
         }
-        // Unreachable while SCHEMA_VERSION == 19: every gap has a step above.
+        19 => {
+            // Additive CREATE-IF-NOT-EXISTS + INSERT OR IGNORE — self-idempotent.
+            tx.execute_batch(DDL_V20).await?;
+        }
+        // Unreachable while SCHEMA_VERSION == 20: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"

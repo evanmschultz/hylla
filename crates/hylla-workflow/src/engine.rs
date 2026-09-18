@@ -52,8 +52,11 @@ use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
 use xxhash_rust::xxh64::xxh64;
 
+use hylla_settings::{GateOpen, GateRow, GateStatus, SettingsError};
+
 use crate::def::{
-    Arm, Graph, Inputs, Node, PromptKey, WorkflowDefinition, conditional_input_hash, input_hash,
+    Arm, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, WorkflowDefinition,
+    conditional_input_hash, expiry_targets, input_hash,
 };
 use crate::event::{EventEmitter, EventError, EventId, EventName};
 use crate::hooks::{HookError, HookKind, HookLimits, HookRuntime};
@@ -563,6 +566,36 @@ pub enum RunStatus {
     Failed,
     /// The run was cancelled cooperatively before completion.
     Cancelled,
+    /// The run is waiting at a declared human gate. NOT terminal: its
+    /// continuation state is durable, and [`Engine::resume`] (an answer) or a
+    /// re-drive past the declared timeout (the expiry action) continues it.
+    Suspended,
+}
+
+/// Where a suspended run is waiting: the gate a [`Engine::resume`] answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SuspendedGate {
+    /// The gated step's `/`-joined instance path — the `gate` argument to
+    /// [`Engine::resume`].
+    pub step_key: String,
+    /// Declared recipient.
+    pub recipient: String,
+    /// Absolute Unix-ms deadline; past it, a re-drive takes the declared
+    /// expiry action and an answer is refused.
+    pub deadline_ms: i64,
+    /// The `human_gate_waiting` event that opened the gate.
+    pub waiting_event: EventId,
+}
+
+impl SuspendedGate {
+    fn from_row(row: &GateRow) -> Self {
+        Self {
+            step_key: row.open.step_key.clone(),
+            recipient: row.open.recipient.clone(),
+            deadline_ms: row.open.deadline_ms,
+            waiting_event: EventId(row.open.waiting_event.clone()),
+        }
+    }
 }
 
 /// The outcome of [`Engine::run`]: disposition + the root graph's aggregate
@@ -579,6 +612,8 @@ pub struct RunReport {
     pub content_hash: String,
     /// Failure detail when `status == Failed` (never the sole discriminant).
     pub error: Option<String>,
+    /// The gate the run waits at; `Some` exactly when `status == Suspended`.
+    pub suspended: Option<SuspendedGate>,
 }
 
 /// Engine (infra) failures — distinct from a run DISPOSITION ([`RunReport`]).
@@ -639,6 +674,48 @@ pub enum EngineError {
     /// A spawned step task panicked.
     #[error("step task panicked: {0}")]
     Task(String),
+    /// Reading or writing a gate's durable continuation state failed.
+    #[error("gate continuation store failed: {0}")]
+    GateStore(#[source] SettingsError),
+    /// [`Engine::resume`] named a gate that is not waiting — never opened, or
+    /// already answered or expired. Refused, never re-armed.
+    #[error("run {run_id:?} has no waiting gate at step {step_key:?} (gate is {state})")]
+    GateNotWaiting {
+        /// The run the answer was for.
+        run_id: String,
+        /// The step key the answer named.
+        step_key: String,
+        /// `absent`, `answered`, `expired`, or `settled concurrently`.
+        state: &'static str,
+    },
+    /// [`Engine::resume`] arrived after the gate's declared timeout. The
+    /// declared expiry action owns the run from the deadline on, so a late
+    /// answer is refused rather than racing it.
+    #[error("gate at step {step_key:?} of run {run_id:?} expired at {deadline_ms} ms")]
+    GateExpired {
+        /// The run.
+        run_id: String,
+        /// The gated step.
+        step_key: String,
+        /// The deadline that passed.
+        deadline_ms: i64,
+    },
+    /// [`Engine::resume`] was driven under a definition other than the one the
+    /// gate was opened by.
+    #[error(
+        "gate at step {step_key:?} of run {run_id:?} was opened by workflow {recorded:?}, \
+         resumed under {driven:?}"
+    )]
+    GateWorkflowMismatch {
+        /// The run.
+        run_id: String,
+        /// The gated step.
+        step_key: String,
+        /// Workflow id recorded when the gate opened.
+        recorded: String,
+        /// Workflow id of the resuming spec.
+        driven: String,
+    },
     /// A graph scope finished scheduling with nodes that NEVER became ready
     /// (in-degree never reached 0). The residue is unexecutable under
     /// readiness-by-in-degree — e.g. a back-edge cycle the validator permits
@@ -705,11 +782,25 @@ type NodeResult = Result<(Value, Cause), StepOrEngine>;
 /// error, or cooperative cancellation. A real error (`Step`/`Engine`) always
 /// outranks `Cancelled` (fail-fast cancels the token, so sibling subtrees also
 /// report `Cancelled` — the ORIGINAL failure must still surface).
+///
+/// `Suspended` ranks lowest: a run that also failed or was cancelled reports
+/// that, while its already-durable gate row simply stays waiting.
 #[derive(Debug)]
 enum StepOrEngine {
     Step(StepFailure),
     Engine(EngineError),
     Cancelled,
+    Suspended(SuspendedGate),
+}
+
+impl StepOrEngine {
+    fn rank(&self) -> u8 {
+        match self {
+            StepOrEngine::Suspended(_) => 0,
+            StepOrEngine::Cancelled => 1,
+            StepOrEngine::Step(_) | StepOrEngine::Engine(_) => 2,
+        }
+    }
 }
 
 impl From<EngineError> for StepOrEngine {
@@ -719,13 +810,11 @@ impl From<EngineError> for StepOrEngine {
 }
 
 /// Record `e` as the graph's outcome, preferring a real error over `Cancelled`
-/// (see [`StepOrEngine`]).
+/// over `Suspended`; the first of equal rank is kept (see [`StepOrEngine`]).
 fn set_err(slot: &mut Option<StepOrEngine>, e: StepOrEngine) {
-    let replace = match (slot.as_ref(), &e) {
-        (None, _) => true,
-        // Upgrade a placeholder `Cancelled` to the real error behind it.
-        (Some(StepOrEngine::Cancelled), other) => !matches!(other, StepOrEngine::Cancelled),
-        _ => false,
+    let replace = match slot.as_ref() {
+        None => true,
+        Some(held) => e.rank() > held.rank(),
     };
     if replace {
         *slot = Some(e);
@@ -893,8 +982,19 @@ impl<S: AgentSpawner + 'static> Engine<S> {
                     output,
                     content_hash,
                     error: None,
+                    suspended: None,
                 })
             }
+            // Not terminal, so no terminal event: the gate's `human_gate_waiting`
+            // is the run's last word until an answer or the deadline.
+            Err(StepOrEngine::Suspended(gate)) => Ok(RunReport {
+                run_id: ctx.run_id.clone(),
+                status: RunStatus::Suspended,
+                output: Value::Null,
+                content_hash,
+                error: None,
+                suspended: Some(gate),
+            }),
             Err(StepOrEngine::Step(fail)) => {
                 ctx.emit(
                     EventName::RunFailed,
@@ -908,6 +1008,7 @@ impl<S: AgentSpawner + 'static> Engine<S> {
                     output: Value::Null,
                     content_hash,
                     error: Some(format!("step {} failed: {}", fail.step_key, fail.detail)),
+                    suspended: None,
                 })
             }
             Err(StepOrEngine::Cancelled) => {
@@ -918,6 +1019,7 @@ impl<S: AgentSpawner + 'static> Engine<S> {
                     output: Value::Null,
                     content_hash,
                     error: None,
+                    suspended: None,
                 })
             }
             // A real infra error propagates (never masked by the fail-fast
@@ -943,6 +1045,98 @@ impl<S: AgentSpawner + 'static> Engine<S> {
             }
         }
     }
+
+    /// Answer the human gate a suspended run waits at, then continue the run.
+    ///
+    /// The answer is appended to the log as `human_gate_resumed` (caused by the
+    /// gate's `human_gate_waiting`), the durable gate row is settled to it, and
+    /// the run re-drives under [`RunSpec::resumed_by`] that event: every step
+    /// that completed before the gate replays from the step cache with zero
+    /// re-spawns, and the gated step's successors receive the answer as the
+    /// gated step's `answer` field and record the answer event as their cause.
+    ///
+    /// Works across a restart: everything it needs is in `settings.db` and the
+    /// step cache, none of it in the process that suspended the run.
+    ///
+    /// # Errors
+    /// [`EngineError::Invalid`] for an invalid definition (checked before the
+    /// answer is recorded); [`EngineError::GateNotWaiting`] when `gate` names no
+    /// waiting gate of this run; [`EngineError::GateExpired`] past the declared
+    /// deadline; [`EngineError::GateWorkflowMismatch`] under another definition;
+    /// otherwise as [`Self::run`].
+    pub async fn resume(
+        &self,
+        spec: RunSpec,
+        gate: &str,
+        answer: Value,
+        cancel: CancelToken,
+    ) -> Result<RunReport, EngineError> {
+        validate(&spec.definition).map_err(EngineError::Invalid)?;
+        let db = self.emitter.settings();
+        let not_waiting = |state| EngineError::GateNotWaiting {
+            run_id: spec.run_id.clone(),
+            step_key: gate.to_string(),
+            state,
+        };
+        let row = db
+            .gate_get(&spec.run_id, gate)
+            .await
+            .map_err(EngineError::GateStore)?
+            .ok_or_else(|| not_waiting("absent"))?;
+        if row.open.workflow_id != spec.definition.id {
+            return Err(EngineError::GateWorkflowMismatch {
+                run_id: spec.run_id.clone(),
+                step_key: gate.to_string(),
+                recorded: row.open.workflow_id,
+                driven: spec.definition.id.clone(),
+            });
+        }
+        match row.status {
+            GateStatus::Waiting => {}
+            GateStatus::Answered => return Err(not_waiting("answered")),
+            GateStatus::Expired => return Err(not_waiting("expired")),
+        }
+        if now_unix_ms() >= row.open.deadline_ms {
+            return Err(EngineError::GateExpired {
+                run_id: spec.run_id.clone(),
+                step_key: gate.to_string(),
+                deadline_ms: row.open.deadline_ms,
+            });
+        }
+        let answered = self
+            .emitter
+            .emit_caused(
+                EventName::HumanGateResumed,
+                Some(EventId(row.open.waiting_event.clone())),
+                Some(spec.run_id.clone()),
+                Some(spec.definition.id.clone()),
+                Some(gate.to_string()),
+                json!({ "answer": answer }),
+            )
+            .await?;
+        if !db
+            .gate_settle(
+                &spec.run_id,
+                gate,
+                GateStatus::Answered,
+                Some(&answer),
+                answered.id.as_str(),
+            )
+            .await
+            .map_err(EngineError::GateStore)?
+        {
+            return Err(not_waiting("settled concurrently"));
+        }
+        self.run(spec.resumed_by(answered.id), cancel).await
+    }
+}
+
+/// Wall-clock Unix milliseconds — the clock gate deadlines are stated in.
+fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
 
 /// A scope's completed-step outputs (`node_id → output`), shared for concurrent
@@ -979,11 +1173,15 @@ fn run_graph<S: AgentSpawner + 'static>(
             Arc::new(v)
         };
 
-        let nodes: HashMap<String, Node> = graph
+        // Dormant expiry handlers run only when their gate expires, so they are
+        // held apart from the scheduled set (and from its completeness check).
+        let dormant = expiry_targets(&graph);
+        let (handlers, nodes): (HashMap<String, Node>, HashMap<String, Node>) = graph
             .nodes
             .iter()
             .map(|n| (n.id().to_string(), n.clone()))
-            .collect();
+            .partition(|(id, _)| dormant.contains(id));
+        let handlers = Arc::new(handlers);
         let edges = effective_edges(&graph, sequential);
 
         // In-degree + successor adjacency over the effective edges.
@@ -1001,7 +1199,7 @@ fn run_graph<S: AgentSpawner + 'static>(
             .nodes
             .iter()
             .map(|n| n.id().to_string())
-            .filter(|id| indeg.get(id).copied().unwrap_or(0) == 0)
+            .filter(|id| nodes.contains_key(id) && indeg.get(id).copied().unwrap_or(0) == 0)
             .map(|id| (id, cause.clone()))
             .collect();
         let mut completed_by = cause;
@@ -1017,9 +1215,11 @@ fn run_graph<S: AgentSpawner + 'static>(
                     let ctx2 = ctx.clone();
                     let key = base_key.clone();
                     let scopes2 = scopes.clone();
+                    let handlers2 = handlers.clone();
                     set.spawn(async move {
                         let (out, done) =
-                            run_node(ctx2, node.clone(), key, scopes2, activated_by).await?;
+                            run_node(ctx2, node.clone(), key, scopes2, handlers2, activated_by)
+                                .await?;
                         Ok((node.id().to_string(), out, done))
                     });
                 }
@@ -1049,8 +1249,10 @@ fn run_graph<S: AgentSpawner + 'static>(
                 Some(Ok(Err(e))) => {
                     // Fail-fast: cancel so in-flight agent spawns tree-kill, but
                     // keep draining the set (join-all-only). A real error outranks
-                    // any placeholder `Cancelled` from a sibling subtree.
-                    let real = !matches!(e, StepOrEngine::Cancelled);
+                    // any placeholder `Cancelled` from a sibling subtree. A
+                    // suspension only stops scheduling: in-flight siblings finish
+                    // and cache, so the resume does not pay for them twice.
+                    let real = matches!(e, StepOrEngine::Step(_) | StepOrEngine::Engine(_));
                     set_err(&mut first_err, e);
                     if real {
                         ctx.cancel.cancel();
@@ -1101,11 +1303,13 @@ fn run_graph<S: AgentSpawner + 'static>(
 }
 
 /// Dispatch one node by kind: leaf kinds spawn an agent, containers recurse.
+/// `handlers` are the dormant expiry handlers of `node`'s own scope.
 async fn run_node<S: AgentSpawner + 'static>(
     ctx: Arc<RunCtx<S>>,
     node: Node,
     base_key: StepKey,
     scopes: Arc<Vec<Outputs>>,
+    handlers: Arc<HashMap<String, Node>>,
     cause: Cause,
 ) -> NodeResult {
     // Compute the def hash BEFORE destructuring (leaf cache-key half).
@@ -1116,15 +1320,30 @@ async fn run_node<S: AgentSpawner + 'static>(
             agent_type,
             prompt,
             inputs,
+            gate,
         } => {
-            let key = base_key.push(StepSeg::Step(id));
+            let key = base_key.clone().push(StepSeg::Step(id));
             let leaf = Leaf {
                 agent_type,
                 prompt,
                 inputs,
+                supplied: None,
                 step_def_hash,
             };
-            run_leaf(ctx, key, leaf, scopes, cause).await
+            let (output, done) =
+                run_leaf(ctx.clone(), key.clone(), leaf, scopes.clone(), cause).await?;
+            match gate {
+                None => Ok((output, done)),
+                Some(gate) => {
+                    let site = GateSite {
+                        key,
+                        gate,
+                        scope_key: base_key,
+                        handlers,
+                    };
+                    settle_gate(ctx, site, scopes, output, done).await
+                }
+            }
         }
         Node::Parallel { id, body } => {
             let key = base_key.push(StepSeg::Step(id));
@@ -1353,11 +1572,223 @@ struct ConditionalDecl {
 }
 
 /// One agent step's declared payload, carried into [`run_leaf`] as a unit.
+/// `supplied` replaces selector resolution for a step whose inputs the engine
+/// hands it — a dormant expiry handler, which declares none.
 struct Leaf {
     agent_type: String,
     prompt: PromptKey,
     inputs: Inputs,
+    supplied: Option<Value>,
     step_def_hash: u64,
+}
+
+/// A gated step that has completed, plus what settling its gate needs.
+struct GateSite {
+    key: StepKey,
+    gate: Gate,
+    scope_key: StepKey,
+    handlers: Arc<HashMap<String, Node>>,
+}
+
+/// The value a gated step presents downstream: its own output and the answer
+/// that released it, each addressable as a selector field.
+fn gated_value(output: Value, answer: Value) -> Value {
+    json!({ "output": output, "answer": answer })
+}
+
+/// A declared gate field the validator guarantees, read back at run time.
+fn declared<T: Clone>(v: &Option<T>, key: &str, field: &str) -> Result<T, StepOrEngine> {
+    v.clone().ok_or_else(|| {
+        StepOrEngine::Engine(EngineError::CorruptDefinition {
+            step_key: key.to_string(),
+            detail: format!("gate missing {field} post-validate"),
+        })
+    })
+}
+
+/// Settle the gate of a step that has just completed (or replayed).
+///
+/// No gate row: open one — log `human_gate_waiting`, persist the continuation
+/// row, and SUSPEND. Waiting and before the deadline: stay suspended. Waiting
+/// past the deadline: log `human_gate_expired` and take the declared expiry
+/// action. Answered: release the step with the recorded answer, attributed to
+/// the answer event. Expired on an earlier drive: re-take the expiry action,
+/// whose handler replays from the step cache.
+async fn settle_gate<S: AgentSpawner + 'static>(
+    ctx: Arc<RunCtx<S>>,
+    site: GateSite,
+    scopes: Arc<Vec<Outputs>>,
+    output: Value,
+    done: Cause,
+) -> NodeResult {
+    let key_str = site.key.render();
+    let db = ctx.emitter.settings();
+    let row = db
+        .gate_get(&ctx.run_id, &key_str)
+        .await
+        .map_err(EngineError::GateStore)?;
+    let Some(row) = row else {
+        return open_gate(&ctx, &site.gate, key_str, done).await;
+    };
+    match row.status {
+        GateStatus::Answered => Ok((
+            gated_value(output, row.answer.unwrap_or(Value::Null)),
+            row.settled_event.map(EventId),
+        )),
+        GateStatus::Expired => {
+            let cause = row.settled_event.map(EventId);
+            take_expiry(ctx, site, scopes, output, cause).await
+        }
+        GateStatus::Waiting if now_unix_ms() < row.open.deadline_ms => {
+            Err(StepOrEngine::Suspended(SuspendedGate::from_row(&row)))
+        }
+        GateStatus::Waiting => {
+            let expired = ctx
+                .emit_caused(
+                    EventName::HumanGateExpired,
+                    Some(EventId(row.open.waiting_event.clone())),
+                    Some(key_str.clone()),
+                    json!({
+                        "recipient": row.open.recipient,
+                        "deadline_ms": row.open.deadline_ms,
+                        "on_expiry": row.open.on_expiry,
+                    }),
+                )
+                .await?;
+            let settled = db
+                .gate_settle(
+                    &ctx.run_id,
+                    &key_str,
+                    GateStatus::Expired,
+                    None,
+                    expired.as_str(),
+                )
+                .await
+                .map_err(EngineError::GateStore)?;
+            if settled {
+                return take_expiry(ctx, site, scopes, output, Some(expired)).await;
+            }
+            // An answer landed between the read and the settle: it won.
+            let raced = db
+                .gate_get(&ctx.run_id, &key_str)
+                .await
+                .map_err(EngineError::GateStore)?;
+            match raced {
+                Some(r) if r.status == GateStatus::Answered => Ok((
+                    gated_value(output, r.answer.unwrap_or(Value::Null)),
+                    r.settled_event.map(EventId),
+                )),
+                _ => Err(StepOrEngine::Engine(EngineError::GateNotWaiting {
+                    run_id: ctx.run_id.clone(),
+                    step_key: key_str,
+                    state: "settled concurrently",
+                })),
+            }
+        }
+    }
+}
+
+/// Open a gate: log the wait, then persist the continuation row the run
+/// resumes from, then suspend. The row is written before the suspension is
+/// reported, so a caller told "suspended" can always resume.
+async fn open_gate<S>(ctx: &RunCtx<S>, gate: &Gate, key_str: String, done: Cause) -> NodeResult {
+    let recipient = declared(&gate.recipient, &key_str, "recipient")?;
+    let timeout_ms = declared(&gate.timeout_ms, &key_str, "timeout_ms")?;
+    let on_expiry = declared(&gate.on_expiry, &key_str, "on_expiry")?;
+    let timeout = i64::try_from(timeout_ms).map_err(|_| {
+        StepOrEngine::Engine(EngineError::CorruptDefinition {
+            step_key: key_str.clone(),
+            detail: format!("gate timeout_ms {timeout_ms} exceeds the i64 millisecond range"),
+        })
+    })?;
+    let on_expiry = serde_json::to_value(&on_expiry).expect("GateExpiry serializes infallibly");
+    let waiting = ctx
+        .emit_caused(
+            EventName::HumanGateWaiting,
+            done,
+            Some(key_str.clone()),
+            json!({
+                "recipient": recipient,
+                "timeout_ms": timeout_ms,
+                "on_expiry": on_expiry,
+            }),
+        )
+        .await?;
+    let deadline_ms = now_unix_ms().saturating_add(timeout);
+    ctx.emitter
+        .settings()
+        .gate_open(&GateOpen {
+            run_id: ctx.run_id.clone(),
+            step_key: key_str.clone(),
+            workflow_id: ctx.workflow_id.clone(),
+            recipient: recipient.clone(),
+            timeout_ms: timeout,
+            deadline_ms,
+            on_expiry,
+            waiting_event: waiting.as_str().to_string(),
+        })
+        .await
+        .map_err(EngineError::GateStore)?;
+    Err(StepOrEngine::Suspended(SuspendedGate {
+        step_key: key_str,
+        recipient,
+        deadline_ms,
+        waiting_event: waiting,
+    }))
+}
+
+/// Take a lapsed gate's declared expiry action, attributed to `cause` (the
+/// `human_gate_expired` event). `fail` fails the run naming the gate; a step
+/// target runs as the recipient's stand-in and its output becomes the answer.
+async fn take_expiry<S: AgentSpawner + 'static>(
+    ctx: Arc<RunCtx<S>>,
+    site: GateSite,
+    scopes: Arc<Vec<Outputs>>,
+    output: Value,
+    cause: Cause,
+) -> NodeResult {
+    let key_str = site.key.render();
+    let recipient = declared(&site.gate.recipient, &key_str, "recipient")?;
+    let timeout_ms = declared(&site.gate.timeout_ms, &key_str, "timeout_ms")?;
+    let target = match declared(&site.gate.on_expiry, &key_str, "on_expiry")? {
+        GateExpiry::Fail => {
+            return Err(StepOrEngine::Step(StepFailure {
+                step_key: key_str,
+                attempts: 0,
+                detail: format!(
+                    "human gate expired: {recipient:?} did not answer within {timeout_ms} ms"
+                ),
+            }));
+        }
+        GateExpiry::Step(target) => target,
+    };
+    let Some(Node::Agent {
+        id,
+        agent_type,
+        prompt,
+        ..
+    }) = site.handlers.get(&target).cloned()
+    else {
+        return Err(StepOrEngine::Engine(EngineError::CorruptDefinition {
+            step_key: key_str,
+            detail: format!("on_expiry step {target:?} is not a dormant agent step post-validate"),
+        }));
+    };
+    let handler_def_hash = site.handlers[&target].step_def_hash();
+    let leaf = Leaf {
+        agent_type,
+        prompt,
+        inputs: Inputs::new(),
+        supplied: Some(json!({
+            "gate": key_str,
+            "recipient": recipient,
+            "timeout_ms": timeout_ms,
+        })),
+        step_def_hash: handler_def_hash,
+    };
+    let key = site.scope_key.push(StepSeg::Step(id));
+    let (answer, handled) = run_leaf(ctx, key, leaf, scopes, cause).await?;
+    Ok((gated_value(output, answer), handled))
 }
 
 /// Execute one leaf (agent/judge/fusion): resolve inputs → cache-check → (on
@@ -1375,10 +1806,14 @@ async fn run_leaf<S: AgentSpawner + 'static>(
         agent_type,
         prompt,
         inputs,
+        supplied,
         step_def_hash,
     } = leaf;
     let key_str = key.render();
-    let resolved = resolve_inputs(&inputs, &scopes, &key_str)?;
+    let resolved = match supplied {
+        Some(v) => v,
+        None => resolve_inputs(&inputs, &scopes, &key_str)?,
+    };
     let ih = input_hash(&resolved, step_def_hash);
 
     // Cache hit → skip the spawn entirely.
@@ -1582,8 +2017,15 @@ pub(crate) fn effective_edges(graph: &Graph, sequential: bool) -> Vec<crate::def
     if !sequential {
         return graph.edges.clone();
     }
-    let mut edges: Vec<crate::def::Edge> = graph
+    // A dormant expiry handler is never scheduled, so chaining through it
+    // would stall every pipeline step declared after it.
+    let dormant = expiry_targets(graph);
+    let chain: Vec<&Node> = graph
         .nodes
+        .iter()
+        .filter(|n| !dormant.contains(n.id()))
+        .collect();
+    let mut edges: Vec<crate::def::Edge> = chain
         .windows(2)
         .map(|w| crate::def::Edge {
             from: w[0].id().to_string(),
@@ -1761,6 +2203,7 @@ mod tests {
             agent_type: ty.into(),
             prompt: PromptKey::new("g", ty, "act"),
             inputs,
+            gate: None,
         }
     }
 
@@ -3807,5 +4250,259 @@ mod tests {
         let started = row_for(&rows, "step_started", "s2");
         assert_eq!(started.caused_by.as_deref(), Some(completed.id.as_str()));
         assert_ne!(started.caused_by.as_deref(), Some(answer.id.as_str()));
+    }
+
+    // ---- DL-311 item 2: a declared human gate suspends, survives a restart,
+    // and resumes on an answer or its declared expiry ----
+
+    /// `s0 → ask(gated) → next`, where `next` reads the gate's answer as a
+    /// declared input. `fallback` is the dormant expiry handler when `expiry`
+    /// names it.
+    fn gate_def(timeout_ms: u64, expiry: GateExpiry) -> WorkflowDefinition {
+        let mut nodes = vec![
+            agent("s0", "enrichment", Inputs::new()),
+            Node::Agent {
+                id: "ask".into(),
+                agent_type: "enrichment".into(),
+                prompt: PromptKey::new("g", "enrichment", "act"),
+                inputs: BTreeMap::from([("prev".to_string(), sel("s0", Some("v")))]),
+                gate: Some(Gate {
+                    recipient: Some("developer".into()),
+                    timeout_ms: Some(timeout_ms),
+                    on_expiry: Some(expiry.clone()),
+                }),
+            },
+            agent(
+                "next",
+                "enrichment",
+                BTreeMap::from([("answer".to_string(), sel("ask", Some("answer")))]),
+            ),
+        ];
+        if let GateExpiry::Step(target) = &expiry {
+            nodes.push(agent(target, "enrichment", Inputs::new()));
+        }
+        let edges = vec![
+            Edge {
+                from: "s0".into(),
+                to: "ask".into(),
+            },
+            Edge {
+                from: "ask".into(),
+                to: "next".into(),
+            },
+        ];
+        def("wf-gate", Graph { nodes, edges })
+    }
+
+    async fn all_rows(db: &SettingsDb, run_id: &str) -> Vec<hylla_settings::EventRow> {
+        db.events_after(None, Some(run_id), None)
+            .await
+            .expect("read back")
+            .items
+    }
+
+    /// THE ORACLE (a): a gated run suspends and says so durably; after a
+    /// restart — engine, emitter and settings handle all dropped, settings.db
+    /// reopened from its file — the answer resumes it: the step after the gate
+    /// receives the answer as its declared input and records the answer event
+    /// as its cause, and no step before the gate spawns again.
+    #[tokio::test]
+    async fn a_gated_run_suspends_survives_a_restart_and_resumes_on_the_answer() {
+        let tmp = TmpDir::new();
+        let db_path = tmp
+            .0
+            .join("settings.db")
+            .to_str()
+            .expect("utf8")
+            .to_string();
+        let cache_root = tmp.0.join("cache");
+        let run_id = "run-gate";
+        let definition = gate_def(600_000, GateExpiry::Fail);
+
+        let waiting_event = {
+            let db = SettingsDb::open(&db_path).await.expect("open settings.db");
+            let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+            let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+            let spawns = fake.spawns.clone();
+            let engine = Engine::new(
+                fake,
+                StepCache::new(cache_root.clone()),
+                emitter,
+                4,
+                RetryPolicy::none(),
+            );
+            let report = engine
+                .run(spec(run_id, definition.clone()), CancelToken::new())
+                .await
+                .expect("first drive");
+            assert_eq!(report.status, RunStatus::Suspended);
+            let gate = report.suspended.expect("the suspended gate is reported");
+            assert_eq!(gate.step_key, "ask");
+            assert_eq!(gate.recipient, "developer");
+            assert_eq!(spawns.load(Ordering::SeqCst), 2, "s0 and ask ran");
+
+            let rows = all_rows(&db, run_id).await;
+            let waiting = row_for(&rows, "human_gate_waiting", "ask");
+            assert_eq!(waiting.id, gate.waiting_event.0);
+            let ask_done = row_for(&rows, "step_completed", "ask");
+            assert_eq!(waiting.caused_by.as_deref(), Some(ask_done.id.as_str()));
+            assert!(
+                rows.iter().all(|r| !matches!(
+                    r.name.as_str(),
+                    "workflow_completed" | "run_failed" | "run_cancelled"
+                )),
+                "a suspended run is not terminal"
+            );
+            gate.waiting_event
+        };
+        // The id generator is per emitter; a fresh one must not mint into the
+        // millisecond the dropped one last used.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+
+        let db = SettingsDb::open(&db_path)
+            .await
+            .expect("reopen settings.db");
+        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 2 }), 0));
+        let spawns = fake.spawns.clone();
+        let received = fake.received.clone();
+        let engine = Engine::new(
+            fake,
+            StepCache::new(cache_root),
+            emitter,
+            4,
+            RetryPolicy::none(),
+        );
+
+        let still = engine
+            .run(spec(run_id, definition.clone()), CancelToken::new())
+            .await
+            .expect("re-drive before any answer");
+        assert_eq!(still.status, RunStatus::Suspended);
+        assert_eq!(
+            still.suspended.map(|g| g.waiting_event),
+            Some(waiting_event),
+            "the restarted process finds the same gate"
+        );
+        assert_eq!(spawns.load(Ordering::SeqCst), 0);
+
+        let resumed = engine
+            .resume(
+                spec(run_id, definition),
+                "ask",
+                json!("ship it"),
+                CancelToken::new(),
+            )
+            .await
+            .expect("resume");
+        assert_eq!(resumed.status, RunStatus::Completed, "{:?}", resumed.error);
+
+        let requests = received.lock().expect("received").clone();
+        let keys: Vec<&str> = requests.iter().map(|r| r.step_key.as_str()).collect();
+        assert_eq!(keys, ["next"], "steps before the gate spawn zero times");
+        assert_eq!(requests[0].inputs, json!({ "answer": "ship it" }));
+
+        let rows = all_rows(&db, run_id).await;
+        let answer = row_for(&rows, "human_gate_resumed", "ask");
+        assert_eq!(answer.payload, json!({ "answer": "ship it" }));
+        let started = row_for(&rows, "step_started", "next");
+        assert_eq!(started.caused_by.as_deref(), Some(answer.id.as_str()));
+        row_for(&rows, "human_gate_waiting", "ask");
+    }
+
+    /// THE ORACLE (b): a gate whose short declared timeout lapses unanswered
+    /// fires its declared `on_expiry` step, which stands in for the recipient:
+    /// its output is the answer the next step receives, and it records the
+    /// expiry event as its cause. A late answer is refused.
+    #[tokio::test]
+    async fn an_unanswered_gate_fires_its_declared_expiry_step_after_the_timeout() {
+        let db = SettingsDb::open_in_memory().await.expect("settings db");
+        let emitter = Arc::new(EventEmitter::new(db.clone(), 4096));
+        let (_tmp, cache) = cache_dir();
+        let run_id = "run-expiry";
+        let definition = gate_def(50, GateExpiry::Step("fallback".into()));
+        let fake = FakeHarness::new(|req| {
+            if req.step_key == "fallback" {
+                Behavior::Ok(json!("auto-approved"), 0)
+            } else {
+                Behavior::Ok(json!({ "v": 1 }), 0)
+            }
+        });
+        let received = fake.received.clone();
+        let engine = Engine::new(fake, cache, emitter, 4, RetryPolicy::none());
+
+        let first = engine
+            .run(spec(run_id, definition.clone()), CancelToken::new())
+            .await
+            .expect("first drive");
+        assert_eq!(first.status, RunStatus::Suspended);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+
+        let late = engine
+            .resume(
+                spec(run_id, definition.clone()),
+                "ask",
+                json!("too late"),
+                CancelToken::new(),
+            )
+            .await;
+        assert!(
+            matches!(late, Err(EngineError::GateExpired { .. })),
+            "{late:?}"
+        );
+
+        received.lock().expect("received").clear();
+        let driven = engine
+            .run(spec(run_id, definition), CancelToken::new())
+            .await
+            .expect("re-drive past the deadline");
+        assert_eq!(driven.status, RunStatus::Completed, "{:?}", driven.error);
+
+        let requests = received.lock().expect("received").clone();
+        let keys: Vec<&str> = requests.iter().map(|r| r.step_key.as_str()).collect();
+        assert_eq!(keys, ["fallback", "next"]);
+        assert_eq!(requests[1].inputs, json!({ "answer": "auto-approved" }));
+
+        let rows = all_rows(&db, run_id).await;
+        let expired = row_for(&rows, "human_gate_expired", "ask");
+        let started = row_for(&rows, "step_started", "fallback");
+        assert_eq!(started.caused_by.as_deref(), Some(expired.id.as_str()));
+        let gate = db.gate_get(run_id, "ask").await.expect("get").expect("row");
+        assert_eq!(gate.status, GateStatus::Expired);
+        assert_eq!(gate.settled_event.as_deref(), Some(expired.id.as_str()));
+    }
+
+    /// A gate declaring `on_expiry: fail` fails the run, naming the gate, once
+    /// its timeout lapses unanswered.
+    #[tokio::test]
+    async fn an_unanswered_fail_gate_fails_the_run_after_the_timeout() {
+        let (_tmp, cache) = cache_dir();
+        let engine = Engine::new(
+            FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0)),
+            cache,
+            emitter().await,
+            4,
+            RetryPolicy::none(),
+        );
+        let definition = gate_def(30, GateExpiry::Fail);
+        let first = engine
+            .run(
+                spec("run-fail-gate", definition.clone()),
+                CancelToken::new(),
+            )
+            .await
+            .expect("first drive");
+        assert_eq!(first.status, RunStatus::Suspended);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let driven = engine
+            .run(spec("run-fail-gate", definition), CancelToken::new())
+            .await
+            .expect("re-drive");
+        assert_eq!(driven.status, RunStatus::Failed);
+        let error = driven.error.expect("failure detail");
+        assert!(
+            error.contains("ask") && error.contains("developer"),
+            "{error}"
+        );
     }
 }

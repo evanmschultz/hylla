@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 use serde::Serialize;
 
-use crate::def::{Edge, Graph, Node, WorkflowDefinition};
+use crate::def::{Edge, Gate, GateExpiry, Graph, Node, WorkflowDefinition};
 use crate::engine::effective_edges;
 use crate::selector::resolves;
 
@@ -81,6 +81,22 @@ pub enum ValidationCode {
     /// a blank coordinate, so the step could only ever fail at render time;
     /// refused here where the editor can pin it to the step.
     PromptKeyBlank,
+    /// A gate declares no (or a blank) `recipient` — nobody could answer it.
+    GateRecipientMissing,
+    /// A gate declares no `timeout_ms` — an unanswered gate would hold its run
+    /// open with no bound.
+    GateTimeoutMissing,
+    /// A gate declares `timeout_ms = 0` — it would expire before anyone could
+    /// be asked.
+    GateTimeoutZero,
+    /// A gate declares no `on_expiry` — what the timeout does is undeclared.
+    GateOnExpiryMissing,
+    /// `on_expiry` names a step that is not an agent step declared in the gated
+    /// step's own scope.
+    GateExpiryTargetUndeclared,
+    /// `on_expiry` names a step that cannot be a dormant handler: the gated
+    /// step itself, a gated step, a step with inputs, or a step an edge touches.
+    GateExpiryTargetInvalid,
 }
 
 /// True iff `id` is unusable as a node id: empty, or containing a
@@ -270,7 +286,10 @@ fn walk<'a>(
             }
         }
         match n {
-            Node::Agent { prompt, .. } => {
+            Node::Agent { prompt, gate, .. } => {
+                if let Some(gate) = gate {
+                    check_gate(n.id(), gate, g, &npath, errs);
+                }
                 for (half, value) in [
                     ("group", &prompt.group),
                     ("node_type", &prompt.node_type),
@@ -406,6 +425,102 @@ fn walk<'a>(
     seqs.pop();
 }
 
+/// Refuses a gate on step `gated` (declared in scope `g`) whose recipient,
+/// timeout or expiry action is absent, or whose expiry target cannot serve as a
+/// dormant handler. Each refusal names the step and the field.
+fn check_gate(gated: &str, gate: &Gate, g: &Graph, npath: &str, errs: &mut Vec<ValidationError>) {
+    let mut refuse = |code, field: &str, message: String| {
+        errs.push(ValidationError {
+            code,
+            path: format!("{npath}/gate/{field}"),
+            message,
+        })
+    };
+    if gate
+        .recipient
+        .as_deref()
+        .is_none_or(|r| r.trim().is_empty())
+    {
+        refuse(
+            ValidationCode::GateRecipientMissing,
+            "recipient",
+            format!("gate on step {gated:?} declares no recipient"),
+        );
+    }
+    match gate.timeout_ms {
+        None => refuse(
+            ValidationCode::GateTimeoutMissing,
+            "timeout_ms",
+            format!("gate on step {gated:?} declares no timeout_ms"),
+        ),
+        Some(0) => refuse(
+            ValidationCode::GateTimeoutZero,
+            "timeout_ms",
+            format!("gate on step {gated:?} declares timeout_ms = 0; it must be ≥1"),
+        ),
+        Some(_) => {}
+    }
+    let target = match &gate.on_expiry {
+        None => {
+            refuse(
+                ValidationCode::GateOnExpiryMissing,
+                "on_expiry",
+                format!("gate on step {gated:?} declares no on_expiry"),
+            );
+            return;
+        }
+        Some(GateExpiry::Fail) => return,
+        Some(GateExpiry::Step(target)) => target,
+    };
+    let Some(node) = g.nodes.iter().find(|n| n.id() == target) else {
+        refuse(
+            ValidationCode::GateExpiryTargetUndeclared,
+            "on_expiry",
+            format!(
+                "gate on step {gated:?} names on_expiry step {target:?}, which is not declared \
+                 in its scope"
+            ),
+        );
+        return;
+    };
+    let Node::Agent {
+        gate: target_gate,
+        inputs,
+        ..
+    } = node
+    else {
+        refuse(
+            ValidationCode::GateExpiryTargetUndeclared,
+            "on_expiry",
+            format!(
+                "gate on step {gated:?} names on_expiry step {target:?}, which is not an agent step"
+            ),
+        );
+        return;
+    };
+    let reason = if target == gated {
+        Some("it is the gated step itself")
+    } else if target_gate.is_some() {
+        Some("it declares a gate of its own")
+    } else if !inputs.is_empty() {
+        Some("it declares inputs")
+    } else if g.edges.iter().any(|e| e.from == *target || e.to == *target) {
+        Some("an edge touches it")
+    } else {
+        None
+    };
+    if let Some(reason) = reason {
+        refuse(
+            ValidationCode::GateExpiryTargetInvalid,
+            "on_expiry",
+            format!(
+                "gate on step {gated:?} names on_expiry step {target:?}, which cannot be a \
+                 dormant expiry handler: {reason}"
+            ),
+        );
+    }
+}
+
 /// Edge-backed-selector check. `step` (already known to resolve lexically) is
 /// referenced by node `referencing_id` in the innermost scope. Returns
 /// `Some(rep)` — the representative node id that must be ORDERED after `step` —
@@ -516,7 +631,7 @@ fn has_cycle(nodes: &[Node], edges: &[Edge]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::def::{Arm, DEFINITION_SCHEMA_VERSION, Edge, Inputs, PromptKey};
+    use crate::def::{Arm, DEFINITION_SCHEMA_VERSION, Edge, Gate, GateExpiry, Inputs, PromptKey};
     use crate::selector::Selector;
     use std::collections::BTreeMap;
 
@@ -526,7 +641,149 @@ mod tests {
             agent_type: "t".into(),
             prompt: PromptKey::new("g", "t", "act"),
             inputs: Inputs::new(),
+            gate: None,
         }
+    }
+
+    fn gated(gate: Gate) -> Node {
+        Node::Agent {
+            id: "ask".into(),
+            agent_type: "t".into(),
+            prompt: PromptKey::new("g", "t", "act"),
+            inputs: Inputs::new(),
+            gate: Some(gate),
+        }
+    }
+
+    fn full_gate(on_expiry: GateExpiry) -> Gate {
+        Gate {
+            recipient: Some("developer".into()),
+            timeout_ms: Some(1000),
+            on_expiry: Some(on_expiry),
+        }
+    }
+
+    /// THE ORACLE (c): a gate missing its recipient, timeout or expiry action,
+    /// or naming an expiry step that cannot run, is refused BY NAME — the code,
+    /// the gated step and the field — and a fully declared gate is the control
+    /// that passes.
+    #[test]
+    fn gate_refusals_name_the_step_and_the_missing_field() {
+        let control = def(Graph {
+            nodes: vec![
+                gated(full_gate(GateExpiry::Step("fallback".into()))),
+                agent("fallback"),
+            ],
+            edges: vec![],
+        });
+        assert_eq!(validate(&control), Ok(()));
+
+        let cases = [
+            (
+                Gate {
+                    recipient: None,
+                    ..full_gate(GateExpiry::Fail)
+                },
+                vec![],
+                ValidationCode::GateRecipientMissing,
+                "recipient",
+            ),
+            (
+                Gate {
+                    recipient: Some("  ".into()),
+                    ..full_gate(GateExpiry::Fail)
+                },
+                vec![],
+                ValidationCode::GateRecipientMissing,
+                "recipient",
+            ),
+            (
+                Gate {
+                    timeout_ms: None,
+                    ..full_gate(GateExpiry::Fail)
+                },
+                vec![],
+                ValidationCode::GateTimeoutMissing,
+                "timeout_ms",
+            ),
+            (
+                Gate {
+                    timeout_ms: Some(0),
+                    ..full_gate(GateExpiry::Fail)
+                },
+                vec![],
+                ValidationCode::GateTimeoutZero,
+                "timeout_ms",
+            ),
+            (
+                Gate {
+                    on_expiry: None,
+                    ..full_gate(GateExpiry::Fail)
+                },
+                vec![],
+                ValidationCode::GateOnExpiryMissing,
+                "on_expiry",
+            ),
+            (
+                full_gate(GateExpiry::Step("ghost".into())),
+                vec![],
+                ValidationCode::GateExpiryTargetUndeclared,
+                "on_expiry",
+            ),
+            (
+                full_gate(GateExpiry::Step("ask".into())),
+                vec![],
+                ValidationCode::GateExpiryTargetInvalid,
+                "on_expiry",
+            ),
+            (
+                full_gate(GateExpiry::Step("fallback".into())),
+                vec![Edge {
+                    from: "ask".into(),
+                    to: "fallback".into(),
+                }],
+                ValidationCode::GateExpiryTargetInvalid,
+                "on_expiry",
+            ),
+        ];
+        for (gate, edges, code, field) in cases {
+            let d = def(Graph {
+                nodes: vec![gated(gate), agent("fallback")],
+                edges,
+            });
+            let errs = validate(&d).unwrap_err();
+            assert_eq!(codes(&errs), vec![code], "{field}: {errs:?}");
+            assert_eq!(errs[0].path, format!("graph/nodes/ask/gate/{field}"));
+            assert!(errs[0].message.contains("\"ask\""), "{}", errs[0].message);
+        }
+    }
+
+    /// A dormant expiry handler inside a pipeline is not chained: the step
+    /// declared after it still orders after the step before it.
+    #[test]
+    fn a_pipeline_does_not_chain_through_a_dormant_handler() {
+        let body = Graph {
+            nodes: vec![
+                gated(full_gate(GateExpiry::Step("fallback".into()))),
+                agent("fallback"),
+                agent("after"),
+            ],
+            edges: vec![],
+        };
+        let eff = effective_edges(&body, true);
+        assert!(eff.iter().any(|e| e.from == "ask" && e.to == "after"));
+        assert!(
+            eff.iter()
+                .all(|e| e.from != "fallback" && e.to != "fallback")
+        );
+        let d = def(Graph {
+            nodes: vec![Node::Pipeline {
+                id: "p".into(),
+                body,
+            }],
+            edges: vec![],
+        });
+        assert_eq!(validate(&d), Ok(()));
     }
 
     /// A blank prompt-key half is refused at the step, per half — and the same
@@ -550,6 +807,7 @@ mod tests {
                     agent_type: "t".into(),
                     prompt: key,
                     inputs: Inputs::new(),
+                    gate: None,
                 }],
                 edges: vec![],
             });
@@ -675,6 +933,7 @@ mod tests {
                         field: None,
                     },
                 )]),
+                gate: None,
             }],
             edges: vec![],
         });
@@ -774,6 +1033,7 @@ mod tests {
                         field: None,
                     },
                 )]),
+                gate: None,
             }],
             edges: vec![],
         });
@@ -843,6 +1103,7 @@ mod tests {
                                     field: Some("v".into()),
                                 },
                             )]),
+                            gate: None,
                         }],
                         edges: vec![],
                     },
@@ -884,6 +1145,7 @@ mod tests {
                                     field: Some("v".into()),
                                 },
                             )]),
+                            gate: None,
                         }],
                         edges: vec![],
                     },
@@ -919,6 +1181,7 @@ mod tests {
                             field: None,
                         },
                     )]),
+                    gate: None,
                 },
             ],
             edges: vec![],
@@ -939,6 +1202,7 @@ mod tests {
                     field: Some("v".into()),
                 },
             )]),
+            gate: None,
         }
     }
 

@@ -180,6 +180,7 @@ fn step(id: &str, agent_type: &str, node_type: &str) -> Node {
         agent_type: agent_type.into(),
         prompt: prompt(node_type),
         inputs: Inputs::new(),
+        gate: None,
     }
 }
 

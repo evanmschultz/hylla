@@ -151,6 +151,7 @@ fn two_step_definition() -> WorkflowDefinition {
                     agent_type: AGENT_TYPE.to_string(),
                     prompt: PromptKey::new(PROMPT_GROUP, AGENT_TYPE, "summarize"),
                     inputs: Inputs::new(),
+                    gate: None,
                 })
                 .collect(),
             edges: vec![Edge {

@@ -65,12 +65,14 @@ pub use audit_agent::{
 pub use board::{Board, Column};
 pub use def::{
     Arm, COMPOSITE_KIND, CompositeDef, CompositeError, CompositeLibrary, DEFINITION_SCHEMA_VERSION,
-    Edge, Graph, Inputs, Node, PromptKey, SchemaShapeError, WorkflowDefinition, canonical_json,
-    conditional_input_hash, definition_json_schema, executable_node_kinds, input_hash,
+    Edge, Gate, GateExpiry, Graph, Inputs, Node, PromptKey, SchemaShapeError, WorkflowDefinition,
+    canonical_json, conditional_input_hash, definition_json_schema, executable_node_kinds,
+    input_hash,
 };
 pub use engine::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, CancelToken, Engine,
     EngineError, RetryPolicy, RunReport, RunSpec, RunStatus, SpawnAuthority, StepCache, StepResult,
+    SuspendedGate,
 };
 pub use event::{
     Event, EventEmitter, EventError, EventId, EventIdGen, EventListing, EventName, EventScope,
@@ -315,6 +317,7 @@ mod tests {
                     agent_type: "enrichment".into(),
                     prompt: PromptKey::new("g", "enrichment", "summarize"),
                     inputs: Inputs::new(),
+                    gate: None,
                 }],
                 edges: vec![],
             },
@@ -352,6 +355,7 @@ mod tests {
                     agent_type: "enrichment".into(),
                     prompt: PromptKey::new("g", "enrichment", "summarize"),
                     inputs: Inputs::new(),
+                    gate: None,
                 }],
                 edges: vec![],
             },
@@ -367,6 +371,7 @@ mod tests {
             agent_type: "enrichment".into(),
             prompt: PromptKey::new("g", "enrichment", "summarize"),
             inputs: Inputs::new(),
+            gate: None,
         });
         def
     }

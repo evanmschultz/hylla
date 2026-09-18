@@ -90,6 +90,7 @@ fn agent_ty(id: &str, ty: &str, inputs: Inputs) -> Node {
         agent_type: ty.into(),
         prompt: PromptKey::new("kanban-demo", ty, "run"),
         inputs,
+        gate: None,
     }
 }
 

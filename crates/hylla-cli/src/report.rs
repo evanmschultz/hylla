@@ -327,11 +327,18 @@ impl Report {
                     RunStatus::Completed => "completed",
                     RunStatus::Failed => "failed",
                     RunStatus::Cancelled => "cancelled",
+                    RunStatus::Suspended => "suspended",
                 };
                 let mut line = format!(
                     "ran declared workflow {} ({}), definition schema v{}, as run {}: {status}",
                     r.workflow_id, r.name, r.schema_version, r.run_id,
                 );
+                if let Some(gate) = &r.suspended {
+                    line.push_str(&format!(
+                        "; waiting at gate {} for {} until {} ms",
+                        gate.step_key, gate.recipient, gate.deadline_ms
+                    ));
+                }
                 // A disposition whose reason is invisible is a silent cap: the
                 // failure detail reaches the human line, not only `--json`.
                 if let Some(err) = &r.error {
@@ -464,6 +471,7 @@ mod tests {
             run_id: "wf1".to_string(),
             status: RunStatus::Completed,
             error: None,
+            suspended: None,
         });
         let json = serde_json::to_string_pretty(&report).unwrap();
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -475,7 +483,7 @@ mod tests {
         assert_eq!(v["status"], "completed");
         assert_eq!(
             v.as_object().unwrap().len(),
-            7,
+            8,
             "identity + run + tag only, no extra fields: {json}"
         );
         assert_eq!(
@@ -496,6 +504,7 @@ mod tests {
             run_id: "wf1".to_string(),
             status: RunStatus::Failed,
             error: Some("step a failed: no route for enrichment".to_string()),
+            suspended: None,
         });
         let v: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();

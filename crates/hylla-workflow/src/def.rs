@@ -64,6 +64,60 @@ impl PromptKey {
     }
 }
 
+/// A declared human gate on an agent step: once the step completes, the run
+/// SUSPENDS until `recipient` answers or `timeout_ms` lapses, and then either
+/// continues with the answer or takes the declared `on_expiry` action. Nothing
+/// about who is asked, how long the run waits or what expiry does is compiled
+/// in.
+///
+/// Every field is `Option` at the serde layer ONLY so [`crate::validate`] can
+/// refuse an absent one BY NAME, the way `loop.max_iterations` is refused,
+/// instead of serde defaulting a gate that waits forever.
+///
+/// Downstream of a gated step, the step's value is
+/// `{"output": <agent output>, "answer": <answer>}`: a successor receives the
+/// answer as a DECLARED input (`{"step": <gated id>, "field": "answer"}`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Gate {
+    /// Who is asked. Opaque to the engine; carried on the waiting event.
+    #[serde(default)]
+    pub recipient: Option<String>,
+    /// How long the run waits for an answer, in milliseconds (≥ 1).
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    /// What happens when the timeout lapses unanswered.
+    #[serde(default)]
+    pub on_expiry: Option<GateExpiry>,
+}
+
+/// A gate's declared expiry action. Wire: `"fail"` or `{"step": "<id>"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GateExpiry {
+    /// The run fails, naming the gate.
+    Fail,
+    /// The named agent step runs in the recipient's place and its output
+    /// becomes the gate's answer. The target is a DORMANT handler: declared in
+    /// the gated step's own scope, touched by no edge, and never scheduled
+    /// except by this expiry.
+    Step(String),
+}
+
+/// Ids of the dormant expiry handlers declared directly in `graph`: the
+/// [`GateExpiry::Step`] targets its gated agent steps name. Single-sourced so
+/// the validator and the engine exclude exactly the same nodes from scheduling.
+pub(crate) fn expiry_targets(graph: &Graph) -> BTreeSet<String> {
+    graph
+        .nodes
+        .iter()
+        .filter_map(|n| match n.gate()?.on_expiry.as_ref()? {
+            GateExpiry::Step(target) => Some(target.clone()),
+            GateExpiry::Fail => None,
+        })
+        .collect()
+}
+
 /// Map of named step inputs → the [`Selector`] each resolves from. `BTreeMap`
 /// (not `HashMap`) so serialization key order is deterministic — load-bearing
 /// for byte-stable round-trips and canonical hashing.
@@ -152,6 +206,11 @@ pub enum Node {
         /// Named inputs resolved from upstream steps.
         #[serde(default)]
         inputs: Inputs,
+        /// Optional human gate the run suspends at once this step completes.
+        /// Omitted from the wire when absent so an ungated step's bytes, and
+        /// with them its content hash and run-cache keys, are unchanged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gate: Option<Gate>,
     },
     /// Concurrent fan-out over `body` (bounded map at run time).
     Parallel {
@@ -204,6 +263,14 @@ impl Node {
             | Node::Pipeline { id, .. }
             | Node::Conditional { id, .. }
             | Node::Loop { id, .. } => id,
+        }
+    }
+
+    /// The human gate this node declares; only an agent step can carry one.
+    pub fn gate(&self) -> Option<&Gate> {
+        match self {
+            Node::Agent { gate, .. } => gate.as_ref(),
+            _ => None,
         }
     }
 
@@ -708,6 +775,7 @@ mod tests {
                         agent_type: "enrichment".into(),
                         prompt: key("enrichment"),
                         inputs: Inputs::new(),
+                        gate: None,
                     },
                     Node::Loop {
                         id: "l".into(),
@@ -723,6 +791,7 @@ mod tests {
                                         field: Some("summary".into()),
                                     },
                                 )]),
+                                gate: None,
                             }],
                             edges: vec![],
                         },
@@ -920,6 +989,29 @@ mod tests {
         let back: WorkflowDefinition = serde_json::from_str(&bytes).expect("de");
         assert_eq!(def, back);
         assert_eq!(bytes, serde_json::to_string(&back).unwrap());
+    }
+
+    /// A gate reads from its declared wire shape, and an ungated step emits no
+    /// `gate` key, so its bytes and content hash are what they were before gates.
+    #[test]
+    fn gate_wire_shape_and_ungated_bytes() {
+        let wire = r#"{"kind":"agent","id":"ask","agent_type":"t",
+            "prompt":{"group":"g","node_type":"t","action":"a"},
+            "gate":{"recipient":"dev","timeout_ms":5,"on_expiry":{"step":"fb"}}}"#;
+        let node: Node = serde_json::from_str(wire).expect("gated node");
+        assert_eq!(
+            node.gate(),
+            Some(&Gate {
+                recipient: Some("dev".into()),
+                timeout_ms: Some(5),
+                on_expiry: Some(GateExpiry::Step("fb".into())),
+            })
+        );
+        let fail: GateExpiry = serde_json::from_str(r#""fail""#).expect("fail");
+        assert_eq!(fail, GateExpiry::Fail);
+
+        let ungated = serde_json::to_string(&golden()).expect("ser");
+        assert!(!ungated.contains("gate"), "{ungated}");
     }
 
     /// Canonical JSON sorts nested object keys and drops whitespace.

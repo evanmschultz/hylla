@@ -121,6 +121,10 @@ impl EventName {
         EventScope::Gate,
         Some(Column::Running),
     );
+    /// A human gate's declared timeout lapsed with no answer; the declared
+    /// expiry action runs because of it.
+    pub const HumanGateExpired: EventName =
+        EventName::seed("human_gate_expired", EventScope::Gate, None);
     /// QA failed the configured repeat threshold (MAST signal).
     pub const QaFailedRepeated: EventName =
         EventName::seed("qa_failed_repeated", EventScope::Verification, None);
@@ -142,7 +146,7 @@ impl EventName {
 
 impl EventName {
     /// Every seed handle, in seed-row order.
-    pub const SEEDED: [EventName; 20] = [
+    pub const SEEDED: [EventName; 21] = [
         EventName::RunStarted,
         EventName::RunFailed,
         EventName::RunCancelled,
@@ -163,6 +167,7 @@ impl EventName {
         EventName::FusionDegraded,
         EventName::AgentSpawned,
         EventName::AgentPromotedToAudit,
+        EventName::HumanGateExpired,
     ];
 
     const fn seed(wire: &'static str, scope: EventScope, column: Option<Column>) -> EventName {
@@ -512,6 +517,13 @@ impl EventEmitter {
         }
     }
 
+    /// The `settings.db` this emitter logs to — the same store a suspended
+    /// run's continuation state lives in, so a gate row and the events it cites
+    /// can never sit in different databases.
+    pub fn settings(&self) -> &SettingsDb {
+        &self.db
+    }
+
     /// Subscribes a live receiver. Combine with [`Self::events_after`] replay to
     /// bridge the gap between a historical cursor and the live tail.
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
@@ -759,12 +771,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// AC4: the golden seed snapshot — the EXACT 20 seed names, in order, and
+    /// AC4: the golden seed snapshot — the EXACT 21 seed names, in order, and
     /// `wire()` agreeing with `serde` Serialize. Any add/rename/drop of a seed
     /// breaks this on purpose.
     #[test]
     fn golden_event_name_snapshot() {
-        const EXPECTED: [&str; 20] = [
+        const EXPECTED: [&str; 21] = [
             "run_started",
             "run_failed",
             "run_cancelled",
@@ -785,6 +797,7 @@ mod tests {
             "fusion_degraded",
             "agent_spawned",
             "agent_promoted_to_audit",
+            "human_gate_expired",
         ];
         assert_eq!(EventName::SEEDED.len(), EXPECTED.len());
         for (name, expect) in EventName::SEEDED.into_iter().zip(EXPECTED) {
