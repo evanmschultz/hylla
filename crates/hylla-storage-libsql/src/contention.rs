@@ -122,28 +122,49 @@ impl WriteContention {
     }
 }
 
-/// `true` when a fresh transaction can plausibly clear the failure.
-///
+/// What a failed attempt says about whether a fresh transaction can clear it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    /// `SQLITE_BUSY` / `SQLITE_LOCKED` family: a rival holds the lock.
+    Lock,
+    /// A non-error code (`SQLITE_OK`, `SQLITE_ROW`, `SQLITE_DONE`) standing in
+    /// for a failed step's real one.
+    ///
+    /// libsql builds a failed step's error from `sqlite3_extended_errcode` on
+    /// the connection, read after the step returns, and exposes no way to read
+    /// the step's own return instead. Every statement run between the two on
+    /// another thread sharing this connection overwrites that code, and the
+    /// usual one is the very reader whose open SHARED lock made SQLite refuse
+    /// the writer's lock at once. The real failure is unknown, so a fresh
+    /// attempt is the only way to learn it.
+    LostCode,
+    /// Deterministic: a retry repeats it.
+    Other,
+}
+
 /// Masks to the PRIMARY result code so extended forms (`SQLITE_BUSY_SNAPSHOT`,
 /// `SQLITE_BUSY_TIMEOUT`, `SQLITE_LOCKED_SHAREDCACHE`, …) classify with their
-/// family. Code 0 is included because libsql reads the connection's CURRENT
-/// error code after a failed step rather than the step's own return, so a lock
-/// failure can surface as `0 "not an error"`; bounded by the declared attempts,
-/// retrying one is cheap, while leaking it is an untyped lost race.
-pub(crate) fn is_retryable_lock(err: &LibsqlError) -> bool {
-    matches!(
-        err,
-        LibsqlError::Backend(libsql::Error::SqliteFailure(code, _))
-            if *code == 0 || matches!(*code & 0xff, 5 | 6)
-    )
+/// family.
+fn classify(err: &LibsqlError) -> Failure {
+    match err {
+        LibsqlError::Backend(libsql::Error::SqliteFailure(code, _)) => match *code & 0xff {
+            5 | 6 => Failure::Lock,
+            0 | 100 | 101 => Failure::LostCode,
+            _ => Failure::Other,
+        },
+        _ => Failure::Other,
+    }
 }
 
 /// Runs `attempt` on fresh state until it succeeds, fails deterministically,
 /// or lock contention outlives `policy`.
 ///
-/// Exhaustion is [`LibsqlError::WriteContention`], never the raw backend
-/// error, so a caller can tell "a rival held the lock" from "the write is
-/// wrong".
+/// Exhaustion on a lock is [`LibsqlError::WriteContention`], never the raw
+/// backend error, so a caller can tell "a rival held the lock" from "the write
+/// is wrong". A lost code is retried like a lock, but one that is still lost
+/// when the attempts run out, or that meets no declared policy, returns as the
+/// raw backend error: calling an unknown failure contention would hide a real
+/// fault behind a lock the store cannot show was there.
 pub(crate) async fn with_lock_retry<T, F, Fut>(
     policy: Option<&WriteContention>,
     mut attempt: F,
@@ -155,25 +176,33 @@ where
     let mut made: u32 = 0;
     loop {
         made += 1;
-        match attempt().await {
+        let err = match attempt().await {
             Ok(value) => return Ok(value),
-            Err(err) if is_retryable_lock(&err) => {
-                let LibsqlError::Backend(source) = err else {
-                    unreachable!("is_retryable_lock matches Backend only")
-                };
-                let Some(policy) = policy else {
-                    return Err(LibsqlError::WriteContentionUndeclared { source });
-                };
-                if made >= policy.max_attempts.get() {
-                    return Err(LibsqlError::WriteContention {
-                        attempts: made,
-                        source,
-                    });
-                }
-                tokio::time::sleep(policy.backoff_after(made)).await;
-            }
-            Err(err) => return Err(err),
+            Err(err) => err,
+        };
+        let failure = classify(&err);
+        if failure == Failure::Other {
+            return Err(err);
         }
+        if let Some(policy) = policy
+            && made < policy.max_attempts.get()
+        {
+            tokio::time::sleep(policy.backoff_after(made)).await;
+            continue;
+        }
+        if failure == Failure::LostCode {
+            return Err(err);
+        }
+        let LibsqlError::Backend(source) = err else {
+            unreachable!("classify reports Lock for Backend only")
+        };
+        return Err(match policy {
+            None => LibsqlError::WriteContentionUndeclared { source },
+            Some(_) => LibsqlError::WriteContention {
+                attempts: made,
+                source,
+            },
+        });
     }
 }
 
@@ -204,20 +233,111 @@ mod tests {
         assert_eq!(p.backoff_after(40), Duration::from_millis(35));
     }
 
-    #[test]
-    fn lock_families_and_lost_codes_retry_while_other_failures_do_not() {
-        for code in [0, 5, 6, 261, 517, 773, 262] {
-            assert!(is_retryable_lock(&failure(code)), "code {code}");
-        }
-        for code in [1, 11, 19, 787, 2067] {
-            assert!(!is_retryable_lock(&failure(code)), "code {code}");
-        }
-        assert!(!is_retryable_lock(&LibsqlError::CasDrift {
+    fn drift() -> LibsqlError {
+        LibsqlError::CasDrift {
             id: hylla_model::NodeIdBuilder::new(&hylla_model::corpus_concept_namespace())
                 .segment("x")
                 .build(),
             detail: String::new(),
-        }));
+        }
+    }
+
+    #[test]
+    fn lock_families_lost_codes_and_deterministic_failures_classify_apart() {
+        for code in [5, 6, 261, 517, 773, 262] {
+            assert_eq!(classify(&failure(code)), Failure::Lock, "code {code}");
+        }
+        for code in [0, 100, 101] {
+            assert_eq!(classify(&failure(code)), Failure::LostCode, "code {code}");
+        }
+        for code in [1, 11, 19, 787, 2067] {
+            assert_eq!(classify(&failure(code)), Failure::Other, "code {code}");
+        }
+        assert_eq!(classify(&drift()), Failure::Other);
+    }
+
+    /// The observed ordering: the loser's attempt fails with a code a
+    /// same-connection reader overwrote, and the fresh attempt then sees the
+    /// winner's row.
+    #[tokio::test]
+    async fn a_lost_code_retries_so_the_next_attempt_reports_the_real_outcome() {
+        for lost in [0, 100, 101] {
+            let p = policy(0, 0);
+            let mut calls = 0_u32;
+            let err = with_lock_retry::<(), _, _>(Some(&p), || {
+                calls += 1;
+                let first = calls == 1;
+                async move { Err(if first { failure(lost) } else { drift() }) }
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(calls, 2, "code {lost}");
+            assert!(
+                matches!(err, LibsqlError::CasDrift { .. }),
+                "code {lost}: {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_code_still_lost_at_exhaustion_is_returned_raw_never_called_contention() {
+        let p = policy(0, 0);
+        let mut calls = 0_u32;
+        let err = with_lock_retry::<(), _, _>(Some(&p), || {
+            calls += 1;
+            async { Err(failure(100)) }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(calls, 4);
+        assert!(
+            matches!(
+                err,
+                LibsqlError::Backend(libsql::Error::SqliteFailure(100, _))
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lost_code_on_an_undeclared_store_is_returned_raw_after_one_attempt() {
+        let mut calls = 0_u32;
+        let err = with_lock_retry::<(), _, _>(None, || {
+            calls += 1;
+            async { Err(failure(101)) }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(calls, 1);
+        assert!(
+            matches!(
+                err,
+                LibsqlError::Backend(libsql::Error::SqliteFailure(101, _))
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// A genuine failure the retry uncovers surfaces as itself.
+    #[tokio::test]
+    async fn a_genuine_failure_behind_a_lost_code_surfaces_on_the_retry() {
+        let p = policy(0, 0);
+        let mut calls = 0_u32;
+        let err = with_lock_retry::<(), _, _>(Some(&p), || {
+            calls += 1;
+            let first = calls == 1;
+            async move { Err(failure(if first { 100 } else { 19 })) }
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(calls, 2);
+        assert!(
+            matches!(
+                err,
+                LibsqlError::Backend(libsql::Error::SqliteFailure(19, _))
+            ),
+            "{err:?}"
+        );
     }
 
     #[test]
