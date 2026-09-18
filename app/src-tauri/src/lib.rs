@@ -4,7 +4,7 @@ pub mod settings_cmds;
 pub mod settings_groups;
 pub mod trust;
 
-use modules::{agent, fs, git, history, lsp, net, pty, secrets, shell, theme, workspace};
+use modules::{agent, fs, git, history, lsp, net, pty, remote, secrets, shell, theme, workspace};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -202,6 +202,9 @@ pub fn run() {
         .plugin(
             tauri_plugin_log::Builder::new()
                 .level(tauri_plugin_log::log::LevelFilter::Info)
+                // Its Trace records carry every WebSocket payload, including
+                // the remote terminal's AUTH secret.
+                .level_for("tungstenite", tauri_plugin_log::log::LevelFilter::Debug)
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
@@ -222,6 +225,15 @@ pub fn run() {
                     }
                 });
             }
+            // Env only: a declaration here is per-launch operator input, and an
+            // undeclared bind leaves the server off with no socket.
+            let mut remote_cascade = hylla_config::Cascade::new();
+            remote_cascade.push(hylla_config::Layer::from_env());
+            let remote_server = tauri::async_runtime::block_on(remote::start_if_declared(
+                &remote_cascade,
+                remote::RemoteAuth::generate()?,
+            ))?;
+            _app.manage(remote_server);
             Ok(())
         })
         .manage(pty::PtyState::default())
