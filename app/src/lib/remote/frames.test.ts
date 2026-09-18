@@ -1,0 +1,189 @@
+import { describe, expect, it } from "vitest";
+import {
+  type ClientFrame,
+  CLOSE,
+  decodeClientFrame,
+  decodeClose,
+  decodeClosePayload,
+  decodeServerFrame,
+  encodeClientFrame,
+  encodeClosePayload,
+  encodeServerFrame,
+  FrameError,
+  type ServerFrame,
+} from "@/lib/remote/frames";
+
+const ascii = (s: string): number[] => [...s].map((c) => c.charCodeAt(0));
+const bytes = (xs: number[]): Uint8Array => Uint8Array.from(xs);
+
+// Fixtures are the literal wire bytes the cascade-64 server and page records specify.
+const TOKEN = "0123456789abcdef".repeat(4);
+const SESSIONS_JSON =
+  '[{"id":3,"cols":80,"rows":24,"shell_pid":101},{"id":5,"cols":80,"rows":24,"shell_pid":102}]';
+
+const CLIENT_FIXTURES: Array<[string, ClientFrame, number[]]> = [
+  ["AUTH", { kind: "auth", token: TOKEN }, [0x01, 0x01, ...ascii(TOKEN)]],
+  ["ATTACH 3", { kind: "attach", sessionId: 3 }, [0x02, 0x33]],
+  ["ATTACH 12", { kind: "attach", sessionId: 12 }, [0x02, 0x31, 0x32]],
+  [
+    "ATTACH u32 max",
+    { kind: "attach", sessionId: 4294967295 },
+    [0x02, ...ascii("4294967295")],
+  ],
+  ["Input l", { kind: "input", data: bytes([0x6c]) }, [0x00, 0x6c]],
+  [
+    "Input e-acute",
+    { kind: "input", data: bytes([0xc3, 0xa9]) },
+    [0x00, 0xc3, 0xa9],
+  ],
+  ["Input Enter", { kind: "input", data: bytes([0x0d]) }, [0x00, 0x0d]],
+];
+
+const SERVER_FIXTURES: Array<[string, ServerFrame, number[]]> = [
+  [
+    "SESSIONS",
+    {
+      kind: "sessions",
+      sessions: [
+        { id: 3, cols: 80, rows: 24, shellPid: 101 },
+        { id: 5, cols: 80, rows: 24, shellPid: 102 },
+      ],
+    },
+    [0x03, ...ascii(SESSIONS_JSON)],
+  ],
+  [
+    "SESSIONS empty",
+    { kind: "sessions", sessions: [] },
+    [0x03, ...ascii("[]")],
+  ],
+  [
+    "Size",
+    { kind: "size", cols: 100, rows: 30 },
+    [0x01, ...ascii('{"cols":100,"rows":30}')],
+  ],
+  [
+    "Replay-begin complete",
+    { kind: "replay-begin", truncated: false },
+    [0x02, 0x00],
+  ],
+  [
+    "Replay-begin truncated",
+    { kind: "replay-begin", truncated: true },
+    [0x02, 0x01],
+  ],
+  ["Replay-end", { kind: "replay-end" }, [0x02, 0x02]],
+  [
+    "Output",
+    { kind: "output", data: bytes(ascii("line3000\r\n")) },
+    [0x00, ...ascii("line3000\r\n")],
+  ],
+];
+
+const CLOSE_FIXTURES: Array<[number, string, string]> = [
+  [4000, "rejected", "rejected"],
+  [4001, "send_timeout", "dead-viewer"],
+  [4001, "pong_timeout", "dead-viewer"],
+  [4003, "operator_busy", "operator-busy"],
+  [4004, "unknown_session", "unknown-session"],
+  [1001, "session ended", "session-ended"],
+  [1003, "unsupported data", "unsupported"],
+];
+
+describe("wire contract v1 frame codec", () => {
+  it.each(
+    CLIENT_FIXTURES,
+  )("client %s round-trips byte-exactly", (_name, frame, wire) => {
+    expect([...encodeClientFrame(frame)]).toEqual(wire);
+    const decoded = decodeClientFrame(bytes(wire));
+    expect(decoded).toEqual(frame);
+    expect([...encodeClientFrame(decoded)]).toEqual(wire);
+  });
+
+  it.each(
+    SERVER_FIXTURES,
+  )("server %s round-trips byte-exactly", (_name, frame, wire) => {
+    expect([...encodeServerFrame(frame)]).toEqual(wire);
+    const decoded = decodeServerFrame(bytes(wire));
+    expect(decoded).toEqual(frame);
+    expect([...encodeServerFrame(decoded)]).toEqual(wire);
+  });
+
+  it.each(
+    CLOSE_FIXTURES,
+  )("close %i %s round-trips byte-exactly and classifies", (code, reason, kind) => {
+    const wire = [code >> 8, code & 0xff, ...ascii(reason)];
+    expect([...encodeClosePayload(code, reason)]).toEqual(wire);
+    expect(decodeClosePayload(bytes(wire))).toEqual({ code, reason });
+    expect(decodeClose(code, reason).kind).toBe(kind);
+  });
+
+  it("names each contract close code", () => {
+    expect(CLOSE).toEqual({
+      REJECTED: 4000,
+      DEAD_VIEWER: 4001,
+      OPERATOR_BUSY: 4003,
+      UNKNOWN_SESSION: 4004,
+      SESSION_ENDED: 1001,
+      UNSUPPORTED: 1003,
+    });
+  });
+
+  const REFUSED_SERVER: Array<[string, number[]]> = [
+    ["empty frame", []],
+    ["unknown tag", [0x07, 0x41]],
+    ["replay without marker", [0x02]],
+    ["replay unknown marker", [0x02, 0x03]],
+    ["replay trailing byte", [0x02, 0x02, 0x00]],
+    ["size missing rows", [0x01, ...ascii('{"cols":80}')]],
+    ["size over u16", [0x01, ...ascii('{"cols":65536,"rows":24}')]],
+    ["size extra key", [0x01, ...ascii('{"cols":80,"rows":24,"x":1}')]],
+    ["sessions not array", [0x03, ...ascii("{}")]],
+    [
+      "sessions unsorted",
+      [
+        0x03,
+        ...ascii(
+          '[{"id":5,"cols":80,"rows":24,"shell_pid":1},{"id":3,"cols":80,"rows":24,"shell_pid":2}]',
+        ),
+      ],
+    ],
+    [
+      "sessions negative id",
+      [0x03, ...ascii('[{"id":-1,"cols":80,"rows":24,"shell_pid":1}]')],
+    ],
+    ["sessions bad JSON", [0x03, ...ascii("[")]],
+  ];
+  it.each(REFUSED_SERVER)("server decode refuses %s", (_name, wire) => {
+    expect(() => decodeServerFrame(bytes(wire))).toThrow(FrameError);
+  });
+
+  const REFUSED_CLIENT: Array<[string, number[]]> = [
+    ["empty frame", []],
+    ["unknown tag", [0x07, 0x41]],
+    ["empty input", [0x00]],
+    ["auth wrong version", [0x01, 0x02, ...ascii(TOKEN)]],
+    ["auth short token", [0x01, 0x01, ...ascii(TOKEN.slice(1))]],
+    ["auth non-hex token", [0x01, 0x01, ...ascii(`${TOKEN.slice(1)}g`)]],
+    ["attach empty id", [0x02]],
+    ["attach non-digit", [0x02, ...ascii("3a")]],
+    ["attach leading zero", [0x02, ...ascii("03")]],
+    ["attach over u32", [0x02, ...ascii("4294967296")]],
+  ];
+  it.each(REFUSED_CLIENT)("client decode refuses %s", (_name, wire) => {
+    expect(() => decodeClientFrame(bytes(wire))).toThrow(FrameError);
+  });
+
+  it("refuses to encode frames the server would reject", () => {
+    expect(() =>
+      encodeClientFrame({ kind: "auth", token: TOKEN.toUpperCase() }),
+    ).toThrow(FrameError);
+    expect(() => encodeClientFrame({ kind: "attach", sessionId: 1.5 })).toThrow(
+      FrameError,
+    );
+    expect(() =>
+      encodeClientFrame({ kind: "input", data: new Uint8Array(0) }),
+    ).toThrow(FrameError);
+    expect(() => encodeClosePayload(999, "")).toThrow(FrameError);
+    expect(() => encodeClosePayload(4000, "x".repeat(124))).toThrow(FrameError);
+  });
+});
