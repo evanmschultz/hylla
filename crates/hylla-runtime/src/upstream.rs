@@ -70,7 +70,8 @@ pub enum UpstreamProbeFault {
 /// and return the tool definitions it actually advertises, schemas intact.
 ///
 /// HARDCODES NOTHING: the program, arguments and environment are whatever the [`UpstreamCommand`]
-/// declares, and `ceiling` is the caller's — no compiled wait is imposed on a user's server.
+/// declares — nothing is inherited — and `ceiling` is the caller's; no compiled wait is imposed
+/// on a user's server.
 ///
 /// The child is killed and reaped before returning on EVERY path, so a probe leaves no orphan
 /// even when the exchange fails.
@@ -83,8 +84,13 @@ pub fn probe_upstream_tools(
     upstream: &UpstreamCommand,
     ceiling: Duration,
 ) -> Result<Vec<ToolDef>, RuntimeError> {
+    // Cleared, then exactly the declared pairs: the gated upstream runs inside a harness spawned
+    // with an emptied environment, so a probe that inherited this process's would read the
+    // schemas of a server configured by variables the route never declared. A program found only
+    // through an inherited `PATH` must declare `PATH` or be named absolutely.
     let mut child = Command::new(&upstream.command)
         .args(&upstream.args)
+        .env_clear()
         .envs(upstream.env.iter().map(|(key, value)| (key, value)))
         // The child's diagnostics are not this probe's oracle, and an undrained stderr pipe
         // wedges the child at 64 KiB — a hang worse than the lost lines.

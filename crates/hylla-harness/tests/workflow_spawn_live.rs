@@ -243,6 +243,7 @@ fn req(agent_type: &str, step_key: &str) -> AgentSpawnRequest {
             workflow_id: "wf-live".into(),
             artifact_id: "github.com/me/foo".into(),
         }),
+        prompt: None,
         inputs: json!({}),
     }
 }

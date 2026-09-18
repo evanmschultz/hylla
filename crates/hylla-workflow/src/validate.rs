@@ -5,7 +5,8 @@
 //! records (never a string-matched blob) so a FE/MCP editor can pin each error
 //! to its location. Enforced classes: id-uniqueness, edge-endpoint resolution,
 //! acyclicity *outside loop bodies*, selector resolution, mandatory
-//! `max_iterations` on loops, and nesting depth ≤ [`MAX_NESTING`].
+//! `max_iterations` on loops, nesting depth ≤ [`MAX_NESTING`], and no blank
+//! half in an agent step's prompt key.
 
 use std::collections::HashSet;
 
@@ -76,6 +77,10 @@ pub enum ValidationCode {
     /// AC2). A missing default = a run with no matching arm dead-ends; a non-last
     /// or duplicate default = silently-unreachable arms after it. Fail-loud.
     ConditionalDefaultArm,
+    /// An `agent` step's prompt key has a blank half. No registry row can carry
+    /// a blank coordinate, so the step could only ever fail at render time;
+    /// refused here where the editor can pin it to the step.
+    PromptKeyBlank,
 }
 
 /// True iff `id` is unusable as a node id: empty, or containing a
@@ -265,6 +270,24 @@ fn walk<'a>(
             }
         }
         match n {
+            Node::Agent { prompt, .. } => {
+                for (half, value) in [
+                    ("group", &prompt.group),
+                    ("node_type", &prompt.node_type),
+                    ("action", &prompt.action),
+                ] {
+                    if value.trim().is_empty() {
+                        errs.push(ValidationError {
+                            code: ValidationCode::PromptKeyBlank,
+                            path: format!("{npath}/prompt/{half}"),
+                            message: format!(
+                                "agent step {:?} declares a blank prompt {half}",
+                                n.id()
+                            ),
+                        });
+                    }
+                }
+            }
             Node::Loop {
                 body,
                 max_iterations,
@@ -375,7 +398,6 @@ fn walk<'a>(
                     );
                 }
             }
-            _ => {}
         }
     }
 
@@ -494,7 +516,7 @@ fn has_cycle(nodes: &[Node], edges: &[Edge]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::def::{Arm, DEFINITION_SCHEMA_VERSION, Edge, Inputs};
+    use crate::def::{Arm, DEFINITION_SCHEMA_VERSION, Edge, Inputs, PromptKey};
     use crate::selector::Selector;
     use std::collections::BTreeMap;
 
@@ -502,7 +524,39 @@ mod tests {
         Node::Agent {
             id: id.into(),
             agent_type: "t".into(),
+            prompt: PromptKey::new("g", "t", "act"),
             inputs: Inputs::new(),
+        }
+    }
+
+    /// A blank prompt-key half is refused at the step, per half — and the same
+    /// def with every half present is the control that passes.
+    #[test]
+    fn rejects_a_blank_prompt_key_half_naming_the_step() {
+        let control = def(Graph {
+            nodes: vec![agent("a")],
+            edges: vec![],
+        });
+        assert!(validate(&control).is_ok());
+
+        for (half, key) in [
+            ("group", PromptKey::new(" ", "t", "act")),
+            ("node_type", PromptKey::new("g", "", "act")),
+            ("action", PromptKey::new("g", "t", "")),
+        ] {
+            let d = def(Graph {
+                nodes: vec![Node::Agent {
+                    id: "a".into(),
+                    agent_type: "t".into(),
+                    prompt: key,
+                    inputs: Inputs::new(),
+                }],
+                edges: vec![],
+            });
+            let errs = validate(&d).unwrap_err();
+            assert_eq!(codes(&errs), vec![ValidationCode::PromptKeyBlank], "{half}");
+            assert_eq!(errs[0].path, format!("graph/nodes/a/prompt/{half}"));
+            assert!(errs[0].message.contains("\"a\""), "{}", errs[0].message);
         }
     }
 
@@ -613,6 +667,7 @@ mod tests {
             nodes: vec![Node::Agent {
                 id: "j".into(),
                 agent_type: "judge".into(),
+                prompt: PromptKey::new("g", "judge", "score"),
                 inputs: BTreeMap::from([(
                     "src".into(),
                     Selector {
@@ -711,6 +766,7 @@ mod tests {
             nodes: vec![Node::Agent {
                 id: "j".into(),
                 agent_type: "judge".into(),
+                prompt: PromptKey::new("g", "judge", "score"),
                 inputs: BTreeMap::from([(
                     "src".into(),
                     Selector {
@@ -779,6 +835,7 @@ mod tests {
                         nodes: vec![Node::Agent {
                             id: "b".into(),
                             agent_type: "judge".into(),
+                            prompt: PromptKey::new("g", "judge", "score"),
                             inputs: BTreeMap::from([(
                                 "src".into(),
                                 Selector {
@@ -819,6 +876,7 @@ mod tests {
                         nodes: vec![Node::Agent {
                             id: "b".into(),
                             agent_type: "judge".into(),
+                            prompt: PromptKey::new("g", "judge", "score"),
                             inputs: BTreeMap::from([(
                                 "src".into(),
                                 Selector {
@@ -853,6 +911,7 @@ mod tests {
                 Node::Agent {
                     id: "b".into(),
                     agent_type: "judge".into(),
+                    prompt: PromptKey::new("g", "judge", "score"),
                     inputs: BTreeMap::from([(
                         "src".into(),
                         Selector {
@@ -872,6 +931,7 @@ mod tests {
         Node::Agent {
             id: id.into(),
             agent_type: "judge".into(),
+            prompt: PromptKey::new("g", "judge", "score"),
             inputs: BTreeMap::from([(
                 "src".into(),
                 Selector {

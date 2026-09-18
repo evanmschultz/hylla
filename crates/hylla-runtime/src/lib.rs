@@ -45,13 +45,19 @@ pub mod upstream;
 /// exist, nothing maps between them. Unknown kind = fail loud, never a default route.
 pub mod routes;
 
+/// Step spawning: one declared step instance → one fully-formed harness spawn.
+///
+/// Owns the join of a route's row-derived half with each step instance's own task text, identity
+/// and spawn-time credentials.
+pub mod step;
+
 /// Run: compose the resolved pieces and execute.
 ///
 /// Owns assembly of `hylla_workflow::Engine` + `hylla_harness::WorkflowAgentSpawner` + the
 /// `hylla_audit` lifecycle into one entry point — the assembly site the engine has never had.
 /// Wiring only, so a workflow's shape stays entirely in the user's definition.
 pub mod run {
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -67,7 +73,8 @@ pub mod run {
 
     use crate::RuntimeError;
     use crate::admission::{AdmissionError, admit};
-    use crate::routes::{SpawnInputs, resolve_route_table};
+    use crate::routes::{RouteInputs, lower_route};
+    use crate::step::{RenderedPrompts, StepSpawner, declared_routes, resolve_step_credentials};
 
     /// Declaration-site label for a NAME that came from a `settings.db` harness row rather than
     /// the config cascade. Not an env-var name and never resolved — it only tells an operator
@@ -220,13 +227,16 @@ pub mod run {
     /// this crate picks.
     ///
     /// THE AUDIT WRITE CAPABILITY ENTERS THE RUN LEG HERE AND NOWHERE ELSE. [`resolve_spawner`]
-    /// consumes this and yields a [`WorkflowAgentSpawner`], whose own `audit` field is private with
-    /// no accessor — so the handle is reachable by the promote leg that must write and by nothing
-    /// downstream. A forgery placed here returns a spawner, not a run report, which is why the
-    /// capability legitimately lives at this end of the split.
+    /// consumes this and yields a [`StepSpawner`] over a [`WorkflowAgentSpawner`], whose own
+    /// `audit` field is private with no accessor — so the handle is reachable by the promote leg
+    /// that must write and by nothing downstream. A forgery placed here returns a spawner, not a
+    /// run report, which is why the capability legitimately lives at this end of the split.
     pub struct SpawnerComposition {
         /// Open `settings.db` — the route declarations.
         pub settings: SettingsDb,
+        /// Every step's task text, rendered by [`crate::step::render_step_prompts`] before any
+        /// upstream was probed.
+        pub prompts: RenderedPrompts,
         /// Open `audit.db` — the spawner promotes each finished agent transcript into it.
         pub audit: AuditDb,
         /// Directory the persisted `base_policy_ref` values are relative to. Caller-supplied: a
@@ -234,40 +244,63 @@ pub mod run {
         pub policy_root: PathBuf,
         /// Run-tree base every isolated agent RunDir is minted under.
         pub run_root: String,
-        /// Per-`agent_type` spawn-scoped half of each route (prompt text, identity, live tool
-        /// schemas, credentials). Absent for a persisted route = a typed refusal, never a synthesized
-        /// spawn.
-        pub spawn_inputs: HashMap<String, SpawnInputs>,
+        /// Per-`agent_type` half of each route that is the same for every step instance (live
+        /// tool schemas, identity binding, seeded files). Absent for a route a step names = a typed
+        /// refusal, never a synthesized spawn. Task text, identity and credentials are per step
+        /// instance and are not supplied here.
+        pub route_inputs: HashMap<String, RouteInputs>,
         /// Concurrent harness SPAWNS. Declared separately from [`RunComposition::step_concurrency`]
         /// because the two bound different resources; folding them into one constant would compile
         /// in a coupling the user never declared.
         pub spawn_concurrency: usize,
     }
 
-    /// Resolve the declared route table against `settings.db` and build the spawner over it.
+    /// Resolve every route the admitted definition's steps name, check every declared credential
+    /// variable, and build the spawner over them and the rendered prompts.
     ///
-    /// Separate from [`run_admitted`] so the audit handle stops at the spawner: route resolution
-    /// is what this crate exists to do, so it stays in-crate rather than being exported to the
-    /// caller, but the handle it needs never travels on to the leg that produces a [`RunReport`].
+    /// All of it happens BEFORE the run: a prompt the supplied renderings lack, a step whose kind
+    /// no route declares, a missing route input or an unset credential is refused by name with
+    /// nothing driven, rather than discovered when a step reaches it after earlier agents already
+    /// ran. Credentials are checked here and read again at each spawn; no value is kept.
+    ///
+    /// Separate from [`run_admitted`] so the audit handle stops at the spawner.
     ///
     /// # Errors
-    /// [`RuntimeError::Settings`] and the route-resolution refusals from [`resolve_route_table`] —
-    /// an unknown kind, an absent referent, a route with no spawn inputs.
+    /// [`RuntimeError::StepPrompt`] naming the step and key, [`RuntimeError::UnroutedStep`] naming
+    /// the step and kind, [`RuntimeError::MissingSpawnInputs`] naming the route,
+    /// [`RuntimeError::Config`] naming an unset credential variable, [`RuntimeError::Settings`],
+    /// and whatever lowering a route refuses.
     pub async fn resolve_spawner(
+        admitted: &AdmittedRun,
         composition: SpawnerComposition,
-    ) -> Result<WorkflowAgentSpawner, RuntimeError> {
-        let routes = resolve_route_table(
-            &composition.settings,
-            &composition.policy_root,
-            &composition.spawn_inputs,
-        )
-        .await?;
-        Ok(WorkflowAgentSpawner::new(
-            routes,
+    ) -> Result<StepSpawner, RuntimeError> {
+        let definition = admitted.definition();
+        composition.prompts.cover(definition)?;
+
+        let mut routes = BTreeMap::new();
+        for (kind, row) in declared_routes(&composition.settings, definition).await? {
+            let inputs = composition
+                .route_inputs
+                .get(&kind)
+                .cloned()
+                .ok_or_else(|| RuntimeError::MissingSpawnInputs {
+                    agent_type: kind.clone(),
+                })?;
+            let declared =
+                lower_route(&composition.settings, &row, &composition.policy_root).await?;
+            resolve_step_credentials(declared.profile())?;
+            routes.insert(kind, (declared, inputs));
+        }
+
+        // The step spawner dispatches every spawn with its own per-instance route, so the inner
+        // spawner's per-kind table is never consulted.
+        let inner = WorkflowAgentSpawner::new(
+            HashMap::new(),
             SpawnEngine::new(composition.spawn_concurrency),
             composition.audit,
             composition.run_root,
-        ))
+        );
+        Ok(StepSpawner::new(inner, routes, composition.prompts))
     }
 
     /// Everything the ENGINE needs that is not the admission itself — every field a caller-resolved
@@ -284,8 +317,9 @@ pub mod run {
     /// TWO INSTRUMENTS, AND THE `compile_fail` LOCKS ARE THE NARROWER ONE: each is pinned to the
     /// exact member spelling it writes out, so a member bearing an audit handle under any other
     /// name leaves both green. What ranges over spellings is
-    /// `tests/drive_leg_audit_route.rs`, which derives the declared members of this type and of
-    /// [`WorkflowAgentSpawner`] at run time and reddens when any externally reachable one YIELDS an
+    /// `tests/drive_leg_audit_route.rs`, which derives the declared members of this type, of
+    /// [`StepSpawner`] and of [`WorkflowAgentSpawner`] at run time and reddens when any externally
+    /// reachable one YIELDS an
     /// [`AuditDb`] — whatever it is called, field or method, `pub` or trait-provided. A
     /// `Wrapper<AuditDb>` names the token and IS caught. Its limits, being a syntax recogniser: an
     /// OPAQUE named wrapper or alias it does not follow, a `Deref`/`AsRef` impl, a macro-generated
@@ -315,9 +349,9 @@ pub mod run {
     /// }
     /// ```
     pub struct RunComposition {
-        /// The resolved spawner, built by [`resolve_spawner`]. Carries the audit handle privately;
-        /// exposes only `new` and `recover`.
-        pub spawner: WorkflowAgentSpawner,
+        /// The resolved spawner, built by [`resolve_spawner`]. Carries the audit handle privately,
+        /// inside the [`WorkflowAgentSpawner`] it wraps.
+        pub spawner: StepSpawner,
         /// Step-result cache root. Distinct from [`SpawnerComposition::run_root`]: cache survives a
         /// run, a RunDir does not.
         pub step_cache_root: PathBuf,
@@ -605,6 +639,35 @@ pub enum RuntimeError {
     #[error("route {agent_type:?}: no spawn inputs supplied for the declared route")]
     MissingSpawnInputs {
         /// `agent_routes` primary key the caller supplied nothing for.
+        agent_type: String,
+    },
+    /// A step's DECLARED prompt key renders to no body. Never substituted: a borrowed or empty
+    /// body runs the wrong prompt under the step's name. Carries the step id and every half of
+    /// the key — registry coordinates, not caller content.
+    #[error(
+        "step {step:?}: prompt (group {:?}, node type {:?}, action {:?}) does not render",
+        key.group,
+        key.node_type,
+        key.action
+    )]
+    StepPrompt {
+        /// Id of the step that declared the key.
+        step: String,
+        /// The declared key. Boxed, with the fault, so this rare variant does not size every
+        /// `Result` the crate returns.
+        key: Box<hylla_workflow::PromptKey>,
+        /// Which half of the resolution refused.
+        #[source]
+        source: Box<crate::step::StepPromptFault>,
+    },
+    /// A step names an agent kind no `agent_routes` row declares. Never substituted: a borrowed
+    /// route spawns the step under a harness and ceiling nobody declared for it. Carries the step
+    /// id and the kind — declaration coordinates, not caller content.
+    #[error("step {step:?}: no route declares its agent kind {agent_type:?}")]
+    UnroutedStep {
+        /// Id of the first step, in declaration order, naming the kind.
+        step: String,
+        /// The agent kind nothing routes.
         agent_type: String,
     },
     /// Declared `argv` was empty — no program to exec, so no split can be produced.

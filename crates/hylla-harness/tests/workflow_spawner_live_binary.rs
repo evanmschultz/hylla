@@ -226,6 +226,7 @@ async fn spawner_drives_real_claude_isolated_promotes_audit_and_gcs_rundir() {
             workflow_id: WORKFLOW_ID.into(),
             artifact_id: "github.com/hylla/live-e2e".into(),
         }),
+        prompt: None,
         inputs: json!({}),
     };
 

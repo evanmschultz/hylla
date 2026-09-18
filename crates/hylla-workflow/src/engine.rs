@@ -53,7 +53,7 @@ use tokio::task::JoinSet;
 use xxhash_rust::xxh64::xxh64;
 
 use crate::def::{
-    Arm, Graph, Inputs, Node, WorkflowDefinition, conditional_input_hash, input_hash,
+    Arm, Graph, Inputs, Node, PromptKey, WorkflowDefinition, conditional_input_hash, input_hash,
 };
 use crate::event::{EventEmitter, EventError, EventName};
 use crate::hooks::{HookError, HookKind, HookLimits, HookRuntime};
@@ -333,6 +333,11 @@ pub struct AgentSpawnRequest {
     /// Workflow + artifact identity (G14-D). `Some` on every engine-created
     /// request; `None` only for a standalone spawn with no workflow context.
     pub authority: Option<SpawnAuthority>,
+    /// The prompt key the step DECLARED. `Some` on every request built from a
+    /// definition step; `None` for a spawn no step declares (audit, fusion
+    /// sub-agents), which a spawner rendering task text from the key must refuse
+    /// rather than fill.
+    pub prompt: Option<PromptKey>,
     /// Resolved upstream inputs (a JSON object; also the `input_hash` preimage).
     pub inputs: Value,
 }
@@ -1055,10 +1060,17 @@ async fn run_node<S: AgentSpawner + 'static>(
         Node::Agent {
             id,
             agent_type,
+            prompt,
             inputs,
         } => {
             let key = base_key.push(StepSeg::Step(id));
-            run_leaf(ctx, key, agent_type, inputs, step_def_hash, scopes).await
+            let leaf = Leaf {
+                agent_type,
+                prompt,
+                inputs,
+                step_def_hash,
+            };
+            run_leaf(ctx, key, leaf, scopes).await
         }
         Node::Parallel { id, body } => {
             let key = base_key.push(StepSeg::Step(id));
@@ -1240,6 +1252,14 @@ async fn run_conditional<S: AgentSpawner + 'static>(
     Ok(output)
 }
 
+/// One agent step's declared payload, carried into [`run_leaf`] as a unit.
+struct Leaf {
+    agent_type: String,
+    prompt: PromptKey,
+    inputs: Inputs,
+    step_def_hash: u64,
+}
+
 /// Execute one leaf (agent/judge/fusion): resolve inputs → cache-check → (on
 /// miss) retryable agent spawn → cache the success. Emits the step lifecycle
 /// events (a cache HIT emits `step_scheduled` + `step_completed` with NO
@@ -1247,11 +1267,15 @@ async fn run_conditional<S: AgentSpawner + 'static>(
 async fn run_leaf<S: AgentSpawner + 'static>(
     ctx: Arc<RunCtx<S>>,
     key: StepKey,
-    agent_type: String,
-    inputs: Inputs,
-    step_def_hash: u64,
+    leaf: Leaf,
     scopes: Arc<Vec<Outputs>>,
 ) -> NodeResult {
+    let Leaf {
+        agent_type,
+        prompt,
+        inputs,
+        step_def_hash,
+    } = leaf;
     let key_str = key.render();
     let resolved = resolve_inputs(&inputs, &scopes, &key_str)?;
     let ih = input_hash(&resolved, step_def_hash);
@@ -1327,6 +1351,7 @@ async fn run_leaf<S: AgentSpawner + 'static>(
                 workflow_id: ctx.workflow_id.clone(),
                 artifact_id: ctx.artifact_id.clone(),
             }),
+            prompt: Some(prompt.clone()),
             inputs: resolved.clone(),
         };
         let res = ctx.spawner.spawn(req, ctx.cancel.clone()).await;
@@ -1630,6 +1655,7 @@ mod tests {
         Node::Agent {
             id: id.into(),
             agent_type: ty.into(),
+            prompt: PromptKey::new("g", ty, "act"),
             inputs,
         }
     }
@@ -1744,6 +1770,58 @@ mod tests {
             }
         }
         def("wf-chain", Graph { nodes, edges })
+    }
+
+    /// Each spawn request carries the prompt key ITS step declared — including a
+    /// step nested in a container — never a sibling's and never none.
+    #[tokio::test]
+    async fn each_spawn_request_carries_its_own_steps_declared_prompt_key() {
+        let d = def(
+            "wf-prompt",
+            Graph {
+                nodes: vec![
+                    agent("top", "enrichment", Inputs::new()),
+                    Node::Pipeline {
+                        id: "pipe".into(),
+                        body: Graph {
+                            nodes: vec![agent("inner", "critic", Inputs::new())],
+                            edges: vec![],
+                        },
+                    },
+                ],
+                edges: vec![],
+            },
+        );
+        let fake = FakeHarness::new(|_| Behavior::Ok(json!({ "v": 1 }), 0));
+        let received = fake.received.clone();
+        let (_tmp, cache) = cache_dir();
+        let engine = Engine::new(fake, cache, emitter().await, 2, RetryPolicy::none());
+        let report = engine
+            .run(spec("run-prompt", d), CancelToken::new())
+            .await
+            .expect("run");
+        assert_eq!(report.status, RunStatus::Completed);
+
+        let mut seen: Vec<(String, Option<PromptKey>)> = received
+            .lock()
+            .expect("received")
+            .iter()
+            .map(|r| (r.step_key.clone(), r.prompt.clone()))
+            .collect();
+        seen.sort();
+        assert_eq!(
+            seen,
+            vec![
+                (
+                    "pipe/inner".to_string(),
+                    Some(PromptKey::new("g", "critic", "act"))
+                ),
+                (
+                    "top".to_string(),
+                    Some(PromptKey::new("g", "enrichment", "act"))
+                ),
+            ]
+        );
     }
 
     // ---- AC1: fan-out ordering + concurrency cap vs the fake-harness subprocess ----

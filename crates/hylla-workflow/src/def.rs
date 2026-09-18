@@ -24,10 +24,45 @@ use crate::selector::Selector;
 /// envelope. Bumped when the DAG serde shape changes (distinct from a workflow's
 /// own id/name identity).
 ///
-/// v2 (W9-D): [`Node::Conditional`] gained explicit `inputs` [`Selector`]s
-/// (the predicate feed) and [`Arm::predicate`] is now an INLINE JS EXPRESSION,
-/// not a hook name — a serialized-shape change, hence the bump.
-pub const DEFINITION_SCHEMA_VERSION: i64 = 2;
+/// v2: [`Node::Conditional`] carries explicit `inputs` [`Selector`]s and
+/// [`Arm::predicate`] is an INLINE JS EXPRESSION.
+/// v3: [`Node::Agent`] carries a REQUIRED [`PromptKey`]; a v2 body names no key,
+/// so it is refused rather than read as a step with no task.
+pub const DEFINITION_SCHEMA_VERSION: i64 = 3;
+
+/// The DECLARED prompt-registry coordinate an agent step's task text renders from:
+/// the full `prompt_templates` key. All three halves, because a group alone selects
+/// a SET of bodies and picking one out of it would be Hylla choosing the prompt.
+///
+/// Plain strings: this crate reads no registry, so it cannot check the key exists —
+/// the runtime that renders it refuses an undeclared one by name.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct PromptKey {
+    /// User-named prompt group.
+    pub group: String,
+    /// Node-type half of the key.
+    pub node_type: String,
+    /// Action half of the key.
+    pub action: String,
+}
+
+impl PromptKey {
+    /// The key naming `(group, node_type, action)`.
+    pub fn new(
+        group: impl Into<String>,
+        node_type: impl Into<String>,
+        action: impl Into<String>,
+    ) -> Self {
+        Self {
+            group: group.into(),
+            node_type: node_type.into(),
+            action: action.into(),
+        }
+    }
+}
 
 /// Map of named step inputs → the [`Selector`] each resolves from. `BTreeMap`
 /// (not `HashMap`) so serialization key order is deterministic — load-bearing
@@ -111,6 +146,9 @@ pub enum Node {
         id: String,
         /// Typed agent kind (e.g. `enrichment`, `concept_map`, a workflow role).
         agent_type: String,
+        /// The prompt this step's task text renders from. Required: a step with no
+        /// declared prompt has no task, and no body may stand in for one.
+        prompt: PromptKey,
         /// Named inputs resolved from upstream steps.
         #[serde(default)]
         inputs: Inputs,
@@ -649,6 +687,14 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn key(node_type: &str) -> PromptKey {
+        PromptKey {
+            group: "g".into(),
+            node_type: node_type.into(),
+            action: "act".into(),
+        }
+    }
+
     /// A minimal valid golden def used across serde/hash tests.
     fn golden() -> WorkflowDefinition {
         WorkflowDefinition {
@@ -660,6 +706,7 @@ mod tests {
                     Node::Agent {
                         id: "a".into(),
                         agent_type: "enrichment".into(),
+                        prompt: key("enrichment"),
                         inputs: Inputs::new(),
                     },
                     Node::Loop {
@@ -668,6 +715,7 @@ mod tests {
                             nodes: vec![Node::Agent {
                                 id: "j".into(),
                                 agent_type: "judge".into(),
+                                prompt: key("judge"),
                                 inputs: BTreeMap::from([(
                                     "src".into(),
                                     Selector {
@@ -759,13 +807,42 @@ mod tests {
                 .to_string()
                 .contains("unknown field")
         );
-        let bad_node = r#"{"kind":"agent","id":"a","agent_type":"t","junk":1}"#;
+        let bad_node = r#"{"kind":"agent","id":"a","agent_type":"t",
+            "prompt":{"group":"g","node_type":"t","action":"a"},"junk":1}"#;
         assert!(
             serde_json::from_str::<Node>(bad_node)
                 .unwrap_err()
                 .to_string()
                 .contains("unknown field")
         );
+    }
+
+    /// An agent step that declares no prompt is a LOUD deserialize error, never a
+    /// step spawned with no task; and the published schema requires it too, so an
+    /// editor contracting against the schema refuses the same shape serde does.
+    #[test]
+    fn an_agent_without_a_prompt_key_is_refused_by_serde_and_by_the_schema() {
+        let keyless = r#"{"kind":"agent","id":"a","agent_type":"t","inputs":{}}"#;
+        let err = serde_json::from_str::<Node>(keyless).unwrap_err();
+        assert!(
+            err.to_string().contains("missing field `prompt`"),
+            "got: {err}"
+        );
+
+        let schema = serde_json::to_value(definition_json_schema()).expect("schema→value");
+        let agent = schema["$defs"]["Node"]["oneOf"]
+            .as_array()
+            .expect("Node oneOf")
+            .iter()
+            .find(|arm| arm["properties"]["kind"]["const"] == "agent")
+            .expect("agent arm");
+        let required: Vec<&str> = agent["required"]
+            .as_array()
+            .expect("agent required")
+            .iter()
+            .map(|v| v.as_str().expect("string"))
+            .collect();
+        assert!(required.contains(&"prompt"), "{required:?}");
     }
 
     /// deny_unknown_fields must NOT break round-trip of VALID defs (defaulted

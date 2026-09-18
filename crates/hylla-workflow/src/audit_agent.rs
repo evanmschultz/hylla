@@ -1467,6 +1467,7 @@ pub async fn spawn_audit<S: AgentSpawner>(
         branch: branch.into(),
         snapshot,
         authority,
+        prompt: None,
         inputs: input,
     };
     Ok(spawner.spawn(req, cancel.clone()).await?)

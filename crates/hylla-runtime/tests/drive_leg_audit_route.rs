@@ -36,7 +36,9 @@ use std::path::{Path, PathBuf};
 const AUDIT_TYPE: &str = "AuditDb";
 /// The struct handed to the drive entry point.
 const COMPOSITION: &str = "RunComposition";
-/// The spawner it holds, which legitimately keeps the handle PRIVATELY.
+/// The step spawner the composition holds.
+const STEP_SPAWNER: &str = "StepSpawner";
+/// The harness spawner the step spawner wraps, which legitimately keeps the handle PRIVATELY.
 const SPAWNER: &str = "WorkflowAgentSpawner";
 
 /// One declared member of a located type.
@@ -496,6 +498,10 @@ fn composition_site() -> PathBuf {
     manifest().join("src").join("lib.rs")
 }
 
+fn step_spawner_site() -> PathBuf {
+    manifest().join("src").join("step.rs")
+}
+
 fn spawner_site() -> PathBuf {
     manifest()
         .join("..")
@@ -504,9 +510,13 @@ fn spawner_site() -> PathBuf {
         .join("workflow.rs")
 }
 
-/// The two declaration sites of the drive leg's types.
+/// The declaration sites of the drive leg's types.
 fn sites() -> Vec<(PathBuf, &'static str)> {
-    vec![(composition_site(), COMPOSITION), (spawner_site(), SPAWNER)]
+    vec![
+        (composition_site(), COMPOSITION),
+        (step_spawner_site(), STEP_SPAWNER),
+        (spawner_site(), SPAWNER),
+    ]
 }
 
 /// Every declared member of `type_name` at `path`.
@@ -585,6 +595,25 @@ fn the_spawner_holds_exactly_one_private_audit_handle_and_its_constructor_is_not
     assert!(
         !yields_audit_db(&ctor.yields),
         "a PARAMETER is not a yield; `new` must not be reported: {ctor:#?}"
+    );
+}
+
+/// GUARD. The composition's spawner field IS the step spawner, and the step spawner holds the
+/// harness spawner: the scan's sites are the chain a handle would travel, not a guessed list.
+#[test]
+fn the_scanned_sites_are_the_chain_from_composition_to_the_held_handle() {
+    let composition = members_of(&composition_site(), COMPOSITION);
+    let spawner_field = composition
+        .iter()
+        .find(|m| m.name == "spawner")
+        .unwrap_or_else(|| panic!("no `spawner` field: {composition:#?}"));
+    assert_eq!(spawner_field.yields, STEP_SPAWNER);
+
+    let step = members_of(&step_spawner_site(), STEP_SPAWNER);
+    assert!(
+        step.iter()
+            .any(|m| m.kind == "field" && m.yields == SPAWNER && !m.reachable),
+        "the step spawner must hold the harness spawner privately: {step:#?}"
     );
 }
 

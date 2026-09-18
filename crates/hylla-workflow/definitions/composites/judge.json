@@ -1,12 +1,13 @@
 {
   "name": "judge",
-  "schema_version": 2,
+  "schema_version": 3,
   "body": {
     "nodes": [
       {
         "kind": "agent",
         "id": "score",
         "agent_type": "judge",
+        "prompt": { "group": "workflow", "node_type": "judge", "action": "score" },
         "inputs": {
           "candidates": { "step": "candidates", "field": null }
         }

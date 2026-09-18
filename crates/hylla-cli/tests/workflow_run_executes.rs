@@ -18,12 +18,19 @@
 //! than forced: a spawned `hylla` without that pin opens the developer's REAL
 //! settings db, which has already migrated real state once in this repo.
 
+use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use hylla_audit::AuditDb;
 use hylla_runtime::admission::{MintedCapability, mint_and_record_root};
-use hylla_settings::{AgentRouteRow, EventRow, SettingsDb};
-use hylla_workflow::{DEFINITION_SCHEMA_VERSION, Graph, Inputs, Node, WorkflowDefinition};
+use hylla_settings::{
+    AgentRouteRow, ApiAuthMode, EventRow, OutputMode as DeclaredOutputMode, ProfileName, SettingsDb,
+};
+use hylla_workflow::{
+    DEFINITION_SCHEMA_VERSION, Graph, Inputs, Node, PromptKey, WorkflowDefinition,
+};
 
 /// The declared workflow, and — because `capability mint` keys a root admission
 /// by the workflow id — the run id every event row must carry. Deliberately
@@ -36,14 +43,27 @@ const SNAPSHOT: i64 = 271_828_182;
 /// Passed as `--hook-seed`. No default exists, so this value is the operator's.
 const HOOK_SEED: &str = "8675309";
 
-/// The agent kind the declared definition names. Nothing routes it in the oracle
-/// arm, which is why that run's terminal disposition is a failure — an honest one:
-/// with no route declared there is nothing to spawn, and refusing to invent one is
-/// the rule this whole leg exists to keep.
+/// An agent kind no route declares. A step naming it has nothing to spawn through,
+/// and refusing to invent a route is the rule this whole leg exists to keep.
 const AGENT_TYPE: &str = "run-executes-agent";
 
-/// The `agent_routes` key the guard arm persists and supplies NO spawn inputs for.
-const UNSUPPLIED_ROUTE: &str = "declared-but-unsupplied-6b21";
+/// The prompt group every declared step's key names. A user name, not a reserved one.
+const PROMPT_GROUP: &str = "run-executes-group-6b21";
+/// The prompt action half both steps share; the node-type half is what separates them.
+const PROMPT_ACTION: &str = "generate";
+
+/// The routed agent kind the executing arm declares a route for.
+const ROUTED_AGENT: &str = "run-executes-routed-6b21";
+/// Two independent steps, each carrying its OWN declared key, so a spawner that
+/// handed one step's text to both is visible.
+const STEP_ONE: &str = "first";
+const STEP_TWO: &str = "second";
+const NODE_TYPE_ONE: &str = "run-executes.first";
+const NODE_TYPE_TWO: &str = "run-executes.second";
+/// The two persisted bodies. Distinct, multi-line, and shaped so neither is a
+/// substring of the other.
+const BODY_ONE: &str = "List the declared inputs of this step.\nNothing else.\n";
+const BODY_TWO: &str = "Name every unknown this step cannot resolve.\nStop there.\n";
 
 /// A sandbox plus the `--config` file that pins every path into it.
 struct Sandbox {
@@ -109,46 +129,290 @@ impl Sandbox {
 
     /// Runs the SHIPPED binary with the pinned config and `--json`.
     fn run_workflow(&self, capability: &str) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_hylla"))
-            .args([
-                "--config",
-                &self.config,
-                "--json",
-                "workflow",
-                "run",
-                WF_ID,
-                "--artifact-id",
-                ARTIFACT,
-                "--branch",
-                BRANCH,
-                "--snapshot",
-                &SNAPSHOT.to_string(),
-                "--capability",
-                capability,
-                "--hook-seed",
-                HOOK_SEED,
-            ])
+        self.run_workflow_with(capability, Command::new(env!("CARGO_BIN_EXE_hylla")))
+    }
+
+    /// As [`Self::run_workflow`], over a caller-prepared command (an environment
+    /// the caller has already narrowed).
+    fn run_workflow_with(&self, capability: &str, command: Command) -> Output {
+        self.workflow_command(capability, command)
             .output()
             .expect("spawn the hylla binary")
     }
+
+    /// `command` with the `workflow run` argv appended, not yet started.
+    fn workflow_command(&self, capability: &str, mut command: Command) -> Command {
+        command.args([
+            "--config",
+            &self.config,
+            "--json",
+            "workflow",
+            "run",
+            WF_ID,
+            "--artifact-id",
+            ARTIFACT,
+            "--branch",
+            BRANCH,
+            "--snapshot",
+            &SNAPSHOT.to_string(),
+            "--capability",
+            capability,
+            "--hook-seed",
+            HOOK_SEED,
+        ]);
+        command
+    }
 }
 
-/// A declaration that passes every write gate, so a later outcome is attributable
-/// to the run leg and not to a fixture that never validated.
-fn declared() -> WorkflowDefinition {
+/// The declared prompt coordinate for one node type.
+fn prompt(node_type: &str) -> PromptKey {
+    PromptKey {
+        group: PROMPT_GROUP.to_owned(),
+        node_type: node_type.to_owned(),
+        action: PROMPT_ACTION.to_owned(),
+    }
+}
+
+/// One agent step of `agent_type` whose task text renders from `node_type`'s body.
+fn step(id: &str, agent_type: &str, node_type: &str) -> Node {
+    Node::Agent {
+        id: id.into(),
+        agent_type: agent_type.into(),
+        prompt: prompt(node_type),
+        inputs: Inputs::new(),
+    }
+}
+
+/// A definition over `nodes` that passes every write gate, so a later outcome is
+/// attributable to the run leg and not to a fixture that never validated.
+fn definition_of(nodes: Vec<Node>) -> WorkflowDefinition {
     WorkflowDefinition {
         id: WF_ID.to_owned(),
         name: "Run Executes".to_owned(),
         schema_version: DEFINITION_SCHEMA_VERSION,
         graph: Graph {
-            nodes: vec![Node::Agent {
-                id: "only".into(),
-                agent_type: AGENT_TYPE.into(),
-                inputs: Inputs::new(),
-            }],
+            nodes,
             edges: vec![],
         },
     }
+}
+
+/// The single-step declaration over the routed kind; pair it with
+/// [`declare_stub_route`].
+fn declared() -> WorkflowDefinition {
+    definition_of(vec![step("only", ROUTED_AGENT, NODE_TYPE_ONE)])
+}
+
+/// Declares the routed kind over a recording stub harness and a stub upstream,
+/// yielding the directory the harness records its prompts into.
+async fn declare_stub_route(sandbox: &Sandbox, settings: &SettingsDb) -> PathBuf {
+    let record_dir = sandbox.dir.path().join("records");
+    std::fs::create_dir_all(&record_dir).expect("create the record dir");
+    let harness = stub_harness(sandbox.dir.path(), &record_dir);
+    let upstream = stub_upstream(sandbox.dir.path());
+    declare_route(sandbox, settings, &harness, &upstream).await;
+    record_dir
+}
+
+/// Registers the prompt group and both bodies through the real write doors.
+async fn declare_prompts(settings: &SettingsDb) {
+    let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group name");
+    settings
+        .group_create(&group)
+        .await
+        .expect("register the prompt group");
+    for (node_type, body) in [(NODE_TYPE_ONE, BODY_ONE), (NODE_TYPE_TWO, BODY_TWO)] {
+        settings
+            .prompt_upsert(&group, node_type, PROMPT_ACTION, body)
+            .await
+            .expect("persist a step body");
+    }
+}
+
+/// Writes an executable `/bin/sh` script. Absolute interpreter: the harness spawns
+/// with an EMPTY environment, so nothing may depend on `PATH`.
+fn write_script(path: &Path, body: &str) {
+    std::fs::write(path, format!("#!/bin/sh\n{body}")).expect("write the stub script");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .expect("make the stub executable");
+}
+
+/// A stub harness: records its FINAL argv element — where the adapter places the
+/// prompt — into a per-process file under `record_dir`, then exits 0. Builtins only.
+fn stub_harness(dir: &Path, record_dir: &Path) -> PathBuf {
+    let path = dir.join("stub-harness.sh");
+    write_script(
+        &path,
+        &format!(
+            "for arg in \"$@\"; do last=\"$arg\"; done\n\
+             printf '%s' \"$last\" > \"{}/prompt-$$.txt\"\n\
+             printf 'stub harness done\\n'\n",
+            record_dir.display()
+        ),
+    );
+    path
+}
+
+/// A stub harness recording ONLY whether `var` is set in its environment —
+/// `present` or `absent`, never the value — into a per-process file under
+/// `record_dir`. The harness spawns with an emptied environment, so `present`
+/// can only mean the spawn handed the variable over.
+fn credential_harness(dir: &Path, record_dir: &Path, var: &str) -> PathBuf {
+    let path = dir.join("credential-harness.sh");
+    write_script(
+        &path,
+        &format!(
+            "if [ -n \"${{{var}}}\" ]; then seen=present; else seen=absent; fi\n\
+             printf '%s' \"$seen\" > \"{}/key-$$.txt\"\n\
+             printf 'stub harness done\\n'\n",
+            record_dir.display()
+        ),
+    );
+    path
+}
+
+/// A stub MCP upstream answering `initialize` and `tools/list` with the sealed
+/// enrichment ceiling's five tools, each carrying the full authority triple, so the
+/// run's live probe yields real pin definitions.
+fn stub_upstream(dir: &Path) -> PathBuf {
+    stub_upstream_with(dir, "stub-upstream.sh", "")
+}
+
+/// A stub MCP upstream that never answers: it reads every request and replies to
+/// none, so only the caller's probe ceiling ends the exchange.
+fn silent_upstream(dir: &Path) -> PathBuf {
+    let path = dir.join("silent-upstream.sh");
+    write_script(&path, "while IFS= read -r line; do :; done\n");
+    path
+}
+
+/// As [`stub_upstream`], running `prelude` once at start — before it answers
+/// anything — so a test can record that the probe spawned it, and under which
+/// environment.
+fn stub_upstream_with(dir: &Path, name: &str, prelude: &str) -> PathBuf {
+    let initialize = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "serverInfo": {"name": "stub-upstream", "version": "0.0.0"}
+        }
+    });
+    let tools: Vec<serde_json::Value> = [
+        "hylla_enrichment_context",
+        "hylla_submit_summary",
+        "hylla_enrichment_ready",
+        "hylla_search",
+        "hylla_node_full",
+    ]
+    .into_iter()
+    .map(|name| {
+        serde_json::json!({
+            "name": name,
+            "description": "stub upstream tool",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "artifact_id": {"type": "string"},
+                    "branch": {"type": "string"},
+                    "version_pin": {"type": "string"}
+                },
+                "required": ["artifact_id", "branch", "version_pin"]
+            }
+        })
+    })
+    .collect();
+    let listing = serde_json::json!({"jsonrpc": "2.0", "id": 2, "result": {"tools": tools}});
+    let path = dir.join(name);
+    write_script(
+        &path,
+        &format!(
+            "{prelude}\
+             while IFS= read -r line; do\n\
+             case \"$line\" in\n\
+             *'\"method\":\"initialize\"'*) printf '%s\\n' '{initialize}' ;;\n\
+             *'\"method\":\"tools/list\"'*) printf '%s\\n' '{listing}' ;;\n\
+             esac\n\
+             done\n"
+        ),
+    );
+    path
+}
+
+/// Declares the harness profile and route the executing arm spawns through, with
+/// the sealed ceiling copied into the sandbox's declared policy root.
+async fn declare_route(sandbox: &Sandbox, settings: &SettingsDb, harness: &Path, upstream: &Path) {
+    declare_route_with(sandbox, settings, harness, upstream, &[]).await;
+}
+
+/// As [`declare_route`], the route declaring `upstream_env_names`.
+async fn declare_route_with(
+    sandbox: &Sandbox,
+    settings: &SettingsDb,
+    harness: &Path,
+    upstream: &Path,
+    upstream_env_names: &[&str],
+) {
+    let policies = sandbox.dir.path().join("policies");
+    std::fs::create_dir_all(&policies).expect("create the policy root");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/lagom/enrichment.toml"),
+        policies.join("enrichment.toml"),
+    )
+    .expect("copy the sealed ceiling into the policy root");
+
+    settings
+        .seed_default_harness_profiles()
+        .await
+        .expect("seed the shipped profiles");
+    let mut profile = settings
+        .harness_get("claude")
+        .await
+        .expect("read a shipped profile")
+        .expect("the claude default ships");
+    profile.name = "run-executes-stub".to_owned();
+    profile.argv = vec![harness.to_str().expect("utf8 tempdir").to_owned()];
+    profile.output_mode = DeclaredOutputMode::Text;
+    profile.mcp_seed = Some(serde_json::json!({"mcpServers": {}}));
+    profile.api_auth_mode = ApiAuthMode::Subscription;
+    profile.api_key_env_var = None;
+    profile.api_base_url = None;
+    profile.timeout_ms = 30_000;
+    settings
+        .harness_upsert(&profile)
+        .await
+        .expect("declare the stub harness profile");
+    settings
+        .routes_set(&AgentRouteRow {
+            agent_type: ROUTED_AGENT.to_owned(),
+            kind: "claude".to_owned(),
+            profile_name: profile.name.clone(),
+            model: "declared-run-executes-model".to_owned(),
+            base_policy_ref: "enrichment.toml".to_owned(),
+            upstream_command: upstream.to_str().expect("utf8 tempdir").to_owned(),
+            upstream_args: Vec::new(),
+            upstream_env_names: upstream_env_names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+            updated_at: profile.updated_at,
+            deny_set_ref: None,
+        })
+        .await
+        .expect("declare the route");
+}
+
+/// Every record a stub harness wrote, one per spawned process, sorted.
+fn recorded_prompts(record_dir: &Path) -> Vec<String> {
+    let mut prompts: Vec<String> = std::fs::read_dir(record_dir)
+        .expect("read the record dir")
+        .map(|entry| {
+            std::fs::read_to_string(entry.expect("dir entry").path()).expect("read a record")
+        })
+        .collect();
+    prompts.sort();
+    prompts
 }
 
 /// Mints the ONE root capability every arm presents, keyed to [`WF_ID`] exactly as
@@ -213,17 +477,19 @@ fn report(output: &Output) -> serde_json::Value {
 /// it — the state before this droplet — reports an identity with an EMPTY log, and
 /// rows under an id the operator never sees cannot be joined to anything.
 ///
-/// The disposition here is a failure, and that is the honest outcome: no route is
-/// declared, so the single agent step has nothing to spawn. What is being graded
-/// is that the run was DRIVEN to a terminal state and durably recorded, not which
-/// terminal state a route-less corpus reaches.
+/// What is graded is that the run was DRIVEN to a terminal state and durably
+/// recorded, whichever terminal state that is.
 #[tokio::test]
 async fn workflow_run_drives_the_admitted_run_and_the_log_carries_the_reported_id() {
     let sandbox = Sandbox::new();
+    let settings = sandbox.settings().await;
     declared()
-        .persist(&sandbox.settings().await)
+        .persist(&settings)
         .await
         .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    declare_stub_route(&sandbox, &settings).await;
+    drop(settings);
     let minted = mint(&sandbox).await;
 
     let output = sandbox.run_workflow(&minted.token);
@@ -279,51 +545,163 @@ async fn workflow_run_drives_the_admitted_run_and_the_log_carries_the_reported_i
     );
 }
 
-/// GUARD. A route DECLARED in `settings.db` for which no spawn-scoped half is
-/// supplied is a fail-loud refusal NAMING the key, and NO run is driven.
+/// THE ORACLE for execution. A declared route whose argv is a stub harness is
+/// spawned ONCE PER STEP, each process receiving THAT step's rendered task text in
+/// full, and `audit.db` holds one promoted run per step carrying the step key.
 ///
-/// Synthesizing that half — prompt text, agent identity, live tool schemas,
-/// credentials — would spawn an agent under a declaration nobody wrote, which is
-/// the compiled-in policy HYLLA §1 forbids. Refusing is the only alternative, so
-/// the guard can only ever say NO.
-///
-/// The oracle arm above is the discriminator: it has no persisted route and is
-/// unaffected, so a spawn table pre-populated with synthesized entries would drive
-/// a run HERE while leaving that arm green.
+/// Two steps with two distinct bodies discriminate: a spawner that rendered one
+/// key for every step, or keyed text by agent kind (both steps share one), records
+/// the same text twice and fails the set equality. The audit rows are written by
+/// the spawner's promote leg after the process exits, so they are evidence of a
+/// spawn rather than of the run being scheduled.
 #[tokio::test]
-async fn a_declared_route_with_no_spawn_inputs_refuses_by_name_and_drives_nothing() {
+async fn a_declared_route_spawns_the_stub_harness_once_per_step_with_that_steps_text() {
     let sandbox = Sandbox::new();
+    let record_dir = sandbox.dir.path().join("records");
+    std::fs::create_dir_all(&record_dir).expect("create the record dir");
+    let harness = stub_harness(sandbox.dir.path(), &record_dir);
+    let upstream = stub_upstream(sandbox.dir.path());
+
     let settings = sandbox.settings().await;
-    declared()
+    definition_of(vec![
+        step(STEP_ONE, ROUTED_AGENT, NODE_TYPE_ONE),
+        step(STEP_TWO, ROUTED_AGENT, NODE_TYPE_TWO),
+    ])
+    .persist(&settings)
+    .await
+    .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    declare_route(&sandbox, &settings, &harness, &upstream).await;
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let output = sandbox.run_workflow(&minted.token);
+    let json = report(&output);
+    assert_eq!(
+        json["status"], "completed",
+        "the run did not complete: {json}"
+    );
+
+    assert_eq!(
+        recorded_prompts(&record_dir),
+        vec![BODY_ONE.to_owned(), BODY_TWO.to_owned()],
+        "each step must be spawned exactly once with its own rendered text in full"
+    );
+
+    let runs = sandbox
+        .audit()
+        .await
+        .runs_by_workflow(WF_ID, None)
+        .await
+        .expect("list the promoted runs")
+        .items;
+    let step_keys: BTreeSet<Option<String>> = runs.iter().map(|run| run.step_key.clone()).collect();
+    assert_eq!(runs.len(), 2, "one promoted run per step: {runs:?}");
+    assert_eq!(
+        step_keys,
+        BTreeSet::from([Some(STEP_ONE.to_owned()), Some(STEP_TWO.to_owned())]),
+        "each promoted run carries its own step key"
+    );
+    for run in &runs {
+        assert_eq!(run.run_kind, ROUTED_AGENT);
+        assert_eq!(run.outcome, "ok", "{run:?}");
+    }
+    assert_ne!(
+        runs[0].agent_id, runs[1].agent_id,
+        "each step instance is its own agent identity"
+    );
+}
+
+/// GUARD. A route whose profile declares api-key auth under a variable NAME that
+/// the environment does not hold fails loud NAMING the variable, and spawns
+/// nothing. The name is the declaration; the value lives only in the environment,
+/// so an absent one has nothing to fall back to.
+#[tokio::test]
+async fn a_declared_credential_variable_that_is_unset_refuses_naming_it() {
+    const KEY_VAR: &str = "RUN_EXECUTES_UNSET_KEY_6B21";
+    let sandbox = Sandbox::new();
+    let record_dir = sandbox.dir.path().join("records");
+    std::fs::create_dir_all(&record_dir).expect("create the record dir");
+    let harness = stub_harness(sandbox.dir.path(), &record_dir);
+    let upstream = stub_upstream(sandbox.dir.path());
+
+    let settings = sandbox.settings().await;
+    definition_of(vec![step(STEP_ONE, ROUTED_AGENT, NODE_TYPE_ONE)])
         .persist(&settings)
         .await
         .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    declare_route(&sandbox, &settings, &harness, &upstream).await;
+    let mut profile = settings
+        .harness_get("run-executes-stub")
+        .await
+        .expect("read the stub profile")
+        .expect("the stub profile persists");
+    profile.api_auth_mode = ApiAuthMode::ApiKey;
+    profile.api_key_env_var = Some(KEY_VAR.to_owned());
     settings
-        .seed_default_harness_profiles()
+        .harness_upsert(&profile)
         .await
-        .expect("seed the referent profiles");
-    let referent = settings
-        .harness_get("omp")
-        .await
-        .expect("read the referent row")
-        .expect("the omp default ships");
-    settings
-        .routes_set(&AgentRouteRow {
-            agent_type: UNSUPPLIED_ROUTE.to_owned(),
-            kind: "omp".to_owned(),
-            profile_name: referent.name.clone(),
-            model: "declared-run-executes-model".to_owned(),
-            base_policy_ref: "packaging/lagom/enrichment.toml".to_owned(),
-            upstream_command: "declared-upstream".to_owned(),
-            upstream_args: vec!["serve".to_owned()],
-            upstream_env_names: Vec::new(),
-            // The repo re-stamps this on write; borrowed off a real row so the
-            // fixture needs no clock of its own.
-            updated_at: referent.updated_at,
-            deny_set_ref: None,
-        })
-        .await
-        .expect("declare the route");
+        .expect("declare api-key auth by variable name");
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    command.env_remove(KEY_VAR);
+    let output = sandbox.run_workflow_with(&minted.token, command);
+
+    let stderr = String::from_utf8(output.stderr).expect("stderr is utf8");
+    assert!(
+        !output.status.success(),
+        "an unset declared credential must fail loud: {stderr:?}"
+    );
+    assert!(
+        stderr.contains(KEY_VAR),
+        "the refusal does not name the variable: {stderr:?}"
+    );
+    assert!(
+        recorded_prompts(&record_dir).is_empty(),
+        "an agent was spawned without its declared credential"
+    );
+    assert!(
+        events_for(&sandbox, WF_ID).await.is_empty(),
+        "a run was driven despite the refusal"
+    );
+}
+
+/// GUARD. A step whose declared prompt key names no body in the registry fails
+/// loud NAMING the step and every half of the key, and drives nothing.
+///
+/// A borrowed or empty body would run the wrong prompt under the right name, so
+/// the only alternative to rendering the declared body is refusing.
+///
+/// The step's kind IS routed, over an upstream that marks a file the moment it is
+/// started: the refusal must come before any upstream process is spawned, since
+/// the key check is a registry read and the probe is a process per route.
+#[tokio::test]
+async fn a_step_whose_prompt_key_is_undeclared_refuses_naming_step_and_key() {
+    const UNDECLARED_NODE_TYPE: &str = "run-executes.never-declared";
+    let sandbox = Sandbox::new();
+    let record_dir = sandbox.dir.path().join("records");
+    std::fs::create_dir_all(&record_dir).expect("create the record dir");
+    let harness = stub_harness(sandbox.dir.path(), &record_dir);
+    let marker = sandbox.dir.path().join("upstream-started");
+    let upstream = stub_upstream_with(
+        sandbox.dir.path(),
+        "marking-upstream.sh",
+        &format!(": > \"{}\"\n", marker.display()),
+    );
+    let settings = sandbox.settings().await;
+    definition_of(vec![step(
+        "orphan-step",
+        ROUTED_AGENT,
+        UNDECLARED_NODE_TYPE,
+    )])
+    .persist(&settings)
+    .await
+    .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    declare_route(&sandbox, &settings, &harness, &upstream).await;
     drop(settings);
     let minted = mint(&sandbox).await;
 
@@ -331,17 +709,24 @@ async fn a_declared_route_with_no_spawn_inputs_refuses_by_name_and_drives_nothin
 
     let stderr = String::from_utf8(output.stderr).expect("stderr is utf8");
     assert!(
+        !marker.exists(),
+        "an upstream was spawned before the prompt keys were checked: {stderr:?}"
+    );
+    assert!(
         !output.status.success(),
-        "an unsupplied route must fail loud: {stderr:?}"
+        "an undeclared prompt key must fail loud: {stderr:?}"
     );
-    assert!(
-        stderr.contains(UNSUPPLIED_ROUTE),
-        "the refusal does not name the agent type it could not supply: {stderr:?}"
-    );
-    assert!(
-        stderr.contains("spawn inputs"),
-        "the refusal does not say what was missing: {stderr:?}"
-    );
+    for named in [
+        "orphan-step",
+        PROMPT_GROUP,
+        UNDECLARED_NODE_TYPE,
+        PROMPT_ACTION,
+    ] {
+        assert!(
+            stderr.contains(named),
+            "the refusal does not name {named:?}: {stderr:?}"
+        );
+    }
     assert!(
         events_for(&sandbox, WF_ID).await.is_empty(),
         "a run was driven despite the refusal"
@@ -350,6 +735,19 @@ async fn a_declared_route_with_no_spawn_inputs_refuses_by_name_and_drives_nothin
         !stderr.contains(&minted.token),
         "the presented capability leaked: {stderr:?}"
     );
+
+    // CONTROL: once the key is declared the same route is probed and run, so the
+    // absent marker above is the ordering, not an upstream that never marks.
+    let settings = sandbox.settings().await;
+    let group = ProfileName::parse(PROMPT_GROUP).expect("well-formed group name");
+    settings
+        .prompt_upsert(&group, UNDECLARED_NODE_TYPE, PROMPT_ACTION, BODY_ONE)
+        .await
+        .expect("declare the missing body");
+    drop(settings);
+    let json = report(&sandbox.run_workflow(&minted.token));
+    assert_eq!(json["status"], "completed", "control run: {json}");
+    assert!(marker.exists(), "the control run never probed the upstream");
 }
 
 /// GUARD. A capability nobody minted is refused, and refused BEFORE anything is
@@ -402,14 +800,360 @@ async fn an_unadmitted_capability_refuses_before_settings_is_opened_or_anything_
 
     // CONTROL: the same sandbox, the same grant, a real declaration — and the run
     // is driven and durably recorded.
+    let settings = sandbox.settings().await;
     declared()
-        .persist(&sandbox.settings().await)
+        .persist(&settings)
         .await
         .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    declare_stub_route(&sandbox, &settings).await;
+    drop(settings);
     let json = report(&sandbox.run_workflow(&minted.token));
     assert_eq!(json["run_id"], WF_ID);
     assert!(
         !events_for(&sandbox, WF_ID).await.is_empty(),
         "the control run left no durable trace"
+    );
+}
+
+/// Every regular file under `root`, recursively.
+fn files_under(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read a sandbox dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+fn contains(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle.as_bytes())
+}
+
+/// THE ORACLE for spawn-time credentials. A route whose profile declares api-key
+/// auth under a variable NAME spawns its agent with that variable SET — read from
+/// the environment the command runs in, at spawn — and the value reaches no
+/// stream the operator sees and no byte the run leaves on disk.
+///
+/// The harness spawns with an emptied environment, so the stub seeing the
+/// variable is proof the spawn handed it over; the pre-run check alone reads it
+/// and drops it, which is why a spawn that skipped resolution fails here.
+#[tokio::test]
+async fn a_declared_api_key_is_read_at_spawn_and_reaches_the_agent_but_nothing_it_writes() {
+    const KEY_VAR: &str = "RUN_EXECUTES_SET_KEY_6B21";
+    const KEY_VALUE: &str = "synthetic-value-6b21-never-a-real-credential";
+    let sandbox = Sandbox::new();
+    let record_dir = sandbox.dir.path().join("records");
+    std::fs::create_dir_all(&record_dir).expect("create the record dir");
+    let harness = credential_harness(sandbox.dir.path(), &record_dir, KEY_VAR);
+    let upstream = stub_upstream(sandbox.dir.path());
+
+    let settings = sandbox.settings().await;
+    definition_of(vec![step(STEP_ONE, ROUTED_AGENT, NODE_TYPE_ONE)])
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    declare_route(&sandbox, &settings, &harness, &upstream).await;
+    let mut profile = settings
+        .harness_get("run-executes-stub")
+        .await
+        .expect("read the stub profile")
+        .expect("the stub profile persists");
+    profile.api_auth_mode = ApiAuthMode::ApiKey;
+    profile.api_key_env_var = Some(KEY_VAR.to_owned());
+    settings
+        .harness_upsert(&profile)
+        .await
+        .expect("declare api-key auth by variable name");
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    command.env(KEY_VAR, KEY_VALUE);
+    let output = sandbox.run_workflow_with(&minted.token, command);
+    let json = report(&output);
+
+    assert_eq!(
+        json["status"], "completed",
+        "the run did not complete: {json}"
+    );
+    assert_eq!(
+        recorded_prompts(&record_dir),
+        vec!["present".to_owned()],
+        "the agent must be spawned once, holding its declared credential variable"
+    );
+
+    let streams = [output.stdout.as_slice(), output.stderr.as_slice()].concat();
+    assert!(
+        contains(&streams, WF_ID),
+        "vacuous streams: {}",
+        String::from_utf8_lossy(&streams)
+    );
+    assert!(
+        !contains(&streams, KEY_VALUE),
+        "the credential value reached an operator stream"
+    );
+    let written = files_under(&sandbox.state());
+    assert!(
+        written.iter().any(|path| path.ends_with("audit.db")),
+        "vacuous scan, no audit.db: {written:?}"
+    );
+    let mut declared_name_seen = false;
+    for path in &written {
+        let bytes = std::fs::read(path).expect("read a written file");
+        assert!(
+            !contains(&bytes, KEY_VALUE),
+            "the credential value was written to {}",
+            path.display()
+        );
+        declared_name_seen |= contains(&bytes, KEY_VAR);
+    }
+    assert!(
+        declared_name_seen,
+        "positive control: the declared NAME must be on disk where the value is not"
+    );
+}
+
+/// THE ORACLE for the probe bound. An upstream that reads every request and
+/// answers none is abandoned at the DECLARED `workflow.run.upstream_probe_ms`,
+/// and the run is refused naming the program, with nothing spawned or driven.
+///
+/// The declared bound is far below the shipped definition's, and the command
+/// must exit inside a deadline shorter than the shipped one — so a probe that
+/// ignored the declaration and waited the shipped or any longer bound fails
+/// here rather than passing slowly.
+#[tokio::test]
+async fn the_declared_upstream_probe_bound_fires_on_an_upstream_that_never_answers() {
+    const DECLARED_PROBE_MS: &str = "250";
+    const DEADLINE: std::time::Duration = std::time::Duration::from_secs(8);
+    let sandbox = Sandbox::new();
+    let record_dir = sandbox.dir.path().join("records");
+    std::fs::create_dir_all(&record_dir).expect("create the record dir");
+    let harness = stub_harness(sandbox.dir.path(), &record_dir);
+    let upstream = silent_upstream(sandbox.dir.path());
+
+    let settings = sandbox.settings().await;
+    definition_of(vec![step(STEP_ONE, ROUTED_AGENT, NODE_TYPE_ONE)])
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    declare_route(&sandbox, &settings, &harness, &upstream).await;
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let mut command =
+        sandbox.workflow_command(&minted.token, Command::new(env!("CARGO_BIN_EXE_hylla")));
+    command
+        .env("HYLLA_WORKFLOW__RUN__UPSTREAM_PROBE_MS", DECLARED_PROBE_MS)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let started = std::time::Instant::now();
+    let mut child = command.spawn().expect("spawn the hylla binary");
+    while child.try_wait().expect("poll the hylla binary").is_none() {
+        if started.elapsed() > DEADLINE {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "the run was still probing after {DEADLINE:?}: the declared {DECLARED_PROBE_MS} ms \
+                 bound did not fire"
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let output = child.wait_with_output().expect("collect the hylla binary");
+
+    let stderr = String::from_utf8(output.stderr).expect("stderr is utf8");
+    assert!(
+        !output.status.success(),
+        "a silent upstream must fail loud: {stderr:?}"
+    );
+    assert!(
+        stderr.contains(upstream.to_str().expect("utf8 tempdir")),
+        "the refusal does not name the upstream program: {stderr:?}"
+    );
+    assert!(
+        stderr.contains("no response"),
+        "the refusal does not name the silence: {stderr:?}"
+    );
+    assert!(
+        recorded_prompts(&record_dir).is_empty(),
+        "an agent was spawned over an unprobed route"
+    );
+    assert!(
+        events_for(&sandbox, WF_ID).await.is_empty(),
+        "a run was driven despite the refusal"
+    );
+}
+
+/// GUARD. A step whose kind no route declares is refused BEFORE the run starts,
+/// naming the step and the kind — never discovered when the run reaches it, after
+/// an earlier routed step has already spent its tokens.
+///
+/// The routed step is declared FIRST and is independent, so a run that started
+/// would spawn it; its recorded prompt is what exposes a late refusal.
+#[tokio::test]
+async fn a_step_whose_kind_has_no_route_is_refused_before_the_run_starts() {
+    const UNROUTED_STEP: &str = "unrouted-step";
+    let sandbox = Sandbox::new();
+    let record_dir = sandbox.dir.path().join("records");
+    std::fs::create_dir_all(&record_dir).expect("create the record dir");
+    let harness = stub_harness(sandbox.dir.path(), &record_dir);
+    let marker = sandbox.dir.path().join("upstream-started");
+    let upstream = stub_upstream_with(
+        sandbox.dir.path(),
+        "marking-upstream.sh",
+        &format!(": > \"{}\"\n", marker.display()),
+    );
+
+    let settings = sandbox.settings().await;
+    definition_of(vec![
+        step(STEP_ONE, ROUTED_AGENT, NODE_TYPE_ONE),
+        step(UNROUTED_STEP, AGENT_TYPE, NODE_TYPE_TWO),
+    ])
+    .persist(&settings)
+    .await
+    .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    declare_route(&sandbox, &settings, &harness, &upstream).await;
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let output = sandbox.run_workflow(&minted.token);
+
+    let stderr = String::from_utf8(output.stderr).expect("stderr is utf8");
+    assert!(
+        !output.status.success(),
+        "an unrouted step must be refused before the run: stdout={:?} stderr={stderr:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    for named in [UNROUTED_STEP, AGENT_TYPE] {
+        assert!(
+            stderr.contains(named),
+            "the refusal does not name {named:?}: {stderr:?}"
+        );
+    }
+    assert!(
+        recorded_prompts(&record_dir).is_empty(),
+        "the routed step was spawned before the unrouted one was refused"
+    );
+    assert!(
+        !marker.exists(),
+        "an upstream was probed for a run that could never be complete"
+    );
+    assert!(
+        events_for(&sandbox, WF_ID).await.is_empty(),
+        "a run was driven despite the refusal"
+    );
+}
+
+/// THE ORACLE for the probe's environment. The upstream is probed under the
+/// variables its route DECLARES and nothing else: a declared name reaches it with
+/// its value set, and a variable merely present in the command's environment does
+/// not — the probe must see what the declaration grants, not what it inherits.
+#[tokio::test]
+async fn the_probe_hands_the_upstream_its_declared_variables_and_only_those() {
+    const DECLARED: &str = "RUN_EXECUTES_UPSTREAM_DECLARED_6B21";
+    const UNDECLARED: &str = "RUN_EXECUTES_UPSTREAM_UNDECLARED_6B21";
+    let sandbox = Sandbox::new();
+    let record_dir = sandbox.dir.path().join("records");
+    std::fs::create_dir_all(&record_dir).expect("create the record dir");
+    let harness = stub_harness(sandbox.dir.path(), &record_dir);
+    let seen = sandbox.dir.path().join("upstream-env.txt");
+    let upstream = stub_upstream_with(
+        sandbox.dir.path(),
+        "env-recording-upstream.sh",
+        &format!(
+            "printf '%s|%s' \"${{{DECLARED}:+declared}}\" \"${{{UNDECLARED}:+undeclared}}\" \
+             > \"{}\"\n",
+            seen.display()
+        ),
+    );
+
+    let settings = sandbox.settings().await;
+    definition_of(vec![step(STEP_ONE, ROUTED_AGENT, NODE_TYPE_ONE)])
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    declare_route_with(&sandbox, &settings, &harness, &upstream, &[DECLARED]).await;
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    command
+        .env(DECLARED, "declared-value-6b21")
+        .env(UNDECLARED, "undeclared-value-6b21");
+    let json = report(&sandbox.run_workflow_with(&minted.token, command));
+
+    assert_eq!(
+        json["status"], "completed",
+        "the run did not complete: {json}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&seen).expect("the probe spawned the upstream"),
+        "declared|",
+        "the probed upstream must hold exactly its declared variables"
+    );
+}
+
+/// GUARD. A route declaring an upstream variable NAME the environment does not
+/// hold is refused naming it, before anything is probed or driven — never probed
+/// without it, which would hand the pins a server running under a declaration
+/// nobody made.
+#[tokio::test]
+async fn an_unset_declared_upstream_variable_refuses_naming_it() {
+    const DECLARED: &str = "RUN_EXECUTES_UPSTREAM_UNSET_6B21";
+    let sandbox = Sandbox::new();
+    let record_dir = sandbox.dir.path().join("records");
+    std::fs::create_dir_all(&record_dir).expect("create the record dir");
+    let harness = stub_harness(sandbox.dir.path(), &record_dir);
+    let marker = sandbox.dir.path().join("upstream-started");
+    let upstream = stub_upstream_with(
+        sandbox.dir.path(),
+        "marking-upstream.sh",
+        &format!(": > \"{}\"\n", marker.display()),
+    );
+
+    let settings = sandbox.settings().await;
+    definition_of(vec![step(STEP_ONE, ROUTED_AGENT, NODE_TYPE_ONE)])
+        .persist(&settings)
+        .await
+        .expect("declare the workflow");
+    declare_prompts(&settings).await;
+    declare_route_with(&sandbox, &settings, &harness, &upstream, &[DECLARED]).await;
+    drop(settings);
+    let minted = mint(&sandbox).await;
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hylla"));
+    command.env_remove(DECLARED);
+    let output = sandbox.run_workflow_with(&minted.token, command);
+
+    let stderr = String::from_utf8(output.stderr).expect("stderr is utf8");
+    assert!(
+        !output.status.success(),
+        "an unset declared upstream variable must fail loud: {stderr:?}"
+    );
+    assert!(
+        stderr.contains(DECLARED),
+        "the refusal does not name the variable: {stderr:?}"
+    );
+    assert!(
+        !marker.exists(),
+        "the upstream was probed without its variable"
+    );
+    assert!(
+        events_for(&sandbox, WF_ID).await.is_empty(),
+        "a run was driven despite the refusal"
     );
 }

@@ -29,6 +29,7 @@ pub mod advance;
 pub mod apply;
 pub mod artifact;
 pub mod artifact_mutation;
+pub mod contention;
 pub mod cursor;
 pub mod external_facts;
 pub mod ingest_checkpoint;
@@ -64,6 +65,8 @@ use hylla_storage::{
 use libsql::{Builder, Connection};
 use thiserror::Error;
 use tokio::sync::{Mutex, MutexGuard};
+
+pub use contention::WriteContention;
 
 /// Errors this crate's write-side operations can fail with.
 ///
@@ -578,6 +581,51 @@ pub enum LibsqlError {
         requested: u32,
     },
 
+    /// Lock contention outlived the declared [`WriteContention`] budget. The
+    /// write's outcome relative to its rivals is UNKNOWN, which is why this is
+    /// not a `CasDrift`: drift is only reported once the gate has actually read
+    /// the rival's committed state.
+    #[error("write lock still contended after {attempts} attempt(s): {source}")]
+    WriteContention {
+        /// Attempts made, equal to the declared `max_attempts`.
+        attempts: u32,
+        /// The last lock failure SQLite reported.
+        #[source]
+        source: libsql::Error,
+    },
+
+    /// A rival held the write lock and this store has NO declared
+    /// [`WriteContention`], so it neither waited nor retried: the store has no
+    /// bound of its own to choose.
+    #[error(
+        "write lock contended and no write contention policy is declared (configure_write_contention was never called): {source}"
+    )]
+    WriteContentionUndeclared {
+        /// The lock failure SQLite reported.
+        #[source]
+        source: libsql::Error,
+    },
+
+    /// A [`WriteContention`] declaration that describes no coherent policy.
+    #[error("invalid write contention declaration: {detail}")]
+    InvalidWriteContention {
+        /// Which rule the declaration broke.
+        detail: String,
+    },
+
+    /// [`LibsqlStorage::configure_write_contention`] was called again with a
+    /// DIFFERENT policy. The busy timeout lives on the shared connection, so a
+    /// second policy would silently rewrite every clone's wait bound.
+    #[error(
+        "write contention already configured as {existing:?}, cannot reconfigure to {requested:?}"
+    )]
+    WriteContentionReconfigured {
+        /// The policy already latched.
+        existing: WriteContention,
+        /// The conflicting policy requested.
+        requested: WriteContention,
+    },
+
     /// [`crate::vector::LibsqlStorage::ensure_vector_schema`] opened a database
     /// whose EXISTING `node_embeddings` table was built for a `F32_BLOB(n)`
     /// width that differs from the width this store is now configured for.
@@ -945,6 +993,11 @@ pub struct LibsqlStorage {
     /// `configure` on any handle is seen by every clone) and set exactly once
     /// (a re-configure to a DIFFERENT width fails loud — see the setter).
     pub(crate) embedding_dim: Arc<OnceLock<NonZeroU32>>,
+    /// The DECLARED lock-contention policy, shared by every clone because the
+    /// busy timeout it sets lives on the one shared `Connection`. Unset = no
+    /// wait and no retry, and contention is reported as
+    /// [`LibsqlError::WriteContentionUndeclared`].
+    pub(crate) write_contention: Arc<OnceLock<WriteContention>>,
 }
 
 impl LibsqlStorage {
@@ -966,10 +1019,17 @@ impl LibsqlStorage {
             conn,
             write_gate: Arc::new(Mutex::new(())),
             embedding_dim: Arc::new(OnceLock::new()),
+            write_contention: Arc::new(OnceLock::new()),
         })
     }
 
     /// Opens (creating if absent) a local on-disk database file.
+    ///
+    /// Another process may hold the same file, so a deployment declares its
+    /// lock-wait and retry policy through
+    /// [`configure_write_contention`](Self::configure_write_contention) before
+    /// writing; until then a rival's lock is refused at once as
+    /// [`LibsqlError::WriteContentionUndeclared`].
     ///
     /// # Errors
     /// Returns [`LibsqlError::Backend`] if libsql fails to open the database
@@ -981,7 +1041,33 @@ impl LibsqlStorage {
             conn,
             write_gate: Arc::new(Mutex::new(())),
             embedding_dim: Arc::new(OnceLock::new()),
+            write_contention: Arc::new(OnceLock::new()),
         })
+    }
+
+    /// Latches the DECLARED contention policy and sets the connection's busy
+    /// timeout from it. Same policy again is idempotent.
+    ///
+    /// # Errors
+    /// [`LibsqlError::WriteContentionReconfigured`] for a different policy;
+    /// [`LibsqlError::Backend`] if libsql refuses the busy timeout.
+    pub fn configure_write_contention(&self, policy: WriteContention) -> Result<(), LibsqlError> {
+        let latched = *self.write_contention.get_or_init(|| policy);
+        if latched != policy {
+            return Err(LibsqlError::WriteContentionReconfigured {
+                existing: latched,
+                requested: policy,
+            });
+        }
+        self.conn.busy_timeout(policy.busy_timeout())?;
+        Ok(())
+    }
+
+    /// The declared contention policy, or `None` when undeclared — so a host
+    /// can prove it wired its declaration rather than assume it.
+    #[must_use]
+    pub fn write_contention(&self) -> Option<WriteContention> {
+        self.write_contention.get().copied()
     }
 
     /// Acquires this connection's clone-shared write gate.

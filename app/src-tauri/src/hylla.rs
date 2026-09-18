@@ -224,6 +224,10 @@ fn push_shipped_defaults(cascade: &mut Cascade) {
         Layer::defaults(hylla_config::EMBED_BATCH_DEFAULTS_TOML)
             .expect("EMBED_BATCH_DEFAULTS_TOML is a valid defaults layer (hylla-config)"),
     );
+    cascade.push(
+        Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+            .expect("STORAGE_WRITE_DEFAULTS_TOML is a valid defaults layer (hylla-config)"),
+    );
 }
 
 /// Projects every `models.<algo_id>` row of an open `settings.db` onto the exact
@@ -342,20 +346,15 @@ async fn build_state_from(
         );
     }
 
+    // Before any path exists, like the width: an incoherent declaration leaves
+    // no state behind.
+    let write_contention = resolve_write_contention(cascade)?;
+
     // Root may not exist yet; both dbs land under it. create_dir_all idempotent.
     std::fs::create_dir_all(dirs.root.path.as_std_path())?;
 
-    let storage = LibsqlStorage::open_local(&dirs.corpus_db.path).await?;
-    // Width BEFORE schema: `ensure_vector_schema` (run by `ensure_schema`)
-    // renders `F32_BLOB(dim)` from the configured width, so configuring after
-    // it would leave the store in the typed configure-after-ensure state.
-    if let Some(dim) = &embedding_dim {
-        storage.configure_embedding_dim(dim.value)?;
-    }
-    // Fully-qualified so this resolves to `Storage::ensure_schema` (aggregate
-    // base + FTS5 + vector DDL), not `LibsqlStorage`'s inherent `ensure_schema`.
-    Storage::ensure_schema(&storage).await?;
-    let storage: Arc<dyn Storage> = Arc::new(storage);
+    let storage: Arc<dyn Storage> =
+        Arc::new(open_corpus(&dirs, embedding_dim.as_ref(), write_contention).await?);
 
     // Open + migrate `settings.db` at the same persistent root; held for life.
     let settings = SettingsDb::open(&dirs.settings_db.path).await?;
@@ -399,6 +398,43 @@ async fn build_state_from(
         settings,
         harness_ts_donor,
     })
+}
+
+/// The corpus write-contention policy `cascade` declares, as the adapter's
+/// value type.
+fn resolve_write_contention(
+    cascade: &Cascade,
+) -> Result<hylla_storage_libsql::WriteContention, Box<dyn std::error::Error>> {
+    let declared = hylla_config::resolve_storage_write_contention(cascade)?;
+    Ok(hylla_storage_libsql::WriteContention::from_millis(
+        declared.busy_timeout_ms.value,
+        declared.max_attempts.value,
+        declared.base_backoff_ms.value,
+        declared.max_backoff_ms.value,
+    )?)
+}
+
+/// Opens the corpus under an existing root with the already-resolved
+/// declarations applied before any schema write.
+async fn open_corpus(
+    dirs: &hylla_config::DataDirs,
+    embedding_dim: Option<&hylla_config::Resolved<std::num::NonZeroU32>>,
+    write_contention: hylla_storage_libsql::WriteContention,
+) -> Result<LibsqlStorage, Box<dyn std::error::Error>> {
+    let storage = LibsqlStorage::open_local(&dirs.corpus_db.path).await?;
+    // The CLI and devserver may hold the same file; `ensure_schema` below is
+    // already a write that can meet their lock.
+    storage.configure_write_contention(write_contention)?;
+    // Width BEFORE schema: `ensure_vector_schema` (run by `ensure_schema`)
+    // renders `F32_BLOB(dim)` from the configured width, so configuring after
+    // it would leave the store in the typed configure-after-ensure state.
+    if let Some(dim) = embedding_dim {
+        storage.configure_embedding_dim(dim.value)?;
+    }
+    // Fully-qualified so this resolves to `Storage::ensure_schema` (aggregate
+    // base + FTS5 + vector DDL), not `LibsqlStorage`'s inherent `ensure_schema`.
+    Storage::ensure_schema(&storage).await?;
+    Ok(storage)
 }
 
 /// Idempotently seeds the default harness profiles (INV-204 — so the FE
@@ -557,8 +593,84 @@ mod tests {
         cascade.push(
             Layer::defaults(hylla_config::WEIGHTS_DEFAULTS_TOML).expect("shipped weights layer"),
         );
+        cascade.push(
+            Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("shipped storage-write layer"),
+        );
         cascade.push(Layer::defaults(toml).expect("valid toml"));
         cascade
+    }
+
+    const STORAGE_WRITE_ENV_NAMES: [&str; 4] = [
+        "HYLLA_STORAGE__WRITE__BUSY_TIMEOUT_MS",
+        "HYLLA_STORAGE__WRITE__MAX_ATTEMPTS",
+        "HYLLA_STORAGE__WRITE__BASE_BACKOFF_MS",
+        "HYLLA_STORAGE__WRITE__MAX_BACKOFF_MS",
+    ];
+
+    /// The shell's own production stack carries the shipped `storage.write.*`
+    /// definition: resolving it off [`build_cascade`] needs no declaration.
+    #[test]
+    fn build_cascade_resolves_the_shipped_write_contention_definition() {
+        for name in STORAGE_WRITE_ENV_NAMES {
+            assert!(
+                std::env::var_os(name).is_none(),
+                "{name} must be unset for this test to be hermetic"
+            );
+        }
+        let mut shipped = Cascade::new();
+        shipped.push(Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML).expect("def"));
+        assert_eq!(
+            resolve_write_contention(&build_cascade()).expect("production stack resolves"),
+            resolve_write_contention(&shipped).expect("definition resolves"),
+        );
+    }
+
+    /// The corpus the shell writes through latches the DECLARED policy.
+    #[tokio::test]
+    async fn the_corpus_latches_the_declared_write_contention_policy() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let cascade = explicit_cascade(
+            "[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = 8\n[storage.write]\nbusy_timeout_ms = 1234\nmax_attempts = 3\nbase_backoff_ms = 7\nmax_backoff_ms = 70\n",
+        );
+        let dirs = resolve_data_dirs(&cascade, Some(base.as_path())).expect("resolve");
+        std::fs::create_dir_all(dirs.root.path.as_std_path()).expect("root");
+        let embedding_dim =
+            models::resolve_optional_embedding_dim(&cascade, EMBED_CONTENT_ALGO).expect("width");
+        let write_contention = resolve_write_contention(&cascade).expect("declared policy");
+        let storage = open_corpus(&dirs, embedding_dim.as_ref(), write_contention)
+            .await
+            .expect("open corpus");
+        assert_eq!(
+            storage.write_contention(),
+            Some(hylla_storage_libsql::WriteContention::from_millis(1234, 3, 7, 70).unwrap())
+        );
+    }
+
+    /// An incoherent policy refuses through the production entry point before
+    /// this call creates the data root.
+    #[tokio::test]
+    async fn build_state_from_refuses_an_invalid_write_contention_before_creating_any_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let cascade = explicit_cascade(
+            "[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = 8\n[storage.write]\nmax_attempts = 0\n",
+        );
+        let dirs = resolve_data_dirs(&cascade, Some(base.as_path())).expect("resolve");
+        let err = match build_state_from(&cascade, Some(base)).await {
+            Err(err) => err,
+            Ok(_) => panic!("zero attempts is not a policy"),
+        };
+        assert!(
+            matches!(
+                err.downcast_ref::<hylla_config::ConfigError>(),
+                Some(hylla_config::ConfigError::InvalidCap { key, .. })
+                    if key == "storage.write.max_attempts"
+            ),
+            "typed refusal naming the key, got {err}"
+        );
+        assert!(!dirs.root.path.exists(), "this call created no data root");
     }
 
     /// Path overrides that would redirect this shell's state out of the test

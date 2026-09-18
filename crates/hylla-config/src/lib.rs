@@ -29,6 +29,7 @@ pub mod pdf_gate;
 pub mod prompts;
 pub mod provenance;
 pub mod providers;
+pub mod storage_write;
 pub mod thresholds;
 pub mod weights;
 pub mod workflow_run;
@@ -57,6 +58,11 @@ pub use providers::{
     EnvVarName, ProviderAuthMode, ProviderBaseUrl, ProviderConfig, ProviderModelRoute, ProviderRef,
     ResolvedProviderModel, WireModel, resolve_provider, resolve_provider_model,
     resolve_secret_from_env, split_provider_model,
+};
+// Keys stay module-scoped: `workflow_run`'s backoff keys already own the
+// crate-root names.
+pub use storage_write::{
+    STORAGE_WRITE_DEFAULTS_TOML, StorageWriteContention, resolve_storage_write_contention,
 };
 pub use thresholds::{ModelThresholds, ThresholdTable};
 pub use weights::{WEIGHTS_DEFAULTS_TOML, WeightsConfig, resolve_weights_config};

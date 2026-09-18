@@ -346,6 +346,7 @@ pub(crate) async fn spawn_agent<S: AgentSpawner>(
         branch: ctx.branch.clone(),
         snapshot: ctx.snapshot,
         authority,
+        prompt: None,
         inputs,
     };
     let out = spawner.spawn(req, cancel.clone()).await?;

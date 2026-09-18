@@ -837,7 +837,7 @@ fn every_committed_node_window_closer_is_swept_before_its_commit() {
     // exempted and unguarded.
     for (file, required) in [
         ("apply.rs", "apply"),
-        ("apply.rs", "apply_cas"),
+        ("apply.rs", "apply_cas_attempt"),
         ("ingest_checkpoint.rs", "apply_ingest_candidate"),
         ("promote.rs", "promote_working"),
     ] {

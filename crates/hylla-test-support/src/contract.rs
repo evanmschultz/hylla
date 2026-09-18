@@ -155,7 +155,248 @@ where
         &mk_fresh_store,
     )
     .await;
+    initialize_content_missing_lands_node_with_own_edges_through_the_port(&mk_fresh_store).await;
+    initialize_content_rejects_edges_it_does_not_own_through_the_port(&mk_fresh_store).await;
+    initialize_content_never_rewrites_a_rival_edge_from_the_new_id_through_the_port(
+        &mk_fresh_store,
+    )
+    .await;
     search_and_vector_recall_smoke(&mk_fresh_store).await;
+}
+
+/// An `InitializeContent` target at c1 with non-blank content.
+fn initialize_target(content: &str) -> Node {
+    let mut node = make_node(&test_artifact(), "initialize-target", 0);
+    node.version = SnapshotWindow::open(Snapshot::committed(1).expect("c1"));
+    node.core.content = Some(content.to_string());
+    node
+}
+
+fn initialize_expectation(
+    id: &NodeId,
+    expected: hylla_storage::traits::InitializeContentExpected,
+) -> CasExpectation {
+    CasExpectation {
+        node_id: id.clone(),
+        expected_version_start: Snapshot::committed(1).expect("c1"),
+        intent: CasIntent::InitializeContent { expected },
+    }
+}
+
+fn initialize_changeset(node: Node, edges: Vec<Edge>) -> ChangeSet {
+    ChangeSet {
+        scope: Scope::Artifact(test_artifact()),
+        evict_file_paths: Vec::new(),
+        nodes: vec![node],
+        edges,
+    }
+}
+
+async fn open_edges_from(store: &dyn Storage, from: &NodeId) -> usize {
+    store
+        .edges(EdgeQuery {
+            scope: Some(Scope::Artifact(test_artifact())),
+            ..Default::default()
+        })
+        .map(|row| row.expect("edge"))
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .filter(|edge| &edge.from == from)
+        .count()
+}
+
+/// `Missing` creation carries the new node's own outgoing edges in the SAME
+/// guarded write, so node and links become visible together.
+async fn initialize_content_missing_lands_node_with_own_edges_through_the_port<S, F, Fut>(
+    mk_fresh_store: &F,
+) where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    use hylla_storage::traits::InitializeContentExpected;
+
+    let store = mk_fresh_store().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let scope = Scope::Artifact(test_artifact());
+    let c1 = Snapshot::committed(1).expect("c1");
+    let target = initialize_target("grounded content");
+    let id = target.core.id.clone();
+    let child_a = NodeIdBuilder::new(&test_artifact())
+        .segment("child-a")
+        .build();
+    let child_b = NodeIdBuilder::new(&test_artifact())
+        .segment("child-b")
+        .build();
+    let edges = vec![
+        contract_contains(scope.clone(), id.clone(), child_a, c1),
+        contract_contains(scope.clone(), id.clone(), child_b, c1),
+    ];
+
+    store
+        .apply_cas(
+            initialize_changeset(target, edges),
+            initialize_expectation(&id, InitializeContentExpected::Missing),
+        )
+        .await
+        .expect("create with own edges");
+
+    assert_eq!(
+        store
+            .get_node(&scope, &id)
+            .await
+            .expect("created node")
+            .core
+            .content
+            .as_deref(),
+        Some("grounded content")
+    );
+    assert_eq!(open_edges_from(&store, &id).await, 2, "both edges landed");
+}
+
+/// Edges `InitializeContent` does not own drift with zero writes: a foreign
+/// source, a closed edge, a version other than the node's, and any edge on a
+/// `Blank` heal.
+async fn initialize_content_rejects_edges_it_does_not_own_through_the_port<S, F, Fut>(
+    mk_fresh_store: &F,
+) where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    use hylla_storage::traits::InitializeContentExpected;
+
+    let scope = Scope::Artifact(test_artifact());
+    let c1 = Snapshot::committed(1).expect("c1");
+    let c2 = Snapshot::committed(2).expect("c2");
+    let id = initialize_target("x").core.id.clone();
+    let other = NodeIdBuilder::new(&test_artifact())
+        .segment("other")
+        .build();
+
+    let foreign = contract_contains(scope.clone(), other.clone(), id.clone(), c1);
+    let mut closed = contract_contains(scope.clone(), id.clone(), other.clone(), c1);
+    closed.version = SnapshotWindow::open(c1).close(c2).expect("closable");
+    let later = contract_contains(scope.clone(), id.clone(), other.clone(), c2);
+    let own = contract_contains(scope.clone(), id.clone(), other.clone(), c1);
+
+    let cases = [
+        (
+            "foreign source",
+            foreign,
+            InitializeContentExpected::Missing,
+        ),
+        ("closed edge", closed, InitializeContentExpected::Missing),
+        ("other version", later, InitializeContentExpected::Missing),
+        ("blank heal", own, InitializeContentExpected::Blank),
+    ];
+    for (label, edge, expected) in cases {
+        let store = mk_fresh_store().await;
+        store.ensure_schema().await.expect("ensure_schema");
+        // A real blank row, so the Blank case can ONLY fail on its edge.
+        if expected == InitializeContentExpected::Blank {
+            store
+                .apply(initialize_changeset(initialize_target(" "), Vec::new()))
+                .await
+                .expect("seed blank target");
+        }
+        let err = store
+            .apply_cas(
+                initialize_changeset(initialize_target("grounded content"), vec![edge]),
+                initialize_expectation(&id, expected),
+            )
+            .await
+            .expect_err(label);
+        assert!(
+            matches!(err, StorageError::CasDrift { .. }),
+            "{label}: typed drift, got {err:?}"
+        );
+        let content = store
+            .get_node(&scope, &id)
+            .await
+            .ok()
+            .and_then(|node| node.core.content);
+        assert!(
+            content.is_none_or(|c| c.trim().is_empty()),
+            "{label}: target content not written"
+        );
+        assert_eq!(open_edges_from(&store, &id).await, 0, "{label}");
+        assert_eq!(open_edges_from(&store, &other).await, 0, "{label}");
+    }
+}
+
+/// A rival's edge already sourced at a not-yet-existing id is someone else's
+/// state: a `Missing` create carrying an edge of the same identity drifts and
+/// the rival row survives unchanged.
+async fn initialize_content_never_rewrites_a_rival_edge_from_the_new_id_through_the_port<
+    S,
+    F,
+    Fut,
+>(
+    mk_fresh_store: &F,
+) where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    use hylla_storage::traits::InitializeContentExpected;
+
+    let store = mk_fresh_store().await;
+    store.ensure_schema().await.expect("ensure_schema");
+    let scope = Scope::Artifact(test_artifact());
+    let c1 = Snapshot::committed(1).expect("c1");
+    let id = initialize_target("x").core.id.clone();
+    let child = NodeIdBuilder::new(&test_artifact())
+        .segment("rival-child")
+        .build();
+
+    let mut rival = contract_contains(scope.clone(), id.clone(), child.clone(), c1);
+    rival.algo_provenance = "rival@1".into();
+    store
+        .apply(ChangeSet {
+            scope: scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: Vec::new(),
+            edges: vec![rival],
+        })
+        .await
+        .expect("rival edge from a missing node lands through plain apply");
+
+    let mut mine = contract_contains(scope.clone(), id.clone(), child, c1);
+    mine.algo_provenance = "mine@1".into();
+    let err = store
+        .apply_cas(
+            initialize_changeset(initialize_target("grounded content"), vec![mine]),
+            initialize_expectation(&id, InitializeContentExpected::Missing),
+        )
+        .await
+        .expect_err("a same-identity rival edge must not be rewritten");
+    assert!(
+        matches!(err, StorageError::CasDrift { .. }),
+        "typed drift, got {err:?}"
+    );
+    assert!(
+        store.get_node(&scope, &id).await.is_err(),
+        "target not created"
+    );
+    let provenances: Vec<String> = store
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        })
+        .map(|row| row.expect("edge"))
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .filter(|edge| edge.from == id)
+        .map(|edge| edge.algo_provenance.to_string())
+        .collect();
+    assert_eq!(
+        provenances,
+        vec!["rival@1".to_string()],
+        "rival row unchanged"
+    );
 }
 
 /// A well-formed submitted enrichment at `pass`.

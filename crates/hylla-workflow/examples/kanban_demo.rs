@@ -34,7 +34,7 @@ use hylla_workflow::engine::RunAdmission;
 use hylla_workflow::{
     AgentOutcome, AgentSpawnError, AgentSpawnRequest, AgentSpawner, Board, CancelToken,
     DEFINITION_SCHEMA_VERSION, Edge, Engine, EventEmitter, EventName, Graph, Inputs, Node,
-    RetryPolicy, RunSpec, RunStatus, Selector, StepCache, WorkflowDefinition,
+    PromptKey, RetryPolicy, RunSpec, RunStatus, Selector, StepCache, WorkflowDefinition,
 };
 
 /// Scripted spawner: a leaf whose `agent_type == "fail"` returns a terminal
@@ -88,6 +88,7 @@ fn agent_ty(id: &str, ty: &str, inputs: Inputs) -> Node {
     Node::Agent {
         id: id.into(),
         agent_type: ty.into(),
+        prompt: PromptKey::new("kanban-demo", ty, "run"),
         inputs,
     }
 }

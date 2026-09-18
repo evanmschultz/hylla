@@ -57,9 +57,10 @@ const DEFAULT_ADDR_TOML: &str = "fe_api_addr = \"127.0.0.1:4952\"\n";
 /// the environment both outrank it by construction.
 fn shipped_defaults_toml() -> String {
     format!(
-        "{DEFAULT_ADDR_TOML}{}{}",
+        "{DEFAULT_ADDR_TOML}{}{}{}",
         hylla_config::WEIGHTS_DEFAULTS_TOML,
-        hylla_config::EMBED_BATCH_DEFAULTS_TOML
+        hylla_config::EMBED_BATCH_DEFAULTS_TOML,
+        hylla_config::STORAGE_WRITE_DEFAULTS_TOML
     )
 }
 
@@ -161,6 +162,15 @@ async fn open_corpus_storage(
 ) -> Result<(LibsqlStorage, Resolved<NonZeroU32>), BoxError> {
     let embedding_dim = models::resolve_optional_embedding_dim(cascade, EMBED_CONTENT_ALGO)?
         .ok_or(ContentRuntimeError::CorpusWidthUnresolved)?;
+    // Resolved before any path exists, so an incoherent declaration leaves no
+    // state behind; the CLI and desktop app may hold the same file.
+    let declared = hylla_config::resolve_storage_write_contention(cascade)?;
+    let write_contention = hylla_storage_libsql::WriteContention::from_millis(
+        declared.busy_timeout_ms.value,
+        declared.max_attempts.value,
+        declared.base_backoff_ms.value,
+        declared.max_backoff_ms.value,
+    )?;
 
     let storage = match db_path {
         Some(path) => {
@@ -176,6 +186,7 @@ async fn open_corpus_storage(
         }
         None => LibsqlStorage::open_in_memory().await?,
     };
+    storage.configure_write_contention(write_contention)?;
     storage.configure_embedding_dim(embedding_dim.value)?;
     // Fully-qualified so this resolves to `Storage::ensure_schema` (the
     // aggregate migration chaining base + FTS5 search + vector DDL), not
@@ -418,9 +429,14 @@ mod tests {
 
     /// An EXPLICIT cascade (no process env read or mutated) for the injected
     /// bootstrap tests; always carries the pinned default bind address so
-    /// [`resolve_addr`] is exercised off the same stack.
+    /// [`resolve_addr`] is exercised off the same stack, plus the shipped
+    /// write-contention definition every corpus open resolves.
     fn explicit_cascade(extra: &str) -> Cascade {
         let mut cascade = Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("write contention definition"),
+        );
         cascade.push(
             hylla_config::Layer::defaults(&format!("{DEFAULT_ADDR_TOML}{extra}"))
                 .expect("valid toml"),
@@ -591,6 +607,105 @@ mod tests {
         let mut bad = Cascade::new();
         bad.push(hylla_config::Layer::defaults("fe_api_addr = \"not-an-addr\"\n").unwrap());
         assert!(resolve_addr(&bad).is_err(), "a bad address must fail loud");
+    }
+
+    const STORAGE_WRITE_ENV_NAMES: [&str; 4] = [
+        "HYLLA_STORAGE__WRITE__BUSY_TIMEOUT_MS",
+        "HYLLA_STORAGE__WRITE__MAX_ATTEMPTS",
+        "HYLLA_STORAGE__WRITE__BASE_BACKOFF_MS",
+        "HYLLA_STORAGE__WRITE__MAX_BACKOFF_MS",
+    ];
+
+    /// The production defaults stack carries the shipped `storage.write.*`
+    /// definition to the store the server writes through.
+    #[tokio::test]
+    async fn the_production_stack_latches_the_shipped_write_contention_definition() {
+        for name in STORAGE_WRITE_ENV_NAMES {
+            assert!(
+                std::env::var_os(name).is_none(),
+                "{name} must be unset for this test to be hermetic"
+            );
+        }
+        let mut cascade =
+            Cascade::standard(&shipped_defaults_toml(), None).expect("the production defaults");
+        cascade.push(
+            hylla_config::Layer::defaults(
+                "[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = 8\n",
+            )
+            .expect("width"),
+        );
+        let (storage, _) = open_corpus_storage(&cascade, None)
+            .await
+            .expect("in-memory open");
+
+        let mut shipped = Cascade::new();
+        shipped.push(
+            hylla_config::Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML)
+                .expect("definition"),
+        );
+        let definition = hylla_config::resolve_storage_write_contention(&shipped).expect("resolve");
+        assert_eq!(
+            storage.write_contention(),
+            Some(
+                hylla_storage_libsql::WriteContention::from_millis(
+                    definition.busy_timeout_ms.value,
+                    definition.max_attempts.value,
+                    definition.base_backoff_ms.value,
+                    definition.max_backoff_ms.value,
+                )
+                .expect("coherent definition")
+            )
+        );
+    }
+
+    /// A declared policy outranks the definition and is what the store latches.
+    #[tokio::test]
+    async fn a_declared_write_contention_policy_reaches_the_store() {
+        let mut cascade =
+            explicit_cascade("[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = 8\n");
+        cascade.push(
+            hylla_config::Layer::defaults(
+                "[storage.write]\nbusy_timeout_ms = 1234\nmax_attempts = 3\nbase_backoff_ms = 7\nmax_backoff_ms = 70\n",
+            )
+            .expect("operator override"),
+        );
+        let (storage, _) = open_corpus_storage(&cascade, None)
+            .await
+            .expect("in-memory open");
+        assert_eq!(
+            storage.write_contention(),
+            Some(hylla_storage_libsql::WriteContention::from_millis(1234, 3, 7, 70).unwrap())
+        );
+    }
+
+    /// An incoherent policy refuses before the `--db` path exists.
+    #[tokio::test]
+    async fn an_invalid_write_contention_policy_refuses_before_the_corpus_exists() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = Utf8PathBuf::from_path_buf(dir.path().join("nested").join("db.sqlite3"))
+            .expect("utf8 tempdir");
+        let mut cascade =
+            explicit_cascade("[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = 8\n");
+        cascade.push(
+            hylla_config::Layer::defaults("[storage.write]\nmax_attempts = 0\n")
+                .expect("operator override"),
+        );
+        let err = match open_corpus_storage(&cascade, Some(&db_path)).await {
+            Err(err) => err,
+            Ok(_) => panic!("zero attempts is not a policy"),
+        };
+        assert!(
+            matches!(
+                err.downcast_ref::<hylla_config::ConfigError>(),
+                Some(hylla_config::ConfigError::InvalidCap { key, .. })
+                    if key == "storage.write.max_attempts"
+            ),
+            "typed refusal naming the key, got {err}"
+        );
+        assert!(
+            !db_path.parent().expect("has parent").exists(),
+            "no corpus parent directory was created"
+        );
     }
 
     /// The in-memory branch is dimension-first too: a configured width backs a
