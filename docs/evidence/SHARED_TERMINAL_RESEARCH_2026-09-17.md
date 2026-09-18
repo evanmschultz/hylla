@@ -1,5 +1,12 @@
 # Shared terminal between phone and desktop — research (2026-09-17)
 
+> **SUPERSEDED WHERE IT CONFLICTS with the rmux design study (DL-347).** The developer's design model
+> is **RMUX** (https://github.com/helvesec/rmux), the Rust terminal multiplexer — used as INSPIRATION
+> ONLY, never as a dependency. This report treated rmux as one example among tmux, zellij and ttyd; a
+> dedicated deep study of rmux's own architecture, remote share and encryption follows, and its
+> findings govern the connection, remote and security design. The local mechanics below (tap inside the
+> Rust flusher, one reader, owner-sized resize) stand unless that study says otherwise.
+
 Research subagent report, landed from its hand-back. Goal (developer): from the Hylla iOS app over the
 LAN, attach to the SAME terminal sessions running in the Hylla desktop app, with immediate shared typing
 both ways, "like rmux mobile to desktop". Accessed 2026-09-17; Context7 used for portable-pty, tokio,
