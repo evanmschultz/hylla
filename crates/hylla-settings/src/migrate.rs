@@ -7,7 +7,7 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! SEVENTEEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
+//! EIGHTEEN versions today, matching [`SCHEMA_VERSION`] (v1 base tables, v2
 //! `trusted_paths`, v3 `workflow_events`, v4 `lsp_servers`, v5
 //! `trusted_paths.artifact_id` target-binding, v6 the `reserve_refs` and
 //! `bound_durable` refcounted first-write reserves on `trusted_paths`, v7
@@ -28,7 +28,9 @@
 //! reference that ends the compiled deny constant, v17
 //! `workflow_composites`, the store for a user's OWN composite node
 //! definitions, so the shipped composites become overridable defaults rather
-//! than the only ones that can exist). Each
+//! than the only ones that can exist, v18 `workflow_board_columns` and
+//! `workflow_event_names`, the declared event vocabulary seeded with the
+//! shipped default names and columns). Each
 //! future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
@@ -43,7 +45,7 @@ use serde_json::Value as JsonValue;
 use crate::{SettingsError, retry, retry::execute_with_lock_retry, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch` inside the step transaction that also carries the
@@ -626,6 +628,73 @@ CREATE TABLE IF NOT EXISTS workflow_composites (
 );
 "#;
 
+/// The v18 DDL: the workflow event VOCABULARY — `workflow_board_columns` and
+/// `workflow_event_names`, the open registries an event name and a kanban
+/// column must be declared in before the engine will emit or fold them. A
+/// compiled enum would be Hylla deciding which events and columns may exist;
+/// these tables hand that decision to the user and let an undeclared name be
+/// refused loudly one layer up.
+///
+/// `name` columns are OPAQUE strings — no `CHECK` enumerating them, on the
+/// argument [`DDL_V15`] gives. `scope` is likewise opaque here; its typed
+/// meaning lives in `hylla-workflow`, which refuses a scope it cannot read.
+/// `board_column` is NULLABLE: NULL is an event that moves no step. It is a
+/// foreign key with the default NO ACTION, so retiring a column still named by
+/// an event fails loud rather than stranding the event on a column that no
+/// longer exists.
+///
+/// `uuid` is minted by an expression `DEFAULT` so every row carries one without
+/// a dependency this crate does not have: RFC 4122 v4 shape, version nibble `4`,
+/// variant nibble drawn from `89ab`.
+///
+/// The seed rows ARE the shipped default definition: the names and columns the
+/// engine emitted before the vocabulary was declarable, so an upgraded file
+/// behaves as it did. `INSERT OR IGNORE` keeps a replayed step from clobbering a
+/// row the user already redeclared. FROZEN once shipped.
+const DDL_V18: &str = r#"
+CREATE TABLE IF NOT EXISTS workflow_board_columns (
+    name     TEXT PRIMARY KEY NOT NULL CHECK(length(name) > 0),
+    position INTEGER NOT NULL,
+    uuid     TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))))
+);
+CREATE TABLE IF NOT EXISTS workflow_event_names (
+    name         TEXT PRIMARY KEY NOT NULL CHECK(length(name) > 0),
+    scope        TEXT NOT NULL CHECK(length(scope) > 0),
+    board_column TEXT REFERENCES workflow_board_columns(name),
+    uuid         TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-4' || substr(lower(hex(randomblob(2))), 2) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(lower(hex(randomblob(2))), 2) || '-' || lower(hex(randomblob(6))))
+);
+INSERT OR IGNORE INTO workflow_board_columns (name, position) VALUES
+    ('backlog', 0),
+    ('ready', 1),
+    ('running', 2),
+    ('blocked', 3),
+    ('waiting_on_human', 4),
+    ('failed', 5),
+    ('skipped', 6),
+    ('done', 7);
+INSERT OR IGNORE INTO workflow_event_names (name, scope, board_column) VALUES
+    ('run_started', 'run', NULL),
+    ('run_failed', 'run', NULL),
+    ('run_cancelled', 'run', NULL),
+    ('workflow_completed', 'run', NULL),
+    ('step_scheduled', 'step', 'ready'),
+    ('step_started', 'step', 'running'),
+    ('step_completed', 'step', 'done'),
+    ('step_failed', 'step', 'failed'),
+    ('step_retrying', 'step', 'ready'),
+    ('step_skipped', 'step', 'skipped'),
+    ('gate_passed', 'gate', 'ready'),
+    ('gate_blocked', 'gate', 'blocked'),
+    ('human_gate_waiting', 'gate', 'waiting_on_human'),
+    ('human_gate_resumed', 'gate', 'running'),
+    ('qa_failed_repeated', 'verification', NULL),
+    ('audit_discrepancy', 'verification', NULL),
+    ('fusion_panel_completed', 'fusion', NULL),
+    ('fusion_degraded', 'fusion', NULL),
+    ('agent_spawned', 'agent', NULL),
+    ('agent_promoted_to_audit', 'agent', NULL);
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -1186,7 +1255,11 @@ async fn apply_step(tx: &Transaction, from: i64) -> Result<(), SettingsError> {
             // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
             tx.execute_batch(DDL_V17).await?;
         }
-        // Unreachable while SCHEMA_VERSION == 17: every gap has a step above.
+        17 => {
+            // CREATE-IF-NOT-EXISTS + INSERT OR IGNORE — self-idempotent.
+            tx.execute_batch(DDL_V18).await?;
+        }
+        // Unreachable while SCHEMA_VERSION == 18: every gap has a step above.
         other => {
             return Err(SettingsError::CorruptRow(format!(
                 "no migration step from schema version {other}"

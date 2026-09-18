@@ -2846,10 +2846,12 @@ mod tests {
             .items
             .iter()
             .filter(|e| {
-                matches!(
-                    e.name,
-                    EventName::RunFailed | EventName::RunCancelled | EventName::WorkflowCompleted
-                )
+                [
+                    EventName::RunFailed,
+                    EventName::RunCancelled,
+                    EventName::WorkflowCompleted,
+                ]
+                .contains(&e.name)
             })
             .count();
         assert_eq!(terminals, 1, "exactly one terminal run event");

@@ -44,6 +44,7 @@ mod settings;
 mod skills;
 mod trust;
 mod util;
+mod vocab;
 mod workflow;
 
 pub use composite::CompositeRow;
@@ -62,6 +63,7 @@ pub use settings::SettingEntry;
 pub use skills::UsageSkill;
 pub use trust::{Acquired, TrustBinding, TrustDecision, TrustKind, TrustedPath};
 pub use util::Listing;
+pub use vocab::{BoardColumnDecl, EventNameDecl};
 pub use workflow::WorkflowDef;
 
 /// The SINGLE canonical `settings.db` key prefix for a per-algo model-tiering
@@ -164,7 +166,7 @@ mod tests {
         // Literal, deliberately: the symbolic assertion above proves the
         // migrator REACHES the constant, this one proves the constant is the
         // value this build intends, so an unintended bump cannot pass silently.
-        assert_eq!(v, 17);
+        assert_eq!(v, 18);
 
         for table in [
             "settings",
@@ -180,6 +182,8 @@ mod tests {
             "summary_granularity",
             "prompt_groups",
             "workflow_composites",
+            "workflow_board_columns",
+            "workflow_event_names",
         ] {
             let mut rows = db
                 .conn()

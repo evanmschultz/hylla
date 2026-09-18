@@ -1,9 +1,14 @@
-//! Typed workflow event taxonomy + envelope + persist-then-broadcast emitter
-//! (DES-183's agent-honesty surface).
+//! Declared workflow event vocabulary + envelope + persist-then-broadcast
+//! emitter (DES-183's agent-honesty surface).
 //!
-//! The taxonomy is a CLOSED enum ([`EventName`], 20 variants, snake_case wire
-//! strings, NO `serde(alias)`) — an unknown wire string fails to deserialize
-//! rather than being coerced, and a golden snapshot test locks the exact set.
+//! Event names are an OPEN registry: a name exists because a row in
+//! `settings.db`'s `workflow_event_names` declares it, with its scope and the
+//! kanban column it moves a step to. The emitter resolves every name against
+//! that declaration and REFUSES an undeclared one loudly
+//! ([`EventError::UnknownName`]), which also refuses what no compiled list
+//! anticipated. The names Hylla itself emits ship as seeded default rows;
+//! [`EventName::SEEDED`] holds matching handles, and the declaration — not the
+//! handle — is what an emit honours.
 //! Every event travels in one [`Event`] envelope keyed by a monotonic UUIDv7
 //! [`EventId`] that doubles as the subscription cursor.
 //!
@@ -23,66 +28,121 @@
 //! is sent on the in-process broadcast channel: a subscriber can never observe
 //! an event that is not yet replayable from the log (AC1).
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hylla_settings::{EventRow, SettingsDb, SettingsError};
-use serde::{Deserialize, Serialize};
+use hylla_settings::{EventNameDecl, EventRow, SettingsDb, SettingsError};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value as Json;
 use thiserror::Error;
 use tokio::sync::{Mutex, broadcast};
 
-/// Closed workflow event taxonomy (DL-10 OQ6). Serializes to the exact
-/// snake_case wire strings in [`EventName::wire`]; deliberately NO aliases —
-/// an off-taxonomy string is a hard deserialize error (fail-loud).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EventName {
+use crate::board::Column;
+
+/// A workflow event name AS DECLARED: its wire string plus the declaration's
+/// scope and board column.
+///
+/// Carrying the declaration keeps [`crate::Board::fold`] pure — the fold reads
+/// the column off the event instead of consulting a registry. Values come only
+/// from a declaration row or from a [`Self::SEEDED`] handle, so an unresolved
+/// name is unrepresentable; [`EventEmitter::emit`] re-resolves even a seeded
+/// handle, so a redeclared or retired seed row wins over the handle.
+///
+/// Equality is by wire string: two resolutions of one name compare equal even
+/// after its declaration changed. Serializes as the bare wire string.
+#[derive(Debug, Clone)]
+pub struct EventName {
+    wire: Cow<'static, str>,
+    scope: EventScope,
+    column: Option<Column>,
+}
+
+impl PartialEq for EventName {
+    fn eq(&self, other: &Self) -> bool {
+        self.wire == other.wire
+    }
+}
+
+impl Eq for EventName {}
+
+impl Serialize for EventName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.wire)
+    }
+}
+
+/// Seed handles, variant-cased so call sites read as the vocabulary they name.
+/// Each mirrors one seeded `workflow_event_names` row; a test locks the pairs.
+#[allow(non_upper_case_globals)]
+impl EventName {
     /// A workflow run began.
-    RunStarted,
+    pub const RunStarted: EventName = EventName::seed("run_started", EventScope::Run, None);
     /// A run terminated in failure.
-    RunFailed,
+    pub const RunFailed: EventName = EventName::seed("run_failed", EventScope::Run, None);
     /// A run was cancelled (operator/tree-kill).
-    RunCancelled,
+    pub const RunCancelled: EventName = EventName::seed("run_cancelled", EventScope::Run, None);
     /// A run's workflow reached its terminal node successfully.
-    WorkflowCompleted,
+    pub const WorkflowCompleted: EventName =
+        EventName::seed("workflow_completed", EventScope::Run, None);
     /// A step became schedulable (deps satisfied).
-    StepScheduled,
+    pub const StepScheduled: EventName =
+        EventName::seed("step_scheduled", EventScope::Step, Some(Column::Ready));
     /// A step began executing.
-    StepStarted,
+    pub const StepStarted: EventName =
+        EventName::seed("step_started", EventScope::Step, Some(Column::Running));
     /// A step finished successfully.
-    StepCompleted,
+    pub const StepCompleted: EventName =
+        EventName::seed("step_completed", EventScope::Step, Some(Column::Done));
     /// A step failed.
-    StepFailed,
-    /// A failed step is being retried.
-    StepRetrying,
+    pub const StepFailed: EventName =
+        EventName::seed("step_failed", EventScope::Step, Some(Column::Failed));
+    /// A failed step is being retried; retry re-queues it.
+    pub const StepRetrying: EventName =
+        EventName::seed("step_retrying", EventScope::Step, Some(Column::Ready));
     /// A step was skipped (conditional/unreachable).
-    StepSkipped,
-    /// A gate cleared, unblocking its step.
-    GatePassed,
+    pub const StepSkipped: EventName =
+        EventName::seed("step_skipped", EventScope::Step, Some(Column::Skipped));
+    /// A gate cleared; the step returns to the ready lane.
+    pub const GatePassed: EventName =
+        EventName::seed("gate_passed", EventScope::Gate, Some(Column::Ready));
     /// A gate blocked its step.
-    GateBlocked,
+    pub const GateBlocked: EventName =
+        EventName::seed("gate_blocked", EventScope::Gate, Some(Column::Blocked));
     /// A human-approval gate is waiting for input.
-    HumanGateWaiting,
-    /// A human-approval gate was resumed.
-    HumanGateResumed,
+    pub const HumanGateWaiting: EventName = EventName::seed(
+        "human_gate_waiting",
+        EventScope::Gate,
+        Some(Column::WaitingOnHuman),
+    );
+    /// A human-approval gate was resumed; the step runs again.
+    pub const HumanGateResumed: EventName = EventName::seed(
+        "human_gate_resumed",
+        EventScope::Gate,
+        Some(Column::Running),
+    );
     /// QA failed the configured repeat threshold (MAST signal).
-    QaFailedRepeated,
+    pub const QaFailedRepeated: EventName =
+        EventName::seed("qa_failed_repeated", EventScope::Verification, None);
     /// An agent's self-report diverged from its audited tool-call stream.
-    AuditDiscrepancy,
+    pub const AuditDiscrepancy: EventName =
+        EventName::seed("audit_discrepancy", EventScope::Verification, None);
     /// A fusion panel finished composing.
-    FusionPanelCompleted,
+    pub const FusionPanelCompleted: EventName =
+        EventName::seed("fusion_panel_completed", EventScope::Fusion, None);
     /// Fusion ran in a degraded mode (e.g. fell back to naive).
-    FusionDegraded,
+    pub const FusionDegraded: EventName =
+        EventName::seed("fusion_degraded", EventScope::Fusion, None);
     /// Hylla spawned an isolated agent (RunDir; §14.1 linkage).
-    AgentSpawned,
+    pub const AgentSpawned: EventName = EventName::seed("agent_spawned", EventScope::Agent, None);
     /// A completed agent's transcript was promoted to audit.db (§14.5).
-    AgentPromotedToAudit,
+    pub const AgentPromotedToAudit: EventName =
+        EventName::seed("agent_promoted_to_audit", EventScope::Agent, None);
 }
 
 impl EventName {
-    /// Every variant — the golden set (order = taxonomy grouping). Used by the
-    /// snapshot test and any exhaustive iteration.
-    pub const ALL: [EventName; 20] = [
+    /// Every seed handle, in seed-row order.
+    pub const SEEDED: [EventName; 20] = [
         EventName::RunStarted,
         EventName::RunFailed,
         EventName::RunCancelled,
@@ -105,73 +165,51 @@ impl EventName {
         EventName::AgentPromotedToAudit,
     ];
 
-    /// The canonical snake_case wire string. Single source shared with `serde`
-    /// (a test asserts `wire()` and `Serialize` agree, so the two can never
-    /// drift into an accidental alias).
-    pub fn wire(&self) -> &'static str {
-        match self {
-            EventName::RunStarted => "run_started",
-            EventName::RunFailed => "run_failed",
-            EventName::RunCancelled => "run_cancelled",
-            EventName::WorkflowCompleted => "workflow_completed",
-            EventName::StepScheduled => "step_scheduled",
-            EventName::StepStarted => "step_started",
-            EventName::StepCompleted => "step_completed",
-            EventName::StepFailed => "step_failed",
-            EventName::StepRetrying => "step_retrying",
-            EventName::StepSkipped => "step_skipped",
-            EventName::GatePassed => "gate_passed",
-            EventName::GateBlocked => "gate_blocked",
-            EventName::HumanGateWaiting => "human_gate_waiting",
-            EventName::HumanGateResumed => "human_gate_resumed",
-            EventName::QaFailedRepeated => "qa_failed_repeated",
-            EventName::AuditDiscrepancy => "audit_discrepancy",
-            EventName::FusionPanelCompleted => "fusion_panel_completed",
-            EventName::FusionDegraded => "fusion_degraded",
-            EventName::AgentSpawned => "agent_spawned",
-            EventName::AgentPromotedToAudit => "agent_promoted_to_audit",
+    const fn seed(wire: &'static str, scope: EventScope, column: Option<Column>) -> EventName {
+        EventName {
+            wire: Cow::Borrowed(wire),
+            scope,
+            column,
         }
     }
 
-    /// Parses a wire string back to a name; unknown = fail-loud (no coercion).
+    /// Resolves a declaration row into a name.
     ///
     /// # Errors
-    /// [`EventError::UnknownName`] for any off-taxonomy string.
-    pub fn from_wire(s: &str) -> Result<EventName, EventError> {
-        EventName::ALL
-            .into_iter()
-            .find(|n| n.wire() == s)
-            .ok_or_else(|| EventError::UnknownName(s.to_string()))
+    /// [`EventError::InvalidDeclaration`] when the row's scope is not one this
+    /// build can read.
+    pub fn from_decl(decl: &EventNameDecl) -> Result<EventName, EventError> {
+        let scope =
+            EventScope::from_wire(&decl.scope).ok_or_else(|| EventError::InvalidDeclaration {
+                name: decl.name.clone(),
+                reason: format!("unknown scope {:?}", decl.scope),
+            })?;
+        Ok(EventName {
+            wire: Cow::Owned(decl.name.clone()),
+            scope,
+            column: decl.board_column.clone().map(Column::declared),
+        })
     }
 
-    /// The coarse [`EventScope`] this name belongs to — the single source of
-    /// the denormalized `scope` filter column (derived from `name`, never
-    /// stored independently).
+    /// The wire string.
+    pub fn wire(&self) -> &str {
+        &self.wire
+    }
+
+    /// The declared scope — the single source of the envelope's `scope`.
     pub fn scope(&self) -> EventScope {
-        match self {
-            EventName::RunStarted
-            | EventName::RunFailed
-            | EventName::RunCancelled
-            | EventName::WorkflowCompleted => EventScope::Run,
-            EventName::StepScheduled
-            | EventName::StepStarted
-            | EventName::StepCompleted
-            | EventName::StepFailed
-            | EventName::StepRetrying
-            | EventName::StepSkipped => EventScope::Step,
-            EventName::GatePassed
-            | EventName::GateBlocked
-            | EventName::HumanGateWaiting
-            | EventName::HumanGateResumed => EventScope::Gate,
-            EventName::QaFailedRepeated | EventName::AuditDiscrepancy => EventScope::Verification,
-            EventName::FusionPanelCompleted | EventName::FusionDegraded => EventScope::Fusion,
-            EventName::AgentSpawned | EventName::AgentPromotedToAudit => EventScope::Agent,
-        }
+        self.scope
+    }
+
+    /// The declared column a step MOVES TO when this event targets it, or
+    /// `None` for an event that moves no step.
+    pub fn board_column(&self) -> Option<Column> {
+        self.column.clone()
     }
 }
 
-/// Coarse event scope — a cheap subscription filter axis, always derived from
-/// [`EventName::scope`] (never an independent field).
+/// Coarse event scope — a cheap subscription filter axis, declared per event
+/// name and carried by [`EventName::scope`] (never an independent field).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventScope {
@@ -200,6 +238,20 @@ impl EventScope {
             EventScope::Fusion => "fusion",
             EventScope::Agent => "agent",
         }
+    }
+
+    /// Parses a declared scope string; `None` = not one this build reads.
+    pub fn from_wire(s: &str) -> Option<EventScope> {
+        [
+            EventScope::Run,
+            EventScope::Step,
+            EventScope::Gate,
+            EventScope::Verification,
+            EventScope::Fusion,
+            EventScope::Agent,
+        ]
+        .into_iter()
+        .find(|scope| scope.wire() == s)
     }
 }
 
@@ -297,9 +349,13 @@ fn format_uuidv7(ms: u64, counter: u64) -> String {
     )
 }
 
-/// One workflow event envelope (DL-10 OQ6). `scope` is derived from `name`;
+/// One workflow event envelope. `scope` is the declared scope of `name`;
 /// `run_id`/`workflow`/`step_key` are present only when the event targets them.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// Serialize-only: an envelope is rebuilt from the log through the
+/// declaration ([`EventEmitter::events_after`]), never from bare JSON, which
+/// cannot say what a name was declared as.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Event {
     /// Monotonic UUIDv7 id = subscription cursor.
     pub id: EventId,
@@ -313,7 +369,7 @@ pub struct Event {
     pub workflow: Option<String>,
     /// `/`-joined step instance path (see [`crate::StepKey`]), if step-targeted.
     pub step_key: Option<String>,
-    /// The closed-taxonomy event name.
+    /// The declared event name.
     pub name: EventName,
     /// Arbitrary per-event JSON payload.
     pub payload: Json,
@@ -334,14 +390,20 @@ impl Event {
         }
     }
 
-    /// Reconstructs an envelope from a stored [`EventRow`]. `scope` is
-    /// RECOMPUTED from `name` (its single source), so a stale/tampered scope
-    /// column can never desync the typed envelope.
+    /// Reconstructs an envelope from a stored [`EventRow`] against the
+    /// declared vocabulary. `scope` comes from the declaration, so a
+    /// stale/tampered scope column can never desync the typed envelope.
     ///
     /// # Errors
-    /// [`EventError::UnknownName`] if the stored `name` is off-taxonomy.
-    pub fn from_row(row: EventRow) -> Result<Event, EventError> {
-        let name = EventName::from_wire(&row.name)?;
+    /// [`EventError::UnknownName`] if the stored `name` is not declared.
+    fn from_row(
+        row: EventRow,
+        declared: &BTreeMap<String, EventName>,
+    ) -> Result<Event, EventError> {
+        let name = declared
+            .get(&row.name)
+            .cloned()
+            .ok_or_else(|| EventError::UnknownName(row.name.clone()))?;
         Ok(Event {
             id: EventId(row.id),
             ts_ms: row.ts_ms as u64,
@@ -361,10 +423,39 @@ pub enum EventError {
     /// Persisting the event to `settings.db` failed.
     #[error("event persistence failed: {0}")]
     Persist(#[from] SettingsError),
-    /// A stored `name` string is not in the closed taxonomy — surfaced loud
-    /// rather than coerced to a default variant.
-    #[error("unknown event name {0:?} (off-taxonomy)")]
+    /// A name emitted or replayed is not declared in `workflow_event_names` —
+    /// refused loud rather than coerced or dropped.
+    #[error("event name {0:?} is not declared in the workflow event vocabulary")]
     UnknownName(String),
+    /// A declaration row this build cannot read.
+    #[error("event declaration {name:?} is invalid: {reason}")]
+    InvalidDeclaration {
+        /// The declared name.
+        name: String,
+        /// What is wrong with it.
+        reason: String,
+    },
+    /// A declaration names a column that is not declared.
+    #[error("event {event:?} names undeclared board column {column:?}")]
+    UndeclaredColumn {
+        /// The event being declared.
+        event: String,
+        /// The column it named.
+        column: String,
+    },
+}
+
+/// Refuses a blank or padded vocabulary key: the key IS the lookup identity,
+/// so a padded declaration would be a row nobody resolves by the name they
+/// wrote. Case and form are not folded — two spellings are two declarations.
+fn check_key(name: &str) -> Result<(), EventError> {
+    if name.is_empty() || name.trim() != name {
+        return Err(EventError::InvalidDeclaration {
+            name: name.to_string(),
+            reason: "name must be non-empty with no surrounding whitespace".into(),
+        });
+    }
+    Ok(())
 }
 
 /// Reads the current Unix time in milliseconds (saturating at 0 on the
@@ -420,13 +511,100 @@ impl EventEmitter {
         self.tx.subscribe()
     }
 
-    /// Mints an id, PERSISTS the event (durable), THEN broadcasts it. Returns
-    /// the minted envelope.
+    /// Declares (or re-positions) a kanban column and returns it.
     ///
     /// # Errors
-    /// [`EventError::Persist`] if the append fails — in which case NOTHING is
-    /// broadcast (no phantom event ever reaches a subscriber).
+    /// [`EventError::InvalidDeclaration`] for a blank or padded name, or
+    /// [`EventError::Persist`] on a storage failure.
+    pub async fn declare_column(&self, name: &str, position: i64) -> Result<Column, EventError> {
+        check_key(name)?;
+        self.db.vocab_column_declare(name, position).await?;
+        Ok(Column::declared(name.to_string()))
+    }
+
+    /// Declares (or redeclares) an event name with its scope and the column
+    /// it moves a step to, and returns the resolved name.
+    ///
+    /// # Errors
+    /// [`EventError::InvalidDeclaration`] for a blank or padded name,
+    /// [`EventError::UndeclaredColumn`] when `column` is not declared, or
+    /// [`EventError::Persist`] on a storage failure.
+    pub async fn declare_event(
+        &self,
+        name: &str,
+        scope: EventScope,
+        column: Option<&Column>,
+    ) -> Result<EventName, EventError> {
+        check_key(name)?;
+        if let Some(col) = column {
+            let declared = self.db.vocab_column_list(None).await?;
+            if !declared.items.iter().any(|c| c.name == col.as_str()) {
+                return Err(EventError::UndeclaredColumn {
+                    event: name.to_string(),
+                    column: col.as_str().to_string(),
+                });
+            }
+        }
+        self.db
+            .vocab_event_declare(name, scope.wire(), column.map(Column::as_str))
+            .await?;
+        self.resolve(name).await
+    }
+
+    /// Resolves `name` against the declared vocabulary.
+    ///
+    /// # Errors
+    /// [`EventError::UnknownName`] when `name` is not declared,
+    /// [`EventError::InvalidDeclaration`] when its row is unreadable, or
+    /// [`EventError::Persist`] on a storage failure.
+    pub async fn resolve(&self, name: &str) -> Result<EventName, EventError> {
+        let decl = self
+            .db
+            .vocab_event_get(name)
+            .await?
+            .ok_or_else(|| EventError::UnknownName(name.to_string()))?;
+        EventName::from_decl(&decl)
+    }
+
+    /// [`Self::emit`] for a name held as a string.
+    ///
+    /// # Errors
+    /// As [`Self::emit`].
+    pub async fn emit_named(
+        &self,
+        name: &str,
+        run_id: Option<String>,
+        workflow: Option<String>,
+        step_key: Option<String>,
+        payload: Json,
+    ) -> Result<Event, EventError> {
+        let name = self.resolve(name).await?;
+        self.emit_resolved(name, run_id, workflow, step_key, payload)
+            .await
+    }
+
+    /// Resolves `name` against the declaration, mints an id, PERSISTS the
+    /// event (durable), THEN broadcasts it. Returns the minted envelope.
+    ///
+    /// # Errors
+    /// [`EventError::UnknownName`] when `name` is not declared — nothing is
+    /// persisted or broadcast. [`EventError::Persist`] if the append fails — in
+    /// which case NOTHING is broadcast (no phantom event ever reaches a
+    /// subscriber).
     pub async fn emit(
+        &self,
+        name: EventName,
+        run_id: Option<String>,
+        workflow: Option<String>,
+        step_key: Option<String>,
+        payload: Json,
+    ) -> Result<Event, EventError> {
+        let name = self.resolve(name.wire()).await?;
+        self.emit_resolved(name, run_id, workflow, step_key, payload)
+            .await
+    }
+
+    async fn emit_resolved(
         &self,
         name: EventName,
         run_id: Option<String>,
@@ -467,8 +645,9 @@ impl EventEmitter {
     /// truncation per SPEC §1.1.22.
     ///
     /// # Errors
-    /// [`EventError::Persist`] on a storage failure, or [`EventError::UnknownName`]
-    /// if a stored row carries an off-taxonomy name.
+    /// [`EventError::Persist`] on a storage failure, [`EventError::UnknownName`]
+    /// if a stored row carries a name no longer declared, or
+    /// [`EventError::InvalidDeclaration`] for an unreadable declaration.
     pub async fn events_after(
         &self,
         after: Option<&str>,
@@ -476,9 +655,13 @@ impl EventEmitter {
         limit: Option<usize>,
     ) -> Result<EventListing, EventError> {
         let rows = self.db.events_after(after, run, limit).await?;
+        let mut declared = BTreeMap::new();
+        for decl in self.db.vocab_event_list(None).await?.items {
+            declared.insert(decl.name.clone(), EventName::from_decl(&decl)?);
+        }
         let mut items = Vec::with_capacity(rows.items.len());
         for row in rows.items {
-            items.push(Event::from_row(row)?);
+            items.push(Event::from_row(row, &declared)?);
         }
         Ok(EventListing {
             items,
@@ -502,9 +685,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// AC4: the golden wire-string snapshot — the EXACT 20 taxonomy names, in
-    /// order, and `wire()` agreeing with `serde` Serialize (no accidental alias
-    /// or drift). Any add/rename/drop breaks this on purpose.
+    /// AC4: the golden seed snapshot — the EXACT 20 seed names, in order, and
+    /// `wire()` agreeing with `serde` Serialize. Any add/rename/drop of a seed
+    /// breaks this on purpose.
     #[test]
     fn golden_event_name_snapshot() {
         const EXPECTED: [&str; 20] = [
@@ -529,30 +712,70 @@ mod tests {
             "agent_spawned",
             "agent_promoted_to_audit",
         ];
-        assert_eq!(EventName::ALL.len(), EXPECTED.len());
-        for (name, expect) in EventName::ALL.into_iter().zip(EXPECTED) {
+        assert_eq!(EventName::SEEDED.len(), EXPECTED.len());
+        for (name, expect) in EventName::SEEDED.into_iter().zip(EXPECTED) {
             assert_eq!(name.wire(), expect);
-            // serde Serialize MUST match wire() exactly (single source).
-            let ser = serde_json::to_value(name).expect("serialize");
+            let ser = serde_json::to_value(&name).expect("serialize");
             assert_eq!(ser, json!(expect));
-            // round-trips through from_wire + Deserialize.
-            assert_eq!(EventName::from_wire(expect).expect("from_wire"), name);
-            let de: EventName = serde_json::from_value(json!(expect)).expect("deserialize");
-            assert_eq!(de, name);
         }
     }
 
-    /// No aliases: an off-taxonomy string fails both `from_wire` and serde.
-    #[test]
-    fn off_taxonomy_names_rejected() {
-        for bogus in ["run_start", "RunStarted", "agent_activity", "step", ""] {
-            assert!(matches!(
-                EventName::from_wire(bogus),
-                Err(EventError::UnknownName(_))
-            ));
-            let de: Result<EventName, _> = serde_json::from_value(json!(bogus));
-            assert!(de.is_err(), "serde must reject {bogus:?}");
+    /// Every seed handle matches its seeded declaration row exactly — scope
+    /// AND column — and the seeded vocabulary holds no row without a handle.
+    #[tokio::test]
+    async fn seed_handles_match_seeded_declarations() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let decls = db.vocab_event_list(None).await.expect("list").items;
+        assert_eq!(decls.len(), EventName::SEEDED.len());
+        for handle in EventName::SEEDED {
+            let decl = decls
+                .iter()
+                .find(|d| d.name == handle.wire())
+                .unwrap_or_else(|| panic!("{} not seeded", handle.wire()));
+            let resolved = EventName::from_decl(decl).expect("readable");
+            assert_eq!(resolved.scope(), handle.scope(), "{}", handle.wire());
+            assert_eq!(
+                resolved.board_column(),
+                handle.board_column(),
+                "{}",
+                handle.wire()
+            );
         }
+    }
+
+    /// An undeclared name — including a seed whose row was retired — is
+    /// refused naming it, and nothing reaches the log.
+    #[tokio::test]
+    async fn undeclared_names_refused() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let emitter = EventEmitter::new(db.clone(), 16);
+        for bogus in ["run_start", "RunStarted", "agent_activity", "step"] {
+            let err = emitter
+                .emit_named(bogus, Some("r".into()), None, None, json!({}))
+                .await
+                .expect_err("undeclared must be refused");
+            assert!(
+                matches!(&err, EventError::UnknownName(n) if n == bogus),
+                "{err:?}"
+            );
+        }
+        assert!(db.vocab_event_retire("run_started").await.expect("retire"));
+        let err = emitter
+            .emit(
+                EventName::RunStarted,
+                Some("r".into()),
+                None,
+                None,
+                json!({}),
+            )
+            .await
+            .expect_err("retired seed must be refused");
+        assert!(err.to_string().contains("run_started"), "{err}");
+        let log = emitter
+            .events_after(None, Some("r"), None)
+            .await
+            .expect("replay");
+        assert!(log.items.is_empty());
     }
 
     /// AC5: monotonic ids strictly increase — across same-ms bursts (counter
@@ -624,6 +847,7 @@ mod tests {
 
         let got = rx.recv().await.expect("recv");
         assert_eq!(got, sent);
+        assert_eq!(got.name.board_column(), Some(Column::Running));
         // By the time the broadcast is observed, the event is already durable.
         let replay = emitter
             .events_after(Some("0"), Some("r1"), None)

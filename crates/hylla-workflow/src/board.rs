@@ -8,74 +8,58 @@
 //! construction). `version` counts folded events, giving a monotonic marker the
 //! FE can compare without diffing the whole board.
 //!
-//! Only step-targeted lifecycle/gate events move a step between columns
-//! ([`EventName::board_column`]); run-level and annotation-only events advance
-//! `version` but touch no column — the fold never invents state.
+//! Only events whose DECLARATION names a column move a step
+//! ([`crate::EventName::board_column`]); every other event advances `version` but
+//! touches no column — the fold never invents state.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::event::{Event, EventName};
+use crate::event::Event;
 
-/// The eight kanban columns (DL-10 OQ6). snake_case wire strings for the FE.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Column {
-    /// Known but not yet schedulable. ENGINE-SEEDED ONLY: no event maps to
-    /// `Backlog` ([`EventName::board_column`] never returns it), so the pure
-    /// event fold structurally cannot place a step here — the (W5) engine seeds
-    /// it from the def before any lifecycle event fires. A locking test lands
-    /// with that def-seeding path.
-    Backlog,
+/// A kanban column, as declared in `settings.db`'s `workflow_board_columns`.
+/// Serializes as its bare name.
+///
+/// The associated constants are handles for the shipped seed columns; any
+/// other column exists only by declaration
+/// ([`crate::EventEmitter::declare_column`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Column(Cow<'static, str>);
+
+/// Seed handles, variant-cased so call sites read as the columns they name.
+#[allow(non_upper_case_globals)]
+impl Column {
+    /// Known but not yet schedulable. No seeded event names it, so the fold
+    /// cannot place a step here — the engine seeds it from the def.
+    pub const Backlog: Column = Column(Cow::Borrowed("backlog"));
     /// Deps satisfied / scheduled / cleared to run.
-    Ready,
+    pub const Ready: Column = Column(Cow::Borrowed("ready"));
     /// Currently executing.
-    Running,
+    pub const Running: Column = Column(Cow::Borrowed("running"));
     /// Held by a (non-human) gate.
-    Blocked,
+    pub const Blocked: Column = Column(Cow::Borrowed("blocked"));
     /// Held awaiting human approval.
-    WaitingOnHuman,
+    pub const WaitingOnHuman: Column = Column(Cow::Borrowed("waiting_on_human"));
     /// Terminated in failure.
-    Failed,
+    pub const Failed: Column = Column(Cow::Borrowed("failed"));
     /// Skipped (conditional/unreachable).
-    Skipped,
+    pub const Skipped: Column = Column(Cow::Borrowed("skipped"));
     /// Completed successfully.
-    Done,
+    pub const Done: Column = Column(Cow::Borrowed("done"));
 }
 
-impl EventName {
-    /// The column a step MOVES TO when this event targets it, or `None` for
-    /// events that do not transition a step (run-level lifecycle, QA/audit and
-    /// fusion annotations — the step's column is driven by its own `step_*`
-    /// events). Keeping this total + explicit makes the fold deterministic and
-    /// the "invents no state" property auditable.
-    pub fn board_column(&self) -> Option<Column> {
-        match self {
-            EventName::StepScheduled => Some(Column::Ready),
-            EventName::StepStarted => Some(Column::Running),
-            EventName::StepCompleted => Some(Column::Done),
-            EventName::StepFailed => Some(Column::Failed),
-            // Retry re-queues the step for another run.
-            EventName::StepRetrying => Some(Column::Ready),
-            EventName::StepSkipped => Some(Column::Skipped),
-            EventName::GateBlocked => Some(Column::Blocked),
-            // A cleared gate returns the step to the ready lane.
-            EventName::GatePassed => Some(Column::Ready),
-            EventName::HumanGateWaiting => Some(Column::WaitingOnHuman),
-            // A resumed human gate puts the step back to running.
-            EventName::HumanGateResumed => Some(Column::Running),
-            EventName::RunStarted
-            | EventName::RunFailed
-            | EventName::RunCancelled
-            | EventName::WorkflowCompleted
-            | EventName::QaFailedRepeated
-            | EventName::AuditDiscrepancy
-            | EventName::FusionPanelCompleted
-            | EventName::FusionDegraded
-            | EventName::AgentSpawned
-            | EventName::AgentPromotedToAudit => None,
-        }
+impl Column {
+    /// A column taken from a declaration row.
+    pub(crate) fn declared(name: String) -> Column {
+        Column(Cow::Owned(name))
+    }
+
+    /// The column's declared name.
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -98,7 +82,7 @@ impl Board {
 
     /// Folds one event: always advances `version`; moves a step's column iff
     /// the event both targets a `step_key` and maps to a column
-    /// ([`EventName::board_column`]). No other state is invented.
+    /// ([`crate::EventName::board_column`]). No other state is invented.
     pub fn apply(&mut self, event: &Event) {
         self.version = self.version.wrapping_add(1);
         if let (Some(col), Some(step_key)) = (event.name.board_column(), event.step_key.as_deref())
@@ -125,7 +109,7 @@ impl Board {
 
     /// This step's current column, if it has been placed.
     pub fn column_of(&self, step_key: &str) -> Option<Column> {
-        self.columns.get(step_key).copied()
+        self.columns.get(step_key).cloned()
     }
 
     /// The full step → column map (deterministic order).
@@ -142,8 +126,91 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::EventId;
+    use crate::event::{EventEmitter, EventError, EventId, EventName, EventScope};
+    use hylla_settings::SettingsDb;
     use serde_json::json;
+
+    /// THE NAMED TEST: a user declares `question_asked` -> "Needs Evan";
+    /// emitting it succeeds and the fold of the replayed log puts the step in
+    /// "Needs Evan"; an undeclared name is refused with an error naming it.
+    #[tokio::test]
+    async fn declared_event_folds_into_declared_column() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let emitter = EventEmitter::new(db, 16);
+        let needs_evan = emitter
+            .declare_column("Needs Evan", 8)
+            .await
+            .expect("declare column");
+        emitter
+            .declare_event("question_asked", EventScope::Gate, Some(&needs_evan))
+            .await
+            .expect("declare event");
+
+        emitter
+            .emit_named(
+                "step_started",
+                Some("r".into()),
+                Some("wf".into()),
+                Some("ask".into()),
+                json!({}),
+            )
+            .await
+            .expect("emit seed");
+        emitter
+            .emit_named(
+                "question_asked",
+                Some("r".into()),
+                Some("wf".into()),
+                Some("ask".into()),
+                json!({"question": "ship it?"}),
+            )
+            .await
+            .expect("emit declared");
+
+        let log = emitter
+            .events_after(None, Some("r"), None)
+            .await
+            .expect("replay");
+        let board = Board::fold(&log.items);
+        assert_eq!(
+            board.column_of("ask").as_ref().map(Column::as_str),
+            Some("Needs Evan")
+        );
+        let wire = serde_json::to_value(&board).expect("serialize");
+        assert_eq!(wire["columns"]["ask"], json!("Needs Evan"));
+
+        let err = emitter
+            .emit_named("never_declared", Some("r".into()), None, None, json!({}))
+            .await
+            .expect_err("undeclared must be refused");
+        assert!(
+            matches!(&err, EventError::UnknownName(n) if n == "never_declared"),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("never_declared"), "{err}");
+    }
+
+    /// A declaration naming an undeclared column is refused before any write.
+    #[tokio::test]
+    async fn event_naming_undeclared_column_is_refused() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let emitter = EventEmitter::new(db.clone(), 16);
+        let ghost = Column::declared("Nowhere".into());
+        let err = emitter
+            .declare_event("question_asked", EventScope::Gate, Some(&ghost))
+            .await
+            .expect_err("undeclared column");
+        assert!(
+            matches!(&err, EventError::UndeclaredColumn { column, .. } if column == "Nowhere"),
+            "{err:?}"
+        );
+        assert!(
+            db.vocab_event_get("question_asked")
+                .await
+                .expect("get")
+                .is_none()
+        );
+    }
 
     /// Builds a step-targeted event (id order = insertion order via caller).
     fn step_event(id: &str, step: &str, name: EventName) -> Event {
@@ -245,7 +312,7 @@ mod tests {
             let len = (next() % 40) as usize;
             let mut evs = Vec::with_capacity(len);
             for i in 0..len {
-                let name = names[(next() as usize) % names.len()];
+                let name = names[(next() as usize) % names.len()].clone();
                 let step = format!("s{}", next() % 6);
                 // Monotonic id from the sequence index (fold only needs order).
                 evs.push(step_event(&format!("{i:04}"), &step, name));
@@ -262,20 +329,13 @@ mod tests {
             assert_eq!(b1, b3);
             // Version == event count.
             assert_eq!(b1.version(), len as u64);
-            // Every mapped column value is valid AND each step appears once
-            // (BTreeMap key uniqueness = single-column invariant).
+            // Every mapped column is one a folded event named AND each step
+            // appears once (BTreeMap key uniqueness = single-column invariant).
             for col in b1.columns().values() {
-                assert!(matches!(
-                    col,
-                    Column::Ready
-                        | Column::Running
-                        | Column::Blocked
-                        | Column::WaitingOnHuman
-                        | Column::Failed
-                        | Column::Skipped
-                        | Column::Done
-                        | Column::Backlog
-                ));
+                assert!(
+                    names.iter().any(|n| n.board_column().as_ref() == Some(col)),
+                    "{col:?} invented"
+                );
             }
         }
     }
