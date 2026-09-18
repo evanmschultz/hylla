@@ -643,6 +643,31 @@ with tempfile.TemporaryDirectory() as _t:
         supervise.plan_work = _saved["plan_work"]
         supervise.copies.root = _orig_root
 
+# SLOT EXHAUSTION STARTS NO PROCESS, so the node stays offered and launches once a slot frees.
+_saved3 = {k: getattr(supervise, k) for k in ("plan_work", "dispatch_role", "tree_lines", "POLL_SECONDS")}
+_offers = []
+with tempfile.TemporaryDirectory() as _t:
+    def _pw3(dirs, only, recs_by_dir):
+        recs_by_dir[_t] = {"S": {"id": "S"}}
+        return [] if ("S", "job") in _offers else [(_t, "decompose", "S", ("S",))]
+
+    def _dr3(*args, **kw):
+        if not _offers:
+            _offers.append(("S", "exhausted"))
+            return supervise.Launch(err=f"mutation slot failed: {supervise.copies.SLOT_EXHAUSTED}")
+        _offers.append(("S", "job"))
+        return supervise.Launch()
+
+    supervise.plan_work, supervise.dispatch_role = _pw3, _dr3
+    supervise.tree_lines, supervise.POLL_SECONDS = (lambda: set()), 0
+    try:
+        supervise._loop([_t], _t, os.path.join(_t, "status.json"), 2, set(), False, 4, [])
+    finally:
+        for k, v in _saved3.items():
+            setattr(supervise, k, v)
+checks.append(("a dispatch refused for slot exhaustion is offered again and launches on a later cycle",
+               _offers == [("S", "exhausted"), ("S", "job")]))
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)

@@ -1071,6 +1071,9 @@ def _loop(dirs, scratch, status_path, max_conc, only, dry, max_cycles, running):
                     running.append(res.job)
                 elif res.err:
                     finished.append({"node": node, "result": f"{role} dispatch failed: {res.err}"})
+                    # Slot exhaustion started no process: marking it launched strands the node forever.
+                    if copies.SLOT_EXHAUSTED in res.err:
+                        return None
                 elif res.dry:
                     print(f"DRY {res.dry}")
                 launched.add((key, node))

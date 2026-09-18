@@ -40,6 +40,7 @@ SKILL = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(SKILL)))
 PREFIX = "cas-copy-"
 SLOT_PREFIX = PREFIX + "slot-"
+SLOT_EXHAUSTED = "no free mutation slot"
 EXCLUDE = frozenset({".git", "target", "graphify-out"})
 
 
@@ -247,7 +248,7 @@ class SlotPool:
 
     def acquire(self):
         if not self.free:
-            raise OSError("no free mutation slot")
+            raise OSError(SLOT_EXHAUSTED)
         i = self.free.pop(0)
         try:
             self.slots[i].ready()
