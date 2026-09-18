@@ -7,14 +7,14 @@
 
 use camino::Utf8Path;
 use futures::TryStreamExt;
-use hylla_config::DataDirs;
+use hylla_config::{Cascade, ConfigError, DataDirs, resolve_storage_write_contention};
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, ModelError, Node,
     NodeCore, NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
 use hylla_storage::traits::InitializeContentExpected;
 use hylla_storage::{CasExpectation, CasIntent, Storage, StorageError};
-use hylla_storage_libsql::LibsqlStorage;
+use hylla_storage_libsql::{LibsqlStorage, WriteContention};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -214,16 +214,9 @@ pub enum WorkError {
         /// What was wrong.
         reason: String,
     },
-    /// The node was created but its outgoing edges were not: the storage
-    /// port's first-write guard admits no edges, so they land in a second
-    /// write. The node stands without them.
-    #[error("work node {id} created but its edges were not written: {source}")]
-    LinksNotWritten {
-        /// The created node.
-        id: NodeId,
-        /// Why the edge write failed.
-        source: StorageError,
-    },
+    /// The storage write-contention declaration is absent or invalid.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
     /// Snapshot arithmetic failure.
     #[error(transparent)]
     Model(#[from] ModelError),
@@ -252,18 +245,35 @@ impl WorkGraph<LibsqlStorage> {
     /// Opens `work.db` at the path hylla-config resolves.
     ///
     /// # Errors
-    /// Storage open or schema failure.
-    pub async fn open(dirs: &DataDirs) -> Result<Self, WorkError> {
-        Self::open_at(&dirs.work_db().path).await
+    /// As [`open_at`](Self::open_at).
+    pub async fn open(dirs: &DataDirs, cascade: &Cascade) -> Result<Self, WorkError> {
+        Self::open_at(&dirs.work_db().path, cascade).await
     }
 
-    /// Opens a work db at an explicit path.
+    /// Opens a work db at an explicit path under the write-contention policy
+    /// `cascade` declares.
+    ///
+    /// Separate handles and processes share one `work.db`; without a declared
+    /// lock wait a rival's write surfaces as an error instead of a wait, and the
+    /// adapter has no bound of its own to choose.
     ///
     /// # Errors
-    /// Storage open or schema failure.
-    pub async fn open_at(path: &Utf8Path) -> Result<Self, WorkError> {
+    /// [`WorkError::Config`] naming the key for an undeclared or invalid policy,
+    /// resolved before the file is touched; storage open or schema failure.
+    pub async fn open_at(path: &Utf8Path, cascade: &Cascade) -> Result<Self, WorkError> {
+        let declared = resolve_storage_write_contention(cascade)?;
+        let policy = WriteContention::from_millis(
+            declared.busy_timeout_ms.value,
+            declared.max_attempts.value,
+            declared.base_backoff_ms.value,
+            declared.max_backoff_ms.value,
+        )
+        .map_err(StorageError::from)?;
         let storage = LibsqlStorage::open_local(path.as_std_path())
             .await
+            .map_err(StorageError::from)?;
+        storage
+            .configure_write_contention(policy)
             .map_err(StorageError::from)?;
         Self::from_storage(storage).await
     }
@@ -306,14 +316,15 @@ impl<S: Storage> WorkGraph<S> {
             .build())
     }
 
-    /// Creates a node, then its outgoing edges.
+    /// Creates a node with its outgoing edges in one guarded write.
     ///
     /// Of any number of racing creates of one id, through any handles on one
-    /// file, exactly one succeeds. The node and its edges are two writes.
+    /// file, exactly one succeeds, and it lands node and edges together or not
+    /// at all.
     ///
     /// # Errors
-    /// Invalid key, [`WorkError::AlreadyExists`], illegal edge pairing,
-    /// [`WorkError::LinksNotWritten`], or storage failure.
+    /// Invalid key, [`WorkError::AlreadyExists`], illegal edge pairing, or
+    /// storage failure.
     pub async fn create(
         &self,
         new: NewWorkNode,
@@ -364,9 +375,25 @@ impl<S: Storage> WorkGraph<S> {
             version: window,
             enrichment: None,
         };
+        let edges = links
+            .iter()
+            .map(|(kind, to)| Edge {
+                from: id.clone(),
+                to: to.clone(),
+                edge_family: EdgeFamily::DependsOn,
+                relation_kind: Some(kind.as_str().into()),
+                scope: self.scope.clone(),
+                algo_provenance: "human-curated".into(),
+                confidence: 1.0,
+                confidence_tier: ConfidenceTier::Extracted,
+                veracity: None,
+                version: window,
+            })
+            .collect();
         // Existence is decided by the storage gate inside the write transaction,
         // not by the read above: that read only spares a doomed write, and two
-        // handles (or processes) on one work.db both pass it.
+        // handles (or processes) on one work.db both pass it. Node and links ride
+        // the same guarded write so a created node never stands without them.
         let claimed = self
             .storage
             .apply_cas(
@@ -374,7 +401,7 @@ impl<S: Storage> WorkGraph<S> {
                     scope: self.scope.clone(),
                     evict_file_paths: Vec::new(),
                     nodes: vec![node],
-                    edges: Vec::new(),
+                    edges,
                 },
                 CasExpectation {
                     node_id: id.clone(),
@@ -395,36 +422,6 @@ impl<S: Storage> WorkGraph<S> {
                 return Err(WorkError::AlreadyExists { id });
             }
             Err(other) => return Err(other.into()),
-        }
-
-        if !links.is_empty() {
-            let edges = links
-                .iter()
-                .map(|(kind, to)| Edge {
-                    from: id.clone(),
-                    to: to.clone(),
-                    edge_family: EdgeFamily::DependsOn,
-                    relation_kind: Some(kind.as_str().into()),
-                    scope: self.scope.clone(),
-                    algo_provenance: "human-curated".into(),
-                    confidence: 1.0,
-                    confidence_tier: ConfidenceTier::Extracted,
-                    veracity: None,
-                    version: window,
-                })
-                .collect();
-            self.storage
-                .apply(ChangeSet {
-                    scope: self.scope.clone(),
-                    evict_file_paths: Vec::new(),
-                    nodes: Vec::new(),
-                    edges,
-                })
-                .await
-                .map_err(|source| WorkError::LinksNotWritten {
-                    id: id.clone(),
-                    source,
-                })?;
         }
 
         Ok(WorkNode {

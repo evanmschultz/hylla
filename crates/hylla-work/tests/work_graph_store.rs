@@ -2,7 +2,7 @@
 //! hylla-config, and is invisible to the corpus db's search surface.
 
 use camino::Utf8PathBuf;
-use hylla_config::{Cascade, Layer, resolve_data_dirs};
+use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dirs};
 use hylla_model::SearchQuery;
 use hylla_storage::Storage;
 use hylla_storage_libsql::LibsqlStorage;
@@ -11,13 +11,14 @@ use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkGraph, WorkNodeKind};
 /// A term present only in the comment body, so a hit can only be that node.
 const NEEDLE: &str = "quokkafjord";
 
-fn data_dirs(root: &Utf8PathBuf) -> hylla_config::DataDirs {
+fn cascade(root: &Utf8PathBuf) -> Cascade {
     let mut cascade = Cascade::new();
+    cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
     cascade.push(Layer::from_pairs(std::iter::once((
         "HYLLA_DATA_DIR".to_owned(),
         root.to_string(),
     ))));
-    resolve_data_dirs(&cascade, None).expect("data dirs resolve")
+    cascade
 }
 
 fn search(term: &str) -> SearchQuery {
@@ -31,10 +32,13 @@ fn search(term: &str) -> SearchQuery {
 async fn comment_on_card_survives_reopen_and_never_reaches_a_corpus_search() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let root = Utf8PathBuf::from_path_buf(tmp.path().to_path_buf()).expect("utf8 tempdir");
-    let dirs = data_dirs(&root);
+    let cascade = cascade(&root);
+    let dirs = resolve_data_dirs(&cascade, None).expect("data dirs resolve");
 
     let (card_id, comment_id) = {
-        let work = WorkGraph::open(&dirs).await.expect("open work graph");
+        let work = WorkGraph::open(&dirs, &cascade)
+            .await
+            .expect("open work graph");
         let card = work
             .create(
                 NewWorkNode {
@@ -68,7 +72,9 @@ async fn comment_on_card_survives_reopen_and_never_reaches_a_corpus_search() {
         dirs.work_db().path
     );
 
-    let reopened = WorkGraph::open(&dirs).await.expect("reopen work graph");
+    let reopened = WorkGraph::open(&dirs, &cascade)
+        .await
+        .expect("reopen work graph");
     let comment = reopened.node(&comment_id).await.expect("read comment back");
     assert_eq!(comment.kind, WorkNodeKind::Comment);
     assert!(

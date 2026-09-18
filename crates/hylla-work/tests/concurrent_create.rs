@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use camino::Utf8PathBuf;
+use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
 use hylla_storage_libsql::LibsqlStorage;
 use hylla_work::{Author, NewWorkNode, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 use tokio::sync::Barrier;
@@ -12,7 +13,13 @@ use tokio::sync::Barrier;
 const RACERS: usize = 16;
 
 async fn open(path: &Utf8PathBuf) -> Arc<WorkGraph<LibsqlStorage>> {
-    Arc::new(WorkGraph::open_at(path).await.expect("open work graph"))
+    let mut cascade = Cascade::new();
+    cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
+    Arc::new(
+        WorkGraph::open_at(path, &cascade)
+            .await
+            .expect("open work graph"),
+    )
 }
 
 /// Releases `RACERS` creates of one `(Card, key)` at once, racer `i` going
