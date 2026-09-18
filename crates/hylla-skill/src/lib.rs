@@ -977,6 +977,227 @@ mod tests {
         );
     }
 
+    /// The WHOLE returned [`SkillResult`], flattened to plain strings so a
+    /// characterization red prints the returned ids verbatim rather than a
+    /// `NodeId` debug wrapper: nodes, edges as `(from, to, label)`, the
+    /// truncation flag, boundary suggestions as `(node, via_edge_kind)`,
+    /// unknowns, and the finding COUNT (the lock owns emptiness, not content).
+    type SkillRow = (
+        Vec<String>,
+        Vec<(String, String, String)>,
+        bool,
+        Vec<(String, String)>,
+        Vec<String>,
+        usize,
+    );
+
+    /// Projects — never asserts. Every expected value is hand-written at the
+    /// call site; this only reshapes what the run returned.
+    fn skill_row(result: &SkillResult) -> SkillRow {
+        (
+            result.group.nodes.iter().map(ToString::to_string).collect(),
+            result
+                .group
+                .edges
+                .iter()
+                .map(|e| (e.from.to_string(), e.to.to_string(), e.label().to_string()))
+                .collect(),
+            result.group.truncated,
+            result
+                .suggested_next
+                .iter()
+                .map(|s| (s.node.to_string(), s.via_edge_kind.clone()))
+                .collect(),
+            result.unknowns.clone(),
+            result.findings.len(),
+        )
+    }
+
+    /// An `imports` edge between two ids opened at unscaled `Snapshot::new(1)`
+    /// (HEAD-readable). Takes ids, not `Node`s, because the dangling arm needs
+    /// an endpoint that has no node at all.
+    fn chars_edge(artifact: &ArtifactRef, from: &NodeId, to: &NodeId) -> Edge {
+        Edge {
+            from: from.clone(),
+            to: to.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "tree-sitter@0.1.0".into(),
+            confidence: 0.9,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(Snapshot::new(1)),
+        }
+    }
+
+    /// CHARACTERIZATION LOCK on the returned `SkillResult` over one real
+    /// in-process libsql store, at two bounds, before `build_graph_group` moves
+    /// off the `GraphSource` port: nodes and edges in returned order, the
+    /// `truncated` flag and its unknown, boundary suggestions, and findings
+    /// emptiness.
+    ///
+    /// Every expected value is hand-derived from the fixture, from storage's
+    /// `ORDER BY from_id ASC, to_id ASC` edge read and from `run_skill`'s
+    /// truncation format string — never from calling the code under test.
+    ///
+    /// COVERAGE LIMIT: the returned value only, at HEAD (pin `None`). The
+    /// dangling endpoint `e` is a NEVER-applied node, not an evicted one; a
+    /// historical pin is not exercised; seed `z` reaches the seed-existence
+    /// gate but is not claimed as a falsifier here.
+    #[tokio::test]
+    async fn skill_group_characterization_locks_nodes_edges_truncation_and_suggestions() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        let artifact = ArtifactRef::new("github.com/me/chars", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let a = make_node(&artifact, "a", 1);
+        let b = make_node(&artifact, "b", 1);
+        let c = make_node(&artifact, "c", 1);
+        let d = make_node(&artifact, "d", 1);
+        // Never applied: `e` is the dangling edge endpoint, `z` the absent seed.
+        let e_id = NodeIdBuilder::new(&artifact).segment("e").build();
+        let z_id = NodeIdBuilder::new(&artifact).segment("z").build();
+
+        let mut cs = make_changeset(
+            scope.clone(),
+            vec![a.clone(), b.clone(), c.clone(), d.clone()],
+        );
+        cs.edges = vec![
+            chars_edge(&artifact, &a.core.id, &b.core.id),
+            chars_edge(&artifact, &a.core.id, &c.core.id),
+            chars_edge(&artifact, &b.core.id, &d.core.id),
+            // convergent
+            chars_edge(&artifact, &c.core.id, &d.core.id),
+            // dangling: `e` never exists (apply.rs `close_incident_edges` doc —
+            // endpoint existence is read-side-defended, not write-guaranteed)
+            chars_edge(&artifact, &c.core.id, &e_id),
+            // cycle back to an already-visited node
+            chars_edge(&artifact, &d.core.id, &a.core.id),
+        ];
+        storage.apply(cs).await.expect("apply");
+
+        let mut scopes = ScopeRegistry::new();
+        scopes.register("primary", scope);
+        let seeds = [a.core.id.clone(), a.core.id.clone(), z_id];
+
+        let bound3 = run_skill(
+            &storage,
+            &scopes,
+            &SkillDef::from_toml(
+                "name = \"trace-imports\"\nscope_key = \"primary\"\nedge_kinds = [\"imports\"]\nbound = 3\n",
+            )
+            .expect("skill def"),
+            &seeds,
+            None,
+        )
+        .await
+        .expect("run_skill bound 3");
+
+        assert_eq!(
+            skill_row(&bound3),
+            (
+                vec![
+                    "github.com/me/chars@main/a".to_string(),
+                    "github.com/me/chars@main/b".to_string(),
+                    "github.com/me/chars@main/c".to_string(),
+                ],
+                vec![
+                    (
+                        "github.com/me/chars@main/a".to_string(),
+                        "github.com/me/chars@main/b".to_string(),
+                        "imports".to_string(),
+                    ),
+                    (
+                        "github.com/me/chars@main/a".to_string(),
+                        "github.com/me/chars@main/c".to_string(),
+                        "imports".to_string(),
+                    ),
+                    (
+                        "github.com/me/chars@main/b".to_string(),
+                        "github.com/me/chars@main/d".to_string(),
+                        "imports".to_string(),
+                    ),
+                    (
+                        "github.com/me/chars@main/c".to_string(),
+                        "github.com/me/chars@main/d".to_string(),
+                        "imports".to_string(),
+                    ),
+                ],
+                true,
+                vec![(
+                    "github.com/me/chars@main/d".to_string(),
+                    "imports".to_string(),
+                )],
+                vec![
+                    "graph group truncated at bound=3 — more reachable nodes exist beyond this \
+                     skill's walk"
+                        .to_string()
+                ],
+                0usize,
+            ),
+            "bound-3 row"
+        );
+
+        let bound4 = run_skill(
+            &storage,
+            &scopes,
+            &SkillDef::from_toml(
+                "name = \"trace-imports\"\nscope_key = \"primary\"\nedge_kinds = [\"imports\"]\nbound = 4\n",
+            )
+            .expect("skill def"),
+            &seeds,
+            None,
+        )
+        .await
+        .expect("run_skill bound 4");
+
+        assert_eq!(
+            skill_row(&bound4),
+            (
+                vec![
+                    "github.com/me/chars@main/a".to_string(),
+                    "github.com/me/chars@main/b".to_string(),
+                    "github.com/me/chars@main/c".to_string(),
+                    "github.com/me/chars@main/d".to_string(),
+                ],
+                vec![
+                    (
+                        "github.com/me/chars@main/a".to_string(),
+                        "github.com/me/chars@main/b".to_string(),
+                        "imports".to_string(),
+                    ),
+                    (
+                        "github.com/me/chars@main/a".to_string(),
+                        "github.com/me/chars@main/c".to_string(),
+                        "imports".to_string(),
+                    ),
+                    (
+                        "github.com/me/chars@main/b".to_string(),
+                        "github.com/me/chars@main/d".to_string(),
+                        "imports".to_string(),
+                    ),
+                    (
+                        "github.com/me/chars@main/c".to_string(),
+                        "github.com/me/chars@main/d".to_string(),
+                        "imports".to_string(),
+                    ),
+                    (
+                        "github.com/me/chars@main/d".to_string(),
+                        "github.com/me/chars@main/a".to_string(),
+                        "imports".to_string(),
+                    ),
+                ],
+                false,
+                Vec::new(),
+                Vec::new(),
+                0usize,
+            ),
+            "bound-4 row"
+        );
+    }
+
     #[test]
     fn bound_type_stays_non_zero_end_to_end() {
         // Compile-time proof that `SkillDef::bound` and `GraphGroup::bound`
