@@ -315,6 +315,11 @@ pub struct HyllaServer {
     /// stream — absent-audit and no-runs-yet are distinct states. Cheap to
     /// clone (an `Arc` handle), so it rides the per-connection `Clone`.
     audit: Option<hylla_audit::AuditDb>,
+    /// The live `audit.db` run every tool call of this server is recorded
+    /// under, started on the first call so the run carries the initialized
+    /// client's identity. Shared across per-connection clones: one server, one
+    /// run.
+    live_run: std::sync::Arc<tokio::sync::OnceCell<String>>,
     /// The `settings.db` handle the ORCH-ONLY `hylla_settings_model_*` family
     /// reads/mints per-algo model tiering through (EM4B/DL-89). `None` = no
     /// settings store wired: those tools fail LOUD
@@ -496,6 +501,7 @@ impl HyllaServer {
             gdd: std::sync::Arc::new(hylla_gdd::Coordinator::new(wal_dir.into())),
             trust: None,
             audit: None,
+            live_run: std::sync::Arc::new(tokio::sync::OnceCell::new()),
             settings: None,
             weights: default_weights(),
             commit_identity: None,
@@ -692,28 +698,11 @@ impl HyllaServer {
             .filter(|tool| scope.allows_tool(tool.name.as_ref()))
             .collect()
     }
-}
 
-// `call_tool`/`list_tools` are hand-written below (rather than left to
-// `#[tool_handler]`'s own default codegen) to close the tool-identity
-// gate: rmcp-macros' generated defaults are bare
-// `#router.call(tcc).await` / `Ok(ListToolsResult { tools: #router.list_all(), .. })`
-// with no scope check at all — a client that already knows a denied wire
-// name could call it directly even though it never appears in `tools/list`.
-// `#[tool_handler]`'s own codegen checks `has_method(...)` and skips
-// generating a method this impl block already defines by that name, so
-// providing these here (instead of an empty `impl ... {}`) is enough to
-// wire the gate in without fighting the macro.
-#[rmcp::tool_handler(router = Self::combined_tool_router())]
-impl rmcp::ServerHandler for HyllaServer {
-    /// Rejects a direct `tools/call` for a wire name [`ScopeBinding`] denies
-    /// BEFORE it ever reaches a `#[tool]` method body — the per-call half of
-    /// the "disallowed tools never appear in `tools/list`" gate.
-    /// Advertising a tool nowhere near a caller (via `list_tools` below) is
-    /// necessary but not sufficient: a caller that already has the wire name
-    /// (from documentation, a prior session, guessing) must still be turned
-    /// away here.
-    async fn call_tool(
+    /// Gates then dispatches one call. Every refusal here is an `Err` the
+    /// audit wrapper in `call_tool` records, so a refused call is never
+    /// invisible to the audit stream.
+    async fn gate_and_dispatch(
         &self,
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
@@ -737,6 +726,142 @@ impl rmcp::ServerHandler for HyllaServer {
         }
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         Self::combined_tool_router().call(tcc).await
+    }
+
+    /// This server's live run id, starting the run on first use. The run is
+    /// keyed to the initialized client's name so a reader can find a session's
+    /// stream without knowing the server-minted id.
+    async fn live_run_id(
+        &self,
+        audit: &hylla_audit::AuditDb,
+        context: &rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<String, rmcp::ErrorData> {
+        let run_id = self
+            .live_run
+            .get_or_try_init(|| async {
+                let client = context.peer.peer_info().ok_or_else(|| {
+                    audit_write_failed("tool call arrived before client initialization")
+                })?;
+                let run_id = uuid::Uuid::new_v4().to_string();
+                audit
+                    .start_live_run(&hylla_audit::LiveRunStart {
+                        run_id: run_id.clone(),
+                        workflow_id: None,
+                        agent_id: client.client_info.name.clone(),
+                        run_kind: "mcp-serve".to_owned(),
+                        step_key: None,
+                        harness: format!(
+                            "{}/{}",
+                            client.client_info.name, client.client_info.version
+                        ),
+                        model: String::new(),
+                        started_ms: epoch_ms()?,
+                    })
+                    .await
+                    .map_err(|err| audit_write_failed(&err.to_string()))?;
+                Ok::<_, rmcp::ErrorData>(run_id)
+            })
+            .await?;
+        Ok(run_id.clone())
+    }
+}
+
+/// Current wall-clock time as epoch millis, the unit every audit timestamp uses.
+fn epoch_ms() -> Result<i64, rmcp::ErrorData> {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|err| audit_write_failed(&err.to_string()))?;
+    i64::try_from(elapsed.as_millis()).map_err(|err| audit_write_failed(&err.to_string()))
+}
+
+/// A call whose audit row cannot be written is refused rather than served
+/// unrecorded: an unaudited call is exactly what the stream exists to exclude.
+fn audit_write_failed(detail: &str) -> rmcp::ErrorData {
+    rmcp::ErrorData::internal_error(
+        format!("audit.db tool-call record failed: {detail}"),
+        Some(serde_json::json!({ "hylla_error": "audit-write-failed" })),
+    )
+}
+
+/// SHA-1 hex over the exact serialized result, `Ok` and `Err` alike, so a
+/// reader can match a row to the bytes the client received.
+fn result_digest(bytes: &[u8]) -> Result<String, rmcp::ErrorData> {
+    let mut hasher = gix::hash::hasher(gix::hash::Kind::Sha1);
+    hasher.update(bytes);
+    hasher
+        .try_finalize()
+        .map(|id| id.to_string())
+        .map_err(|err| audit_write_failed(&err.to_string()))
+}
+
+// `call_tool`/`list_tools` are hand-written below (rather than left to
+// `#[tool_handler]`'s own default codegen) to close the tool-identity
+// gate: rmcp-macros' generated defaults are bare
+// `#router.call(tcc).await` / `Ok(ListToolsResult { tools: #router.list_all(), .. })`
+// with no scope check at all — a client that already knows a denied wire
+// name could call it directly even though it never appears in `tools/list`.
+// `#[tool_handler]`'s own codegen checks `has_method(...)` and skips
+// generating a method this impl block already defines by that name, so
+// providing these here (instead of an empty `impl ... {}`) is enough to
+// wire the gate in without fighting the macro.
+#[rmcp::tool_handler(router = Self::combined_tool_router())]
+impl rmcp::ServerHandler for HyllaServer {
+    /// Rejects a direct `tools/call` for a wire name [`ScopeBinding`] denies
+    /// BEFORE it ever reaches a `#[tool]` method body — the per-call half of
+    /// the "disallowed tools never appear in `tools/list`" gate.
+    /// Advertising a tool nowhere near a caller (via `list_tools` below) is
+    /// necessary but not sufficient: a caller that already has the wire name
+    /// (from documentation, a prior session, guessing) must still be turned
+    /// away here.
+    ///
+    /// With an `audit.db` wired, the call is recorded Pending BEFORE any gate
+    /// runs and finished with the exact outcome after, so refusals land in the
+    /// stream too.
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+        let Some(audit) = self.audit.as_ref() else {
+            return self.gate_and_dispatch(request, context).await;
+        };
+        let run_id = self.live_run_id(audit, &context).await?;
+        let args_json = serde_json::to_string(&request.arguments)
+            .map_err(|err| audit_write_failed(&err.to_string()))?;
+        let pending = audit
+            .start_live_tool_call(
+                &run_id,
+                &hylla_audit::LiveToolCallStart {
+                    ts_ms: epoch_ms()?,
+                    tool_name: request.name.to_string(),
+                    args_json,
+                },
+            )
+            .await
+            .map_err(|err| audit_write_failed(&err.to_string()))?;
+
+        let outcome = self.gate_and_dispatch(request, context).await;
+
+        let (payload, is_error) = match &outcome {
+            Ok(result) => (serde_json::to_vec(result), result.is_error == Some(true)),
+            Err(error) => (serde_json::to_vec(error), true),
+        };
+        let payload = payload.map_err(|err| audit_write_failed(&err.to_string()))?;
+        let result_bytes =
+            i64::try_from(payload.len()).map_err(|err| audit_write_failed(&err.to_string()))?;
+        audit
+            .finish_live_tool_call(
+                &run_id,
+                pending.record.seq,
+                &hylla_audit::LiveToolCallFinish {
+                    result_digest: result_digest(&payload)?,
+                    result_bytes,
+                    is_error,
+                },
+            )
+            .await
+            .map_err(|err| audit_write_failed(&err.to_string()))?;
+        outcome
     }
 
     /// Filters the router's full tool set down to the ones this server's

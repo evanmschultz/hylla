@@ -1,0 +1,179 @@
+//! Integration test: spawns the real `hylla` binary running a BOUND `serve`,
+//! drives one authorised `hylla_search` and one orch-only tool the bound spawn
+//! may not call, then reads `audit.db` and asserts BOTH calls left a terminal
+//! `tool_calls` row at the server boundary — the refused one included, because
+//! an audit that records only what succeeded cannot show what an agent tried.
+//!
+//! The live `call_tool` path is unreachable from a Rust unit test (rmcp's
+//! `RequestContext` constructor is crate-private), so the binary round trip is
+//! the only observation of the chokepoint.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
+
+/// The client name the server records as the run's `agent_id`; the test finds
+/// its run by it.
+const CLIENT_NAME: &str = "call-audit-test";
+const ARTIFACT: &str = "hylla-fixture/call-audit";
+const BRANCH: &str = "main";
+const PIN: &str = "snapshot:1";
+
+fn response_for(stdout: &str, id: i64) -> Value {
+    stdout
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|value| value.get("id") == Some(&json!(id)))
+        .unwrap_or_else(|| panic!("no id={id} response on stdout; stdout={stdout:?}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_served_tool_call_is_recorded_including_refusals() {
+    let config_dir = tempfile::tempdir().expect("tempdir");
+    let config_path = config_dir.path().join("hylla.toml");
+    let data_dir = config_dir.path().join("state");
+    std::fs::write(
+        &config_path,
+        format!(
+            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
+            data_dir.to_str().expect("utf8 tempdir"),
+            // Keyword search never dials the embedding route.
+            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
+        ),
+    )
+    .expect("write config");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hylla"))
+        .args([
+            "--config",
+            config_path.to_str().unwrap(),
+            "serve",
+            "--artifact-id",
+            ARTIFACT,
+            "--branch",
+            BRANCH,
+            "--version-pin",
+            PIN,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn hylla serve");
+
+    {
+        let mut stdin = child.stdin.take().expect("child stdin");
+        let init_request = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": CLIENT_NAME, "version": "0.1.0"},
+            },
+        });
+        writeln!(stdin, "{init_request}").expect("write initialize");
+        let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        writeln!(stdin, "{initialized}").expect("write initialized");
+        let search = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "hylla_search",
+                "arguments": {
+                    "query": "anything",
+                    "artifact_id": ARTIFACT,
+                    "branch": BRANCH,
+                    "version_pin": PIN,
+                    "reinforce": false,
+                },
+            },
+        });
+        writeln!(stdin, "{search}").expect("write search call");
+        // Orch-only: a bound spawn is structurally refused.
+        let refused = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "hylla_settings_model_list", "arguments": {}},
+        });
+        writeln!(stdin, "{refused}").expect("write refused call");
+        stdin.flush().expect("flush stdin");
+    }
+
+    let output = child
+        .wait_with_output()
+        .expect("wait for hylla serve to exit on stdin EOF");
+    let stdout = String::from_utf8(output.stdout).expect("stdout utf8");
+    let stderr = String::from_utf8(output.stderr).expect("stderr utf8");
+
+    let search_response = response_for(&stdout, 2);
+    assert!(
+        search_response.get("error").is_none(),
+        "hylla_search must succeed: {search_response} stderr={stderr}"
+    );
+    let search_result = search_response
+        .get("result")
+        .unwrap_or_else(|| panic!("search response missing result: {search_response}"));
+    assert_ne!(
+        search_result.get("isError"),
+        Some(&json!(true)),
+        "hylla_search returned a tool-level error: {search_result}"
+    );
+    let refused_response = response_for(&stdout, 3);
+    assert!(
+        refused_response.get("error").is_some(),
+        "orch-only tool must be refused on a bound spawn: {refused_response}"
+    );
+
+    let audit = hylla_audit::AuditDb::open(
+        camino::Utf8PathBuf::from_path_buf(data_dir.join("audit.db")).expect("utf8 audit path"),
+    )
+    .await
+    .expect("open audit.db");
+    let runs = audit
+        .runs_by_agent(CLIENT_NAME, None)
+        .await
+        .expect("runs by agent");
+    assert_eq!(
+        runs.items.len(),
+        1,
+        "exactly one live run for this session: {:?} stderr={stderr}",
+        runs.items
+    );
+    let calls = audit
+        .tool_call_lifecycles(&runs.items[0].run_id, None)
+        .await
+        .expect("tool calls");
+    let row = |name: &str| {
+        calls
+            .items
+            .iter()
+            .find(|c| c.record.tool_name == name)
+            .unwrap_or_else(|| panic!("no audit row for {name}: {:?}", calls.items))
+    };
+    let search_row = row("hylla_search");
+    assert_eq!(
+        search_row.lifecycle,
+        hylla_audit::ToolCallLifecycle::Finished
+    );
+    assert!(!search_row.record.is_error, "{:?}", search_row.record);
+    assert!(
+        search_row
+            .record
+            .args_json
+            .contains("\"query\":\"anything\""),
+        "arguments recorded verbatim: {}",
+        search_row.record.args_json
+    );
+    let refused_row = row("hylla_settings_model_list");
+    assert_eq!(
+        refused_row.lifecycle,
+        hylla_audit::ToolCallLifecycle::Finished
+    );
+    assert!(refused_row.record.is_error, "{:?}", refused_row.record);
+}
