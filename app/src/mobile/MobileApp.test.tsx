@@ -11,7 +11,7 @@ import {
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const LINK = `http://192.168.1.20:4953/#t=${"0123456789abcdef".repeat(4)}`;
 
@@ -59,7 +59,21 @@ async function pairWith(value: string): Promise<void> {
   fireEvent.click(screen.getByRole("button", { name: /pair/i }));
 }
 
+// A paired app dials the desktop at once; the phone's LAN is not reachable here.
+class InertSocket {
+  binaryType = "blob";
+  constructor(readonly url: string) {}
+  addEventListener() {}
+  send() {}
+  close() {}
+}
+
+beforeEach(() => {
+  vi.stubGlobal("WebSocket", InertSocket);
+});
+
 afterEach(() => {
+  vi.unstubAllGlobals();
   cleanup();
   clearMocks();
   vi.resetModules();
@@ -105,7 +119,7 @@ describe("mobile entry", () => {
     const Relaunched = await freshMobileApp();
     render(<Relaunched />);
 
-    expect(await screen.findByText(/paired with desktop/i)).toBeTruthy();
+    expect(await screen.findByText(/connecting to desktop/i)).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: /pairing code/i })).toBe(null);
   });
 
@@ -146,7 +160,7 @@ describe("mobile entry", () => {
 
     render(<MobileApp />);
 
-    expect(await screen.findByText(/paired with desktop/i)).toBeTruthy();
+    expect(await screen.findByText(/connecting to desktop/i)).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: /pairing code/i })).toBe(null);
   });
 
