@@ -236,6 +236,14 @@ def file_write_refusal(resolved, environ=None, repo=None):
     copy = env.get("CASCADE_GATE_COPY", "")
     if copy and _inside(resolved, copy):
         return None
+    # A probe or research run's report is its deliverable. It may write inside its OWN evidence
+    # folder and nowhere else in the live tree; the folder is fixed by the supervisor, never by
+    # the agent, and a path escaping it resolves outside and falls through to the refusal.
+    evidence = env.get("CASCADE_GATE_EVIDENCE", "")
+    if evidence and not os.path.isabs(evidence) and ".." not in evidence.split("/"):
+        folder = os.path.join(repo, evidence)
+        if _inside(resolved, folder):
+            return None
     if _inside(resolved, repo) or any(_inside(resolved, root) for root in siblings):
         return ("inside the live repository. A lens mutates only its isolated copy"
                 + (f" at {copy}" if copy else " (none was issued to this run)")

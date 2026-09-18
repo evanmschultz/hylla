@@ -428,6 +428,28 @@ with tempfile.TemporaryDirectory() as _t:
         "git diff --no-ext-diff", "GIT_PAGER=cat git log -1", "rg -n 'a > b' crates/"], cwd=REPO)
     allow_all("R3-6 env -C into copy", [f"env -C {C} touch x"])
 
+# A probe or research run may write ONLY its own evidence folder. POSITIVE CONTROL first: without
+# the variable, the same path is refused, so the allow below is the carve-out and not a gap.
+EV = "docs/evidence/HM-R1"
+attempt("evidence: refused with no evidence folder declared",
+        lambda: refusal(f"{EV}/REPORT.md") is not None)
+attempt("evidence: own folder is writable",
+        lambda: refusal(f"{EV}/REPORT.md", CASCADE_GATE_EVIDENCE=EV) is None)
+attempt("evidence: a nested file in the own folder is writable",
+        lambda: refusal(f"{EV}/sub/log.txt", CASCADE_GATE_EVIDENCE=EV) is None)
+attempt("evidence: another node's folder is refused",
+        lambda: refusal("docs/evidence/HM-P1/REPORT.md", CASCADE_GATE_EVIDENCE=EV) is not None)
+attempt("evidence: a sibling folder sharing the prefix is refused",
+        lambda: refusal("docs/evidence/HM-R1X/REPORT.md", CASCADE_GATE_EVIDENCE=EV) is not None)
+attempt("evidence: source code stays refused",
+        lambda: refusal("crates/hylla-model/src/lib.rs", CASCADE_GATE_EVIDENCE=EV) is not None)
+attempt("evidence: a declared folder that climbs out is ignored",
+        lambda: refusal("crates/hylla-model/src/lib.rs",
+                        CASCADE_GATE_EVIDENCE="docs/evidence/../../crates") is not None)
+attempt("evidence: an absolute declared folder is ignored",
+        lambda: refusal("crates/hylla-model/src/lib.rs",
+                        CASCADE_GATE_EVIDENCE=os.path.join(REPO, "crates")) is not None)
+
 for name, ok in checks:
     print(f"{'PASS' if ok else 'FAIL'}  {name}")
 ok = all(o for _, o in checks)

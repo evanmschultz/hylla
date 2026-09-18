@@ -492,7 +492,7 @@ def route_note(role, route, own_id, scratch, copy):
     return (" " + " ".join(parts)) if parts else ""
 
 
-def seed_rundir(persona, profile="lens", copy=None):
+def seed_rundir(persona, profile="lens", copy=None, evidence=None):
     """A RunDir seeded the way SPEC §1.1.30/§14.1 says a spawned agent gets one.
 
     OWN settings.json + OWN lagom-gated MCP config in a short-lived tmp dir — not the caller's
@@ -568,6 +568,7 @@ def seed_rundir(persona, profile="lens", copy=None):
                     {"type": "command",
                      "command": (f'CASCADE_GATE_PROFILE={profile} '
                                  f'CASCADE_GATE_COPY="{copy or ""}" '
+                                 f'CASCADE_GATE_EVIDENCE="{evidence or ""}" '
                                  f'python3 -B "{SKILL}/rundir_gate.py"')},
                 ]},
             ],
@@ -611,7 +612,7 @@ def claude_env(model_id, base=None):
 
 
 def launch_claude(persona, prompt_path, log_path, claim_on=None, effort=None, profile="lens",
-                  copy=None, model_id=None, cli_fallback_id=None):
+                  copy=None, model_id=None, cli_fallback_id=None, evidence=None):
     """Headless Claude in a seeded RunDir, persona injected, inherited credentials stripped.
 
     `claim_on=(cascade_dir, node_id)` names the record the agent lands its outcome on; it is moved to
@@ -622,7 +623,8 @@ def launch_claude(persona, prompt_path, log_path, claim_on=None, effort=None, pr
         err = claim(*claim_on)
         if err:
             print(f"WARN {err}", flush=True)
-    rundir, sysprompt, spath, mpath = seed_rundir(persona, profile=profile, copy=copy)
+    rundir, sysprompt, spath, mpath = seed_rundir(persona, profile=profile, copy=copy,
+                                                  evidence=evidence)
     model_id = model_id or routing.MODELS["opus"]["model"]
     env = claude_env(model_id)
     # A temp dir an agent mints lands inside its RunDir, which is deleted when the job ends.
@@ -759,7 +761,11 @@ def dispatch_role(role, *, d, rel, node, rec, own_id, note, tag, scratch, dry, m
             proc, rundir = launch_claude(claude_persona(role, node, rec), bp, log,
                                          effort=route["effort"], model_id=route["model_id"],
                                          cli_fallback_id=route.get("cli_fallback_id"),
-                                         profile="builder" if role == "builder" else "lens", copy=copy)
+                                         profile="builder" if role == "builder" else "lens", copy=copy,
+                                         # A probe or research node's report is its deliverable, and
+                                         # its record names this folder; nothing else in the repo opens.
+                                         evidence=(f"docs/evidence/{node}" if role == "investigate"
+                                                   else None))
             job = Job(role, node, route["model"], proc, rundir, log, mutates=mutates, runs=runs)
             capture = log
     except OSError as e:
