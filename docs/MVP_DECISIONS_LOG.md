@@ -13520,3 +13520,97 @@ a published retrieval number with no baseline run beside it.*
 *Falsifiable: a mobile client that connects to anything other than the running desktop instance; a
 shared-terminal design that cannot later carry an end-to-end encrypted remote share; Tailscale made a
 requirement.*
+
+## DL-348 · THE FOUNDING INGEST MODEL, THE PHONE IS HYLLA, AND THE WORK MOVES ONTO HYLLA'S OWN KANBAN (dev-ruled 2026-09-17/18)
+
+The developer's own words are quoted. Items marked **[DEFAULT]** are orchestrator recommendations the
+developer approved as a batch with "Go" (2026-09-18) or "A and b yes"; they are not his own rulings, and he
+may revise them without a superseding argument. Items marked **[ORCH]** are orchestrator additions with no
+developer words.
+
+**Supersedes:** DL-337 item 5 ("unlisted resolve statically", and its resolution-mode clauses that presume an
+optional non-LSP mode for code); SPEC INV-183 and INV-063 where they make a missing language server a degrade
+path or rank static above LSP; SPEC INV-094's "Merge cascade touches ancestors only ... bounded by O(depth)"
+(dependants re-summarise too); DL-328, DL-319 item 5 and DL-320's restatement for function-level code
+(content is embedded, item 6); DL-340 item 1's "loads pages served by the user's own machine" as the MOBILE
+APP's first surface (that capability is the future applet host); DL-347 item 4's per-launch token (item 13);
+DL-345 items 2 and 4 wherever "level" means nesting. **Narrows** DL-337 item 10 (item 11). HYLLA §1 (the
+foundation bullet's (2) and (5), the EMBEDDINGS bullet, the GDD merge's summary carry-over by content hash)
+and HYLLA §10's hylla-enrich row (dependency set, level as presentation) must be corrected to match.
+Evidence: `docs/evidence/INGEST_MODEL_DRIFT_AUDIT_2026-09-17.md`, `FOUNDING_INTENT_LOSS_2026-09-18.md`,
+`PROCESS_CENSUS_2026-09-18.md`, `PROCESS_LOOP_AUDIT_2026-09-18.md`, `CASCADE_TRIAGE_31_62_2026-09-18.md`.
+
+**Ingest foundation (the originating idea of Hylla).** Source: the developer's 2023 fenec/python_parser work,
+given language by Code-Craft / HCGS (Sounthiraraj et al., Cisco, arXiv:2504.08975) — "that is the paper" —
+and his 2025 PLAN.md (`d726cd0f`).
+1. **Edges are built from the language server, with tree-sitter** ("edges are built from fucking lsp, and
+   tree-sitter, but mostly fucking lsp"). A code language whose server is not on the system is NOT ingested;
+   the error goes "all the way up" and points to the server "and how to install it". Static resolution is
+   never a fallback. Code with no language server, and non-code formats (ebooks, PDF, docx), are handled by
+   their own declared rules — "i NEVER meant to say otherwise".
+2. **LEVEL means dependency level.** "level 0 is NO INTERNAL deps" — code that relies on no other code
+   defined inside the artifact (stdlib and third-party do not count); "level n is ALWAYS the
+   repo/project/artifact itself. it is meant to be the same for code, papers, ebooks". Summaries build up
+   through the levels. **OPEN, owed discussion** (developer, 2026-09-18: "needs to be talked about"): how a
+   container (module, package, chapter) receives its level. Code nodes are language units, never "file"
+   nodes ("we don't keep 'files' as nodes").
+3. **A change re-summarises everything above it.** "if deps of a node changes, and that node itself doesn't
+   change, its summary still changes all the way up!" — and "put it in contributing that we want help
+   optimizing this".
+4. **Ids are relative to the ARTIFACT root** — "it could be a code base or a paper, or an ebook".
+5. **Branch-true ingest:** "ingestion is supposed to ingest just a single branch (default is main)"; "we have
+   the right stuff in place, we just haven't fucking done it!"
+6. **Embedding units are per-language rules** ("we NEED lang specific rules"): "the content for functions or
+   about that level should be embedded. things that aren't treesitter parsable (so 'containers' ... modules,
+   crates, packages ...) ... their embeddings are ONLY for summaries!" Summaries are always embedded. Rule sets
+   first for Rust, Python, TS, JS, Go, then JSON/TOML/YAML and other config formats, then the rest, "in the
+   open".
+7. **Content is stored once:** "byte for byte nodes up content doesn't need to be stored in the higher level
+   thing and can just have a graph edge to it, but the edge needs to be specific to it! and it NEEDS to be
+   such that the FULL raw content can be reproduced just from it!" [ORCH] The edge design (ordered, with byte
+   offsets) is the orchestrator's proposal, pending discussion.
+8. **Exact vector search is the default** ("agreed"); roadmap and CONTRIBUTING: staged narrowing "keyword, to
+   graph, to vector". Speed goals (developer): sub-10 s for multi-pull reasoning at huge scale, about 1-2 s
+   per call for large corpora, much less from one known shard; ingest size stays close to artifact size.
+9. **Retrieval is benchmarked against known-good baselines, including a graphify head-to-head** ("yes!").
+10. **Foundation tests** ("fucking yes! is right. go!"): tests on a real sample artifact that fail until the
+    founding behaviour exists, which no one can mark done or skip. [ORCH] The known-red list only shrinks;
+    cascade 65 owns it.
+
+**Governance.**
+11. **Only the developer defers or drops a ruled requirement, project-wide** ("yes.. make it so ... what you
+    recommended is most safe"). The orchestrator and planners choose the ORDER of work, never the scope.
+    This NARROWS DL-337 item 10: a fork touching the scope of a ruled requirement is never the orchestrator's
+    to rule. [ORCH] A ruling is cited by quoting the developer's words; silence is never consent.
+12. **Tenets:** "hylla is ALWAYS a graph ... 'traceable' content and auditable actions. those are our
+    tenets!" Messages to the developer go "through kanban and mcp so they are traceable".
+
+**The phone is Hylla.** "The iOS app is supposed to be the hylla app, why the fuck is it asking for a url?"
+13. [DEFAULT] The iOS app is Hylla's own React UI (`app/src`), built as a mobile entry and bundled in the app
+    — never a typed URL and never a board viewer — hosted by the thin `mobile/` Tauri shell (a plan finding:
+    the desktop crate does not build for iOS). It pairs once with the running desktop Hylla through a
+    long-lived, revocable pairing secret with a declared expiry (amends DL-347 item 4); tonight by a code the
+    desktop shows, QR next. First screen: the desktop's terminal sessions with simultaneous typing; graph and
+    kanban over the same connection next.
+14. [DEFAULT] Tonight's LAN link is plaintext plus the token and is labelled insecure in the UI; end-to-end
+    encryption is the next slice and nothing may foreclose it.
+15. The Hylla brand icon ("hylla logo, NOT terax"). [DEFAULT] Apps named "Hylla" and "Hylla Dev";
+    `mobile/`'s URL-form files retired.
+16. [DEFAULT] One remote typist per terminal session.
+
+**Process.**
+17. Claude Code workflows replace the prototype cascade scripts now ("Should we add workflows back to the
+    settings and get stop using cascade", then "A and b yes"). [DEFAULT] One independent break-it review that
+    runs the real code; builders show a failing test first. Whether proof-and-falsification pairs are kept on
+    every unit (DL-213, HYLLA §5, CLAUDE.md standing order 2) is NOT changed by this entry; the process
+    fork (A)/(B) is asked separately.
+18. **Hylla's own kanban over MCP is built next, ahead of the ingest foundation** ("yes"), so that "all
+    agents just communicate through the kanban mcp board". [DEFAULT] The work graph lives in its own
+    `work.db` (never in a corpus query); an agent's question ends its step at a declared gate and the
+    developer's answer resumes it; the desktop app hosts the workflow runner. (HYLLA's three-database
+    persistence split owes an update for `work.db`.)
+
+*Falsifiable: an ingested code language whose server is absent; a level computed from nesting; an absolute
+path in an id; a dependant not re-summarised after its callee changed; a container embedding raw content; raw
+content not reproducible from the graph; a mobile build that asks for a URL; an orchestrator or planner
+ruling that narrows a developer requirement; a question to the developer that is not a traceable record.*
