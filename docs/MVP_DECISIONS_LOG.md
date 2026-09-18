@@ -13500,3 +13500,23 @@ makes them durable.
 returning fewer rows than exist for its filter with no truncation report; a statement-level node with
 an embedding or a summary; a pairing false positive caused by a statement node; content stored twice;
 a published retrieval number with no baseline run beside it.*
+
+## DL-347 · HYLLA MOBILE CONNECTS TO THE RUNNING HYLLA AND SHARES ITS TERMINALS, RMUX-STYLE (dev-ruled 2026-09-17)
+
+**Extends DL-340.** The phone is not a separate viewer of a separate server.
+
+1. **FIRST, the mobile app works with the RUNNING Hylla desktop app and connects to the SAME harness
+   instance** — the sessions, agents and terminals already running on the Mac, not a copy.
+2. **THEN, simultaneous typing into the same terminal sessions from phone and desktop, modelled on
+   RMUX, the Rust terminal multiplexer** (crate `rmux`, github.com/Helvesec/rmux) — not tmux. Cascade
+   `64-2026-09-17-shared-terminal` owns it; design in
+   `docs/evidence/SHARED_TERMINAL_RESEARCH_2026-09-17.md`.
+3. **REMOTE ACCESS beyond the LAN follows rmux's own model — an end-to-end encrypted share over
+   loopback, a tunnel, or our own ingress — ideally WITHOUT Tailscale.** Tailscale is an acceptable
+   fallback, never the design. The LAN slice must not foreclose that path.
+4. Tonight's LAN slice still guards access (Origin check plus a per-launch token) and declares its bind
+   and port; nothing is compiled in.
+
+*Falsifiable: a mobile client that connects to anything other than the running desktop instance; a
+shared-terminal design that cannot later carry an end-to-end encrypted remote share; Tailscale made a
+requirement.*
