@@ -1,7 +1,10 @@
 import { ensureMonoFontsLoaded } from "@/lib/fonts";
+import type { ConnectionError } from "@/lib/remote/connection";
+import type { CloseInfo } from "@/lib/remote/frames";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { invoke } from "@tauri-apps/api/core";
 import type { SearchAddon } from "@xterm/addon-search";
+import type { Terminal } from "@xterm/xterm";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BlockDecorations,
@@ -17,6 +20,7 @@ import {
   registerPromptTracker,
 } from "./osc-handlers";
 import { openPty, type PtySession } from "./pty-bridge";
+import { attachRemote, type RemoteTarget } from "./remote-bridge";
 import "../block/block.css";
 import { ensureAgentActivityListener, isAgentActivePty } from "./agentActivity";
 import {
@@ -94,6 +98,10 @@ type Session = {
   commandRunning: boolean;
   hiddenReleaseTimer: ReturnType<typeof setTimeout> | null;
   spawnFailed: boolean;
+  // Set: the leaf mirrors a desktop session instead of owning a local shell.
+  remote: RemoteTarget | null;
+  // Disposes the bound grid's snap-back to the desktop's size (remote only).
+  gridLock: (() => void) | null;
 };
 
 const sessions = new Map<number, Session>();
@@ -323,7 +331,7 @@ async function releaseIfIdle(leafId: number, s: Session): Promise<void> {
 
 async function leafHasForegroundJob(leafId: number): Promise<boolean> {
   const s = sessions.get(leafId);
-  if (!s?.pty || s.shellExited) return false;
+  if (!s?.pty || s.shellExited || s.remote) return false;
   try {
     return await invoke<boolean>("pty_has_foreground_job", { id: s.pty.id });
   } catch (e) {
@@ -377,13 +385,15 @@ configureRendererPool({
         else queuePendingInput(s, data);
       },
       resizePty: (cols, rows) => {
+        // The desktop owns a remote session's size; only its Size frames set it.
+        if (s.remote) return;
         s.cols = cols;
         s.rows = rows;
         s.pty?.resize(cols, rows);
       },
       kickPty: (cols, rows) => {
         const pty = s.pty;
-        if (!pty || cols <= 0 || rows <= 0) return;
+        if (!pty || s.remote || cols <= 0 || rows <= 0) return;
         // Linux only emits SIGWINCH when the winsize ioctl actually
         // changes dims, so bump +1 row then restore. The TUI receives
         // (possibly two) SIGWINCHes and repaints from scratch.
@@ -417,8 +427,7 @@ configureRendererPool({
     const s = sessions.get(leafId);
     if (!s) return;
     s.snapshot = out.snapshot;
-    if (out.cols > 0) s.cols = out.cols;
-    if (out.rows > 0) s.rows = out.rows;
+    adoptGridSize(s, out.cols, out.rows);
     s.altScreenAtRelease = out.altScreen;
   },
 });
@@ -427,6 +436,7 @@ function ensureSession(
   leafId: number,
   initialCwd?: string,
   blocks = false,
+  remote: RemoteTarget | null = null,
 ): Session {
   const existing = sessions.get(leafId);
   if (existing) return existing;
@@ -463,6 +473,8 @@ function ensureSession(
     commandRunning: false,
     hiddenReleaseTimer: null,
     spawnFailed: false,
+    remote,
+    gridLock: null,
   };
   sessions.set(leafId, session);
 
@@ -491,6 +503,8 @@ async function openPtyWithRetry(
   s: Session,
   cwd: string | undefined,
 ): Promise<PtySession> {
+  // A connection attaches once; a retry could only fail on the spent handshake.
+  if (s.remote) return openPtyForSession(leafId, s, cwd);
   try {
     return await openPtyForSession(leafId, s, cwd);
   } catch (e) {
@@ -519,11 +533,89 @@ function surfaceSpawnFailure(leafId: number, s: Session, e: unknown): void {
   );
 }
 
+const QUEUE_MARK = new Uint8Array(0);
+
+// The reset rides the write queue: a bare reset() runs before output already
+// queued is parsed, and that stale output would land on the fresh screen.
+function resetForReplay(leafId: number, s: Session): void {
+  s.snapshot = null;
+  s.dormantRing = new DormantRing();
+  s.altScreenAtRelease = false;
+  const term = getLiveSlotForLeaf(leafId)?.term;
+  term?.write(QUEUE_MARK, () => term.reset());
+}
+
+function applyRemoteSize(
+  leafId: number,
+  s: Session,
+  cols: number,
+  rows: number,
+): void {
+  s.cols = cols;
+  s.rows = rows;
+  if (cols <= 0 || rows <= 0) return;
+  // Queued so output produced at the previous size is parsed at that size.
+  const term = getLiveSlotForLeaf(leafId)?.term;
+  term?.write(QUEUE_MARK, () => term.resize(cols, rows));
+}
+
+function endRemoteSession(
+  leafId: number,
+  s: Session,
+  info: CloseInfo | null,
+  error: ConnectionError | null,
+): void {
+  endRemoteLeaf(leafId, s, "detached from desktop session", [
+    info?.kind ?? "",
+    info ? String(info.code) : "",
+    info?.reason ?? "",
+    error?.message ?? "",
+  ]);
+}
+
+// No "press Enter to retry": a connection attaches once, so a retry would only
+// fail on the spent handshake. Re-pairing opens a new leaf.
+function surfaceAttachFailure(leafId: number, s: Session, e: unknown): void {
+  console.error("[hylla] remote attach failed:", e);
+  endRemoteLeaf(leafId, s, "could not attach to desktop session", [String(e)]);
+}
+
+function endRemoteLeaf(
+  leafId: number,
+  s: Session,
+  what: string,
+  detail: string[],
+): void {
+  s.shellExited = true;
+  s.pty = null;
+  s.pendingInput = "";
+  s.commandRunning = false;
+  const slot = getSlotForLeaf(leafId);
+  if (slot) slot.term.options.disableStdin = true;
+  // Server-supplied text: control bytes stripped so it cannot drive the grid.
+  const why = detail
+    .filter((p) => p.length > 0)
+    .join(" ")
+    .replace(/[\x00-\x1f\x7f]/g, " ");
+  deliverPtyBytes(
+    leafId,
+    new TextEncoder().encode(`\r\n\x1b[31m[hylla] ${what}: ${why}\x1b[0m\r\n`),
+  );
+}
+
 async function openPtyForSession(
   leafId: number,
   s: Session,
   cwd: string | undefined,
 ): Promise<PtySession> {
+  if (s.remote) {
+    return attachRemote(s.remote, {
+      onData: (bytes) => deliverPtyBytes(leafId, bytes),
+      onSize: (cols, rows) => applyRemoteSize(leafId, s, cols, rows),
+      onReplayBegin: () => resetForReplay(leafId, s),
+      onClose: (info, error) => endRemoteSession(leafId, s, info, error),
+    });
+  }
   const startCols = s.cols > 0 ? s.cols : 80;
   const startRows = s.rows > 0 ? s.rows : 24;
   const pty = await openPty(
@@ -650,6 +742,7 @@ function bindLeafToSlot(leafId: number, s: Session): void {
     },
     onSearchReady: (addon) => s.callbacks.onSearchReady?.(addon),
   });
+  lockRemoteGrid(leafId, s);
   s.snapshot = null;
   s.hasSlot = true;
   if (s.blocks) applyBlockMode(leafId, s.blockMode);
@@ -663,12 +756,46 @@ function bindLeafToSlot(leafId: number, s: Session): void {
 
 function unbindLeafFromSlot(leafId: number, s: Session): void {
   if (!s.hasSlot) return;
+  releaseGridLock(s);
   const out = releaseSlot(leafId);
-  if (out) {
-    if (out.cols > 0) s.cols = out.cols;
-    if (out.rows > 0) s.rows = out.rows;
-  }
+  if (out) adoptGridSize(s, out.cols, out.rows);
   s.hasSlot = false;
+}
+
+// A local leaf's size follows its grid. A remote leaf's size is the desktop's,
+// set only by Size frames: a grid fitted to the phone must never feed back.
+function adoptGridSize(s: Session, cols: number, rows: number): void {
+  if (s.remote) return;
+  if (cols > 0) s.cols = cols;
+  if (rows > 0) s.rows = rows;
+}
+
+function snapToDesktopSize(s: Session, term: Terminal): void {
+  if (s.cols <= 0 || s.rows <= 0) return;
+  if (term.cols === s.cols && term.rows === s.rows) return;
+  term.resize(s.cols, s.rows);
+}
+
+// The pool fits every bound grid to its container; desktop output only renders
+// right at the desktop's size, so a remote grid snaps back after each fit.
+// Deferred out of the resize emitter so no later listener sees a stale size.
+function lockRemoteGrid(leafId: number, s: Session): void {
+  releaseGridLock(s);
+  const term = getLiveSlotForLeaf(leafId)?.term;
+  if (!s.remote || !term) return;
+  const sub = term.onResize(() => {
+    queueMicrotask(() => {
+      if (s.disposed || getLiveSlotForLeaf(leafId)?.term !== term) return;
+      snapToDesktopSize(s, term);
+    });
+  });
+  s.gridLock = () => sub.dispose();
+  snapToDesktopSize(s, term);
+}
+
+function releaseGridLock(s: Session): void {
+  s.gridLock?.();
+  s.gridLock = null;
 }
 
 function attachSession(
@@ -701,7 +828,9 @@ function attachSession(
       })
       .catch((e) => {
         s.ptyOpening = false;
-        if (!s.disposed) surfaceSpawnFailure(leafId, s, e);
+        if (s.disposed) return;
+        if (s.remote) surfaceAttachFailure(leafId, s, e);
+        else surfaceSpawnFailure(leafId, s, e);
       });
   }
 }
@@ -719,7 +848,7 @@ export async function respawnSession(
   cwd?: string,
 ): Promise<void> {
   const s = sessions.get(leafId);
-  if (!s || s.disposed) return;
+  if (!s || s.disposed || s.remote) return;
   s.pty?.close();
   s.pty = null;
   s.snapshot = null;
@@ -767,7 +896,7 @@ export async function leafHasForegroundProcess(
   leafId: number,
 ): Promise<boolean> {
   const s = sessions.get(leafId);
-  if (!s?.pty || s.shellExited) return false;
+  if (!s?.pty || s.shellExited || s.remote) return false;
   try {
     const result = await invoke<boolean>("pty_has_foreground_process", {
       id: s.pty.id,
@@ -788,6 +917,7 @@ export function disposeSession(leafId: number): void {
   if (!s) return;
   s.disposed = true;
   cancelHiddenRelease(s);
+  releaseGridLock(s);
   disposeLeafSlot(leafId);
   s.hasSlot = false;
   s.snapshot = null;
@@ -814,6 +944,7 @@ type Options = {
   focused?: boolean;
   initialCwd?: string;
   blocks?: boolean;
+  remote?: RemoteTarget;
   onSearchReady?: (addon: SearchAddon) => void;
   onExit?: (code: number) => void;
   onCwd?: (cwd: string) => void;
@@ -826,6 +957,7 @@ export function useTerminalSession({
   focused = true,
   initialCwd,
   blocks = false,
+  remote,
   onSearchReady,
   onExit,
   onCwd,
@@ -839,9 +971,19 @@ export function useTerminalSession({
   const initialCwdRef = useRef(initialCwd);
   initialCwdRef.current = initialCwd;
 
+  // Fixed at session creation like initialCwd: a leaf never switches between
+  // a local shell and a desktop session.
+  const remoteRef = useRef(remote);
+  remoteRef.current = remote;
+
   useEffect(() => {
     let cancelled = false;
-    const s = ensureSession(leafId, initialCwdRef.current, blocks);
+    const s = ensureSession(
+      leafId,
+      initialCwdRef.current,
+      blocks,
+      remoteRef.current ?? null,
+    );
     s.ready.then(() => {
       if (cancelled || s.disposed) return;
       const node = container.current;
@@ -1090,6 +1232,8 @@ export function terminalDebugStats() {
     ringBytes: s.dormantRing.byteLength(),
     snapshotLen: s.snapshot?.length ?? 0,
     shellExited: s.shellExited,
+    cols: s.cols,
+    rows: s.rows,
   }));
   const ringTotal = liveSessions.reduce((n, s) => n + s.ringBytes, 0);
   const snapshotTotal = liveSessions.reduce((n, s) => n + s.snapshotLen, 0);
