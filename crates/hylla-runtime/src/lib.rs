@@ -51,6 +51,12 @@ pub mod routes;
 /// and spawn-time credentials.
 pub mod step;
 
+/// Work projection: a run's events → run and card nodes in `work.db`.
+///
+/// The board is a projection of the work graph; the event log stays the causal record. Columns
+/// come from the declared vocabulary, and every move is a versioned write.
+pub mod work_projection;
+
 /// Run: compose the resolved pieces and execute.
 ///
 /// Owns assembly of `hylla_workflow::Engine` + `hylla_harness::WorkflowAgentSpawner` + the
@@ -75,6 +81,7 @@ pub mod run {
     use crate::admission::{AdmissionError, admit};
     use crate::routes::{RouteInputs, lower_route};
     use crate::step::{RenderedPrompts, StepSpawner, declared_routes, resolve_step_credentials};
+    use crate::work_projection::{ProjectionError, WorkProjection};
 
     /// Declaration-site label for a NAME that came from a `settings.db` harness row rather than
     /// the config cascade. Not an env-var name and never resolved — it only tells an operator
@@ -412,6 +419,45 @@ pub mod run {
         Ok(engine.run(spec, cancel).await?)
     }
 
+    /// [`run_admitted`], with the run projected into the work graph as its events arrive.
+    ///
+    /// Subscribes before the engine emits anything, so the live tail begins at the run's first
+    /// event; once the engine returns, the durable log is drained so nothing the channel dropped
+    /// is lost. The projection is handed back for the caller to read.
+    ///
+    /// # Errors
+    /// [`RuntimeError::Projection`] when the projection follows another run or fails, and
+    /// whatever [`run_admitted`] returns. An engine infrastructure error wins over a projection
+    /// error: a run that could not be driven leaves a partial board by construction.
+    pub async fn run_admitted_projected<S: hylla_storage::Storage>(
+        admitted: &AdmittedRun,
+        composition: RunComposition,
+        mut projection: WorkProjection<S>,
+        cancel: CancelToken,
+    ) -> Result<(RunReport, WorkProjection<S>), RuntimeError> {
+        let driven = admitted.record().workflow_run_id.as_str();
+        if projection.run_id() != driven {
+            return Err(ProjectionError::ForeignRun {
+                projection: projection.run_id().to_owned(),
+                driven: driven.to_owned(),
+            }
+            .into());
+        }
+        let emitter = composition.emitter.clone();
+        let rx = emitter.subscribe();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let drive = async {
+            let report = run_admitted(admitted, composition, cancel).await;
+            // A closed receiver means the projection already failed; that error is returned below.
+            let _ = done_tx.send(());
+            report
+        };
+        let (report, projected) = tokio::join!(drive, projection.follow(&emitter, rx, done_rx));
+        let report = report?;
+        projected?;
+        Ok((report, projection))
+    }
+
     #[cfg(test)]
     mod tests {
         use hylla_harness::{HarnessKind, RunDir, adapter_for};
@@ -584,6 +630,10 @@ pub enum RuntimeError {
     /// Executing the declared DAG failed.
     #[error(transparent)]
     Engine(#[from] hylla_workflow::EngineError),
+    /// Projecting the run into the work graph failed. Boxed so this variant does not size every
+    /// `Result` the crate returns.
+    #[error(transparent)]
+    Projection(Box<crate::work_projection::ProjectionError>),
     /// Recording the run's tool-call lifecycle to `audit.db` failed (§14.5).
     #[error(transparent)]
     Audit(#[from] hylla_audit::AuditError),
@@ -700,6 +750,12 @@ pub enum RuntimeError {
         #[source]
         fault: crate::upstream::UpstreamProbeFault,
     },
+}
+
+impl From<crate::work_projection::ProjectionError> for RuntimeError {
+    fn from(err: crate::work_projection::ProjectionError) -> Self {
+        Self::Projection(Box::new(err))
+    }
 }
 
 impl RuntimeError {

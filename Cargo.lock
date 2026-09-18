@@ -2362,6 +2362,7 @@ dependencies = [
  "hylla-storage",
  "hylla-storage-libsql",
  "hylla-test-support",
+ "hylla-work",
  "hylla-workflow",
  "insta",
  "libsql",
@@ -2660,6 +2661,7 @@ dependencies = [
  "hylla-storage",
  "hylla-storage-libsql",
  "hylla-test-support",
+ "hylla-work",
  "insta",
  "pretty_assertions",
  "rmcp",
@@ -2691,10 +2693,15 @@ dependencies = [
 name = "hylla-runtime"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "hylla-audit",
  "hylla-config",
  "hylla-harness",
+ "hylla-model",
  "hylla-settings",
+ "hylla-storage",
+ "hylla-storage-libsql",
+ "hylla-work",
  "hylla-workflow",
  "lagom-config",
  "pretty_assertions",

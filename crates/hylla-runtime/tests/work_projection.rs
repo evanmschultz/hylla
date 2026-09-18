@@ -1,0 +1,394 @@
+//! A real admitted run projects into `work.db`: one run node, one card per step linked
+//! `step_of`, and every column move a closed window followed by an open one.
+//!
+//! Every path is tempdir-rooted: nothing here may reach the operator's real state.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use futures::TryStreamExt;
+use serde_json::json;
+use time::OffsetDateTime;
+
+use hylla_audit::AuditDb;
+use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML, resolve_data_dirs};
+use hylla_harness::{RunDir, ToolDef};
+use hylla_model::{NodeId, NodeQuery};
+use hylla_runtime::admission::mint_and_record_root;
+use hylla_runtime::routes::RouteInputs;
+use hylla_runtime::run::{
+    RunComposition, SpawnerComposition, admit_run, resolve_spawner, run_admitted_projected,
+};
+use hylla_runtime::step::render_step_prompts;
+use hylla_runtime::work_projection::{ProjectionError, WorkProjection, column_history};
+use hylla_settings::{
+    AgentRouteRow, ApiAuthMode, HarnessProfile as DeclaredProfile,
+    OutputMode as DeclaredOutputMode, ProfileName, SettingsDb,
+};
+use hylla_storage::Storage;
+use hylla_work::{Author, WorkEdgeKind, WorkGraph, WorkNodeKind};
+use hylla_workflow::{
+    CancelToken, DEFINITION_SCHEMA_VERSION, Edge, EventEmitter, EventScope, Graph, Inputs, Node,
+    PromptKey, RetryPolicy, RunStatus, WorkflowDefinition,
+};
+
+const AGENT_TYPE: &str = "enrichment";
+const PROFILE: &str = "work-projection";
+const WORKFLOW_ID: &str = "wf-work-projection";
+const RUN_ID: &str = "work-projection-run";
+const STEPS: [&str; 2] = ["first", "second"];
+const ARTIFACT: &str = "github.com/hylla/work-projection";
+const BRANCH: &str = "main";
+const SNAPSHOT: i64 = 7;
+const PROMPT_GROUP: &str = "work-projection-prompts";
+
+fn policy_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn cascade(root: &str) -> Cascade {
+    let mut cascade = Cascade::new();
+    cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
+    cascade.push(Layer::from_pairs(std::iter::once((
+        "HYLLA_DATA_DIR".to_owned(),
+        root.to_owned(),
+    ))));
+    cascade
+}
+
+async fn open_work(root: &str) -> WorkGraph<hylla_storage_libsql::LibsqlStorage> {
+    let cascade = cascade(root);
+    let dirs = resolve_data_dirs(&cascade, None).expect("data dirs resolve");
+    WorkGraph::open(&dirs, &cascade)
+        .await
+        .expect("open work graph")
+}
+
+fn pin_tools() -> Vec<ToolDef> {
+    [
+        "hylla_enrichment_context",
+        "hylla_submit_summary",
+        "hylla_enrichment_ready",
+        "hylla_search",
+        "hylla_node_full",
+    ]
+    .into_iter()
+    .map(|name| {
+        ToolDef::new(
+            name,
+            Some("work projection surface".into()),
+            json!({
+                "type": "object",
+                "properties": {
+                    "artifact_id": {"type": "string"},
+                    "branch": {"type": "string"},
+                    "version_pin": {"type": "string"}
+                },
+                "required": ["artifact_id", "branch", "version_pin"]
+            }),
+        )
+    })
+    .collect()
+}
+
+/// The stub route: `/bin/echo` stands in for a harness, so each step completes without a model.
+async fn declared_settings(base: &str) -> SettingsDb {
+    let settings = SettingsDb::open(format!("{base}/settings.db").as_str())
+        .await
+        .expect("open settings.db");
+    let group = ProfileName::parse(PROMPT_GROUP).expect("group");
+    settings.group_create(&group).await.expect("prompt group");
+    settings
+        .prompt_upsert(&group, AGENT_TYPE, "summarize", "work projection")
+        .await
+        .expect("prompt body");
+    settings
+        .harness_upsert(&DeclaredProfile {
+            name: PROFILE.to_string(),
+            argv: vec!["/bin/echo".to_string()],
+            env: BTreeMap::new(),
+            cwd: None,
+            config_dir: RunDir::new(base, "cfg").workspace(),
+            mcp_seed: Some(json!({ "mcpServers": {} })),
+            output_mode: DeclaredOutputMode::Text,
+            timeout_ms: 30_000,
+            api_auth_mode: ApiAuthMode::Subscription,
+            api_key_env_var: None,
+            api_base_url: None,
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+        })
+        .await
+        .expect("harness row");
+    settings
+        .routes_set(&AgentRouteRow {
+            agent_type: AGENT_TYPE.to_string(),
+            kind: "claude".to_string(),
+            profile_name: PROFILE.to_string(),
+            model: "projection-model".to_string(),
+            base_policy_ref: "packaging/lagom/enrichment.toml".to_string(),
+            upstream_command: "hylla".to_string(),
+            upstream_args: vec!["serve".to_string()],
+            upstream_env_names: Vec::new(),
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+            deny_set_ref: None,
+        })
+        .await
+        .expect("route row");
+    settings
+}
+
+fn two_step_definition() -> WorkflowDefinition {
+    WorkflowDefinition {
+        id: WORKFLOW_ID.to_string(),
+        name: "work projection".to_string(),
+        schema_version: DEFINITION_SCHEMA_VERSION,
+        graph: Graph {
+            nodes: STEPS
+                .iter()
+                .map(|id| Node::Agent {
+                    id: (*id).to_string(),
+                    agent_type: AGENT_TYPE.to_string(),
+                    prompt: PromptKey::new(PROMPT_GROUP, AGENT_TYPE, "summarize"),
+                    inputs: Inputs::new(),
+                })
+                .collect(),
+            edges: vec![Edge {
+                from: STEPS[0].to_string(),
+                to: STEPS[1].to_string(),
+            }],
+        },
+    }
+}
+
+async fn head_ids<S: Storage>(work: &WorkGraph<S>, kind: WorkNodeKind) -> Vec<NodeId> {
+    work.storage()
+        .nodes(NodeQuery {
+            kinds: vec![kind.as_str().into()],
+            ..NodeQuery::default()
+        })
+        .map_ok(|node| node.core.id)
+        .try_collect()
+        .await
+        .expect("read HEAD nodes")
+}
+
+/// THE NAMED TEST.
+#[tokio::test]
+async fn two_step_run_projects_one_run_two_cards_and_versioned_column_history() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let base = tmp.path().to_str().expect("utf8 tempdir").to_string();
+    let settings = declared_settings(&base).await;
+    let audit = AuditDb::open(format!("{base}/audit.db").as_str())
+        .await
+        .expect("open audit.db");
+    let emitter = Arc::new(EventEmitter::new(settings.clone(), 64));
+
+    let minted = mint_and_record_root(&audit, RUN_ID, WORKFLOW_ID, ARTIFACT, BRANCH, SNAPSHOT, 1)
+        .await
+        .expect("mint");
+    let admitted = admit_run(
+        &audit,
+        &minted.token,
+        two_step_definition(),
+        ARTIFACT,
+        BRANCH,
+        SNAPSHOT,
+    )
+    .await
+    .expect("admit");
+
+    let prompts = render_step_prompts(&settings, admitted.definition())
+        .await
+        .expect("prompts render");
+    let mut route_inputs = HashMap::new();
+    route_inputs.insert(
+        AGENT_TYPE.to_string(),
+        RouteInputs {
+            pin_tools: pin_tools(),
+            bind_gdd_identity: false,
+            extra_seed_files: Vec::new(),
+        },
+    );
+    let spawner = resolve_spawner(
+        &admitted,
+        SpawnerComposition {
+            settings: settings.clone(),
+            prompts,
+            audit,
+            policy_root: policy_root(),
+            run_root: format!("{base}/runs"),
+            route_inputs,
+            spawn_concurrency: 1,
+        },
+    )
+    .await
+    .expect("routes resolve");
+
+    let projection = WorkProjection::new(
+        open_work(&base).await,
+        settings.clone(),
+        Author::new("hylla-runtime").expect("author"),
+        RUN_ID,
+    );
+    let (report, _projection) = run_admitted_projected(
+        &admitted,
+        RunComposition {
+            spawner,
+            step_cache_root: PathBuf::from(format!("{base}/cache")),
+            step_concurrency: 1,
+            emitter: emitter.clone(),
+            hook_seed: 0,
+            retry: RetryPolicy::none(),
+        },
+        projection,
+        CancelToken::new(),
+    )
+    .await
+    .expect("run and projection succeed");
+    assert_eq!(report.status, RunStatus::Completed, "{:?}", report.error);
+
+    // A fresh handle: the rows must be durable, not held by the projection.
+    let work = open_work(&base).await;
+    let runs = head_ids(&work, WorkNodeKind::Run).await;
+    assert_eq!(runs.len(), 1, "exactly one run node: {runs:?}");
+    let cards = head_ids(&work, WorkNodeKind::Card).await;
+    assert_eq!(cards.len(), 2, "one card per step: {cards:?}");
+
+    for card in &cards {
+        let edges = work.edges_from(card).await.expect("card edges");
+        assert_eq!(
+            edges
+                .iter()
+                .filter(|e| e.kind == WorkEdgeKind::StepOf && e.to == runs[0])
+                .count(),
+            1,
+            "card {card} must carry one step_of edge to the run: {edges:?}"
+        );
+
+        let history = column_history(&work, card).await.expect("column history");
+        let columns: Vec<&str> = history.iter().map(|w| w.column.as_str()).collect();
+        assert_eq!(columns, ["ready", "running", "done"], "card {card} history");
+        for pair in history.windows(2) {
+            let (old, new) = (&pair[0], &pair[1]);
+            assert_eq!(
+                old.window.version_end,
+                Some(new.window.version_start),
+                "move {} -> {} on {card}: old window must close where the new opens",
+                old.column,
+                new.column
+            );
+        }
+        assert!(
+            history.last().expect("non-empty").window.is_open(),
+            "card {card}: the current column is the open window"
+        );
+        let current = work.node(card).await.expect("card at HEAD");
+        assert_eq!(current.body, "done", "HEAD reads the last column");
+    }
+}
+
+/// A lagging subscriber recovers every event from the durable log instead of skipping it.
+#[tokio::test]
+async fn lagged_subscriber_recovers_from_the_durable_log() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let base = tmp.path().to_str().expect("utf8").to_string();
+    let settings = SettingsDb::open(format!("{base}/settings.db").as_str())
+        .await
+        .expect("open settings.db");
+    // Capacity 1 against six events guarantees the receiver lags.
+    let emitter = EventEmitter::new(settings.clone(), 1);
+    let rx = emitter.subscribe();
+    let wf = Some(WORKFLOW_ID.to_string());
+    emitter
+        .emit_named(
+            "run_started",
+            Some(RUN_ID.into()),
+            wf.clone(),
+            None,
+            json!({}),
+        )
+        .await
+        .expect("emit");
+    for step in STEPS {
+        for name in ["step_scheduled", "step_started", "step_completed"] {
+            emitter
+                .emit_named(
+                    name,
+                    Some(RUN_ID.into()),
+                    wf.clone(),
+                    Some(step.into()),
+                    json!({}),
+                )
+                .await
+                .expect("emit");
+        }
+    }
+
+    let mut projection = WorkProjection::new(
+        open_work(&base).await,
+        settings.clone(),
+        Author::new("hylla-runtime").expect("author"),
+        RUN_ID,
+    );
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    done_tx.send(()).expect("signal done");
+    let lagged = projection
+        .follow(&emitter, rx, done_rx)
+        .await
+        .expect("follow recovers");
+    assert!(lagged > 0, "the receiver must actually have lagged");
+
+    let work = open_work(&base).await;
+    let cards = head_ids(&work, WorkNodeKind::Card).await;
+    assert_eq!(cards.len(), 2, "no step lost to the lag: {cards:?}");
+    for card in &cards {
+        let history = column_history(&work, card).await.expect("history");
+        let columns: Vec<&str> = history.iter().map(|w| w.column.as_str()).collect();
+        assert_eq!(columns, ["ready", "running", "done"], "card {card}");
+    }
+}
+
+/// A step-lifecycle event whose declaration names no column is refused by name.
+#[tokio::test]
+async fn step_event_without_declared_column_is_refused_by_name() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let base = tmp.path().to_str().expect("utf8").to_string();
+    let settings = SettingsDb::open(format!("{base}/settings.db").as_str())
+        .await
+        .expect("open settings.db");
+    let emitter = EventEmitter::new(settings.clone(), 16);
+    emitter
+        .declare_event("step_poked", EventScope::Step, None)
+        .await
+        .expect("declare");
+    let rx = emitter.subscribe();
+    emitter
+        .emit_named(
+            "step_poked",
+            Some(RUN_ID.into()),
+            None,
+            Some("first".into()),
+            json!({}),
+        )
+        .await
+        .expect("emit");
+
+    let mut projection = WorkProjection::new(
+        open_work(&base).await,
+        settings,
+        Author::new("hylla-runtime").expect("author"),
+        RUN_ID,
+    );
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    done_tx.send(()).expect("signal done");
+    let err = projection
+        .follow(&emitter, rx, done_rx)
+        .await
+        .expect_err("undeclared column must refuse");
+    assert!(
+        matches!(&err, ProjectionError::NoDeclaredColumn { event } if event == "step_poked"),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("step_poked"), "{err}");
+}

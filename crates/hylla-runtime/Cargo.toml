@@ -42,6 +42,14 @@ sha2 = { workspace = true }
 serde_json = { workspace = true }
 # capability token. v4 draws 122 bits from a CSPRNG; the token is never the run id.
 uuid = { workspace = true }
+# the work graph a run projects into; its versioned rows are written through the storage port.
+hylla-work = { path = "../hylla-work" }
+hylla-model = { path = "../hylla-model" }
+hylla-storage = { path = "../hylla-storage" }
+# the projection must name broadcast `Lagged` to recover from it, and runs beside the engine.
+tokio = { workspace = true }
+# storage reads are streams.
+futures = { workspace = true }
 
 [dev-dependencies]
 # The round-trip lock drives the REAL `RunDir::seed()` (async, tokio::fs) and the REAL
@@ -53,6 +61,8 @@ pretty_assertions = { workspace = true }
 # a REAL on-disk audit db is the only admissible evidence for the persisted-mint lock;
 # in-memory would not prove the row survives a reopen.
 tempfile = { workspace = true }
+# names the concrete work-graph storage a test opens.
+hylla-storage-libsql = { path = "../hylla-storage-libsql" }
 
 [lints]
 workspace = true
