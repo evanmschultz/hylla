@@ -1,6 +1,6 @@
 /**
- * Cursor-polling driver for the durable workflow-event log — the live feed the
- * kanban board (K8) rests on. WHY a framework-free {@link WorkflowEventPoller}
+ * Cursor-polling driver for the durable workflow-event log — the feed the
+ * kanban run selector derives run status from. WHY a framework-free {@link WorkflowEventPoller}
  * core wrapped by the {@link useWorkflowEvents} hook (mirrors `useSearch`'s
  * extracted `SearchRunner`): the poll loop + cursor advance + single-in-flight
  * guard is the load-bearing part and must be unit-testable in vitest's node env
@@ -20,8 +20,8 @@
 
 import type { WorkflowEvent } from "@/lib/hylla";
 import { createHyllaClient, type HyllaClient } from "@/lib/hylla";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { type Board, deriveRuns, foldBoard, type RunSummary } from "./board";
+import { useEffect, useRef, useState } from "react";
+import { deriveRuns, type RunSummary } from "./board";
 
 /** Poll cadence (ms). One place to tune + inject in tests. ~1s = live enough for
  * a kanban board, cheap enough against a durable append-only log. */
@@ -107,14 +107,6 @@ export class WorkflowEventPoller {
     this.onState(this.state);
   }
 
-  /** The kanban {@link Board} for ONE run — {@link foldBoard} over the run-scoped
-   * slice of the accumulated log. Pre-scoped by construction (board.rs:114-117):
-   * `step_key` only collides across runs, so filtering by `run_id` first keeps
-   * the fold single-run (never cross-run corruption). */
-  boardFor(runId: string): Board {
-    return foldBoard(this.events.filter((e) => e.run_id === runId));
-  }
-
   /**
    * Begin polling. Idempotent: a live timer makes a repeat call a no-op, so the
    * StrictMode double-mount cannot spawn a second loop. Fires one poll
@@ -190,13 +182,6 @@ export class WorkflowEventPoller {
   }
 }
 
-/** What {@link useWorkflowEvents} returns: the live {@link WorkflowEventsState}
- * spread flat plus a board accessor bound to that exact React event snapshot. */
-export interface UseWorkflowEvents extends WorkflowEventsState {
-  /** The kanban board for one run, folded from the run-scoped event slice. */
-  boardFor: (runId: string) => Board;
-}
-
 /**
  * React bridge over {@link WorkflowEventPoller}. Owns ONE poller for the
  * component's lifetime (lazy ref init — never re-created on render, so a poll
@@ -211,7 +196,7 @@ export interface UseWorkflowEvents extends WorkflowEventsState {
 export function useWorkflowEvents(
   client?: HyllaClient,
   intervalMs?: number,
-): UseWorkflowEvents {
+): WorkflowEventsState {
   const [state, setState] = useState<WorkflowEventsState>(
     INITIAL_WORKFLOW_EVENTS_STATE,
   );
@@ -230,15 +215,5 @@ export function useWorkflowEvents(
     return () => poller.stop();
   }, [poller]);
 
-  // Fold the React-owned snapshot, not the poller's mutable private buffer.
-  // `state.events` is replaced only when a successful poll appends rows, so the
-  // callback identity is the precise invalidation token for downstream board
-  // memos while idle/error-only renders retain the same callback.
-  const boardFor = useCallback(
-    (runId: string) =>
-      foldBoard(state.events.filter((event) => event.run_id === runId)),
-    [state.events],
-  );
-
-  return { ...state, boardFor };
+  return state;
 }

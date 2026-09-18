@@ -650,6 +650,7 @@ pub fn run() {
             settings_cmds::hylla_model_settings_upsert,
             settings_cmds::hylla_model_settings_delete,
             settings_cmds::hylla_workflow_events,
+            settings_cmds::hylla_kanban_board,
             settings_cmds::hylla_workflow_upsert,
             settings_cmds::hylla_workflow_list,
             settings_cmds::hylla_workflow_get,

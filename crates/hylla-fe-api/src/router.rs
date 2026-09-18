@@ -13,6 +13,8 @@
 //! never persists as a trust decision).
 
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
@@ -30,14 +32,16 @@ use hylla_settings::{
     NodeTypeGranularity, OutputMode, ProfileName, PromptTemplate, SettingsDb, SettingsError,
     TrustDecision, TrustKind, model_setting_key, strip_model_setting_prefix,
 };
-use hylla_storage::GraphHead;
+use hylla_storage::{GraphHead, Storage};
+use hylla_work::WorkGraph;
 use hylla_workflow::{ValidationError, WorkflowDefinition, WorkflowPersistError};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::{
     ArtifactSummary, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest,
-    IngestSummary, NodeDetail, WorkflowEvent, WorkflowEventPage, parse_node_id,
+    IngestSummary, KanbanBoard, NodeDetail, WorkflowEvent, WorkflowEventPage, parse_node_id,
+    work_board::{KanbanBoardError, kanban_board},
 };
 
 /// Everything a handler reaches. Fields private: [`RouterState::new`] is the
@@ -63,6 +67,23 @@ pub struct RouterState {
     /// minimal-correct; reads stay fully concurrent (plain SELECTs open no txn,
     /// so read+write never trips the guard).
     write_lock: Arc<Mutex<()>>,
+    /// The work graph the board is read from; erased so this table stays
+    /// adapter-free while the host chooses the storage.
+    work: Arc<dyn BoardSource>,
+}
+
+type BoardFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<KanbanBoard, KanbanBoardError>> + Send + 'a>>;
+
+/// A work graph the board can be read from, whatever its storage.
+trait BoardSource: Send + Sync {
+    fn board<'a>(&'a self, settings: &'a SettingsDb) -> BoardFuture<'a>;
+}
+
+impl<S: Storage + 'static> BoardSource for WorkGraph<S> {
+    fn board<'a>(&'a self, settings: &'a SettingsDb) -> BoardFuture<'a> {
+        Box::pin(kanban_board(self, settings))
+    }
 }
 
 /// Why a [`RouterState`] could not be built.
@@ -78,9 +99,14 @@ pub enum RouterStateError {
 }
 
 impl RouterState {
-    /// Binds `api` and `settings`, capturing the `updated_at` donor from the
-    /// first harness row. An empty harness table is a typed refusal.
-    pub async fn new(api: Arc<dyn FeApi>, settings: SettingsDb) -> Result<Self, RouterStateError> {
+    /// Binds `api`, `settings` and the `work` graph the board reads, capturing
+    /// the `updated_at` donor from the first harness row. An empty harness table
+    /// is a typed refusal.
+    pub async fn new<S: Storage + 'static>(
+        api: Arc<dyn FeApi>,
+        settings: SettingsDb,
+        work: WorkGraph<S>,
+    ) -> Result<Self, RouterStateError> {
         let donor = settings
             .harness_list(Some(1))
             .await?
@@ -93,6 +119,7 @@ impl RouterState {
             settings: Arc::new(settings),
             harness_ts_donor: Arc::new(donor),
             write_lock: Arc::new(Mutex::new(())),
+            work: Arc::new(work),
         })
     }
 }
@@ -137,6 +164,7 @@ pub fn router(state: RouterState) -> Router {
         .route("/workflow", get(workflow_list).post(workflow_upsert))
         .route("/workflow_def", get(workflow_get))
         .route("/workflow_events", get(workflow_events))
+        .route("/kanban_board", get(kanban_board_route))
         .with_state(state)
 }
 
@@ -269,6 +297,7 @@ fn event_row_to_wire(row: EventRow) -> WorkflowEvent {
         step_key: row.step_key,
         name: row.name,
         payload: row.payload,
+        caused_by: row.caused_by,
     }
 }
 
@@ -306,6 +335,14 @@ async fn workflow_events(
     )
     .await?;
     Ok(Json(page))
+}
+
+/// `GET /kanban_board`: the board read from the work graph, columns from the
+/// declaration in declared order.
+async fn kanban_board_route(
+    State(state): State<RouterState>,
+) -> Result<Json<KanbanBoard>, SettingsHttpError> {
+    Ok(Json(state.work.board(&state.settings).await?))
 }
 
 /// `POST /ingest`: runs a code-only ingest synchronously and returns its
@@ -347,11 +384,25 @@ enum SettingsHttpError {
     Conflict(String),
     /// A typed `hylla-settings` failure; status derived per-variant.
     Settings(SettingsError),
+    /// A work-graph read failed on a row or store no request supplied → 500.
+    Internal(String),
 }
 
 impl From<SettingsError> for SettingsHttpError {
     fn from(e: SettingsError) -> Self {
         SettingsHttpError::Settings(e)
+    }
+}
+
+impl From<KanbanBoardError> for SettingsHttpError {
+    fn from(e: KanbanBoardError) -> Self {
+        match e {
+            KanbanBoardError::Settings(e) => SettingsHttpError::Settings(e),
+            other @ (KanbanBoardError::Corrupt { .. }
+            | KanbanBoardError::Work(_)
+            | KanbanBoardError::Storage(_)
+            | KanbanBoardError::Model(_)) => SettingsHttpError::Internal(other.to_string()),
+        }
     }
 }
 
@@ -365,6 +416,7 @@ impl IntoResponse for SettingsHttpError {
             SettingsHttpError::Bad(m) => (StatusCode::BAD_REQUEST, m),
             SettingsHttpError::NotFound(m) => (StatusCode::NOT_FOUND, m),
             SettingsHttpError::Conflict(m) => (StatusCode::CONFLICT, m),
+            SettingsHttpError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
             SettingsHttpError::Settings(e) => {
                 let status = match &e {
                     SettingsError::RelativeTrustPath { .. }
@@ -1425,6 +1477,45 @@ mod tests {
 
     use crate::LiveFeApi;
 
+    async fn empty_work() -> WorkGraph<LibsqlStorage> {
+        WorkGraph::from_storage(LibsqlStorage::open_in_memory().await.expect("work"))
+            .await
+            .expect("work schema")
+    }
+
+    /// `GET /kanban_board` serves the work-graph read with declared columns.
+    #[tokio::test]
+    async fn kanban_board_route_serves_declared_columns() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        settings
+            .vocab_column_declare("triage", 1)
+            .await
+            .expect("col");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state"),
+        );
+        let request = axum::http::Request::get("/kanban_board")
+            .body(Body::empty())
+            .expect("request");
+        let response = oneshot(app, request).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let board: KanbanBoard = serde_json::from_slice(&bytes).expect("board json");
+        let names: Vec<&str> = board.columns.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"triage"), "{names:?}");
+    }
+
     /// Drives a service to completion for ONE request: `poll_ready` then
     /// `call`. `tower::ServiceExt::oneshot` semantics without a `tower` edge —
     /// `axum::ServiceExt` has `Service` as its supertrait, so the bound alone
@@ -1465,7 +1556,11 @@ mod tests {
             .seed_default_harness_profiles()
             .await
             .expect("seed");
-        let app = router(RouterState::new(api, settings).await.expect("state"));
+        let app = router(
+            RouterState::new(api, settings, empty_work().await)
+                .await
+                .expect("state"),
+        );
 
         let request = axum::http::Request::get("/artifacts")
             .body(Body::empty())
@@ -1492,7 +1587,7 @@ mod tests {
         )));
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         assert!(matches!(
-            RouterState::new(api, settings).await,
+            RouterState::new(api, settings, empty_work().await).await,
             Err(RouterStateError::NoHarnessProfile)
         ));
     }
@@ -1721,6 +1816,7 @@ mod tests {
             settings: Arc::new(db),
             harness_ts_donor: Arc::new(donor),
             write_lock: Arc::new(Mutex::new(())),
+            work: Arc::new(empty_work().await),
         };
         let delete_claude = || {
             harness_delete(
@@ -1806,6 +1902,7 @@ mod tests {
             settings: Arc::new(db),
             harness_ts_donor: Arc::new(donor),
             write_lock: Arc::new(Mutex::new(())),
+            work: Arc::new(empty_work().await),
         };
         let delete_profile = || {
             harness_delete(
@@ -2230,7 +2327,9 @@ mod tests {
         let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
             LibsqlStorage::open_in_memory().await.expect("corpus"),
         )));
-        RouterState::new(api, db).await.expect("state")
+        RouterState::new(api, db, empty_work().await)
+            .await
+            .expect("state")
     }
 
     /// Reads a handler response's `{"error":...}` / JSON body as text.

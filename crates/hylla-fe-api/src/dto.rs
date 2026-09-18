@@ -482,6 +482,61 @@ pub struct WorkflowEvent {
     /// Per-event JSON payload — a real JSON value, never a double-encoded
     /// string.
     pub payload: serde_json::Value,
+    /// Id of the event that caused this one; `None` for an event nothing caused.
+    /// The durable join is what answers "why did this run", which ordering cannot.
+    pub caused_by: Option<String>,
+}
+
+/// The kanban board: a projection of the work graph, with columns taken from
+/// the declared vocabulary in declared order (DL-312, DL-336).
+///
+/// A card whose column is not in `columns` is still listed, never dropped: the
+/// viewer must surface the mismatch loudly.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanBoard {
+    /// Declared columns, ascending by declared position.
+    pub columns: Vec<KanbanColumn>,
+    /// Every run node at HEAD, ordered by run id.
+    pub runs: Vec<KanbanRun>,
+    /// Every card at HEAD, ordered by run id then step key.
+    pub cards: Vec<KanbanCard>,
+}
+
+/// One declared board column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanColumn {
+    /// Column name as declared.
+    pub name: String,
+    /// Declared display position.
+    pub position: i64,
+}
+
+/// One run node of the work graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanRun {
+    /// Work-graph node id.
+    pub id: String,
+    /// The workflow run id the event log carries.
+    pub run_id: String,
+    /// Owning workflow id; empty when the run's first event named none.
+    pub workflow: String,
+}
+
+/// One card of the work graph at its current column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KanbanCard {
+    /// Work-graph node id.
+    pub id: String,
+    /// The run this card is a step of.
+    pub run_id: String,
+    /// The step key the event log carries.
+    pub step_key: String,
+    /// The column the card's open window records.
+    pub column: String,
+    /// Comments on the card.
+    pub comments: u64,
+    /// Questions on the card that no answer answers.
+    pub open_questions: u64,
 }
 
 /// A page of [`WorkflowEvent`]s from the `events_after` cursor stream
@@ -539,6 +594,7 @@ mod tests {
             step_key: Some("root/a".into()),
             name: "step_completed".into(),
             payload: serde_json::json!({"nested": {"n": 1}, "arr": [true, null]}),
+            caused_by: Some("0190-0".into()),
         };
         let v = serde_json::to_value(&ev).expect("to_value");
         // The `payload` field is an OBJECT in the serialized form, never a

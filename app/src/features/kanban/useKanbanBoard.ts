@@ -1,0 +1,58 @@
+/**
+ * Polls the work-graph board DTO. The board is a full read (not a cursor), so
+ * each tick replaces it; a rejected poll keeps the last board and surfaces the
+ * error, cleared by the next success.
+ */
+
+import type { KanbanBoard } from "@/lib/hylla";
+import { createHyllaClient, type HyllaClient } from "@/lib/hylla";
+import { useEffect, useRef, useState } from "react";
+import { POLL_INTERVAL_MS } from "./useWorkflowEvents";
+
+export interface KanbanBoardState {
+  board: KanbanBoard | null;
+  error: string | null;
+}
+
+export function useKanbanBoard(
+  client?: HyllaClient,
+  intervalMs: number = POLL_INTERVAL_MS,
+): KanbanBoardState {
+  const [state, setState] = useState<KanbanBoardState>({
+    board: null,
+    error: null,
+  });
+  const clientRef = useRef<HyllaClient | null>(null);
+  if (clientRef.current === null) clientRef.current = client ?? createHyllaClient();
+  const seam = clientRef.current;
+
+  useEffect(() => {
+    let live = true;
+    // One fetch at a time: a slow read must not stack overlapping requests.
+    let inFlight = false;
+    const poll = async (): Promise<void> => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const board = await seam.kanbanBoard();
+        if (live) setState({ board, error: null });
+      } catch (err) {
+        if (live)
+          setState((prev) => ({
+            board: prev.board,
+            error: err instanceof Error ? err.message : String(err),
+          }));
+      } finally {
+        inFlight = false;
+      }
+    };
+    void poll();
+    const timer = setInterval(() => void poll(), intervalMs);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [seam, intervalMs]);
+
+  return state;
+}

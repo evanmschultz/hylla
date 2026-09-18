@@ -18,7 +18,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use hylla_config::{models, resolve_data_dirs, Cascade, Layer};
 use hylla_fe_api::{
     resolve_content_embedding_runtime, ArtifactSummary, EnrichmentCoverage, FeApi, FeError,
-    GraphView, GraphViewQuery, IngestRequest, IngestSummary, LiveFeApi, NodeDetail,
+    GraphView, GraphViewQuery, IngestRequest, IngestSummary, LiveFeApi, NodeDetail, WorkGraph,
     EMBED_CONTENT_ALGO,
 };
 use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit, SearchQuery};
@@ -48,9 +48,16 @@ pub struct HyllaState {
     /// and `harness_upsert` overwrites `updated_at = now()` regardless — any
     /// real value is correct. Mirrors the devserver's `harness_ts_donor`.
     harness_ts_donor: HarnessProfile,
+    /// The work graph at the resolved `work.db`; the kanban board reads it.
+    work: WorkGraph<LibsqlStorage>,
 }
 
 impl HyllaState {
+    /// Borrows the work graph the kanban board is read from.
+    pub(crate) fn work(&self) -> &WorkGraph<LibsqlStorage> {
+        &self.work
+    }
+
     /// Borrows the open `settings.db` handle. The trust authority surface
     /// ([`crate::trust`]) gates GDD/edit trust decisions through it; the
     /// settings commands ([`crate::settings_cmds`]) drive harness/prompt CRUD
@@ -366,6 +373,7 @@ async fn build_state_from(
     // Open + migrate `settings.db` at the same persistent root; held for life.
     let settings = SettingsDb::open(&dirs.settings_db.path).await?;
     let harness_ts_donor = seed_and_capture_donor(&settings).await?;
+    let work = WorkGraph::open(&dirs, cascade).await?;
 
     // Same cascade, same width the index was rendered at, and the SHARED
     // resolver reached through the fe-api seam — this shell never gains a
@@ -404,6 +412,7 @@ async fn build_state_from(
         api,
         settings,
         harness_ts_donor,
+        work,
     })
 }
 
@@ -529,6 +538,9 @@ mod tests {
                 api,
                 settings,
                 harness_ts_donor,
+                work: WorkGraph::from_storage(LibsqlStorage::open_in_memory().await.expect("work"))
+                    .await
+                    .expect("work schema"),
             },
             storage,
         )

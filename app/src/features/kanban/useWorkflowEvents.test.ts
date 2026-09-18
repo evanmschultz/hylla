@@ -124,13 +124,13 @@ vi.mock("react", async (importOriginal) => {
 
 /**
  * Locks the framework-free {@link WorkflowEventPoller} core (node env; no DOM) —
- * the cursor poll loop, single-in-flight guard, error retention, and run-scoped
- * fold the kanban board rests on. A stub {@link HyllaClient.workflowEvents} at
+ * the cursor poll loop, single-in-flight guard, and error retention the kanban
+ * run selector rests on. A stub {@link HyllaClient.workflowEvents} at
  * the FE seam (legit FE mock policy — swappable API seam) lets fake timers +
  * deferred promises drive every ordering deterministically.
  *
  * Falsifier targets: duplicate-event double-count, cursor reset on error, leaked
- * interval, cross-run step_key bleed, concurrent double-fetch on strict mount.
+ * interval, concurrent double-fetch on strict mount.
  */
 
 const INTERVAL = 1000;
@@ -146,6 +146,7 @@ function ev(id: string, over: Partial<WorkflowEvent> = {}): WorkflowEvent {
     step_key: "s",
     name: "step_started" as WorkflowEventName,
     payload: null,
+    caused_by: null,
     ...over,
   };
 }
@@ -309,41 +310,7 @@ describe("WorkflowEventPoller StrictMode double-mount", () => {
   });
 });
 
-describe("WorkflowEventPoller run-scoped board fold", () => {
-  beforeEach(() => vi.useFakeTimers());
-  afterEach(() => vi.useRealTimers());
-
-  it("boardFor folds ONLY the target run's slice (never cross-run step_key bleed)", async () => {
-    const { client, resolveNext } = stubClient();
-    let last: WorkflowEventsState = INITIAL_WORKFLOW_EVENTS_STATE;
-    const poller = new WorkflowEventPoller(client, (s) => (last = s), INTERVAL);
-
-    poller.start();
-    // Two runs share step_key "s": runA completes it, runB fails it. A cross-run
-    // fold would collide them; run-scoped fold keeps each in its own column.
-    resolveNext(
-      pageOf([
-        ev("1", {
-          run_id: "a",
-          step_key: "s",
-          name: "step_completed" as WorkflowEventName,
-        }),
-        ev("2", {
-          run_id: "b",
-          step_key: "s",
-          name: "step_failed" as WorkflowEventName,
-        }),
-      ]),
-    );
-    await flush();
-
-    expect(poller.boardFor("a").columns.get("s")).toBe("done");
-    expect(poller.boardFor("b").columns.get("s")).toBe("failed");
-    expect(last.runs.map((r) => r.runId).sort()).toEqual(["a", "b"]);
-  });
-});
-
-describe("useWorkflowEvents board snapshot invalidation", () => {
+describe("useWorkflowEvents run status snapshot", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     hookHarness.cleanup();
@@ -367,16 +334,19 @@ describe("useWorkflowEvents board snapshot invalidation", () => {
     await flush();
 
     feed = render();
-    const firstBoardFor = feed.boardFor;
-    expect(firstBoardFor(selectedRunId).columns.get("s")).toBe("running");
+    expect(feed.runs.map((run) => run.status)).toEqual(["running"]);
 
     vi.advanceTimersByTime(INTERVAL);
-    resolveNext(pageOf([ev("2", { name: "step_completed" })]));
+    resolveNext(
+      pageOf([
+        ev("2", { name: "workflow_completed", step_key: null, caused_by: "1" }),
+      ]),
+    );
     await flush();
 
     feed = render();
     expect(feed.runs.map((run) => run.runId)).toEqual([selectedRunId]);
-    expect(feed.boardFor).not.toBe(firstBoardFor);
-    expect(feed.boardFor(selectedRunId).columns.get("s")).toBe("done");
+    expect(feed.runs.map((run) => run.status)).toEqual(["completed"]);
+    expect(feed.events.map((e) => e.caused_by)).toEqual([null, "1"]);
   });
 });

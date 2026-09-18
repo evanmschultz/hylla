@@ -1,0 +1,369 @@
+//! The kanban board as a read of the work graph (DL-336) with columns from the
+//! declared vocabulary (DL-312).
+//!
+//! Nothing here names a column: the declaration supplies them in order, and a
+//! card whose column the declaration lacks is returned as-is so the viewer can
+//! fail loud on it instead of the read hiding it.
+
+use std::collections::BTreeMap;
+
+use futures::TryStreamExt;
+use hylla_model::{ArtifactRef, EdgeQuery, ModelError, Node, NodeId, NodeQuery, Scope};
+use hylla_settings::{SettingsDb, SettingsError};
+use hylla_storage::{Storage, StorageError};
+use hylla_work::{WorkEdgeKind, WorkError, WorkGraph, WorkNodeKind};
+
+use crate::dto::{KanbanBoard, KanbanCard, KanbanColumn, KanbanRun};
+
+/// The scope `hylla-work` writes every node under. Restated because the crate
+/// keeps it private; a mismatch reads as an empty board, which the named test
+/// seeding through `WorkGraph::create` refutes.
+const WORK_ARTIFACT_ID: &str = "hylla.work";
+const WORK_BRANCH: &str = "main";
+
+/// Why the board could not be read. Every refusal names the row it refused.
+#[derive(Debug, thiserror::Error)]
+pub enum KanbanBoardError {
+    /// A work row does not have the shape the runtime projection writes.
+    #[error("work row {id} is not a well-formed board row: {reason}")]
+    Corrupt {
+        /// Offending row.
+        id: String,
+        /// What was wrong.
+        reason: String,
+    },
+    /// Reading the declared column vocabulary failed.
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
+    /// Work-graph failure.
+    #[error(transparent)]
+    Work(#[from] WorkError),
+    /// Storage failure.
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+    /// Scope construction failure.
+    #[error(transparent)]
+    Model(#[from] ModelError),
+}
+
+fn corrupt(id: &NodeId, reason: impl Into<String>) -> KanbanBoardError {
+    KanbanBoardError::Corrupt {
+        id: id.as_str().to_owned(),
+        reason: reason.into(),
+    }
+}
+
+/// Inverse of the projection's key escaping. An escape it did not write is
+/// corruption, never passed through.
+fn unescape(id: &NodeId, raw: &str) -> Result<String, KanbanBoardError> {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        let code = rest.get(at + 1..at + 3);
+        out.push(match code {
+            Some("25") => '%',
+            Some("2F") => '/',
+            Some("3A") => ':',
+            _ => return Err(corrupt(id, format!("unknown escape in key {raw:?}"))),
+        });
+        rest = &rest[at + 3..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+async fn head_rows<S: Storage>(
+    work: &WorkGraph<S>,
+    scope: &Scope,
+    kind: WorkNodeKind,
+) -> Result<Vec<Node>, KanbanBoardError> {
+    // No snapshot predicate: HEAD, so only each card's open window, which is its
+    // current column.
+    Ok(work
+        .storage()
+        .nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            kinds: vec![kind.as_str().into()],
+            ..NodeQuery::default()
+        })
+        .try_collect()
+        .await?)
+}
+
+/// Counts `(comments, open questions)` on `card`.
+async fn card_annotations<S: Storage>(
+    work: &WorkGraph<S>,
+    scope: &Scope,
+    card: &NodeId,
+) -> Result<(u64, u64), KanbanBoardError> {
+    let mut comments = 0;
+    let mut open_questions = 0;
+    for from in incoming(work, scope, card, WorkEdgeKind::On).await? {
+        // An outcome is also `on` a card and counts as neither.
+        let kind = work.node(&from).await?.kind;
+        if kind == WorkNodeKind::Comment {
+            comments += 1;
+        } else if kind == WorkNodeKind::Question
+            && incoming(work, scope, &from, WorkEdgeKind::Answers)
+                .await?
+                .is_empty()
+        {
+            open_questions += 1;
+        }
+    }
+    Ok((comments, open_questions))
+}
+
+async fn incoming<S: Storage>(
+    work: &WorkGraph<S>,
+    scope: &Scope,
+    to: &NodeId,
+    kind: WorkEdgeKind,
+) -> Result<Vec<NodeId>, KanbanBoardError> {
+    Ok(work
+        .storage()
+        .edges(EdgeQuery {
+            scope: Some(scope.clone()),
+            to: Some(to.clone()),
+            ..EdgeQuery::default()
+        })
+        .try_filter(|e| std::future::ready(e.relation_kind.as_deref() == Some(kind.as_str())))
+        .map_ok(|e| e.from)
+        .try_collect()
+        .await?)
+}
+
+/// The board DTO: declared columns in declared order, every run and card at
+/// HEAD. Fully drained; nothing is capped.
+///
+/// # Errors
+/// A settings or storage failure, or a card with no run, a key the projection
+/// did not write, or a run key disagreeing with its card's key.
+pub async fn kanban_board<S: Storage>(
+    work: &WorkGraph<S>,
+    settings: &SettingsDb,
+) -> Result<KanbanBoard, KanbanBoardError> {
+    let columns = settings
+        .vocab_column_list(None)
+        .await?
+        .items
+        .into_iter()
+        .map(|c| KanbanColumn {
+            name: c.name,
+            position: c.position,
+        })
+        .collect();
+
+    let scope = Scope::Artifact(ArtifactRef::new(WORK_ARTIFACT_ID, WORK_BRANCH)?);
+
+    // node id → (escaped key, run DTO)
+    let mut runs: BTreeMap<NodeId, (String, KanbanRun)> = BTreeMap::new();
+    for row in head_rows(work, &scope, WorkNodeKind::Run).await? {
+        let id = row.core.id.clone();
+        let key = row.core.name.to_string();
+        let run = KanbanRun {
+            id: id.as_str().to_owned(),
+            run_id: unescape(&id, &key)?,
+            workflow: work.node(&id).await?.body,
+        };
+        runs.insert(id, (key, run));
+    }
+
+    let mut cards = Vec::new();
+    for row in head_rows(work, &scope, WorkNodeKind::Card).await? {
+        let id = row.core.id.clone();
+        let column = work.node(&id).await?.body;
+        let run_node = work
+            .edges_from(&id)
+            .await?
+            .into_iter()
+            .find(|e| e.kind == WorkEdgeKind::StepOf)
+            .map(|e| e.to)
+            .ok_or_else(|| corrupt(&id, "card carries no step_of edge"))?;
+        let (run_key, run) = runs
+            .get(&run_node)
+            .ok_or_else(|| corrupt(&id, format!("step_of names {run_node}, not a run at HEAD")))?;
+        let key = row.core.name.to_string();
+        let step = key
+            .strip_prefix(run_key.as_str())
+            .and_then(|s| s.strip_prefix(':'))
+            .ok_or_else(|| corrupt(&id, format!("key {key:?} is not under run key {run_key:?}")))?;
+        let (comments, open_questions) = card_annotations(work, &scope, &id).await?;
+        cards.push(KanbanCard {
+            id: id.as_str().to_owned(),
+            run_id: run.run_id.clone(),
+            step_key: unescape(&id, step)?,
+            column,
+            comments,
+            open_questions,
+        });
+    }
+    cards.sort_by(|a, b| (&a.run_id, &a.step_key).cmp(&(&b.run_id, &b.step_key)));
+
+    let mut runs: Vec<KanbanRun> = runs.into_values().map(|(_, run)| run).collect();
+    runs.sort_by(|a, b| a.run_id.cmp(&b.run_id));
+    Ok(KanbanBoard {
+        columns,
+        runs,
+        cards,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_work::{Author, NewWorkNode};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    async fn work() -> WorkGraph<LibsqlStorage> {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        WorkGraph::from_storage(storage).await.expect("schema")
+    }
+
+    fn node(kind: WorkNodeKind, key: &str, body: &str) -> NewWorkNode {
+        NewWorkNode {
+            kind,
+            key: key.to_owned(),
+            author: Author::new("board-test").expect("author"),
+            body: body.to_owned(),
+        }
+    }
+
+    /// THE NAMED TEST: a declared column no compiled list ever named reaches the
+    /// DTO in declared order, holding both of its cards.
+    #[tokio::test]
+    async fn board_lists_declared_column_in_declared_order_with_its_cards() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        // Declared out of name order, and after the shipped seed columns, so
+        // position, not name or insertion, must decide.
+        settings
+            .vocab_column_declare("shipped", 1030)
+            .await
+            .unwrap();
+        settings.vocab_column_declare("triage", 1010).await.unwrap();
+        settings.vocab_column_declare("intake", 1000).await.unwrap();
+
+        let work = work().await;
+        let run = work
+            .create(node(WorkNodeKind::Run, "run%2F1", "wf-board"), &[])
+            .await
+            .expect("run");
+        for step in ["alpha", "beta%3Ab"] {
+            work.create(
+                node(WorkNodeKind::Card, &format!("run%2F1:{step}"), "triage"),
+                &[(WorkEdgeKind::StepOf, run.id.clone())],
+            )
+            .await
+            .expect("card");
+        }
+        let alpha = work.id_for(WorkNodeKind::Card, "run%2F1:alpha").unwrap();
+        work.create(
+            node(WorkNodeKind::Comment, "c1", "looks fine"),
+            &[(WorkEdgeKind::On, alpha.clone())],
+        )
+        .await
+        .unwrap();
+        let q = work
+            .create(
+                node(WorkNodeKind::Question, "q1", "why?"),
+                &[(WorkEdgeKind::On, alpha.clone())],
+            )
+            .await
+            .unwrap();
+        work.create(
+            node(WorkNodeKind::Question, "q2", "and?"),
+            &[(WorkEdgeKind::On, alpha.clone())],
+        )
+        .await
+        .unwrap();
+        work.create(
+            node(WorkNodeKind::Answer, "a1", "because"),
+            &[(WorkEdgeKind::Answers, q.id.clone())],
+        )
+        .await
+        .unwrap();
+
+        let board = kanban_board(&work, &settings).await.expect("board");
+
+        let names: Vec<&str> = board.columns.iter().map(|c| c.name.as_str()).collect();
+        assert!(
+            names.ends_with(&["intake", "triage", "shipped"]),
+            "declared order: {names:?}"
+        );
+        assert_eq!(
+            board.runs,
+            [KanbanRun {
+                id: run.id.as_str().to_owned(),
+                run_id: "run/1".into(),
+                workflow: "wf-board".into(),
+            }]
+        );
+        let in_triage: Vec<(&str, &str, u64, u64)> = board
+            .cards
+            .iter()
+            .filter(|c| c.column == "triage")
+            .map(|c| {
+                (
+                    c.run_id.as_str(),
+                    c.step_key.as_str(),
+                    c.comments,
+                    c.open_questions,
+                )
+            })
+            .collect();
+        assert_eq!(
+            in_triage,
+            [("run/1", "alpha", 1, 1), ("run/1", "beta:b", 0, 0)]
+        );
+    }
+
+    /// A card column absent from the declaration is returned, never dropped.
+    #[tokio::test]
+    async fn undeclared_card_column_is_returned_not_dropped() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings.vocab_column_declare("intake", 0).await.unwrap();
+        let work = work().await;
+        let run = work
+            .create(node(WorkNodeKind::Run, "r", "wf"), &[])
+            .await
+            .unwrap();
+        work.create(
+            node(WorkNodeKind::Card, "r:s", "limbo"),
+            &[(WorkEdgeKind::StepOf, run.id.clone())],
+        )
+        .await
+        .unwrap();
+        let board = kanban_board(&work, &settings).await.expect("board");
+        assert_eq!(board.cards.len(), 1);
+        assert_eq!(board.cards[0].column, "limbo");
+    }
+
+    /// A card with no run is refused by id, never shown orphaned.
+    #[tokio::test]
+    async fn card_without_run_is_refused_by_id() {
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        let work = work().await;
+        let card = work
+            .create(node(WorkNodeKind::Card, "r:s", "intake"), &[])
+            .await
+            .unwrap();
+        let err = kanban_board(&work, &settings)
+            .await
+            .expect_err("orphan card refused");
+        assert!(
+            matches!(&err, KanbanBoardError::Corrupt { id, .. } if id == card.id.as_str()),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn unescape_inverts_the_projection_escape_and_refuses_unknown() {
+        let id = crate::parse_node_id("hylla.work@main/card/x").expect("id");
+        assert_eq!(unescape(&id, "a%252Fb%2Fc%3Ad").unwrap(), "a%2Fb/c:d");
+        assert!(unescape(&id, "a%zz").is_err());
+        assert!(unescape(&id, "a%2").is_err());
+    }
+}
