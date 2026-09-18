@@ -82,10 +82,6 @@
           {
             "type": "command",
             "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/agent_record_reconcile.py\""
-          },
-          {
-            "type": "command",
-            "command": "python3 -B \"$CLAUDE_PROJECT_DIR/.claude/hooks/cascade_records_subagent_guard.py\""
           }
         ]
       }
