@@ -1,22 +1,30 @@
 mod agent_detect;
 mod da_filter;
+pub mod fanout;
 mod session;
 pub(crate) mod shell_init;
 
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, LazyLock, RwLock, Weak};
 use std::thread;
 
 use portable_pty::PtySize;
 use tauri::ipc::{Channel, Response};
 
 use crate::modules::workspace::{user_spawn_cwd_or_home, WorkspaceEnv, WorkspaceRegistry};
+use fanout::{Replay, Subscriber};
 use session::Session;
 
+type Sessions = Arc<RwLock<HashMap<u32, Arc<Session>>>>;
+
+/// Process-wide: the LAN server is started without a handle to Tauri's
+/// managed state, and one desktop owns every PTY this process spawns.
+static LIVE: LazyLock<Sessions> = LazyLock::new(Sessions::default);
+
 pub struct PtyState {
-    sessions: RwLock<HashMap<u32, Arc<Session>>>,
+    sessions: Sessions,
     // Starts at 1 so freshly-handed-out ids are never 0, which the frontend
     // sometimes treats as "unset". Increments monotonically; never reused.
     next_id: AtomicU32,
@@ -25,7 +33,7 @@ pub struct PtyState {
 impl Default for PtyState {
     fn default() -> Self {
         Self {
-            sessions: RwLock::new(HashMap::new()),
+            sessions: LIVE.clone(),
             next_id: AtomicU32::new(1),
         }
     }
@@ -110,29 +118,137 @@ pub fn pty_write(
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("pty_write: expected raw body".to_string());
     };
-    let session = state
-        .sessions
-        .read()
-        .unwrap()
-        .get(&id)
-        .cloned()
-        .ok_or_else(|| {
-            log::warn!("pty_write: unknown id={id}");
-            "no session".to_string()
-        })?;
+    write_by_id(&state.sessions, id, bytes)
+}
+
+fn write_by_id(sessions: &Sessions, id: u32, bytes: &[u8]) -> Result<(), String> {
+    let session = sessions.read().unwrap().get(&id).cloned().ok_or_else(|| {
+        log::warn!("pty_write: unknown id={id}");
+        "no session".to_string()
+    })?;
+    write_input(&session, bytes).map_err(|e| {
+        // EPIPE is expected if the child already exited.
+        log::debug!("pty_write id={id} failed: {e}");
+        e.to_string()
+    })
+}
+
+/// The ONE input path into a PTY: the desktop and a remote typist both land
+/// here, so the two can never diverge in how bytes reach the shell.
+fn write_input(session: &Session, bytes: &[u8]) -> std::io::Result<()> {
     // Bind to a local so the MutexGuard temporary drops before `session` —
     // see rustc note on tail-expression temporary drop order.
-    let result = session
-        .writer
-        .lock()
-        .unwrap()
-        .write_all(bytes)
-        .map_err(|e| {
-            // EPIPE is expected if the child already exited.
-            log::debug!("pty_write id={id} failed: {e}");
-            e.to_string()
-        });
+    let result = session.writer.lock().unwrap().write_all(bytes);
     result
+}
+
+fn size_of(session: &Session) -> Option<(u16, u16)> {
+    let size = session.master.lock().ok()?.get_size().ok()?;
+    Some((size.cols, size.rows))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct RemoteSessionInfo {
+    pub id: u32,
+    pub cols: u16,
+    pub rows: u16,
+    pub shell_pid: u32,
+}
+
+/// Sessions a remote viewer can attach to, sorted by id. One without a
+/// fanout has no second consumer to serve a viewer from, so it is withheld
+/// and the missing declaration named in the log.
+pub(crate) fn remote_sessions() -> Vec<RemoteSessionInfo> {
+    let mut out: Vec<RemoteSessionInfo> = Vec::new();
+    let mut unshared = 0usize;
+    for (&id, session) in LIVE.read().unwrap().iter() {
+        if session.fanout.is_none() {
+            unshared += 1;
+            continue;
+        }
+        let Some((cols, rows)) = size_of(session) else {
+            log::warn!("remote: session id={id} withheld, its size is unreadable");
+            continue;
+        };
+        out.push(RemoteSessionInfo {
+            id,
+            cols,
+            rows,
+            shell_pid: session.shell_pid,
+        });
+    }
+    if unshared > 0 {
+        log::warn!(
+            "remote: {unshared} session(s) withheld from the phone: declare {} and {} before opening a terminal to share it",
+            fanout::RING_BYTES_KEY,
+            fanout::BROADCAST_CHUNKS_KEY
+        );
+    }
+    out.sort_by_key(|s| s.id);
+    out
+}
+
+/// A remote viewer's hold on a session. Weak, so a phone that stays attached
+/// never keeps a closed desktop session (and its child) alive.
+#[derive(Clone)]
+pub(crate) struct RemoteSession {
+    id: u32,
+    session: Weak<Session>,
+}
+
+#[derive(Debug)]
+pub(crate) enum RemoteWriteError {
+    Gone,
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for RemoteWriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Gone => f.write_str("session closed"),
+            Self::Io(e) => write!(f, "pty write failed: {e}"),
+        }
+    }
+}
+
+impl RemoteSession {
+    pub(crate) fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// Blocking: the PTY writer is a std Mutex over a file descriptor.
+    pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), RemoteWriteError> {
+        let session = self.session.upgrade().ok_or(RemoteWriteError::Gone)?;
+        write_input(&session, bytes).map_err(RemoteWriteError::Io)
+    }
+
+    pub(crate) fn size(&self) -> Option<(u16, u16)> {
+        let session = self.session.upgrade()?;
+        size_of(&session)
+    }
+}
+
+pub(crate) struct RemoteAttach {
+    pub session: RemoteSession,
+    pub size: (u16, u16),
+    pub replay: Replay,
+    pub subscriber: Subscriber,
+}
+
+/// `None` for an id that is not live, not shared, or whose size is unreadable.
+pub(crate) fn remote_attach(id: u32) -> Option<RemoteAttach> {
+    let session = LIVE.read().unwrap().get(&id).cloned()?;
+    let (replay, subscriber) = session.fanout.as_ref()?.attach();
+    let size = size_of(&session)?;
+    Some(RemoteAttach {
+        session: RemoteSession {
+            id,
+            session: Arc::downgrade(&session),
+        },
+        size,
+        replay,
+        subscriber,
+    })
 }
 
 #[tauri::command]
@@ -300,6 +416,76 @@ pub fn pty_close_all(state: tauri::State<PtyState>) -> Result<usize, String> {
         log::info!("pty_close_all: reaped {count} orphaned session(s)");
     }
     Ok(count)
+}
+
+/// Spawns through the production `spawn_command` and registers the session
+/// where `pty_open` does, so a remote viewer reads what the real reader and
+/// flusher produced. Only the Tauri shell around it is left out.
+#[cfg(all(test, unix))]
+pub(crate) mod test_support {
+    use portable_pty::CommandBuilder;
+
+    use super::session::{spawn_command, SessionHost};
+    use super::*;
+
+    /// Unregisters and kills the child when dropped.
+    pub(crate) struct Spawned {
+        id: u32,
+        session: Arc<Session>,
+    }
+
+    impl Spawned {
+        pub(crate) fn alive(&self) -> bool {
+            !self.session.exited.load(Ordering::Acquire)
+        }
+    }
+
+    impl Drop for Spawned {
+        fn drop(&mut self) {
+            LIVE.write().unwrap().remove(&self.id);
+            // An already-exited child has nothing left to kill.
+            let _ = self.session.killer.lock().unwrap().kill();
+        }
+    }
+
+    pub(crate) fn spawn(id: u32, cmd: CommandBuilder, on_data: Channel<Response>) -> Spawned {
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(hylla_config::Layer::from_pairs(
+            [
+                ("HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES", "1048576"),
+                ("HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS", "256"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned())),
+        ));
+        let host = SessionHost {
+            on_agent: Box::new(|_| {}),
+            on_reaped: Box::new(move || {
+                LIVE.write().unwrap().remove(&id);
+            }),
+        };
+        let (session, _) = spawn_command(
+            id,
+            &cascade,
+            cmd,
+            PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+            host,
+            on_data,
+            Channel::new(|_| Ok(())),
+        )
+        .expect("the production spawn");
+        LIVE.write().unwrap().insert(id, session.clone());
+        Spawned { id, session }
+    }
+
+    pub(crate) fn desktop_write(id: u32, bytes: &[u8]) -> Result<(), String> {
+        write_by_id(&LIVE, id, bytes)
+    }
 }
 
 #[tauri::command]

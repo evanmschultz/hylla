@@ -1,0 +1,318 @@
+//! Second consumer of a session's filtered output, beside the desktop
+//! Channel: a bounded replay ring plus a broadcast, so a remote viewer can
+//! attach at any moment without a second PTY reader.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+
+use hylla_config::{Cascade, ConfigError};
+use tokio::sync::broadcast::{self, error::RecvError};
+
+/// Replay ring bound in bytes; absent = no fanout for new sessions.
+pub const RING_BYTES_KEY: &str = "remote_terminal.replay_ring_bytes";
+/// Chunks a subscriber may fall behind before it is resynced from the ring.
+pub const BROADCAST_CHUNKS_KEY: &str = "remote_terminal.broadcast_chunks";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FanoutLimits {
+    pub ring_bytes: usize,
+    pub broadcast_chunks: usize,
+}
+
+#[derive(Debug)]
+pub enum FanoutConfigError {
+    Config(ConfigError),
+    /// One bound without the other would leave the missing one compiled in.
+    Partial {
+        declared: &'static str,
+        missing: &'static str,
+    },
+    Zero {
+        key: &'static str,
+    },
+}
+
+impl fmt::Display for FanoutConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Config(e) => write!(f, "terminal fanout declaration unreadable: {e}"),
+            Self::Partial { declared, missing } => {
+                write!(f, "{declared} is declared but {missing} is not")
+            }
+            Self::Zero { key } => write!(f, "{key} = 0; it must be at least 1"),
+        }
+    }
+}
+
+impl std::error::Error for FanoutConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Config(e) => Some(e),
+            Self::Partial { .. } | Self::Zero { .. } => None,
+        }
+    }
+}
+
+impl FanoutLimits {
+    /// `Ok(None)` when neither bound is declared.
+    pub fn declared(cascade: &Cascade) -> Result<Option<Self>, FanoutConfigError> {
+        let read = |key: &'static str| {
+            let value = cascade
+                .resolve_optional::<usize>(key)
+                .map_err(FanoutConfigError::Config)?
+                .map(|r| r.value);
+            match value {
+                // tokio's broadcast::channel panics on 0, and a 0-byte ring
+                // would replay nothing while claiming a replay.
+                Some(0) => Err(FanoutConfigError::Zero { key }),
+                other => Ok(other),
+            }
+        };
+        match (read(RING_BYTES_KEY)?, read(BROADCAST_CHUNKS_KEY)?) {
+            (None, None) => Ok(None),
+            (Some(ring_bytes), Some(broadcast_chunks)) => Ok(Some(Self {
+                ring_bytes,
+                broadcast_chunks,
+            })),
+            (Some(_), None) => Err(FanoutConfigError::Partial {
+                declared: RING_BYTES_KEY,
+                missing: BROADCAST_CHUNKS_KEY,
+            }),
+            (None, Some(_)) => Err(FanoutConfigError::Partial {
+                declared: BROADCAST_CHUNKS_KEY,
+                missing: RING_BYTES_KEY,
+            }),
+        }
+    }
+}
+
+/// Bytes a viewer must render from a reset terminal before any live chunk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replay {
+    pub bytes: Vec<u8>,
+    /// The ring evicted output, so `bytes` is not the session's whole history.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Delivery {
+    Output(Arc<[u8]>),
+    /// The subscriber fell behind; discard what it rendered and replay this.
+    Resync(Replay),
+}
+
+struct Ring {
+    chunks: VecDeque<Arc<[u8]>>,
+    bytes: usize,
+    cap: usize,
+    truncated: bool,
+    tx: broadcast::Sender<Arc<[u8]>>,
+}
+
+impl Ring {
+    // Snapshot and subscribe under the caller's lock: a concurrent publish
+    // lands wholly in the snapshot or wholly in the receiver.
+    fn attach(&self) -> (Replay, broadcast::Receiver<Arc<[u8]>>) {
+        let mut bytes = Vec::with_capacity(self.bytes);
+        for chunk in &self.chunks {
+            bytes.extend_from_slice(chunk);
+        }
+        let replay = Replay {
+            bytes,
+            truncated: self.truncated,
+        };
+        (replay, self.tx.subscribe())
+    }
+}
+
+pub struct Fanout {
+    ring: Arc<Mutex<Ring>>,
+}
+
+// A panic elsewhere must not take terminal output down with it; the ring's
+// fields are only mutated in short sections that cannot panic midway.
+fn lock(ring: &Mutex<Ring>) -> MutexGuard<'_, Ring> {
+    ring.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Fanout {
+    pub fn new(limits: FanoutLimits) -> Self {
+        let (tx, _) = broadcast::channel(limits.broadcast_chunks);
+        Self {
+            ring: Arc::new(Mutex::new(Ring {
+                chunks: VecDeque::new(),
+                bytes: 0,
+                cap: limits.ring_bytes,
+                truncated: false,
+                tx,
+            })),
+        }
+    }
+
+    /// Never blocks on a subscriber: broadcast::Sender::send is synchronous
+    /// and overwrites the oldest slot instead of waiting.
+    pub fn publish(&self, chunk: &[u8]) {
+        if chunk.is_empty() {
+            return;
+        }
+        let chunk: Arc<[u8]> = Arc::from(chunk);
+        let mut ring = lock(&self.ring);
+        ring.bytes += chunk.len();
+        ring.chunks.push_back(chunk.clone());
+        // Whole-chunk eviction: slicing a chunk could split an escape sequence.
+        while ring.bytes > ring.cap {
+            let Some(old) = ring.chunks.pop_front() else {
+                break;
+            };
+            ring.bytes -= old.len();
+            ring.truncated = true;
+        }
+        // Err only means nobody is attached; the ring already holds the bytes.
+        let _ = ring.tx.send(chunk);
+    }
+
+    pub fn attach(&self) -> (Replay, Subscriber) {
+        let (replay, rx) = lock(&self.ring).attach();
+        let subscriber = Subscriber {
+            ring: Arc::downgrade(&self.ring),
+            rx,
+        };
+        (replay, subscriber)
+    }
+}
+
+/// Holds no strong reference, so a live viewer never keeps a dead session's
+/// channel open.
+pub struct Subscriber {
+    ring: Weak<Mutex<Ring>>,
+    rx: broadcast::Receiver<Arc<[u8]>>,
+}
+
+impl Subscriber {
+    /// `None` once the session's fanout is gone.
+    pub async fn recv(&mut self) -> Option<Delivery> {
+        match self.rx.recv().await {
+            Ok(chunk) => Some(Delivery::Output(chunk)),
+            Err(RecvError::Closed) => None,
+            Err(RecvError::Lagged(skipped)) => {
+                log::debug!("terminal fanout subscriber lagged {skipped} chunks; resyncing");
+                let ring = self.ring.upgrade()?;
+                let (replay, rx) = lock(&ring).attach();
+                self.rx = rx;
+                Some(Delivery::Resync(replay))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hylla_config::Layer;
+
+    fn limits(ring_bytes: usize, broadcast_chunks: usize) -> FanoutLimits {
+        FanoutLimits {
+            ring_bytes,
+            broadcast_chunks,
+        }
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime")
+    }
+
+    fn cascade(pairs: &[(&str, &str)]) -> Cascade {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::from_pairs(
+            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())),
+        ));
+        cascade
+    }
+
+    #[test]
+    fn fanout_attach_between_publishes_splits_replay_and_live() {
+        let fanout = Fanout::new(limits(1024, 8));
+        fanout.publish(b"first");
+        let (replay, mut sub) = fanout.attach();
+        fanout.publish(b"second");
+        assert_eq!(
+            replay,
+            Replay {
+                bytes: b"first".to_vec(),
+                truncated: false
+            }
+        );
+        let next = runtime().block_on(sub.recv());
+        assert_eq!(next, Some(Delivery::Output(Arc::from(&b"second"[..]))));
+    }
+
+    #[test]
+    fn fanout_ring_bound_marks_replay_truncated() {
+        let fanout = Fanout::new(limits(64, 8));
+        for i in 0..10u8 {
+            fanout.publish(&[i; 16]);
+        }
+        let (replay, _sub) = fanout.attach();
+        let tail: Vec<u8> = (6..10u8).flat_map(|i| [i; 16]).collect();
+        assert_eq!(
+            replay,
+            Replay {
+                bytes: tail,
+                truncated: true
+            }
+        );
+    }
+
+    #[test]
+    fn fanout_subscriber_ends_when_fanout_drops() {
+        let fanout = Fanout::new(limits(64, 2));
+        let (_, mut sub) = fanout.attach();
+        for i in 0..5u8 {
+            fanout.publish(&[i]);
+        }
+        drop(fanout);
+        assert_eq!(runtime().block_on(sub.recv()), None);
+    }
+
+    #[test]
+    fn fanout_limits_are_declared_together_or_not_at_all() {
+        assert_eq!(FanoutLimits::declared(&cascade(&[])).unwrap(), None);
+        let both = cascade(&[
+            ("HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES", "4096"),
+            ("HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS", "16"),
+        ]);
+        assert_eq!(
+            FanoutLimits::declared(&both).unwrap(),
+            Some(limits(4096, 16))
+        );
+        let partial = cascade(&[("HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES", "4096")]);
+        assert!(matches!(
+            FanoutLimits::declared(&partial),
+            Err(FanoutConfigError::Partial {
+                missing: BROADCAST_CHUNKS_KEY,
+                ..
+            })
+        ));
+        let zero = cascade(&[
+            ("HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES", "4096"),
+            ("HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS", "0"),
+        ]);
+        assert!(matches!(
+            FanoutLimits::declared(&zero),
+            Err(FanoutConfigError::Zero {
+                key: BROADCAST_CHUNKS_KEY
+            })
+        ));
+        let negative = cascade(&[
+            ("HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES", "-1"),
+            ("HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS", "16"),
+        ]);
+        assert!(matches!(
+            FanoutLimits::declared(&negative),
+            Err(FanoutConfigError::Config(_))
+        ));
+    }
+}

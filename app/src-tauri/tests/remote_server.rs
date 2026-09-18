@@ -13,7 +13,6 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 
 const REJECTED: u16 = 4000;
-const NOT_IMPLEMENTED: u16 = 4501;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Outcome {
@@ -123,6 +122,11 @@ async fn lan_server_admits_only_the_token_from_an_allowed_origin_and_is_off_when
         &cascade(&[
             ("HYLLA_REMOTE_TERMINAL__BIND", "127.0.0.1:0"),
             ("HYLLA_REMOTE_TERMINAL__ORIGINS", "tauri://localhost"),
+            ("HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES", "65536"),
+            ("HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS", "64"),
+            ("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,2,8"),
+            ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
+            ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
         ]),
         RemoteAuth::from_bytes(secret),
     )
@@ -138,7 +142,8 @@ async fn lan_server_admits_only_the_token_from_an_allowed_origin_and_is_off_when
     wrong.push(if last == '0' { '1' } else { '0' });
 
     let rejected = Outcome::Close(REJECTED, "rejected".to_owned());
-    let admitted = Outcome::Close(NOT_IMPLEMENTED, "not_implemented".to_owned());
+    // An admitted client's first frame is SESSIONS; no PTY is open here.
+    let admitted = Outcome::Data(b"\x03[]".to_vec());
     let rows: Vec<(&str, Option<&str>, Option<Message>, &Outcome)> = vec![
         (
             "right token, ios webview origin",

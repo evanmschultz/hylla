@@ -115,6 +115,243 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
     Ok(())
 }
 
+/// The LAN server and the declaration it was built from.
+struct RemoteHost {
+    cascade: hylla_config::Cascade,
+    server: tokio::sync::Mutex<Slot>,
+    /// `None` without a bind.
+    recheck: Option<std::time::Duration>,
+}
+
+#[derive(Default)]
+struct Slot {
+    server: Option<remote::RemoteServer>,
+    /// A revoke that could not forget the stored secret: until one lands, the
+    /// stored pairing is the revoked one and must never be served again.
+    unrevoked: bool,
+}
+
+/// Every remote-terminal fault the watcher sees, or `null` once it clears.
+const REMOTE_FAULT_EVENT: &str = "hylla:remote-terminal-fault";
+
+#[derive(Debug)]
+enum HostError {
+    Config(Box<hylla_config::ConfigError>),
+    Pairing(Box<remote::PairingError>),
+    Unrevoked(Box<remote::PairingError>),
+    Remote(Box<remote::RemoteError>),
+}
+
+impl std::fmt::Display for HostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Config(e) => write!(f, "remote terminal declaration unreadable: {e}"),
+            Self::Pairing(e) => write!(f, "{e}"),
+            Self::Unrevoked(e) => write!(
+                f,
+                "revoke did not land, so the remote terminal stays off until it does: {e}"
+            ),
+            Self::Remote(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for HostError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Config(e) => Some(e.as_ref()),
+            Self::Pairing(e) | Self::Unrevoked(e) => Some(e.as_ref()),
+            Self::Remote(e) => Some(e.as_ref()),
+        }
+    }
+}
+
+impl HostError {
+    /// Disk or socket state the operator can fix from inside the app, unlike
+    /// a declaration, which only a relaunch changes.
+    fn is_state(&self) -> bool {
+        match self {
+            Self::Config(_) => false,
+            Self::Pairing(e) => e.is_state(),
+            Self::Unrevoked(_) => true,
+            Self::Remote(e) => e.is_state(),
+        }
+    }
+}
+
+impl RemoteHost {
+    fn new(cascade: hylla_config::Cascade) -> Result<Self, HostError> {
+        let recheck = remote::declared_expiry_recheck(&cascade)
+            .map_err(|e| HostError::Remote(Box::new(e)))?;
+        Ok(Self {
+            cascade,
+            server: tokio::sync::Mutex::new(Slot::default()),
+            recheck,
+        })
+    }
+
+    /// A declaration error refuses the launch; a state error leaves the server
+    /// off with its fault shown, so Revoke stays reachable to repair it.
+    async fn start(&self) -> Result<(), HostError> {
+        match self.reconcile().await {
+            Ok(_) => Ok(()),
+            Err(e) if e.is_state() => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Brings the server in line with the live pairing under one lock: mints
+    /// when the stored pairing is expired or gone, starts the server when it
+    /// is off, re-keys it when the secret changed. A code handed out is
+    /// therefore always the one AUTH admits.
+    async fn reconcile(&self) -> Result<Option<remote::Pairing>, HostError> {
+        let mut slot = self.server.lock().await;
+        let outcome = self.reconcile_locked(&mut slot).await;
+        self.record(&outcome);
+        outcome
+    }
+
+    async fn reconcile_locked(
+        &self,
+        slot: &mut Slot,
+    ) -> Result<Option<remote::Pairing>, HostError> {
+        let bind = self
+            .cascade
+            .resolve_optional::<String>(remote::BIND_KEY)
+            .map_err(|e| HostError::Config(Box::new(e)))?;
+        if bind.is_none() {
+            slot.server = None;
+            return Ok(None);
+        }
+        if slot.unrevoked {
+            if let Err(e) = remote::RemoteAuth::revoke_pairing(&self.cascade) {
+                slot.server = None;
+                return Err(HostError::Unrevoked(Box::new(e)));
+            }
+            slot.unrevoked = false;
+        }
+        let pairing =
+            remote::RemoteAuth::current_pairing(&self.cascade, std::time::SystemTime::now())
+                .map_err(|e| HostError::Pairing(Box::new(e)))?;
+        match &slot.server {
+            Some(server) => {
+                if server.rekey(pairing.auth()) {
+                    log::info!("remote terminal re-keyed; earlier codes and their sessions ended");
+                }
+            }
+            None => {
+                slot.server = remote::start_if_declared(&self.cascade, pairing.auth())
+                    .await
+                    .map_err(|e| HostError::Remote(Box::new(e)))?;
+            }
+        }
+        Ok(Some(pairing))
+    }
+
+    fn record<T>(&self, outcome: &Result<T, HostError>) {
+        if let Err(e) = outcome {
+            log::error!("remote terminal: {e}");
+        }
+    }
+
+    async fn view(&self) -> Result<PairingView, String> {
+        let mut slot = self.server.lock().await;
+        let outcome = self.reconcile_locked(&mut slot).await;
+        self.record(&outcome);
+        let Some(pairing) = outcome.map_err(|e| e.to_string())? else {
+            return Err(format!(
+                "remote terminal is off: declare {} (HYLLA_REMOTE_TERMINAL__BIND) to pair a device",
+                remote::BIND_KEY
+            ));
+        };
+        let addr = slot
+            .server
+            .as_ref()
+            .map(remote::RemoteServer::addr)
+            .ok_or("remote terminal is declared but not running")?;
+        let expires_at_unix = pairing
+            .expires_at()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_secs();
+        Ok(PairingView {
+            link: pairing.link(addr).map_err(|e| e.to_string())?,
+            expires_at_unix,
+        })
+    }
+
+    /// Any failure stops the server: a revoke that cannot mint must not leave
+    /// the revoked secret admitted. One that cannot forget the secret is held
+    /// until it can, so no later reconcile serves the stored pairing again.
+    async fn revoke(&self) -> Result<PairingView, String> {
+        {
+            let mut slot = self.server.lock().await;
+            let outcome = match remote::RemoteAuth::revoke_pairing(&self.cascade) {
+                Ok(()) => {
+                    slot.unrevoked = false;
+                    self.reconcile_locked(&mut slot).await.map(drop)
+                }
+                Err(e) => {
+                    slot.unrevoked = true;
+                    Err(HostError::Unrevoked(Box::new(e)))
+                }
+            };
+            if outcome.is_err() {
+                slot.server = None;
+            }
+            self.record(&outcome);
+            outcome.map_err(|e| e.to_string())?;
+        }
+        self.view().await
+    }
+}
+
+/// Re-keys the server at each expiry and retries after any failure, handing
+/// every change of fault to `report`; with a bind declared it never returns,
+/// so a fault can never silently end expiry enforcement.
+async fn watch_expiry(host: &RemoteHost, mut report: impl FnMut(Option<String>)) {
+    let Some(recheck) = host.recheck else {
+        return;
+    };
+    let mut shown: Option<String> = None;
+    loop {
+        let outcome = host.reconcile().await;
+        let fault = outcome.as_ref().err().map(ToString::to_string);
+        if fault != shown {
+            report(fault.clone());
+            shown = fault;
+        }
+        // tokio parks a deadline past its clock at its far future, so a long
+        // declared lifetime cannot overflow the timer.
+        let wait = match outcome {
+            Ok(Some(pairing)) => pairing
+                .expires_at()
+                .duration_since(std::time::SystemTime::now())
+                .unwrap_or_default()
+                .min(recheck),
+            Ok(None) | Err(_) => recheck,
+        };
+        tokio::time::sleep(wait).await;
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PairingView {
+    link: String,
+    expires_at_unix: u64,
+}
+
+#[tauri::command]
+async fn remote_pairing_show(host: State<'_, RemoteHost>) -> Result<PairingView, String> {
+    host.view().await
+}
+
+#[tauri::command]
+async fn remote_pairing_revoke(host: State<'_, RemoteHost>) -> Result<PairingView, String> {
+    host.revoke().await
+}
+
 /// Beside the settings db, so the operator finds it where the rest of Hylla's
 /// state lives.
 const LOG_REFUSAL_FILE: &str = "log-refusal.txt";
@@ -229,11 +466,19 @@ pub fn run() {
             // undeclared bind leaves the server off with no socket.
             let mut remote_cascade = hylla_config::Cascade::new();
             remote_cascade.push(hylla_config::Layer::from_env());
-            let remote_server = tauri::async_runtime::block_on(remote::start_if_declared(
-                &remote_cascade,
-                remote::RemoteAuth::generate()?,
-            ))?;
-            _app.manage(remote_server);
+            let host = RemoteHost::new(remote_cascade)?;
+            tauri::async_runtime::block_on(host.start())?;
+            _app.manage(host);
+            let handle = _app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let emitter = handle.clone();
+                watch_expiry(&handle.state::<RemoteHost>(), move |fault| {
+                    if let Err(e) = emitter.emit(REMOTE_FAULT_EVENT, fault) {
+                        log::error!("remote terminal: the pairing panel was not told: {e}");
+                    }
+                })
+                .await;
+            });
             Ok(())
         })
         .manage(pty::PtyState::default())
@@ -326,6 +571,8 @@ pub fn run() {
             workspace::workspace_current_dir,
             get_launch_dir,
             open_settings_window,
+            remote_pairing_show,
+            remote_pairing_revoke,
             agent::agent_enable_hooks,
             agent::agent_hooks_status,
             secrets::secrets_get,
@@ -382,6 +629,374 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod remote_host_tests {
+    use std::net::SocketAddr;
+    use std::time::Duration;
+
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::Message;
+
+    use super::*;
+
+    const ORIGIN: &str = "tauri://localhost";
+
+    const RECHECK_ENV: &str = "HYLLA_REMOTE_TERMINAL__EXPIRY_RECHECK_SECS";
+
+    fn declaration(
+        dir: &Path,
+        ttl_secs: &str,
+        recheck_secs: Option<&str>,
+    ) -> hylla_config::Cascade {
+        let data_dir = dir.to_str().expect("a utf-8 temp dir").to_owned();
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(hylla_config::Layer::from_pairs(
+            [
+                ("HYLLA_DATA_DIR", data_dir.as_str()),
+                ("HYLLA_REMOTE_TERMINAL__BIND", "127.0.0.1:0"),
+                ("HYLLA_REMOTE_TERMINAL__ORIGINS", ORIGIN),
+                ("HYLLA_REMOTE_TERMINAL__PAIRING_TTL_SECS", ttl_secs),
+                ("HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES", "65536"),
+                ("HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS", "64"),
+                ("HYLLA_REMOTE_TERMINAL__OSC_SELECTORS", "0,2,8"),
+                ("HYLLA_REMOTE_TERMINAL__OSC_MAX_BYTES", "4096"),
+                ("HYLLA_REMOTE_TERMINAL__REPLY_HOLD_MAX", "64"),
+            ]
+            .into_iter()
+            .chain(recheck_secs.map(|v| (RECHECK_ENV, v)))
+            .map(|(k, v)| (k.to_owned(), v.to_owned())),
+        ));
+        cascade
+    }
+
+    fn host(dir: &Path, ttl_secs: &str) -> RemoteHost {
+        RemoteHost::new(declaration(dir, ttl_secs, Some("1"))).expect("a valid declaration")
+    }
+
+    fn token_of(view: &PairingView) -> String {
+        view.link
+            .rsplit_once("#t=")
+            .expect("a #t= fragment")
+            .1
+            .to_owned()
+    }
+
+    async fn addr(host: &RemoteHost) -> SocketAddr {
+        host.server
+            .lock()
+            .await
+            .server
+            .as_ref()
+            .map(remote::RemoteServer::addr)
+            .expect("the server is running")
+    }
+
+    type Ws = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Auth {
+        Admitted,
+        Refused,
+    }
+
+    async fn next_frame(ws: &mut Ws) -> Option<Message> {
+        match tokio::time::timeout(Duration::from_secs(10), ws.next()).await {
+            Ok(Some(Ok(frame))) => Some(frame),
+            _ => None,
+        }
+    }
+
+    fn verdict(frame: Option<Message>) -> Auth {
+        match frame {
+            Some(Message::Binary(b)) if b.first() == Some(&0x03) => Auth::Admitted,
+            Some(Message::Close(Some(f))) if u16::from(f.code) == 4000 => Auth::Refused,
+            other => panic!("neither SESSIONS nor the uniform refusal: {other:?}"),
+        }
+    }
+
+    async fn connect(addr: SocketAddr, token: &str) -> (Ws, Auth) {
+        let mut request = format!("ws://{addr}/ws")
+            .into_client_request()
+            .expect("a client request");
+        request
+            .headers_mut()
+            .insert("Origin", ORIGIN.parse().expect("an origin"));
+        let (mut ws, _) = tokio_tungstenite::connect_async(request)
+            .await
+            .expect("the upgrade");
+        let mut frame = vec![0x01, 0x01];
+        frame.extend_from_slice(token.as_bytes());
+        ws.send(Message::Binary(frame.into()))
+            .await
+            .expect("the AUTH frame");
+        let auth = verdict(next_frame(&mut ws).await);
+        (ws, auth)
+    }
+
+    async fn auth(addr: SocketAddr, token: &str) -> Auth {
+        connect(addr, token).await.1
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_expired_pairing_is_refused_at_auth_and_viewing_rekeys_the_running_server() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        // Stored expiry is whole seconds, so a 2 s lifetime leaves at least 1 s.
+        let host = host(dir.path(), "2");
+        host.start().await.expect("the server starts");
+        let first = token_of(&host.view().await.expect("a pairing"));
+        let at = addr(&host).await;
+        let fresh = auth(at, &first).await;
+
+        tokio::time::sleep(Duration::from_millis(3100)).await;
+        let expired_before_view = auth(at, &first).await;
+        let second = token_of(&host.view().await.expect("a re-minted pairing"));
+        let at = addr(&host).await;
+
+        assert_eq!(
+            (
+                fresh,
+                expired_before_view,
+                first != second,
+                auth(at, &first).await,
+                auth(at, &second).await,
+            ),
+            (
+                Auth::Admitted,
+                Auth::Refused,
+                true,
+                Auth::Refused,
+                Auth::Admitted
+            ),
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn revoke_closes_an_already_admitted_connection() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let host = host(dir.path(), "3600");
+        host.start().await.expect("the server starts");
+        let old = token_of(&host.view().await.expect("a pairing"));
+        let (mut open, admitted) = connect(addr(&host).await, &old).await;
+
+        let new = token_of(&host.revoke().await.expect("a revoke"));
+        let cut = next_frame(&mut open).await;
+
+        assert_eq!(
+            (
+                admitted,
+                matches!(&cut, Some(Message::Close(Some(f))) if u16::from(f.code) == 4000),
+                auth(addr(&host).await, &old).await,
+                auth(addr(&host).await, &new).await,
+            ),
+            (Auth::Admitted, true, Auth::Refused, Auth::Admitted),
+            "the open socket saw {cut:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn expiry_watcher_survives_a_failed_reconcile_and_reports_it() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let host = std::sync::Arc::new(host(dir.path(), "3600"));
+        host.start().await.expect("the server starts");
+        let before = token_of(&host.view().await.expect("a pairing"));
+        let watcher = {
+            let host = host.clone();
+            tokio::spawn(async move { watch_expiry(&host, |_| {}).await })
+        };
+
+        let file = dir.path().join("remote-pairing.json");
+        std::fs::write(&file, b"{not json").expect("a corrupt pairing file");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let reported = host.view().await.map(|v| v.link);
+        let alive_through_failures = !watcher.is_finished();
+
+        // Removing the file stands in for a repair made outside the app: the
+        // watcher, not a request, must bring the server back in line.
+        std::fs::remove_file(&file).expect("the repair");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !file.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the watcher never re-minted after the repair"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let after = token_of(&host.view().await.expect("a repaired pairing"));
+        let at = addr(&host).await;
+
+        assert_eq!(
+            (
+                reported.unwrap_err().contains("unreadable"),
+                alive_through_failures,
+                !watcher.is_finished(),
+                auth(at, &before).await,
+                auth(at, &after).await,
+            ),
+            (true, true, true, Auth::Refused, Auth::Admitted),
+        );
+        watcher.abort();
+    }
+
+    #[test]
+    fn the_expiry_recheck_is_declared_and_an_invalid_one_refuses_the_launch() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let refusal =
+            |recheck: Option<&str>| match RemoteHost::new(declaration(dir.path(), "3600", recheck))
+            {
+                Ok(host) => format!("accepted {:?}", host.recheck),
+                Err(e) => e.to_string(),
+            };
+        let mut undeclared_bind = hylla_config::Cascade::new();
+        undeclared_bind.push(hylla_config::Layer::from_pairs(std::iter::empty()));
+
+        let names_key = |text: &str| text.contains(remote::EXPIRY_RECHECK_KEY);
+        let (missing, zero, garbage) = (refusal(None), refusal(Some("0")), refusal(Some("soon")));
+        assert_eq!(
+            (
+                names_key(&missing),
+                names_key(&zero),
+                names_key(&garbage),
+                RemoteHost::new(declaration(dir.path(), "3600", Some("7")))
+                    .map(|h| h.recheck)
+                    .ok(),
+                RemoteHost::new(undeclared_bind).map(|h| h.recheck).ok(),
+            ),
+            (
+                true,
+                true,
+                true,
+                Some(Some(Duration::from_secs(7))),
+                Some(None)
+            ),
+            "{missing}\n{zero}\n{garbage}"
+        );
+    }
+
+    /// Current-thread, so the watcher's log lines land on this test's thread
+    /// where the capture reads them.
+    #[tokio::test]
+    async fn the_watcher_pushes_each_fault_and_its_recovery_to_the_panel_and_the_log() {
+        remote::log_capture::install();
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let host = std::sync::Arc::new(host(dir.path(), "3600"));
+        host.start().await.expect("the server starts");
+        let file = dir.path().join("remote-pairing.json");
+        std::fs::write(&file, b"{not json").expect("a corrupt pairing file");
+        let _ = remote::log_capture::take();
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let watcher = {
+            let host = host.clone();
+            tokio::spawn(async move {
+                watch_expiry(&host, move |fault| {
+                    tx.send(fault).expect("the test still listens");
+                })
+                .await
+            })
+        };
+        let fault = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+        std::fs::remove_file(&file).expect("the repair");
+        let recovery = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+        watcher.abort();
+        let logged = remote::log_capture::take();
+
+        assert_eq!(
+            (
+                matches!(&fault, Ok(Some(Some(m))) if m.contains("unreadable")),
+                matches!(recovery, Ok(Some(None))),
+                logged
+                    .iter()
+                    .filter(|l| l.starts_with("ERROR")
+                        && l.contains("remote terminal: remote pairing file")
+                        && l.contains("unreadable"))
+                    .count()
+                    >= 1,
+            ),
+            (true, true, true),
+            "fault {fault:?}\nrecovery {recovery:?}\nlog {logged:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_revoke_keeps_the_old_pairing_out_of_service_until_a_revoke_lands() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let host = host(dir.path(), "3600");
+        host.start().await.expect("the server starts");
+        let old = token_of(&host.view().await.expect("a pairing"));
+        let (mut open, admitted) = connect(addr(&host).await, &old).await;
+        let chmod = |mode| {
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode))
+                .expect("chmod the data dir")
+        };
+
+        chmod(0o500);
+        let revoked = host.revoke().await.map(|v| v.link);
+        let cut = next_frame(&mut open).await;
+        let shown = host.view().await.map(|v| v.link);
+        let reconciled = host.reconcile().await.map(|p| p.is_some());
+        let running_while_stuck = host.server.lock().await.server.is_some();
+
+        chmod(0o700);
+        let new = token_of(&host.view().await.expect("the revoke lands once writable"));
+        let at = addr(&host).await;
+
+        assert_eq!(
+            (
+                admitted,
+                revoked
+                    .as_ref()
+                    .is_err_and(|e| e.contains("remote-pairing.json")),
+                matches!(&cut, Some(Message::Close(Some(f))) if u16::from(f.code) == 4000),
+                shown.is_err(),
+                reconciled.is_err(),
+                running_while_stuck,
+                new != old,
+                auth(at, &old).await,
+                auth(at, &new).await,
+            ),
+            (
+                Auth::Admitted,
+                true,
+                true,
+                true,
+                true,
+                false,
+                true,
+                Auth::Refused,
+                Auth::Admitted
+            ),
+            "revoke {revoked:?}; view {shown:?}; reconcile {reconciled:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_corrupt_pairing_file_leaves_the_app_launchable_and_revoke_recovers() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        std::fs::write(dir.path().join("remote-pairing.json"), b"{not json")
+            .expect("a corrupt pairing file");
+        let host = host(dir.path(), "3600");
+
+        let launched = host.start().await.map_err(|e| e.to_string());
+        let shown = host.view().await;
+        let recovered = host.revoke().await.expect("revoke recovers");
+
+        assert_eq!(
+            (
+                launched,
+                shown.map(|v| v.link).unwrap_err().contains("unreadable"),
+                auth(addr(&host).await, &token_of(&recovered)).await,
+            ),
+            (Ok(()), true, Auth::Admitted),
+        );
+    }
 }
 
 #[cfg(test)]

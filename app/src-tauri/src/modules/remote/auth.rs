@@ -1,7 +1,7 @@
 //! Admission: the first-frame token and the Origin allow-list.
 
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axum::http::HeaderValue;
 
@@ -26,23 +26,48 @@ const AUTH_FRAME_LEN: usize = 2 + SECRET_LEN * 2;
 #[derive(Clone)]
 pub struct RemoteAuth {
     secret: [u8; SECRET_LEN],
+    /// Checked against the wall clock at every AUTH: a timer that sleeps
+    /// through a suspend cannot be what keeps an expired secret out.
+    expires_at: Option<SystemTime>,
 }
 
 impl RemoteAuth {
     pub fn from_bytes(secret: [u8; SECRET_LEN]) -> Self {
-        Self { secret }
+        Self {
+            secret,
+            expires_at: None,
+        }
     }
 
     pub fn generate() -> Result<Self, getrandom::Error> {
         let mut secret = [0u8; SECRET_LEN];
         getrandom::fill(&mut secret)?;
-        Ok(Self { secret })
+        Ok(Self::from_bytes(secret))
+    }
+
+    pub fn expiring_at(self, expires_at: SystemTime) -> Self {
+        Self {
+            expires_at: Some(expires_at),
+            ..self
+        }
+    }
+
+    /// Same secret and same lifetime; not a credential check, so not
+    /// constant-time.
+    pub(super) fn same_key(&self, other: &Self) -> bool {
+        self.secret == other.secret && self.expires_at == other.expires_at
     }
 
     /// Whether `frame` is exactly `[TAG_AUTH, PROTO_V1] ++ 64 lowercase hex`
-    /// naming this secret.
+    /// naming this secret, while it is unexpired.
     pub(super) fn admits(&self, frame: &[u8]) -> bool {
         if frame.len() != AUTH_FRAME_LEN || frame[0] != TAG_AUTH || frame[1] != PROTO_V1 {
+            return false;
+        }
+        if self
+            .expires_at
+            .is_some_and(|expiry| SystemTime::now() >= expiry)
+        {
             return false;
         }
         let Some(candidate) = decode_hex(&frame[2..]) else {

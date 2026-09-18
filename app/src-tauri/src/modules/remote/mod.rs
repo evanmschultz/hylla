@@ -9,4 +9,58 @@ mod server;
 mod terminal;
 
 pub use auth::RemoteAuth;
-pub use server::{start_if_declared, RemoteError, RemoteServer, BIND_KEY, ORIGINS_KEY};
+pub use pairing::{Pairing, PairingError};
+pub use server::{
+    declared_expiry_recheck, start_if_declared, RemoteError, RemoteServer, BIND_KEY,
+    EXPIRY_RECHECK_KEY, ORIGINS_KEY,
+};
+
+/// Records log lines per emitting thread, so a test under a shared-process
+/// runner only ever reads the lines its own synchronous calls produced.
+#[cfg(test)]
+pub(crate) mod log_capture {
+    use std::sync::{Mutex, OnceLock};
+    use std::thread::ThreadId;
+
+    static LINES: Mutex<Vec<(ThreadId, String)>> = Mutex::new(Vec::new());
+
+    struct Capture;
+
+    impl log::Log for Capture {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record) {
+            let line = format!("{} {}: {}", record.level(), record.target(), record.args());
+            LINES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((std::thread::current().id(), line));
+        }
+        fn flush(&self) {}
+    }
+
+    pub(crate) fn install() {
+        static ONCE: OnceLock<bool> = OnceLock::new();
+        let installed = *ONCE.get_or_init(|| {
+            let ok = log::set_logger(&Capture).is_ok();
+            log::set_max_level(log::LevelFilter::Trace);
+            ok
+        });
+        assert!(
+            installed,
+            "another logger owns this process; nothing is captured"
+        );
+    }
+
+    /// This thread's lines, drained.
+    pub(crate) fn take() -> Vec<String> {
+        let me = std::thread::current().id();
+        let mut all = LINES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mine, rest): (Vec<_>, Vec<_>) = all.drain(..).partition(|(t, _)| *t == me);
+        *all = rest;
+        mine.into_iter().map(|(_, line)| line).collect()
+    }
+}

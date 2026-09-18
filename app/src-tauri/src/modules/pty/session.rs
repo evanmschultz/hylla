@@ -4,12 +4,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use portable_pty::{native_pty_system, ChildKiller, MasterPty, PtySize};
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::agent_detect::AgentDetector;
+use super::agent_detect::{AgentDetector, AgentSignal};
 use super::da_filter::DaFilter;
+use super::fanout::{Fanout, FanoutLimits};
 use super::shell_init;
 use crate::modules::workspace::WorkspaceEnv;
 
@@ -52,6 +53,8 @@ pub struct Session {
     // Set by the waiter once the child exits, so pty_open can reap a shell
     // that died before it was registered.
     pub(super) exited: Arc<AtomicBool>,
+    /// `None` when no fanout bound is declared.
+    pub fanout: Option<Arc<Fanout>>,
 }
 
 impl Drop for Session {
@@ -100,6 +103,61 @@ impl Drop for ChildKillGuard {
     }
 }
 
+fn declared_fanout(cascade: &hylla_config::Cascade) -> Result<Option<Arc<Fanout>>, String> {
+    let limits = FanoutLimits::declared(cascade).map_err(|e| e.to_string())?;
+    Ok(limits.map(|l| Arc::new(Fanout::new(l))))
+}
+
+/// Where a session's threads report back to the app; the spawn path needs no
+/// `AppHandle` of its own, so it runs unchanged without a Tauri app.
+pub(super) struct SessionHost {
+    pub on_agent: Box<dyn Fn(AgentSignal) + Send>,
+    /// Runs once the child has exited and its last output is delivered.
+    pub on_reaped: Box<dyn FnOnce() + Send>,
+}
+
+type Pending = (Mutex<Vec<u8>>, Condvar);
+
+// Fanout first: a viewer attaching later must find every chunk the desktop
+// was handed, in the order it was handed.
+fn deliver(fanout: Option<&Fanout>, chunk: Vec<u8>, sink: impl FnOnce(Vec<u8>) -> bool) -> bool {
+    if let Some(fanout) = fanout {
+        fanout.publish(&chunk);
+    }
+    sink(chunk)
+}
+
+/// Returns once `done` is set with nothing pending, or when `sink` refuses.
+fn run_flusher(
+    pending: &Pending,
+    done: &AtomicBool,
+    fanout: Option<&Fanout>,
+    mut sink: impl FnMut(Vec<u8>) -> bool,
+) {
+    let (lock, cv) = pending;
+    loop {
+        {
+            let mut g = lock.lock().unwrap();
+            while g.is_empty() {
+                if done.load(Ordering::Acquire) {
+                    return;
+                }
+                let (next, _) = cv.wait_timeout(g, FLUSH_MAX_IDLE).unwrap();
+                g = next;
+            }
+        }
+        // Coalesce a short window so a burst flushes as one chunk.
+        thread::sleep(FLUSH_COALESCE);
+        let chunk = std::mem::take(&mut *lock.lock().unwrap());
+        if chunk.is_empty() {
+            continue;
+        }
+        if !deliver(fanout, chunk, &mut sink) {
+            return;
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn spawn(
     id: u32,
@@ -113,19 +171,57 @@ pub fn spawn(
     on_data: Channel<Response>,
     on_exit: Channel<i32>,
 ) -> Result<(Arc<Session>, PtySize), String> {
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(hylla_config::Layer::from_env());
+    let cmd = shell_init::build_command(cwd, workspace, blocks, shell)?;
+    let app_agent = app.clone();
+    let host = SessionHost {
+        // Emit fails only once the app is shutting down; nothing listens then.
+        on_agent: Box::new(move |signal| {
+            let _ = app_agent.emit(AGENT_EVENT, signal);
+        }),
+        on_reaped: Box::new(move || {
+            if let Some(state) = app.try_state::<super::PtyState>() {
+                if let Some(s) = state.take(id) {
+                    drop_session(s);
+                }
+            }
+        }),
+    };
+    spawn_command(
+        id,
+        &cascade,
+        cmd,
+        PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        },
+        host,
+        on_data,
+        on_exit,
+    )
+}
+
+pub(super) fn spawn_command(
+    id: u32,
+    cascade: &hylla_config::Cascade,
+    cmd: CommandBuilder,
+    size: PtySize,
+    host: SessionHost,
+    on_data: Channel<Response>,
+    on_exit: Channel<i32>,
+) -> Result<(Arc<Session>, PtySize), String> {
+    // Before the child exists, so a malformed declaration spawns nothing.
+    let fanout = declared_fanout(cascade)?;
+
     #[cfg(windows)]
     let _spawn_guard = CONPTY_LIFECYCLE_LOCK.lock().unwrap();
 
     let pty_system = native_pty_system();
-    let size = PtySize {
-        rows,
-        cols,
-        pixel_width: 0,
-        pixel_height: 0,
-    };
     let pair = pty_system.openpty(size).map_err(|e| e.to_string())?;
 
-    let cmd = shell_init::build_command(cwd, workspace, blocks, shell)?;
     let mut child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
     drop(pair.slave);
 
@@ -163,9 +259,10 @@ pub fn spawn(
         writer: writer.clone(),
         master: Mutex::new(pair.master),
         exited: exited.clone(),
+        fanout: fanout.clone(),
     });
 
-    let pending: Arc<(Mutex<Vec<u8>>, Condvar)> =
+    let pending: Arc<Pending> =
         Arc::new((Mutex::new(Vec::with_capacity(READ_BUF)), Condvar::new()));
     let done = Arc::new(AtomicBool::new(false));
     let spawn_at = Instant::now();
@@ -174,7 +271,10 @@ pub fn spawn(
 
     let pending_r = pending.clone();
     let writer_for_da = writer.clone();
-    let app_reader = app.clone();
+    let SessionHost {
+        on_agent,
+        on_reaped,
+    } = host;
     let first_byte_r = first_byte;
     let reader_thread = thread::Builder::new()
         .name("terax-pty-reader".into())
@@ -195,9 +295,7 @@ pub fn spawn(
                                 spawn_at.elapsed().as_millis()
                             );
                         }
-                        agent_detect.process(&buf[..n], |t| {
-                            let _ = app_reader.emit(AGENT_EVENT, t.into_signal(id));
-                        });
+                        agent_detect.process(&buf[..n], |t| on_agent(t.into_signal(id)));
                         filtered.clear();
                         da_filter.process(&buf[..n], &mut filtered, |reply| {
                             if let Ok(mut w) = writer_for_da.lock() {
@@ -223,9 +321,7 @@ pub fn spawn(
                     }
                 }
             }
-            agent_detect.finish(|t| {
-                let _ = app_reader.emit(AGENT_EVENT, t.into_signal(id));
-            });
+            agent_detect.finish(|t| on_agent(t.into_signal(id)));
             pending_r.1.notify_one();
             if dropped_bytes > 0 {
                 log::warn!("pty backpressure: dropped {dropped_bytes} bytes (cap {MAX_PENDING})");
@@ -236,39 +332,29 @@ pub fn spawn(
     let on_data_flush = on_data.clone();
     let pending_f = pending.clone();
     let done_f = done.clone();
+    let fanout_f = fanout.clone();
     thread::Builder::new()
         .name("terax-pty-flusher".into())
         .spawn(move || {
-            let (lock, cv) = &*pending_f;
-            loop {
-                {
-                    let mut g = lock.lock().unwrap();
-                    while g.is_empty() {
-                        if done_f.load(Ordering::Acquire) {
-                            return;
-                        }
-                        let (next, _) = cv.wait_timeout(g, FLUSH_MAX_IDLE).unwrap();
-                        g = next;
+            run_flusher(
+                &pending_f,
+                &done_f,
+                fanout_f.as_deref(),
+                |chunk| match on_data_flush.send(Response::new(chunk)) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        log::debug!("pty flusher exiting, channel closed: {e}");
+                        false
                     }
-                }
-                // Coalesce a short window so a burst flushes as one chunk.
-                thread::sleep(FLUSH_COALESCE);
-                let chunk = std::mem::take(&mut *lock.lock().unwrap());
-                if chunk.is_empty() {
-                    continue;
-                }
-                if let Err(e) = on_data_flush.send(Response::new(chunk)) {
-                    log::debug!("pty flusher exiting, channel closed: {e}");
-                    break;
-                }
-            }
+                },
+            );
         })
         .expect("spawn pty flusher thread");
 
     let on_data_exit = on_data;
     let pending_e = pending;
     let done_e = done;
-    let app_waiter = app;
+    let fanout_e = fanout;
     let exited_w = exited;
     thread::Builder::new()
         .name("terax-pty-waiter".into())
@@ -297,20 +383,22 @@ pub fn spawn(
             let (lock, cv) = &*pending_e;
             let tail = std::mem::take(&mut *lock.lock().unwrap());
             if !tail.is_empty() {
-                if let Err(e) = on_data_exit.send(Response::new(tail)) {
-                    log::debug!("pty final-data send failed (channel closed): {e}");
-                }
+                deliver(fanout_e.as_deref(), tail, |tail| {
+                    match on_data_exit.send(Response::new(tail)) {
+                        Ok(()) => true,
+                        Err(e) => {
+                            log::debug!("pty final-data send failed (channel closed): {e}");
+                            false
+                        }
+                    }
+                });
             }
             done_e.store(true, Ordering::Release);
             cv.notify_all();
             if let Err(e) = on_exit.send(code) {
                 log::debug!("pty exit send failed (channel closed): {e}");
             }
-            if let Some(state) = app_waiter.try_state::<super::PtyState>() {
-                if let Some(s) = state.take(id) {
-                    drop_session(s);
-                }
-            }
+            on_reaped();
         })
         .expect("spawn pty waiter thread");
 
@@ -349,6 +437,7 @@ mod tests {
             writer,
             master: Mutex::new(pair.master),
             exited: Arc::new(AtomicBool::new(false)),
+            fanout: None,
         });
 
         assert!(
@@ -398,8 +487,259 @@ mod tests {
             writer,
             master: Mutex::new(pair.master),
             exited: Arc::new(AtomicBool::new(false)),
+            fanout: None,
         });
 
         drop_session(session);
+    }
+
+    use super::super::fanout::{Delivery, Replay, Subscriber};
+
+    /// Through the production spawn: the flusher the desktop reads from must
+    /// publish into the very fanout the session hands a viewer.
+    #[test]
+    fn spawned_session_output_reaches_a_fanout_subscriber() {
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(hylla_config::Layer::from_pairs(
+            [
+                ("HYLLA_REMOTE_TERMINAL__REPLAY_RING_BYTES", "1048576"),
+                ("HYLLA_REMOTE_TERMINAL__BROADCAST_CHUNKS", "256"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned())),
+        ));
+        let desktop = Arc::new(Mutex::new(Vec::new()));
+        let into = desktop.clone();
+        let on_data = Channel::<Response>::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Raw(bytes) = body {
+                into.lock().unwrap().extend_from_slice(&bytes);
+            }
+            Ok(())
+        });
+        let on_exit = Channel::<i32>::new(|_| Ok(()));
+        let host = SessionHost {
+            on_agent: Box::new(|_| {}),
+            on_reaped: Box::new(|| {}),
+        };
+        let (session, _) = spawn_command(
+            7001,
+            &cascade,
+            CommandBuilder::new("/bin/cat"),
+            PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+            host,
+            on_data,
+            on_exit,
+        )
+        .expect("spawn");
+        let (replay, mut sub) = session
+            .fanout
+            .as_ref()
+            .expect("a declared fanout on the spawned session")
+            .attach();
+
+        session
+            .writer
+            .lock()
+            .unwrap()
+            .write_all(b"fanout-probe\n")
+            .expect("write");
+        wait_until("desktop echo", || {
+            occurrences(&desktop.lock().unwrap(), b"fanout-probe") >= 2
+        });
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        let events = rt.block_on(async {
+            let mut events = Vec::new();
+            while let Ok(Some(event)) =
+                tokio::time::timeout(Duration::from_millis(300), sub.recv()).await
+            {
+                events.push(event);
+            }
+            events
+        });
+        let viewer = rendered(&replay, &events);
+        let desktop = desktop.lock().unwrap().clone();
+        drop(session);
+
+        assert_eq!(
+            (occurrences(&viewer, b"fanout-probe"), viewer == desktop),
+            (2, true),
+            "viewer {:?}\ndesktop {:?}",
+            String::from_utf8_lossy(&viewer),
+            String::from_utf8_lossy(&desktop)
+        );
+    }
+
+    fn rendered(initial: &Replay, events: &[Delivery]) -> Vec<u8> {
+        let mut screen = initial.bytes.clone();
+        for event in events {
+            match event {
+                Delivery::Output(chunk) => screen.extend_from_slice(chunk),
+                Delivery::Resync(replay) => screen = replay.bytes.clone(),
+            }
+        }
+        screen
+    }
+
+    fn occurrences(hay: &[u8], needle: &[u8]) -> usize {
+        hay.windows(needle.len()).filter(|w| *w == needle).count()
+    }
+
+    fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    async fn collect(mut sub: Subscriber) -> Vec<Delivery> {
+        let mut events = Vec::new();
+        while let Some(event) = sub.recv().await {
+            events.push(event);
+        }
+        events
+    }
+
+    #[test]
+    fn fanout_real_pty_every_subscriber_renders_exactly_the_desktop_bytes() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_time()
+            .build()
+            .expect("runtime");
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("openpty");
+        let mut child = pair
+            .slave
+            .spawn_command(CommandBuilder::new("/bin/cat"))
+            .expect("spawn");
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().expect("reader");
+        let mut writer = pair.master.take_writer().expect("writer");
+
+        let pending: Arc<Pending> = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+        let done = Arc::new(AtomicBool::new(false));
+        let (pending_r, done_r) = (pending.clone(), done.clone());
+        let reader_thread = thread::spawn(move || {
+            let mut buf = [0u8; READ_BUF];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                let (lock, cv) = &*pending_r;
+                lock.lock().unwrap().extend_from_slice(&buf[..n]);
+                cv.notify_one();
+            }
+            done_r.store(true, Ordering::Release);
+            pending_r.1.notify_all();
+        });
+
+        // Two broadcast slots against a dozen chunks: an idle subscriber must lag.
+        let fanout = Arc::new(Fanout::new(FanoutLimits {
+            ring_bytes: 1 << 20,
+            broadcast_chunks: 2,
+        }));
+        let (replay_a, sub_a) = fanout.attach();
+        let (replay_l, mut sub_l) = fanout.attach();
+        let a_task = rt.spawn(collect(sub_a));
+
+        let sink = Arc::new(Mutex::new(Vec::new()));
+        let (sink_f, fanout_f, pending_f, done_f) =
+            (sink.clone(), fanout.clone(), pending.clone(), done.clone());
+        let flusher = thread::spawn(move || {
+            run_flusher(&pending_f, &done_f, Some(&fanout_f), |chunk| {
+                sink_f.lock().unwrap().extend_from_slice(&chunk);
+                true
+            });
+        });
+
+        let mut midstream = None;
+        for i in 0..12 {
+            let line = format!("alpha{i}\n");
+            writer.write_all(line.as_bytes()).expect("write");
+            writer.flush().expect("flush");
+            // Line-discipline echo plus cat's own copy.
+            wait_until(&line, || {
+                occurrences(&sink.lock().unwrap(), line.trim_end().as_bytes()) >= 2
+            });
+            if i == 5 {
+                let (replay_b, sub_b) = fanout.attach();
+                midstream = Some((replay_b, rt.spawn(collect(sub_b))));
+            }
+        }
+        let (replay_b, b_task) = midstream.expect("mid-stream attach");
+
+        let mut l_events = rt.block_on(async {
+            let mut events = Vec::new();
+            while let Ok(Some(event)) =
+                tokio::time::timeout(Duration::from_millis(300), sub_l.recv()).await
+            {
+                events.push(event);
+            }
+            events
+        });
+        let l_resynced = l_events
+            .iter()
+            .any(|e| matches!(e, Delivery::Resync(r) if !r.truncated));
+        let l_caught_up = rendered(&replay_l, &l_events) == *sink.lock().unwrap();
+
+        writer.write_all(b"\x04").expect("eof");
+        writer.flush().expect("flush");
+        reader_thread.join().expect("reader");
+        flusher.join().expect("flusher");
+        drop(fanout);
+        let _ = child.wait();
+
+        l_events.extend(rt.block_on(collect(sub_l)));
+        let a_events = rt.block_on(a_task).expect("a");
+        let b_events = rt.block_on(b_task).expect("b");
+        let sink = sink.lock().unwrap().clone();
+
+        let chunk_x = a_events.iter().find_map(|e| match e {
+            Delivery::Output(c) if occurrences(c, b"alpha11") > 0 => Some(c.clone()),
+            _ => None,
+        });
+        let x_in_both = chunk_x.is_some_and(|x| b_events.contains(&Delivery::Output(x)));
+        let b_midstream = !replay_b.truncated
+            && !replay_b.bytes.is_empty()
+            && replay_b.bytes.len() < sink.len()
+            && sink.starts_with(&replay_b.bytes);
+
+        assert_eq!(
+            (
+                rendered(&replay_a, &a_events) == sink,
+                rendered(&replay_b, &b_events) == sink,
+                b_midstream,
+                x_in_both,
+                l_resynced,
+                l_caught_up,
+                rendered(&replay_l, &l_events) == sink,
+            ),
+            (true, true, true, true, true, true, true),
+            "sink {} bytes; a {:?}; b replay {} bytes, events {}; l events {:?}",
+            sink.len(),
+            a_events.len(),
+            replay_b.bytes.len(),
+            b_events.len(),
+            l_events
+                .iter()
+                .map(|e| match e {
+                    Delivery::Output(c) => format!("out{}", c.len()),
+                    Delivery::Resync(r) => format!("resync{}", r.bytes.len()),
+                })
+                .collect::<Vec<_>>(),
+        );
     }
 }

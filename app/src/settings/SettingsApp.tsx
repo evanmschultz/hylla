@@ -11,10 +11,12 @@ import {
   MessageProgrammingIcon,
   PaintBoardIcon,
   Settings01Icon,
+  SmartPhone01Icon,
   SourceCodeIcon,
   UserMultiple02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { PairingPanel } from "@/features/pairing/PairingPanel";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { type JSX, lazy, Suspense, useEffect, useState } from "react";
 import { AboutSection } from "./sections/AboutSection";
@@ -98,6 +100,12 @@ const TABS: {
     component: PromptTemplatesTab,
   },
   {
+    id: "pairing",
+    label: "Pairing",
+    icon: SmartPhone01Icon,
+    component: () => <PairingPanel />,
+  },
+  {
     id: "about",
     label: "About",
     icon: InformationCircleIcon,
@@ -114,6 +122,7 @@ const VALID_TABS: SettingsTab[] = [
   "agents",
   "harness",
   "prompts",
+  "pairing",
   "about",
 ];
 
