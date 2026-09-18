@@ -146,6 +146,23 @@ impl DataDirs {
         }
     }
 
+    /// The desktop app's hand-edited declaration file
+    /// (`desktop-settings.toml` under [`DataDirs::root`]).
+    ///
+    /// A launch from Finder or Spotlight inherits no shell environment, so a
+    /// declaration the desktop needs has to live where the app can find it
+    /// without one. Derived from the root, so a dogfood root and its `-dev`
+    /// sibling each read their own file.
+    ///
+    /// A method rather than a struct field for the additive reason spelled out
+    /// on [`DataDirs::audit_db`].
+    pub fn desktop_settings(&self) -> ResolvedPath {
+        ResolvedPath {
+            path: self.root.path.join("desktop-settings.toml"),
+            provenance: PathProvenance::UnderRoot,
+        }
+    }
+
     /// Base dir the per-agent isolated run directories are created under
     /// (`agent-runs/` beneath [`DataDirs::root`]).
     ///
@@ -551,6 +568,24 @@ mod tests {
         assert_ne!(work.path, dirs.corpus_db.path);
         assert_ne!(work.path, dirs.settings_db.path);
         assert_ne!(work.path, dirs.audit_db().path);
+    }
+
+    #[test]
+    fn desktop_settings_is_under_root_and_ignores_corpus_db_override() {
+        let cascade = cascade_from(&[
+            ("HYLLA_DATA_DIR", "/root"),
+            ("HYLLA_STORAGE__DB_PATH", "/elsewhere/corpus.sqlite3"),
+        ]);
+        let file = resolve_data_dirs(&cascade, None)
+            .expect("ok")
+            .desktop_settings();
+        assert_eq!(
+            (file.path, file.provenance),
+            (
+                Utf8PathBuf::from("/root/desktop-settings.toml"),
+                PathProvenance::UnderRoot
+            )
+        );
     }
 
     /// The agent run-tree base lands under the resolved root and is NOT moved

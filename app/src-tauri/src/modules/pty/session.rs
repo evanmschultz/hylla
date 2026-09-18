@@ -171,8 +171,12 @@ pub fn spawn(
     on_data: Channel<Response>,
     on_exit: Channel<i32>,
 ) -> Result<(Arc<Session>, PtySize), String> {
-    let mut cascade = hylla_config::Cascade::new();
-    cascade.push(hylla_config::Layer::from_env());
+    // Re-read per spawn so the environment still outranks the file as it does
+    // at launch.
+    let cascade = app
+        .try_state::<crate::desktop_settings::DesktopSettings>()
+        .ok_or("desktop settings are not loaded")?
+        .cascade(hylla_config::Layer::from_env());
     let cmd = shell_init::build_command(cwd, workspace, blocks, shell)?;
     let app_agent = app.clone();
     let host = SessionHost {

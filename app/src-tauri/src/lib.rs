@@ -1,3 +1,4 @@
+pub mod desktop_settings;
 pub mod hylla;
 pub mod modules;
 pub mod settings_cmds;
@@ -118,6 +119,8 @@ async fn open_settings_window(app: tauri::AppHandle, tab: Option<String>) -> Res
 /// The LAN server and the declaration it was built from.
 struct RemoteHost {
     cascade: hylla_config::Cascade,
+    /// Named when the server is off, so the operator knows where to declare.
+    settings_file: camino::Utf8PathBuf,
     server: tokio::sync::Mutex<Slot>,
     /// `None` without a bind.
     recheck: Option<std::time::Duration>,
@@ -180,11 +183,15 @@ impl HostError {
 }
 
 impl RemoteHost {
-    fn new(cascade: hylla_config::Cascade) -> Result<Self, HostError> {
+    fn new(
+        cascade: hylla_config::Cascade,
+        settings_file: camino::Utf8PathBuf,
+    ) -> Result<Self, HostError> {
         let recheck = remote::declared_expiry_recheck(&cascade)
             .map_err(|e| HostError::Remote(Box::new(e)))?;
         Ok(Self {
             cascade,
+            settings_file,
             server: tokio::sync::Mutex::new(Slot::default()),
             recheck,
         })
@@ -259,10 +266,11 @@ impl RemoteHost {
         let outcome = self.reconcile_locked(&mut slot).await;
         self.record(&outcome);
         let Some(pairing) = outcome.map_err(|e| e.to_string())? else {
-            return Err(format!(
-                "remote terminal is off: declare {} (HYLLA_REMOTE_TERMINAL__BIND) to pair a device",
-                remote::BIND_KEY
-            ));
+            return Ok(PairingView::Off {
+                settings_file: self.settings_file.to_string(),
+                key: remote::BIND_KEY,
+                env_var: desktop_settings::env_var(remote::BIND_KEY),
+            });
         };
         let addr = slot
             .server
@@ -274,7 +282,7 @@ impl RemoteHost {
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|e| e.to_string())?
             .as_secs();
-        Ok(PairingView {
+        Ok(PairingView::On {
             link: pairing.link(addr).map_err(|e| e.to_string())?,
             expires_at_unix,
         })
@@ -335,11 +343,23 @@ async fn watch_expiry(host: &RemoteHost, mut report: impl FnMut(Option<String>))
     }
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PairingView {
-    link: String,
-    expires_at_unix: u64,
+#[derive(Debug, serde::Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum PairingView {
+    On {
+        link: String,
+        expires_at_unix: u64,
+    },
+    /// Nothing declares a bind: a state to explain, not a fault.
+    Off {
+        settings_file: String,
+        key: &'static str,
+        env_var: String,
+    },
 }
 
 #[tauri::command]
@@ -355,8 +375,33 @@ async fn remote_pairing_revoke(host: State<'_, RemoteHost>) -> Result<PairingVie
 /// Beside the settings db, so the operator finds it where the rest of Hylla's
 /// state lives.
 const LOG_REFUSAL_FILE: &str = "log-refusal.txt";
+const SETTINGS_REFUSAL_FILE: &str = "desktop-settings-refusal.txt";
 
-/// Puts a log refusal somewhere a windowless launch can still read it.
+/// Only the environment can say where the data directory is: the desktop
+/// settings file lives inside it.
+fn locating_cascade() -> hylla_config::Cascade {
+    let mut cascade = hylla_config::Cascade::new();
+    cascade.push(hylla_config::Layer::from_env());
+    cascade
+}
+
+/// Delivers a launch refusal to stderr and, where the data root resolves, to
+/// `file` beneath it, then exits 1.
+fn refuse_launch(rendered: &str, file: &str) -> ! {
+    let delivered = hylla_config::resolve_data_dirs(&locating_cascade(), None)
+        .map_err(|why| why.to_string())
+        .and_then(|dirs| {
+            deliver_refusal(rendered, dirs.root.path.as_std_path(), file)
+                .map_err(|why| why.to_string())
+        });
+    match delivered {
+        Ok(path) => eprintln!("{rendered}\nrefusal written to {}", path.display()),
+        Err(why) => eprintln!("{rendered}\nno durable copy written: {why}"),
+    }
+    std::process::exit(1);
+}
+
+/// Puts a launch refusal somewhere a windowless launch can still read it.
 ///
 /// `main.rs` sets `windows_subsystem = "windows"` and the release profile sets
 /// `panic = "abort"`, so a bundled launch has no console and a panic leaves an
@@ -365,10 +410,10 @@ const LOG_REFUSAL_FILE: &str = "log-refusal.txt";
 /// `Builder::run`, and this app carries no dialog plugin.
 ///
 /// Returns the file written so the caller can name it on stderr.
-fn deliver_log_refusal(rendered: &str, data_root: &Path) -> std::io::Result<PathBuf> {
+fn deliver_refusal(rendered: &str, data_root: &Path, file: &str) -> std::io::Result<PathBuf> {
     // A fresh install has no data root yet.
     std::fs::create_dir_all(data_root)?;
-    let path = data_root.join(LOG_REFUSAL_FILE);
+    let path = data_root.join(file);
     std::fs::write(&path, rendered)?;
     Ok(path)
 }
@@ -397,27 +442,19 @@ pub fn run() {
     // operator a crash report and no text. The declaration is refused, never
     // replaced by a compiled filter.
     if let Err(refusal) = hylla_fe_api::init_logging(hylla_fe_api::LogBridge::Leave) {
-        let rendered = refusal.to_string();
-        // `resolve_data_dirs` reads only `data_dir` + `storage.db_path`, so the
-        // env layer is the whole path authority this early — nothing else has
-        // been opened yet.
-        let mut cascade = hylla_config::Cascade::new();
-        cascade.push(hylla_config::Layer::from_env());
-        let delivered = hylla_config::resolve_data_dirs(&cascade, None)
-            .map_err(|why| why.to_string())
-            .and_then(|dirs| {
-                deliver_log_refusal(&rendered, dirs.root.path.as_std_path())
-                    .map_err(|why| why.to_string())
-            });
-        match delivered {
-            Ok(path) => eprintln!("{rendered}\nrefusal written to {}", path.display()),
-            Err(why) => eprintln!("{rendered}\nno durable copy written: {why}"),
-        }
-        std::process::exit(1);
+        refuse_launch(&refusal.to_string(), LOG_REFUSAL_FILE);
     }
+
+    let desktop = match desktop_settings::DesktopSettings::load(&locating_cascade()) {
+        Ok(desktop) => desktop,
+        Err(refusal) => refuse_launch(&refusal.to_string(), SETTINGS_REFUSAL_FILE),
+    };
 
     let cli_dir = parse_launch_dir();
     workspace::init_launch_cwd(cli_dir.as_deref());
+
+    let hylla_state = hylla::init_state(&desktop);
+    let remote_desktop = desktop.clone();
 
     let builder = tauri::Builder::default();
     #[cfg(target_os = "linux")]
@@ -445,7 +482,7 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
-        .setup(|_app| {
+        .setup(move |_app| {
             // macOS skips parent() for the settings window, so tie its lifecycle
             // to the main window here instead. Other platforms keep parent().
             #[cfg(target_os = "macos")]
@@ -462,11 +499,11 @@ pub fn run() {
                     }
                 });
             }
-            // Env only: a declaration here is per-launch operator input, and an
-            // undeclared bind leaves the server off with no socket.
-            let mut remote_cascade = hylla_config::Cascade::new();
-            remote_cascade.push(hylla_config::Layer::from_env());
-            let host = RemoteHost::new(remote_cascade)?;
+            // An undeclared bind leaves the server off with no socket.
+            let host = RemoteHost::new(
+                remote_desktop.cascade(hylla_config::Layer::from_env()),
+                remote_desktop.path().to_owned(),
+            )?;
             tauri::async_runtime::block_on(host.start())?;
             _app.manage(host);
             let handle = _app.handle().clone();
@@ -500,7 +537,8 @@ pub fn run() {
         .manage(LaunchDir(Mutex::new(cli_dir)))
         // Hylla graph backend: one real libsql-backed `FeApi`, built once,
         // alongside terax's own managed states. Additive — terax untouched.
-        .manage(hylla::init_state())
+        .manage(hylla_state)
+        .manage(desktop)
         .invoke_handler(tauri::generate_handler![
             pty::pty_open,
             pty::pty_write,
@@ -672,13 +710,28 @@ mod remote_host_tests {
         cascade
     }
 
+    fn settings_file(dir: &Path) -> camino::Utf8PathBuf {
+        camino::Utf8PathBuf::from_path_buf(dir.join("desktop-settings.toml"))
+            .expect("a utf-8 temp dir")
+    }
+
     fn host(dir: &Path, ttl_secs: &str) -> RemoteHost {
-        RemoteHost::new(declaration(dir, ttl_secs, Some("1"))).expect("a valid declaration")
+        RemoteHost::new(declaration(dir, ttl_secs, Some("1")), settings_file(dir))
+            .expect("a valid declaration")
+    }
+
+    fn link(view: PairingView) -> String {
+        match view {
+            PairingView::On { link, .. } => link,
+            off => panic!("the server is off: {off:?}"),
+        }
     }
 
     fn token_of(view: &PairingView) -> String {
-        view.link
-            .rsplit_once("#t=")
+        let PairingView::On { link, .. } = view else {
+            panic!("the server is off: {view:?}");
+        };
+        link.rsplit_once("#t=")
             .expect("a #t= fragment")
             .1
             .to_owned()
@@ -812,7 +865,7 @@ mod remote_host_tests {
         let file = dir.path().join("remote-pairing.json");
         std::fs::write(&file, b"{not json").expect("a corrupt pairing file");
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let reported = host.view().await.map(|v| v.link);
+        let reported = host.view().await.map(link);
         let alive_through_failures = !watcher.is_finished();
 
         // Removing the file stands in for a repair made outside the app: the
@@ -845,12 +898,13 @@ mod remote_host_tests {
     #[test]
     fn the_expiry_recheck_is_declared_and_an_invalid_one_refuses_the_launch() {
         let dir = tempfile::tempdir().expect("a temp dir");
-        let refusal =
-            |recheck: Option<&str>| match RemoteHost::new(declaration(dir.path(), "3600", recheck))
-            {
-                Ok(host) => format!("accepted {:?}", host.recheck),
-                Err(e) => e.to_string(),
-            };
+        let refusal = |recheck: Option<&str>| match RemoteHost::new(
+            declaration(dir.path(), "3600", recheck),
+            settings_file(dir.path()),
+        ) {
+            Ok(host) => format!("accepted {:?}", host.recheck),
+            Err(e) => e.to_string(),
+        };
         let mut undeclared_bind = hylla_config::Cascade::new();
         undeclared_bind.push(hylla_config::Layer::from_pairs(std::iter::empty()));
 
@@ -861,10 +915,15 @@ mod remote_host_tests {
                 names_key(&missing),
                 names_key(&zero),
                 names_key(&garbage),
-                RemoteHost::new(declaration(dir.path(), "3600", Some("7")))
+                RemoteHost::new(
+                    declaration(dir.path(), "3600", Some("7")),
+                    settings_file(dir.path())
+                )
+                .map(|h| h.recheck)
+                .ok(),
+                RemoteHost::new(undeclared_bind, settings_file(dir.path()))
                     .map(|h| h.recheck)
                     .ok(),
-                RemoteHost::new(undeclared_bind).map(|h| h.recheck).ok(),
             ),
             (
                 true,
@@ -938,9 +997,9 @@ mod remote_host_tests {
         };
 
         chmod(0o500);
-        let revoked = host.revoke().await.map(|v| v.link);
+        let revoked = host.revoke().await.map(link);
         let cut = next_frame(&mut open).await;
-        let shown = host.view().await.map(|v| v.link);
+        let shown = host.view().await.map(link);
         let reconciled = host.reconcile().await.map(|p| p.is_some());
         let running_while_stuck = host.server.lock().await.server.is_some();
 
@@ -991,10 +1050,212 @@ mod remote_host_tests {
         assert_eq!(
             (
                 launched,
-                shown.map(|v| v.link).unwrap_err().contains("unreadable"),
+                shown.map(link).unwrap_err().contains("unreadable"),
                 auth(addr(&host).await, &token_of(&recovered)).await,
             ),
             (Ok(()), true, Auth::Admitted),
+        );
+    }
+}
+
+#[cfg(test)]
+mod desktop_settings_tests {
+    use std::path::Path;
+
+    use hylla_config::{Cascade, Layer, Provenance};
+
+    use super::desktop_settings::{DesktopSettings, DesktopSettingsError};
+    use super::*;
+
+    const DECLARED: &str = r#"
+[remote_terminal]
+bind = "127.0.0.1:0"
+origins = "tauri://localhost"
+pairing_ttl_secs = 3600
+expiry_recheck_secs = 60
+replay_ring_bytes = 65536
+broadcast_chunks = 64
+osc_selectors = "0,2,8"
+osc_max_bytes = 4096
+reply_hold_max = 64
+"#;
+
+    const BIND_ENV: &str = "HYLLA_REMOTE_TERMINAL__BIND";
+
+    /// Explicit pairs, never the process environment: `HYLLA_DATA_DIR` only
+    /// locates the data dir, and anything else is what the test declares.
+    fn env(dir: &Path, extra: &[(&str, &str)]) -> Layer {
+        let data_dir = dir.to_str().expect("a utf-8 temp dir");
+        Layer::from_pairs(
+            [("HYLLA_DATA_DIR", data_dir)]
+                .iter()
+                .chain(extra)
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+        )
+    }
+
+    fn file(dir: &Path) -> std::path::PathBuf {
+        dir.join("desktop-settings.toml")
+    }
+
+    fn load(dir: &Path) -> Result<DesktopSettings, DesktopSettingsError> {
+        let mut locate = Cascade::new();
+        locate.push(env(dir, &[]));
+        DesktopSettings::load(&locate)
+    }
+
+    async fn started(desktop: &DesktopSettings, env: Layer) -> Result<PairingView, String> {
+        let host = RemoteHost::new(desktop.cascade(env), desktop.path().to_owned())
+            .map_err(|e| e.to_string())?;
+        host.start().await.map_err(|e| e.to_string())?;
+        host.view().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_bind_declared_only_in_the_data_dir_file_starts_the_server_with_no_env() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        std::fs::write(file(dir.path()), DECLARED).expect("the declaration");
+        let desktop = load(dir.path()).expect("a valid file loads");
+
+        let view = started(&desktop, env(dir.path(), &[]))
+            .await
+            .expect("the file's declaration starts the server");
+        let wire = serde_json::to_value(&view).expect("the view serializes");
+
+        assert_eq!(
+            (
+                wire["state"].as_str(),
+                wire["link"]
+                    .as_str()
+                    .is_some_and(|l| l.starts_with("http://127.0.0.1:") && l.contains("#t=")),
+                wire["expiresAtUnix"].is_u64(),
+            ),
+            (Some("on"), true, true),
+            "{wire}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_env_value_overrides_the_file() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        std::fs::write(
+            file(dir.path()),
+            DECLARED.replace("\"127.0.0.1:0\"", "\"not an address\""),
+        )
+        .expect("the declaration");
+        let desktop = load(dir.path()).expect("a valid file loads");
+        let overriding = || env(dir.path(), &[(BIND_ENV, "127.0.0.1:0")]);
+
+        let file_alone = started(&desktop, env(dir.path(), &[])).await;
+        let bind = desktop
+            .cascade(overriding())
+            .resolve::<String>(remote::BIND_KEY)
+            .expect("the bind resolves");
+        let overridden = started(&desktop, overriding()).await;
+
+        assert_eq!(
+            (
+                file_alone
+                    .as_ref()
+                    .is_err_and(|e| e.contains("\"not an address\"")),
+                bind.value.as_str(),
+                bind.provenance,
+                matches!(overridden, Ok(PairingView::On { .. })),
+            ),
+            (
+                true,
+                "127.0.0.1:0",
+                Provenance::Env(BIND_ENV.to_owned()),
+                true
+            ),
+            "file alone {file_alone:?}; overridden {overridden:?}"
+        );
+    }
+
+    #[test]
+    fn an_invalid_file_refuses_with_the_file_named() {
+        let refusal = |contents: Option<&str>| {
+            let dir = tempfile::tempdir().expect("a temp dir");
+            let path = file(dir.path());
+            match contents {
+                Some(text) => std::fs::write(&path, text).expect("the file"),
+                None => std::fs::create_dir(&path).expect("a directory where the file goes"),
+            }
+            let text = load(dir.path())
+                .map(|d| format!("loaded {d:?}"))
+                .unwrap_or_else(|e| e.to_string());
+            (text.contains(path.to_str().expect("utf-8")), text)
+        };
+
+        let (malformed_named, malformed) = refusal(Some("[remote_terminal\nbind = "));
+        let (unreadable_named, unreadable) = refusal(None);
+        let (locating_named, locating) = refusal(Some("data_dir = \"/elsewhere\"\n"));
+
+        assert_eq!(
+            (
+                malformed_named,
+                malformed.contains("failed to parse TOML") && malformed.contains("line 1"),
+                unreadable_named,
+                unreadable.contains("failed to read config file"),
+                locating_named,
+                locating.contains("data_dir") && locating.contains("HYLLA_DATA_DIR"),
+            ),
+            (true, true, true, true, true, true),
+            "{malformed}\n{unreadable}\n{locating}"
+        );
+    }
+
+    /// An example missing a key the server requires teaches a declaration that
+    /// refuses the launch.
+    #[test]
+    fn the_documented_example_declares_every_remote_terminal_key() {
+        let example = camino::Utf8Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/examples/desktop-settings.toml");
+        let mut declared = Cascade::new();
+        declared.push(Layer::from_file(&example).expect("the example parses"));
+        let missing: Vec<&str> = [
+            remote::BIND_KEY,
+            remote::ORIGINS_KEY,
+            remote::EXPIRY_RECHECK_KEY,
+            "remote_terminal.pairing_ttl_secs",
+            "remote_terminal.replay_ring_bytes",
+            "remote_terminal.broadcast_chunks",
+            "remote_terminal.osc_selectors",
+            "remote_terminal.osc_max_bytes",
+            "remote_terminal.reply_hold_max",
+        ]
+        .into_iter()
+        .filter(|key| declared.resolve_raw(key).is_err())
+        .collect();
+
+        assert_eq!(
+            (
+                missing,
+                RemoteHost::new(declared, example)
+                    .map(|h| h.recheck.is_some())
+                    .ok()
+            ),
+            (Vec::<&str>::new(), Some(true))
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_file_and_no_env_leaves_the_server_off_naming_the_file_and_key() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let desktop = load(dir.path()).expect("no file is env only");
+
+        let view = started(&desktop, env(dir.path(), &[]))
+            .await
+            .expect("an undeclared bind is not a fault");
+
+        assert_eq!(
+            serde_json::to_value(&view).expect("the view serializes"),
+            serde_json::json!({
+                "state": "off",
+                "settingsFile": file(dir.path()).to_str().expect("utf-8"),
+                "key": "remote_terminal.bind",
+                "envVar": BIND_ENV,
+            }),
         );
     }
 }
@@ -1019,7 +1280,8 @@ mod log_refusal_tests {
             "the data root already holds state, so a file found after the call could predate it"
         );
 
-        let written = deliver_log_refusal(rendered, &root).expect("the refusal is written");
+        let written =
+            deliver_refusal(rendered, &root, LOG_REFUSAL_FILE).expect("the refusal is written");
 
         assert_eq!(
             written,

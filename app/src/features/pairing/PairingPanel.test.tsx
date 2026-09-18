@@ -6,19 +6,38 @@ import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type FaultListener,
-  PairingPanel,
   type PairingClient,
+  PairingPanel,
+  type PairingView,
 } from "./PairingPanel";
 
 afterEach(cleanup);
 
 const LINK = `http://192.168.1.20:4960/#t=${"ab".repeat(32)}`;
 
-function client(): PairingClient & { push: FaultListener } {
+const ON: PairingView = {
+  state: "on",
+  link: LINK,
+  expiresAtUnix: 1_900_000_000,
+};
+
+const SETTINGS_FILE =
+  "/Users/op/Library/Application Support/io.hylla.app/desktop-settings.toml";
+
+const OFF: PairingView = {
+  state: "off",
+  settingsFile: SETTINGS_FILE,
+  key: "remote_terminal.bind",
+  envVar: "HYLLA_REMOTE_TERMINAL__BIND",
+};
+
+function client(view: PairingView = ON): PairingClient & {
+  push: FaultListener;
+} {
   let listener: FaultListener = () => {};
   return {
-    show: vi.fn(async () => ({ link: LINK, expiresAtUnix: 1_900_000_000 })),
-    revoke: vi.fn(async () => ({ link: LINK, expiresAtUnix: 1_900_000_000 })),
+    show: vi.fn(async () => view),
+    revoke: vi.fn(async () => view),
     onFault: vi.fn(async (next: FaultListener) => {
       listener = next;
       return () => {};
@@ -45,6 +64,33 @@ describe("PairingPanel", () => {
       parsed: "ws://192.168.1.20:4960/ws",
       selectable: true,
       insecure: true,
+    });
+  });
+
+  it("says the server is off and names the settings file and the key to declare", async () => {
+    await act(async () => {
+      render(<PairingPanel client={client(OFF)} />);
+    });
+
+    const off = screen.getByTestId("pairing-off");
+    expect({
+      role: off.getAttribute("role"),
+      says: off.textContent?.includes("The remote terminal is off"),
+      file: screen.getByTestId("pairing-settings-file").textContent,
+      key: off.textContent?.includes("remote_terminal.bind"),
+      alert: screen.queryByRole("alert"),
+      code: screen.queryByTestId("pairing-code"),
+      revoke: screen
+        .getByRole("button", { name: "Revoke" })
+        .hasAttribute("disabled"),
+    }).toEqual({
+      role: "status",
+      says: true,
+      file: SETTINGS_FILE,
+      key: true,
+      alert: null,
+      code: null,
+      revoke: true,
     });
   });
 

@@ -66,6 +66,26 @@ impl Layer {
         Self::from_toml_str(&text, Provenance::File(path.to_owned()), path.to_owned())
     }
 
+    /// [`Layer::from_file`] for a file whose ABSENCE is a legitimate state:
+    /// `Ok(None)` only when nothing exists at `path`.
+    ///
+    /// Every other failure — unreadable, a directory, malformed TOML — stays
+    /// the same loud typed error, so a broken declaration never reads as "no
+    /// declaration".
+    pub fn from_optional_file(path: &Utf8Path) -> Result<Option<Self>, ConfigError> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                Self::from_toml_str(&text, Provenance::File(path.to_owned()), path.to_owned())
+                    .map(Some)
+            }
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(source) => Err(ConfigError::ReadFile {
+                path: path.to_owned(),
+                source,
+            }),
+        }
+    }
+
     fn from_toml_str(
         toml_str: &str,
         provenance: Provenance,
@@ -324,6 +344,36 @@ mod tests {
         let path = Utf8PathBuf::from("/nonexistent/hylla-config-test/does-not-exist.toml");
         let err = Layer::from_file(&path).unwrap_err();
         assert!(matches!(err, ConfigError::ReadFile { .. }));
+    }
+
+    #[test]
+    fn from_optional_file_is_none_only_when_nothing_exists_at_the_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = camino::Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+        let absent = root.join("absent.toml");
+        let present = root.join("present.toml");
+        let malformed = root.join("malformed.toml");
+        std::fs::write(&present, "[storage]\nbackend = \"optional\"\n").unwrap();
+        std::fs::write(&malformed, "not = [valid").unwrap();
+
+        let read = Layer::from_optional_file(&present)
+            .expect("a real file parses")
+            .expect("a real file is a layer");
+        assert_eq!(
+            (
+                Layer::from_optional_file(&absent).map(|l| l.is_none()).ok(),
+                read.entries["storage.backend"].provenance.clone(),
+                matches!(
+                    Layer::from_optional_file(&malformed),
+                    Err(ConfigError::ParseToml { .. })
+                ),
+                matches!(
+                    Layer::from_optional_file(&root),
+                    Err(ConfigError::ReadFile { .. })
+                ),
+            ),
+            (Some(true), Provenance::File(present), true, true),
+        );
     }
 
     #[test]

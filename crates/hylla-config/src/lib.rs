@@ -43,7 +43,7 @@ pub use data_dir::{
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
 pub use ingest::{INGEST_DEFAULTS_TOML, resolve_file_root_kinds};
 pub use layered::resolve_layered;
-pub use layers::{Layer, PinnedLeaf};
+pub use layers::{ENV_PREFIX, Layer, PinnedLeaf};
 pub use log_directive::{RUST_LOG, resolve_log_directive};
 pub use models::{
     AlgoModelSetting, FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model,

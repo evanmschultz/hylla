@@ -7,11 +7,21 @@ import { type JSX, useEffect, useState } from "react";
 /** `REMOTE_FAULT_EVENT` in `src-tauri/src/lib.rs`. */
 const REMOTE_FAULT_EVENT = "hylla:remote-terminal-fault";
 
-export interface PairingView {
-  /** `http://host:port/#t=<64 hex>`, the shape `parsePairingLink` reads. */
-  link: string;
-  expiresAtUnix: number;
-}
+/** `PairingView` in `src-tauri/src/lib.rs`. */
+export type PairingView =
+  | {
+      state: "on";
+      /** `http://host:port/#t=<64 hex>`, the shape `parsePairingLink` reads. */
+      link: string;
+      expiresAtUnix: number;
+    }
+  | {
+      /** Nothing declares a bind: a state to explain, not a fault. */
+      state: "off";
+      settingsFile: string;
+      key: string;
+      envVar: string;
+    };
 
 /** A fault the backend's expiry watcher saw, or `null` once it cleared. */
 export type FaultListener = (fault: string | null) => void;
@@ -107,7 +117,30 @@ export function PairingPanel({
           {state.message}
         </div>
       )}
-      {state.kind === "ready" && (
+      {state.kind === "ready" && state.view.state === "off" && (
+        <div
+          role="status"
+          data-testid="pairing-off"
+          className="flex flex-col gap-2 text-[12px] text-muted-foreground"
+        >
+          <span>
+            The remote terminal is off: nothing declares{" "}
+            <code className="font-mono">{state.view.key}</code>.
+          </span>
+          <span>
+            Declare it in{" "}
+            <code
+              data-testid="pairing-settings-file"
+              className="select-text break-all font-mono"
+            >
+              {state.view.settingsFile}
+            </code>{" "}
+            (or as <code className="font-mono">{state.view.envVar}</code> in the
+            launch environment), then relaunch Hylla.
+          </span>
+        </div>
+      )}
+      {state.kind === "ready" && state.view.state === "on" && (
         <div className="flex flex-col gap-2">
           <code
             data-testid="pairing-code"
@@ -124,7 +157,11 @@ export function PairingPanel({
         <Button
           variant="destructive"
           size="sm"
-          disabled={revoking || state.kind === "loading"}
+          disabled={
+            revoking ||
+            state.kind === "loading" ||
+            (state.kind === "ready" && state.view.state === "off")
+          }
           onClick={() => void revoke()}
         >
           Revoke

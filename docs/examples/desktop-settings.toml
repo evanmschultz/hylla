@@ -1,0 +1,59 @@
+# Hylla desktop settings: an EXAMPLE, not a default. Hylla compiles in no value
+# for any key below; each one is read only from what you declare.
+#
+# WHERE THE FILE GOES: `desktop-settings.toml` in Hylla's data directory.
+#   macOS release build: ~/Library/Application Support/io.hylla.app/
+#   macOS debug build:   ~/Library/Application Support/io.hylla.app-dev/
+#   With HYLLA_DATA_DIR set in the launch environment: that directory, verbatim.
+# The pairing panel (Settings) shows the exact path when the server is off.
+#
+# PRECEDENCE: a HYLLA_* environment variable outranks this file, so a launch
+# from a shell can override it per run. The spelling is HYLLA_ + the key in
+# upper case with `.` written `__`, e.g. HYLLA_REMOTE_TERMINAL__BIND.
+#
+# READ AT LAUNCH ONLY: relaunch Hylla after editing. A missing file means the
+# environment alone declares. A file that cannot be read or parsed stops the
+# launch, naming the file and the problem on stderr and in
+# desktop-settings-refusal.txt beside it.
+#
+# `data_dir` may NOT be declared here: this file lives inside the data
+# directory, so it cannot say where that is. Use HYLLA_DATA_DIR instead.
+
+[remote_terminal]
+# Socket address the paired-phone server listens on. Absent = the server is
+# OFF and no socket is bound. Once this is declared, every key below except
+# `origins` is required, and a missing or invalid one stops the launch.
+# The link is PLAINTEXT: anyone on the network who sees the traffic can read
+# and type into the terminal. Prefer this machine's LAN address over 0.0.0.0;
+# with an unspecified address only `origins` entries are admitted.
+bind = "192.168.1.20:4960"
+
+# Comma-separated exact origins admitted beside the bound address itself.
+# `tauri://localhost` is the iOS app's webview. No trailing slash.
+origins = "tauri://localhost"
+
+# Seconds a pairing code stays valid before a new one is minted.
+pairing_ttl_secs = 86400
+
+# Longest wait, in seconds, between two pairing checks, and so the retry pace
+# after a failed one. At least 1.
+expiry_recheck_secs = 60
+
+# Bytes of recent terminal output replayed to a phone when it attaches.
+# At least 1.
+replay_ring_bytes = 262144
+
+# Output chunks a phone may fall behind before it is resynced from the replay
+# ring. At least 1.
+broadcast_chunks = 256
+
+# OSC selectors a phone may receive, as comma-separated decimals
+# (0 = icon name and window title, 2 = window title, 8 = hyperlinks).
+# At least one.
+osc_selectors = "0,2,8"
+
+# Bytes an OSC sequence may run before it is discarded unforwarded. At least 1.
+osc_max_bytes = 4096
+
+# CSI parameter bytes scanned for a terminal reply in phone input. At least 1.
+reply_hold_max = 64

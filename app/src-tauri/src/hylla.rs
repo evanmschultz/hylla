@@ -28,6 +28,8 @@ use hylla_storage::{GraphHead, Storage};
 use hylla_storage_libsql::LibsqlStorage;
 use tauri::State;
 
+use crate::desktop_settings::DesktopSettings;
+
 /// Tauri-managed Hylla state: one shared `Arc<dyn FeApi>` plus the open
 /// `settings.db` handle, `manage()`d once at startup and injected into every
 /// Hylla command via `tauri::State`.
@@ -197,15 +199,16 @@ pub async fn hylla_enrichment_coverage(
     enrichment_coverage_impl(&state, artifact).await
 }
 
-/// The BOOTSTRAP cascade: shipped definitions < the process environment.
+/// The BOOTSTRAP cascade: shipped definitions < the desktop settings file <
+/// the process environment.
 ///
 /// `data_dir` / `storage.db_path` are the chicken-and-egg keys — settings.db
 /// cannot supply the path to itself — so path resolution runs on this stack
 /// alone, before [`build_cascade_with_settings`] can read a row.
-fn build_cascade() -> Cascade {
+fn build_cascade(desktop: &DesktopSettings) -> Cascade {
     let mut cascade = Cascade::new();
     push_shipped_defaults(&mut cascade);
-    cascade.push(Layer::from_env());
+    desktop.push_with_env(&mut cascade, Layer::from_env());
     cascade
 }
 
@@ -260,12 +263,14 @@ async fn settings_model_layer(db: &SettingsDb) -> Result<Layer, Box<dyn std::err
 }
 
 /// The GOVERNING startup cascade: shipped defaults < settings.db `models.*`
-/// rows < the process environment.
+/// rows < the desktop settings file < the process environment.
 ///
 /// PRECEDENCE is the correctness question. A settings row is a PERSISTED
 /// declaration; the environment is PER-LAUNCH operator input and must outrank
 /// it, or a bad stored width becomes unfixable by anyone who cannot reach the
-/// db. Above the shipped defaults, the row beats what Hylla compiled in and
+/// db. The desktop file outranks the row for the same reason: it is the
+/// operator's hand-edited text, the one fix a Finder launch can reach without
+/// the db. Above the shipped defaults, the row beats what Hylla compiled in and
 /// loses to what the operator says now.
 ///
 /// A Finder-launched app inherits no `HYLLA_*` environment, so the row layer is
@@ -276,9 +281,10 @@ async fn settings_model_layer(db: &SettingsDb) -> Result<Layer, Box<dyn std::err
 /// resolving config must not mint state, and a file that does not exist
 /// provably holds no declarations.
 async fn build_cascade_with_settings(
+    desktop: &DesktopSettings,
     app_data_dir: Option<&Utf8Path>,
 ) -> Result<Cascade, Box<dyn std::error::Error>> {
-    let bootstrap = build_cascade();
+    let bootstrap = build_cascade(desktop);
     let dirs = resolve_data_dirs(&bootstrap, app_data_dir)?;
     let path = &dirs.settings_db.path;
 
@@ -292,7 +298,7 @@ async fn build_cascade_with_settings(
     let mut cascade = Cascade::new();
     push_shipped_defaults(&mut cascade);
     cascade.push(settings_layer);
-    cascade.push(Layer::from_env());
+    desktop.push_with_env(&mut cascade, Layer::from_env());
     Ok(cascade)
 }
 
@@ -312,9 +318,10 @@ async fn build_cascade_with_settings(
 /// Creates the resolved root dir before opening either db (a fresh install may
 /// not have it yet), so first run is a loud create, never a silent open-fail.
 async fn build_state_with(
+    desktop: &DesktopSettings,
     app_data_dir: Option<Utf8PathBuf>,
 ) -> Result<HyllaState, Box<dyn std::error::Error>> {
-    let cascade = build_cascade_with_settings(app_data_dir.as_deref()).await?;
+    let cascade = build_cascade_with_settings(desktop, app_data_dir.as_deref()).await?;
     build_state_from(&cascade, app_data_dir).await
 }
 
@@ -466,8 +473,8 @@ async fn seed_and_capture_donor(
 ///
 /// Panics if a real libsql-backed `FeApi` can't construct at startup: the shell
 /// has no meaningful degraded mode without its graph backend.
-pub fn init_state() -> HyllaState {
-    tauri::async_runtime::block_on(build_state_with(None))
+pub fn init_state(desktop: &DesktopSettings) -> HyllaState {
+    tauri::async_runtime::block_on(build_state_with(desktop, None))
         .expect("a real on-disk libsql-backed FeApi state must construct at startup")
 }
 
@@ -484,6 +491,18 @@ mod tests {
     use hylla_storage_libsql::LibsqlError;
 
     use super::*;
+
+    /// Loaded through the production path from a root that holds no file, so
+    /// these stacks stay exactly the environment they always were.
+    fn no_file() -> DesktopSettings {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut locate = Cascade::new();
+        locate.push(Layer::from_pairs(std::iter::once((
+            "HYLLA_DATA_DIR".to_owned(),
+            dir.path().to_str().expect("utf-8 tempdir").to_owned(),
+        ))));
+        DesktopSettings::load(&locate).expect("an empty root holds no file")
+    }
 
     /// Carries the SHARED in-process runtime, so an ingest of eligible content
     /// embeds here exactly as a declared host does: without it every such test
@@ -526,10 +545,13 @@ mod tests {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
-        let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
+        let dirs =
+            resolve_data_dirs(&build_cascade(&no_file()), Some(base.as_path())).expect("resolve");
 
         // Session one: materialize the persistent db + schema on disk.
-        let state1 = build_state_with(Some(base.clone())).await.expect("open 1");
+        let state1 = build_state_with(&no_file(), Some(base.clone()))
+            .await
+            .expect("open 1");
         assert!(
             list_artifacts_impl(&state1)
                 .await
@@ -559,7 +581,9 @@ mod tests {
         }
 
         // Session two: the same seam sees session one's persisted write.
-        let state2 = build_state_with(Some(base)).await.expect("open 2");
+        let state2 = build_state_with(&no_file(), Some(base))
+            .await
+            .expect("open 2");
         let rows = list_artifacts_impl(&state2).await.expect("list 2");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].meta.display_name, "persist");
@@ -572,9 +596,12 @@ mod tests {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
-        let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
+        let dirs =
+            resolve_data_dirs(&build_cascade(&no_file()), Some(base.as_path())).expect("resolve");
 
-        let _state = build_state_with(Some(base)).await.expect("open");
+        let _state = build_state_with(&no_file(), Some(base))
+            .await
+            .expect("open");
 
         // The `-dev` leaf only applies to a fed base (an ambient
         // `HYLLA_DATA_DIR` would win verbatim — then this assertion is inapt).
@@ -621,7 +648,8 @@ mod tests {
         let mut shipped = Cascade::new();
         shipped.push(Layer::defaults(hylla_config::STORAGE_WRITE_DEFAULTS_TOML).expect("def"));
         assert_eq!(
-            resolve_write_contention(&build_cascade()).expect("production stack resolves"),
+            resolve_write_contention(&build_cascade(&no_file()))
+                .expect("production stack resolves"),
             resolve_write_contention(&shipped).expect("definition resolves"),
         );
     }
@@ -746,7 +774,7 @@ mod tests {
     #[test]
     fn build_cascade_resolves_a_batch_bound_with_no_declaration() {
         assert_batch_env_unset();
-        let mut cascade = build_cascade();
+        let mut cascade = build_cascade(&no_file());
         cascade.push(Layer::defaults(ROUTE_WITHOUT_A_BATCH_BOUND).expect("valid route toml"));
         let corpus_dim = hylla_config::Resolved {
             value: std::num::NonZeroU32::new(8).expect("nonzero"),
@@ -770,7 +798,7 @@ mod tests {
         )
         .expect("write the operator config");
 
-        let mut cascade = build_cascade();
+        let mut cascade = build_cascade(&no_file());
         cascade.push(Layer::from_file(&path).expect("operator config layer"));
         let resolved: hylla_config::Resolved<i64> = cascade
             .resolve("embeddings.batch.max_batch_tokens")
@@ -965,7 +993,8 @@ mod tests {
         assert_hermetic_env_unset();
         let dir = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
-        let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
+        let dirs =
+            resolve_data_dirs(&build_cascade(&no_file()), Some(base.as_path())).expect("resolve");
 
         // The SAME canonical key + serialized DTO `hylla_settings_model_set`
         // writes; nothing here is a test-only storage shape.
@@ -991,7 +1020,7 @@ mod tests {
         .expect("write the model declaration");
         drop(db);
 
-        let cascade = build_cascade_with_settings(Some(base.as_path()))
+        let cascade = build_cascade_with_settings(&no_file(), Some(base.as_path()))
             .await
             .expect("compose the startup cascade");
         let resolved = models::resolve_optional_embedding_dim(&cascade, EMBED_CONTENT_ALGO)
@@ -1004,7 +1033,7 @@ mod tests {
         );
 
         drop(
-            build_state_with(Some(base))
+            build_state_with(&no_file(), Some(base))
                 .await
                 .expect("startup honours the declared width"),
         );
