@@ -2,7 +2,7 @@
 //! the requested scope, resolves the DECLARED workflow definition named by
 //! `workflow-id` out of `settings.db`, composes the spawner and the run over the
 //! declarations the config cascade supplies, and DRIVES that run to a terminal
-//! disposition.
+//! disposition, projecting the run into `work.db` as its events arrive.
 //!
 //! HARDCODE NOTHING (HYLLA.md §1, supreme): `workflow_id` NAMES a
 //! user-declared definition; nothing about a workflow's shape — no route, no
@@ -32,15 +32,21 @@ use hylla_config::{resolve_policy_root, resolve_workflow_run_bounds};
 use hylla_model::ArtifactRef;
 use hylla_runtime::admission::admit;
 use hylla_runtime::run::{
-    RunComposition, SpawnerComposition, admit_run, resolve_spawner, run_admitted,
+    RunComposition, SpawnerComposition, admit_run, resolve_spawner, run_admitted_projected,
 };
 use hylla_runtime::step::{probe_route_inputs, render_step_prompts};
+use hylla_runtime::work_projection::WorkProjection;
+use hylla_work::{Author, WorkGraph};
 use hylla_workflow::{
     CancelToken, CompositeLibrary, EventEmitter, RetryPolicy, RunStatus, WorkflowDefinition,
 };
 use serde::Serialize;
 
 use crate::cmd::common;
+
+/// Who the work graph records as writing a CLI run's board rows: this surface, so a row is
+/// traceable to the process that projected it.
+const PROJECTION_AUTHOR: &str = "hylla workflow run";
 
 /// CLI arguments for `hylla workflow run`.
 #[derive(Debug, Args)]
@@ -159,7 +165,9 @@ pub struct WorkflowRunReport {
 /// under `workflow_id`, an undeclared or invalid run bound / policy root, a
 /// step whose prompt key renders nothing, a step whose kind no route declares,
 /// an upstream that cannot be probed, an unset declared credential or upstream
-/// variable, or an engine fault that stopped the run
+/// variable, a `work.db` that cannot be opened under the declared write
+/// contention, a projection refusal (an undeclared event or column, a card
+/// another writer moved first), or an engine fault that stopped the run
 /// being driven at all. A run that was driven and FAILED is an `Ok` report
 /// carrying that disposition, never an `Err`.
 pub async fn run(
@@ -250,11 +258,30 @@ pub async fn run(
     .await
     .context("resolve the declared steps, routes and credentials into a spawner")?;
 
+    // Opened before anything is driven: a run the board cannot follow is refused up front
+    // rather than executed unseen.
+    let work_path = dirs.work_db().path;
+    if let Some(parent) = work_path.parent()
+        && !parent.as_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create parent directory for work db {work_path}"))?;
+    }
+    let work = WorkGraph::open(&dirs, &cascade)
+        .await
+        .with_context(|| format!("open work db at {work_path}"))?;
+    let projection = WorkProjection::new(
+        work,
+        db.clone(),
+        Author::new(PROJECTION_AUTHOR).context("name the projection's author")?,
+        admitted.record().workflow_run_id.clone(),
+    );
+
     let emitter = EventEmitter::new(
         db,
         bound(&bounds.emitter_capacity.value, "emitter_capacity")?,
     );
-    let driven = run_admitted(
+    let (driven, _projection) = run_admitted_projected(
         &admitted,
         RunComposition {
             spawner,
@@ -268,10 +295,11 @@ pub async fn run(
                 max_backoff_ms: bounds.max_backoff_ms.value,
             },
         },
+        projection,
         CancelToken::new(),
     )
     .await
-    .with_context(|| format!("drive admitted run of workflow {id}"))?;
+    .with_context(|| format!("drive admitted run of workflow {id} and project it into work.db"))?;
 
     Ok(WorkflowRunReport {
         workflow_id: id,

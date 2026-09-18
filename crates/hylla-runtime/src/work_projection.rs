@@ -6,58 +6,18 @@
 //! the DECLARED vocabulary in `settings.db` at the moment the event is projected; nothing here
 //! names a column or an event.
 //!
-//! Every column change is ONE versioned write: the card re-opens at a fresh snapshot and the store
-//! closes the prior window in the same transaction, so "which column, when" stays queryable.
+//! Every column change is ONE guarded, versioned write through [`WorkGraph::revise`]: the prior
+//! window closes where the new one opens, so "which column, when" stays queryable, and a card
+//! another writer moved first is a typed drift rather than a silent overwrite.
 
 use std::collections::HashMap;
 
-use futures::TryStreamExt;
-use hylla_model::{
-    ArtifactRef, ChangeSet, ModelError, NodeId, NodeQuery, Scope, Snapshot, SnapshotPredicate,
-    SnapshotWindow,
-};
+use hylla_model::{NodeId, SnapshotWindow};
 use hylla_settings::{SettingsDb, SettingsError};
-use hylla_storage::{Storage, StorageError};
-use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNodeKind};
+use hylla_storage::Storage;
+use hylla_work::{Author, NewWorkNode, WorkEdgeKind, WorkError, WorkGraph, WorkNode, WorkNodeKind};
 use hylla_workflow::{Event, EventEmitter, EventError, EventId, EventScope};
 use tokio::sync::{broadcast, oneshot};
-use uuid::Uuid;
-
-/// The scope `hylla-work` writes every work node under. Restated because the crate keeps it
-/// private and exposes no revise API; a mismatch surfaces as a missing node on the first move.
-const WORK_ARTIFACT_ID: &str = "hylla.work";
-const WORK_BRANCH: &str = "main";
-
-/// Row content in the shape `hylla-work` reads back; a revision must stay readable through
-/// [`WorkGraph::node`], which every move verifies.
-fn payload(author: &Author, column: &str) -> String {
-    serde_json::json!({
-        "uuid": Uuid::new_v4(),
-        "author": author.as_str(),
-        "body": column,
-    })
-    .to_string()
-}
-
-/// The column a stored card row carries.
-fn column_of(node: &hylla_model::Node) -> Result<String, ProjectionError> {
-    let corrupt = |reason: &str| ProjectionError::Corrupt {
-        id: node.core.id.clone(),
-        reason: reason.to_owned(),
-    };
-    let content = node
-        .core
-        .content
-        .as_deref()
-        .ok_or_else(|| corrupt("no content"))?;
-    let value: serde_json::Value =
-        serde_json::from_str(content).map_err(|e| corrupt(&e.to_string()))?;
-    value
-        .get("body")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| corrupt("no string body"))
-}
 
 /// Failures projecting a run into the work graph. Every refusal names what it refused.
 #[derive(Debug, thiserror::Error)]
@@ -74,6 +34,15 @@ pub enum ProjectionError {
     NoDeclaredColumn {
         /// The event name.
         event: String,
+    },
+    /// An event whose declaration names a board column arrived with no step key: there is no card
+    /// to move, and counting it as applied would leave the board silently wrong.
+    #[error("event {event:?} declares board column {column:?} but names no step to move")]
+    ColumnWithoutStep {
+        /// The event name.
+        event: String,
+        /// The column it declares.
+        column: String,
     },
     /// An event's declared column is not in the declared column vocabulary.
     #[error("event {event:?} names undeclared board column {column:?}")]
@@ -92,15 +61,7 @@ pub enum ProjectionError {
         /// The run actually driven.
         driven: String,
     },
-    /// A work row this projection wrote does not read back as a column revision.
-    #[error("work row {id} is not a column revision: {reason}")]
-    Corrupt {
-        /// Offending row.
-        id: NodeId,
-        /// What was wrong.
-        reason: String,
-    },
-    /// Work-graph failure.
+    /// Work-graph failure, including [`WorkError::Drift`] when another writer moved a card first.
     #[error(transparent)]
     Work(#[from] WorkError),
     /// Reading the declared vocabulary failed.
@@ -109,12 +70,6 @@ pub enum ProjectionError {
     /// Replaying the durable event log failed.
     #[error(transparent)]
     Event(#[from] EventError),
-    /// Snapshot arithmetic failure.
-    #[error(transparent)]
-    Model(#[from] ModelError),
-    /// Storage failure.
-    #[error(transparent)]
-    Storage(#[from] StorageError),
 }
 
 /// One window of a card's column history.
@@ -134,35 +89,15 @@ pub async fn column_history<S: Storage>(
     work: &WorkGraph<S>,
     card: &NodeId,
 ) -> Result<Vec<ColumnWindow>, ProjectionError> {
-    let rows: Vec<hylla_model::Node> = work
-        .storage()
-        .nodes(NodeQuery {
-            scope: Some(work_scope()?),
-            kinds: vec![WorkNodeKind::Card.as_str().into()],
-            snapshot: Some(SnapshotPredicate::AtOrAfter(Snapshot::committed(0)?)),
-            ..NodeQuery::default()
-        })
-        .try_filter(|node| std::future::ready(&node.core.id == card))
-        .try_collect()
-        .await?;
-    let mut history = rows
+    Ok(work
+        .history(card)
+        .await?
         .into_iter()
-        .map(|node| {
-            Ok(ColumnWindow {
-                column: column_of(&node)?,
-                window: node.version,
-            })
+        .map(|version| ColumnWindow {
+            column: version.node.body,
+            window: version.window,
         })
-        .collect::<Result<Vec<_>, ProjectionError>>()?;
-    history.sort_by_key(|w| w.window.version_start);
-    Ok(history)
-}
-
-fn work_scope() -> Result<Scope, ModelError> {
-    Ok(Scope::Artifact(ArtifactRef::new(
-        WORK_ARTIFACT_ID,
-        WORK_BRANCH,
-    )?))
+        .collect())
 }
 
 /// Keys become id segments, where `/` would forge another path; escaping keeps distinct run and
@@ -173,6 +108,13 @@ fn escape(raw: &str) -> String {
         .replace(':', "%3A")
 }
 
+/// The key of the card one step of one run projects to. The spawner pins a step's agent to this
+/// key before the card exists, so both sides derive it here rather than agree by convention.
+#[must_use]
+pub fn card_key(run_id: &str, step_key: &str) -> String {
+    format!("{}:{}", escape(run_id), escape(step_key))
+}
+
 /// Projects ONE run's events into the work graph.
 pub struct WorkProjection<S: Storage> {
     work: WorkGraph<S>,
@@ -180,8 +122,8 @@ pub struct WorkProjection<S: Storage> {
     author: Author,
     run_id: String,
     run_node: Option<NodeId>,
-    /// step key → (card id, current column).
-    cards: HashMap<String, (NodeId, String)>,
+    /// step key → the card's version this projection last wrote; the next move is guarded on it.
+    cards: HashMap<String, WorkNode>,
     /// Last event applied; the durable log is replayed after it, so ids at or before it are
     /// already projected.
     last: Option<EventId>,
@@ -266,8 +208,9 @@ impl<S: Storage> WorkProjection<S> {
     /// Projects one event. Events of other runs and events already applied are ignored.
     ///
     /// # Errors
-    /// An undeclared event or column, a step-lifecycle event with no declared column, or a
-    /// work-graph write failure.
+    /// An undeclared event or column, a step-lifecycle event with no declared column, an event
+    /// declaring a column but naming no step, a card another writer moved first, or a work-graph
+    /// write failure.
     pub async fn apply(&mut self, event: &Event) -> Result<(), ProjectionError> {
         if event.run_id.as_deref() != Some(self.run_id.as_str()) {
             return Ok(());
@@ -275,11 +218,17 @@ impl<S: Storage> WorkProjection<S> {
         if self.last.as_ref().is_some_and(|last| event.id <= *last) {
             return Ok(());
         }
+        let column = self.declared_column(event).await?;
         let run = self.ensure_run(event).await?;
-        if let Some(step_key) = event.step_key.as_deref()
-            && let Some(column) = self.declared_column(event).await?
-        {
-            self.move_card(&run, step_key, column).await?;
+        match (event.step_key.as_deref(), column) {
+            (Some(step_key), Some(column)) => self.move_card(&run, step_key, column).await?,
+            (None, Some(column)) => {
+                return Err(ProjectionError::ColumnWithoutStep {
+                    event: event.name.wire().to_owned(),
+                    column,
+                });
+            }
+            (_, None) => {}
         }
         self.last = Some(event.id.clone());
         Ok(())
@@ -339,62 +288,89 @@ impl<S: Storage> WorkProjection<S> {
         step_key: &str,
         column: String,
     ) -> Result<(), ProjectionError> {
-        let Some((card, current)) = self.cards.get(step_key).cloned() else {
-            let node = self
-                .work
-                .create(
-                    NewWorkNode {
-                        kind: WorkNodeKind::Card,
-                        key: format!("{}:{}", escape(&self.run_id), escape(step_key)),
-                        author: self.author.clone(),
-                        body: column.clone(),
-                    },
-                    &[(WorkEdgeKind::StepOf, run.clone())],
-                )
-                .await?;
-            self.cards.insert(step_key.to_owned(), (node.id, column));
-            return Ok(());
+        let next = match self.cards.get(step_key) {
+            None => {
+                self.work
+                    .create(
+                        NewWorkNode {
+                            kind: WorkNodeKind::Card,
+                            key: card_key(&self.run_id, step_key),
+                            author: self.author.clone(),
+                            body: column,
+                        },
+                        &[(WorkEdgeKind::StepOf, run.clone())],
+                    )
+                    .await?
+            }
+            Some(current) if current.body == column => return Ok(()),
+            Some(current) => {
+                self.work
+                    .revise(current, self.author.clone(), column)
+                    .await?
+            }
         };
-        if current == column {
-            return Ok(());
-        }
-        self.revise(&card, &column).await?;
-        self.cards.insert(step_key.to_owned(), (card, column));
-        Ok(())
-    }
-
-    /// Re-opens `card` at the next committed band carrying `column`; the store closes the prior
-    /// window at that band in the same write.
-    async fn revise(&self, card: &NodeId, column: &str) -> Result<(), ProjectionError> {
-        let scope = work_scope()?;
-        let storage = self.work.storage();
-        let mut node = storage.get_node(&scope, card).await?;
-        let head = storage.graph_head(Some(scope.clone())).await?;
-        let band = head.max_snapshot / Snapshot::SCALE + 1;
-        node.version = SnapshotWindow::open(Snapshot::committed(band)?);
-        node.core.content = Some(payload(&self.author, column));
-        storage
-            .apply(ChangeSet {
-                scope,
-                evict_file_paths: Vec::new(),
-                nodes: vec![node],
-                edges: Vec::new(),
-            })
-            .await?;
-        let read = self.work.node(card).await?;
-        if read.body != column {
-            return Err(ProjectionError::Corrupt {
-                id: card.clone(),
-                reason: format!("HEAD reads column {:?}, wrote {column:?}", read.body),
-            });
-        }
+        self.cards.insert(step_key.to_owned(), next);
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::escape;
+    use super::*;
+    use hylla_config::{Cascade, Layer, STORAGE_WRITE_DEFAULTS_TOML};
+    use hylla_workflow::Column;
+
+    /// A run-scoped event whose declaration names a column is refused by name, and the event is
+    /// not counted as applied: the next apply of the same event refuses again.
+    #[tokio::test]
+    async fn run_event_with_declared_column_and_no_step_is_refused_by_name() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = tmp.path().to_str().expect("utf8").to_owned();
+        let settings = SettingsDb::open(format!("{base}/settings.db").as_str())
+            .await
+            .expect("open settings.db");
+        let emitter = EventEmitter::new(settings.clone(), 16);
+        emitter
+            .declare_event("run_poked", EventScope::Run, Some(&Column::Blocked))
+            .await
+            .expect("declare");
+        let event = emitter
+            .emit_named(
+                "run_poked",
+                Some("r1".into()),
+                None,
+                None,
+                serde_json::json!({}),
+            )
+            .await
+            .expect("emit");
+
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(STORAGE_WRITE_DEFAULTS_TOML).expect("shipped definition"));
+        cascade.push(Layer::from_pairs(std::iter::once((
+            "HYLLA_DATA_DIR".to_owned(),
+            base.clone(),
+        ))));
+        let dirs = hylla_config::resolve_data_dirs(&cascade, None).expect("data dirs");
+        let work = WorkGraph::open(&dirs, &cascade).await.expect("open work");
+        let mut projection =
+            WorkProjection::new(work, settings, Author::new("t").expect("author"), "r1");
+
+        for attempt in 0..2 {
+            let err = projection
+                .apply(&event)
+                .await
+                .expect_err("a column with no step must refuse");
+            assert!(
+                matches!(
+                    &err,
+                    ProjectionError::ColumnWithoutStep { event, column }
+                        if event == "run_poked" && column == "blocked"
+                ),
+                "attempt {attempt}: {err:?}"
+            );
+        }
+    }
 
     #[test]
     fn escaping_keeps_distinct_keys_distinct() {
