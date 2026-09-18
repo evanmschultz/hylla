@@ -13427,3 +13427,39 @@ A code node reaching an embedding-enabled path in a mode that PROMISED it a summ
 4. **Do it in ONE sweep per surface, not opportunistically**, so a half-renamed tree never has two spellings of the same key.
 
 *Falsifiable: `terax` in any shipped identifier, key, filename or user-visible string once this lands; a rename that abandons an existing persisted value; documentation that vendors the fork without crediting and thanking its authors.*
+
+## DL-345 · CODE INGEST IS LSP-FIRST, LEVEL-BUILT, ROOT-RELATIVE, AND SUMMARY-EMBEDDED — RESTATED BECAUSE IT NEVER LANDED (dev-ruled 2026-09-17)
+
+**Reaffirms DL-250's LSP requirement and DL-217's path identity, and supersedes any reading of any
+document that treats either as optional.** Measured 2026-09-17 (`docs/evidence/EMBEDDING_VS_INTENT_AUDIT_2026-09-17.md`):
+ingest uses NO language server, produces NO call edges, mints NO package/module/directory nodes,
+keys node ids on the ABSOLUTE path, embeds raw content at every level, and never embeds a summary.
+The developer has raised the missing LSP at least four times; this entry exists so it cannot be
+lost a fifth.
+
+1. **CROSS-FILE EDGES COME FROM THE LANGUAGE SERVER, with tree-sitter.** Ingest DETECTS the language
+   server for each language it finds on the user's system and FAILS LOUDLY, naming the language and
+   the server expected, when one is absent. Static resolution alone never counts as a complete graph.
+2. **INGEST IS PER LANGUAGE, AND NODES ARE BUILT BY LEVEL, INCLUDING ABOVE THE FILE.** Each language
+   declares its grammar, its server, and its container levels as the language itself defines them —
+   a Go package is a directory of files, not a per-file module. Levels above the file are
+   first-class nodes.
+3. **PATH-BASED IDS ARE RELATIVE TO THE PROJECT ROOT, never absolute and never dependent on how the
+   caller spelled the path.** The same logical file from any checkout, worktree or copy has the
+   same path id.
+4. **SUMMARIES ARE BUILT BOTTOM-UP BY LEVEL, and containers — file, package, module and above — embed
+   ONLY their summary.** A summary accumulates from what the node contains and what it depends on.
+5. **SMALL NODES STAY IN THE GRAPH FOR NAVIGATION.** Which node kinds get an embedding, a summary, or
+   neither is a DECLARED rule, never an accident of the parser, and graph-only kinds are reached
+   through the language-server edges.
+6. **BUILD FOR THE LARGE CORPUS, DEFAULT TO THE SMALL ONE.** Exact vector search is the default at
+   small scale; the approximate index is a declared, switchable mode for open-source and
+   organisation-scale corpora, and must be built, tested and benchmarked, not merely possible.
+7. **CONTEXT7 IS EVIDENCE FOR EVERY AGENT.** Every agent that plans, builds, grades or recommends
+   against a library, framework or API consults Context7 and cites it; a route that cannot reach
+   Context7 is a defect to fix, not a reason to guess.
+
+*Falsifiable: an ingest that completes for a language whose server is absent; a cross-file edge
+produced with no language server running; a code corpus with no node above the file; a node id
+containing an absolute path; a container embedding raw content; an embedding-eligibility decision
+not traceable to a declaration; an agent route with no Context7 access.*
