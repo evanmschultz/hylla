@@ -10,6 +10,10 @@
 
 pub mod api;
 pub mod dto;
+/// The HTTP route table over [`FeApi`], feature-gated so the default contract
+/// build links no `hylla-settings`/`hylla-workflow`.
+#[cfg(feature = "router")]
+pub mod router;
 
 pub use api::{FeApi, LiveFeApi};
 pub use dto::{

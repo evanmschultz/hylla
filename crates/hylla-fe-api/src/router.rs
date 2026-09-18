@@ -1,0 +1,2436 @@
+//! The FE HTTP route table: every JSON route over [`FeApi`] plus the
+//! `settings.db` shims, built once here so the devserver and any later host
+//! serve ONE table rather than two that drift.
+//!
+//! Adapter-free by construction: the host hands in an `Arc<dyn FeApi>` and a
+//! `SettingsDb`, so this module never names a storage adapter. Transport policy
+//! that is the host's — bind address, CORS — stays with the host and wraps the
+//! returned [`Router`].
+//!
+//! `TrustKind` / `TrustDecision` / `OutputMode` / `ApiAuthMode` carry NO serde
+//! derives, so the wire uses lowercase string tokens mapped here; an unknown
+//! token is a LOUD 400 typed body, never a silent coercion (esp. `unknown`
+//! never persists as a trust decision).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{FromRequest, Query, Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use camino::Utf8PathBuf;
+use hylla_config::AlgoModelSetting;
+use hylla_model::{ArtifactRef, Page, Scope, SearchHit, SearchQuery};
+use hylla_search::analytics::GraphStats;
+use hylla_settings::{
+    AgentRouteRow, ApiAuthMode, DEFAULT_PROFILE, EventRow, GranularityError, HarnessProfile,
+    NodeTypeGranularity, OutputMode, ProfileName, PromptTemplate, SettingsDb, SettingsError,
+    TrustDecision, TrustKind, model_setting_key, strip_model_setting_prefix,
+};
+use hylla_storage::GraphHead;
+use hylla_workflow::{ValidationError, WorkflowDefinition, WorkflowPersistError};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Mutex;
+
+use crate::{
+    ArtifactSummary, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest,
+    IngestSummary, NodeDetail, WorkflowEvent, WorkflowEventPage, parse_node_id,
+};
+
+/// Everything a handler reaches. Fields private: [`RouterState::new`] is the
+/// only door, so the `updated_at` donor is always a real row.
+#[derive(Clone)]
+pub struct RouterState {
+    api: Arc<dyn FeApi>,
+    /// `SettingsDb` is a cheap `Arc`-backed clone; the extra `Arc` keeps
+    /// `RouterState: Clone` uniform and lets handlers borrow it freely.
+    settings: Arc<SettingsDb>,
+    /// A donor harness row supplying an `OffsetDateTime` value for the
+    /// wire→[`HarnessProfile`] conversion: `time::OffsetDateTime` is only a
+    /// TRANSITIVE dep here so its type cannot be named in this crate, yet the
+    /// struct field must be initialized. `harness_upsert` overwrites
+    /// `updated_at` with `now()` regardless, so any real value is correct.
+    harness_ts_donor: Arc<HarnessProfile>,
+    /// Serializes ALL write handlers. Both backing stores — the corpus and the
+    /// `settings.db` `SettingsDb` — may each hold ONE `libsql::Connection`, and
+    /// a single connection forbids concurrent `BEGIN IMMEDIATE`: two writers
+    /// racing on the shared conn surface an intermittent 500 "cannot start a
+    /// transaction within a transaction". ONE mutex conservatively serializes
+    /// every writer — slightly over-broad (the two conns are independent) but
+    /// minimal-correct; reads stay fully concurrent (plain SELECTs open no txn,
+    /// so read+write never trips the guard).
+    write_lock: Arc<Mutex<()>>,
+}
+
+/// Why a [`RouterState`] could not be built.
+#[derive(Debug, thiserror::Error)]
+pub enum RouterStateError {
+    /// Reading the donor row from `settings.db` failed.
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
+    /// `settings.db` holds no harness profile, so no `updated_at` donor exists.
+    /// Seeding is the host's decision, so this refuses rather than seeding.
+    #[error("settings.db holds no harness profile; seed one before building the router state")]
+    NoHarnessProfile,
+}
+
+impl RouterState {
+    /// Binds `api` and `settings`, capturing the `updated_at` donor from the
+    /// first harness row. An empty harness table is a typed refusal.
+    pub async fn new(api: Arc<dyn FeApi>, settings: SettingsDb) -> Result<Self, RouterStateError> {
+        let donor = settings
+            .harness_list(Some(1))
+            .await?
+            .items
+            .into_iter()
+            .next()
+            .ok_or(RouterStateError::NoHarnessProfile)?;
+        Ok(Self {
+            api,
+            settings: Arc::new(settings),
+            harness_ts_donor: Arc::new(donor),
+            write_lock: Arc::new(Mutex::new(())),
+        })
+    }
+}
+
+/// The whole route table, state bound. Returns `Router<()>` so a host can only
+/// wrap it (`.layer`) — never re-register a route under a different state.
+pub fn router(state: RouterState) -> Router {
+    Router::new()
+        .route("/artifacts", get(list_artifacts))
+        .route("/graph_view", post(graph_view))
+        .route("/search", post(search))
+        .route("/node", get(node_detail))
+        .route("/graph_stats", get(graph_stats))
+        .route("/graph_head", get(graph_head))
+        .route("/enrichment_coverage", get(enrichment_coverage))
+        .route("/ingest", post(ingest_start))
+        .route("/trust_check", post(trust_check))
+        .route("/trust_set", post(trust_set))
+        .route("/trust_list", get(trust_list))
+        .route(
+            "/harness",
+            get(harness_list)
+                .post(harness_upsert)
+                .delete(harness_delete),
+        )
+        .route(
+            "/prompt",
+            get(prompt_list).post(prompt_upsert).delete(prompt_delete),
+        )
+        .route("/prompt_template", get(prompt_get))
+        .route("/granularity", get(granularity_get).post(granularity_set))
+        .route(
+            "/model_settings",
+            get(model_settings_list)
+                .post(model_settings_upsert)
+                .delete(model_settings_delete),
+        )
+        .route(
+            "/routes",
+            get(routes_list).post(routes_set).delete(routes_delete),
+        )
+        .route("/workflow", get(workflow_list).post(workflow_upsert))
+        .route("/workflow_def", get(workflow_get))
+        .route("/workflow_events", get(workflow_events))
+        .with_state(state)
+}
+
+async fn list_artifacts(
+    State(state): State<RouterState>,
+) -> Result<Json<Vec<ArtifactSummary>>, FeError> {
+    Ok(Json(state.api.list_artifacts().await?))
+}
+
+async fn graph_view(
+    State(state): State<RouterState>,
+    Json(q): Json<GraphViewQuery>,
+) -> Result<Json<GraphView>, FeError> {
+    Ok(Json(state.api.graph_view(q).await?))
+}
+
+async fn search(
+    State(state): State<RouterState>,
+    Json(q): Json<SearchQuery>,
+) -> Result<Json<Page<SearchHit>>, FeError> {
+    Ok(Json(state.api.search(q).await?))
+}
+
+/// Flat query params for the node-detail / graph-stats / coverage GET
+/// endpoints. `artifact_id`/`branch` both absent means "corpus scope" for
+/// `graph_stats` (whole-store), and is a `400` for the endpoints that
+/// require a concrete artifact ([`node_detail`], [`enrichment_coverage`]).
+#[derive(Debug, Deserialize)]
+struct ScopeParams {
+    artifact_id: Option<String>,
+    branch: Option<String>,
+}
+
+impl ScopeParams {
+    fn scope(&self) -> Result<Option<Scope>, FeError> {
+        match (&self.artifact_id, &self.branch) {
+            (None, None) => Ok(None),
+            (Some(id), Some(branch)) => Ok(Some(Scope::Artifact(ArtifactRef::new(
+                id.clone(),
+                branch.clone(),
+            )?))),
+            _ => Err(FeError::InvalidInput(hylla_model::ModelError::EmptyBranch)),
+        }
+    }
+
+    fn artifact(&self) -> Result<ArtifactRef, FeError> {
+        let id = self.artifact_id.clone().ok_or(FeError::InvalidInput(
+            hylla_model::ModelError::EmptyArtifactId,
+        ))?;
+        let branch = self
+            .branch
+            .clone()
+            .ok_or(FeError::InvalidInput(hylla_model::ModelError::EmptyBranch))?;
+        Ok(ArtifactRef::new(id, branch)?)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct NodeDetailParams {
+    #[serde(flatten)]
+    scope: ScopeParams,
+    id: String,
+}
+
+async fn node_detail(
+    State(state): State<RouterState>,
+    Query(params): Query<NodeDetailParams>,
+) -> Result<Json<NodeDetail>, FeError> {
+    let artifact = params.scope.artifact()?;
+    let node_id =
+        parse_node_id(&params.id).map_err(|_| FeError::IngestRunNotFound(params.id.clone()))?;
+    Ok(Json(
+        state
+            .api
+            .node_detail(Scope::Artifact(artifact), node_id)
+            .await?,
+    ))
+}
+
+async fn graph_stats(
+    State(state): State<RouterState>,
+    Query(params): Query<ScopeParams>,
+) -> Result<Json<GraphStats>, FeError> {
+    Ok(Json(state.api.graph_stats(params.scope()?).await?))
+}
+
+/// `GET /graph_head`: the cheap O(1) live-growth poll marker. Same
+/// `ScopeParams` shape as `/graph_stats` (both absent = corpus scope). The FE
+/// polls this and refetches `/graph_view` only when the returned
+/// [`GraphHead`] changes — catching out-of-process ingests a
+/// process-lifetime status signal would miss.
+async fn graph_head(
+    State(state): State<RouterState>,
+    Query(params): Query<ScopeParams>,
+) -> Result<Json<GraphHead>, FeError> {
+    Ok(Json(state.api.graph_head(params.scope()?).await?))
+}
+
+async fn enrichment_coverage(
+    State(state): State<RouterState>,
+    Query(params): Query<ScopeParams>,
+) -> Result<Json<EnrichmentCoverage>, FeError> {
+    Ok(Json(
+        state.api.enrichment_coverage(params.artifact()?).await?,
+    ))
+}
+
+/// Flat query params for `GET /workflow_events`. All optional: absent `after`
+/// (or `"0"`) = full replay, absent `run_id` = every run, absent `limit` =
+/// fully drained (truncation impossible). `run_id` is snake_case on the wire
+/// (matches `EventRow::run_id`).
+#[derive(Debug, Deserialize)]
+struct WorkflowEventsParams {
+    after: Option<String>,
+    run_id: Option<String>,
+    limit: Option<usize>,
+}
+
+/// [`EventRow`] → serde-pure [`WorkflowEvent`]. Lives behind the `router`
+/// feature so the default contract build keeps no `hylla-settings` dep.
+/// `payload` is moved as a first-class JSON value — no re-encode, so it
+/// round-trips byte-exact.
+fn event_row_to_wire(row: EventRow) -> WorkflowEvent {
+    WorkflowEvent {
+        id: row.id,
+        ts_ms: row.ts_ms,
+        scope: row.scope,
+        run_id: row.run_id,
+        workflow: row.workflow,
+        step_key: row.step_key,
+        name: row.name,
+        payload: row.payload,
+    }
+}
+
+/// Core of `GET /workflow_events`: drains `events_after` and maps rows to the
+/// wire shape. Factored out of the axum handler so the co-located test can
+/// exercise it against a real in-memory `SettingsDb` without constructing a
+/// full `RouterState`. `truncated` propagates the storage no-silent-cap signal
+/// LOUD.
+async fn fetch_workflow_events(
+    settings: &SettingsDb,
+    after: Option<&str>,
+    run_id: Option<&str>,
+    limit: Option<usize>,
+) -> Result<WorkflowEventPage, SettingsError> {
+    let listing = settings.events_after(after, run_id, limit).await?;
+    Ok(WorkflowEventPage {
+        items: listing.items.into_iter().map(event_row_to_wire).collect(),
+        truncated: listing.truncated,
+    })
+}
+
+/// `GET /workflow_events?after=&run_id=&limit=`: the append-only workflow event
+/// log as a cursor-paged JSON stream. The FE replays with `after="0"` then polls
+/// with the last-seen `id`; `run_id` isolates one run's stream; `limit` reports
+/// `truncated` loud (never a silent cap).
+async fn workflow_events(
+    State(state): State<RouterState>,
+    Query(params): Query<WorkflowEventsParams>,
+) -> Result<Json<WorkflowEventPage>, SettingsHttpError> {
+    let page = fetch_workflow_events(
+        &state.settings,
+        params.after.as_deref(),
+        params.run_id.as_deref(),
+        params.limit,
+    )
+    .await?;
+    Ok(Json(page))
+}
+
+/// `POST /ingest`: runs a code-only ingest synchronously and returns its
+/// terminal [`IngestSummary`] in the response body; the request holds open
+/// until the batch has landed.
+async fn ingest_start(
+    State(state): State<RouterState>,
+    Json(req): Json<IngestRequest>,
+) -> Result<Json<IngestSummary>, FeError> {
+    // Hold the write-lock for the whole ingest apply so a concurrent writer
+    // cannot open a second `BEGIN IMMEDIATE` on the shared corpus conn.
+    let _write = state.write_lock.lock().await;
+    Ok(Json(state.api.ingest_start(req).await?))
+}
+
+// ---------------------------------------------------------------------------
+// Trust / harness / prompt HTTP shims: `hylla-settings`' typed CRUD over JSON,
+// so a browser-context FE reaches the same doors the desktop IPC does.
+// ---------------------------------------------------------------------------
+
+/// Error surface for the settings shims. `SettingsError` and `IntoResponse` are
+/// both foreign here, so the orphan rule forbids the direct impl — this LOCAL
+/// type carries it. `Bad` = a malformed wire token → 400; `NotFound` = a
+/// well-formed request whose target row is absent → 404 (never conflated with
+/// `Bad`); `Conflict` = a create-only collision → 409. That variant is ONE of
+/// FOUR 409 sources here; the other three arrive typed from `hylla-settings` —
+/// `TrustReserveLost` (a reserve CAS a rival won), `TrustReleaseNotHeld` (a
+/// release the refcount floor refuses, not a CAS) and `ProfileInUse` — so a 409
+/// body is not evidence of a collision. All distinct from a 500.
+#[derive(Debug)]
+enum SettingsHttpError {
+    /// Caller-supplied wire token outside the known set OR a malformed request
+    /// body → 400 typed body.
+    Bad(String),
+    /// Well-formed DELETE against an absent row (harness name / prompt key) → 404;
+    /// keeps "not found" out of the malformed-`Bad` bucket per REST semantics.
+    NotFound(String),
+    /// A valid create-only request targeted an existing row → 409 typed body.
+    Conflict(String),
+    /// A typed `hylla-settings` failure; status derived per-variant.
+    Settings(SettingsError),
+}
+
+impl From<SettingsError> for SettingsHttpError {
+    fn from(e: SettingsError) -> Self {
+        SettingsHttpError::Settings(e)
+    }
+}
+
+impl IntoResponse for SettingsHttpError {
+    fn into_response(self) -> Response {
+        // Branch on the typed variant (never string-match): the fail-loud
+        // input rejections map to 4xx; a prompt miss is 404; corruption /
+        // backend / schema failures are 500; an exhausted contention budget is
+        // 503, the one class that tells the client to retry.
+        let (status, msg) = match self {
+            SettingsHttpError::Bad(m) => (StatusCode::BAD_REQUEST, m),
+            SettingsHttpError::NotFound(m) => (StatusCode::NOT_FOUND, m),
+            SettingsHttpError::Conflict(m) => (StatusCode::CONFLICT, m),
+            SettingsHttpError::Settings(e) => {
+                let status = match &e {
+                    SettingsError::RelativeTrustPath { .. }
+                    | SettingsError::UnknownTrustDecision { .. }
+                    | SettingsError::TrustPathTooBroad { .. }
+                    | SettingsError::InvalidTimeout { .. }
+                    // Client sent a profile carrying resolved env VALUES, which
+                    // Hylla refuses to persist by design (HYLLA.md §12) → bad
+                    // input, not a server fault. `e.to_string()` below renders
+                    // only the prefix + NAMES the variant carries; no env VALUE
+                    // exists in the error, so none can reach the body or a log.
+                    | SettingsError::EnvValuesNotPersistable { .. }
+                    // Declared api_key_env_var is not a canonical variable NAME
+                    // → rejected caller input. Neither this variant nor its
+                    // ConfigError source carries the rejected string, which may
+                    // itself be a pasted credential, so `e.to_string()` cannot
+                    // echo it into the body or a log.
+                    | SettingsError::InvalidApiKeyEnvVar { .. }
+                    // Client sent an agent_type that cannot serve as a lookup
+                    // key → rejected caller input. The variant carries a
+                    // `&'static str` rule name and never the offending string,
+                    // so `e.to_string()` echoes nothing the client supplied.
+                    | SettingsError::InvalidRouteKey { .. }
+                    // A declared upstream env NAME is not a variable name → the
+                    // caller's own declaration is malformed and only the caller
+                    // can correct it, so it belongs with the sibling 400s and
+                    // not with the 500 group, which blames the server. The
+                    // variant and its ConfigError source render the column, the
+                    // position and the rule only — the rejected element may BE
+                    // the pasted secret, so `e.to_string()` cannot echo it.
+                    | SettingsError::InvalidRouteEnvName { .. } => StatusCode::BAD_REQUEST,
+                    SettingsError::PromptNotFound { .. }
+                    | SettingsError::LspNotRegistered { .. } => StatusCode::NOT_FOUND,
+                    // This group's criterion: a well-formed request the CURRENT
+                    // resource state refuses — distinct from a malformed 400 or
+                    // an absent-row 404. RFC 9110 15.5.10 says a conflict MIGHT
+                    // be resolvable, and the members differ in whether it is.
+                    //
+                    // Refcounted trust-reserve CAS races: a rival artifact
+                    // already pinned the root, or the trusted row vanished in the
+                    // gate->reserve window.
+                    SettingsError::TrustReserveLost { .. }
+                    // A release found no reservation to consume. It is raised at
+                    // whichever caller's release comes up empty, which may be the
+                    // buggy double-releaser, an honest co-holder whose ref a buggy
+                    // peer already consumed (the refcount carries no holder
+                    // identity — `trust.rs` `trust_release_write`), or a caller
+                    // racing `trust_revoke`. No state a caller can reach restores
+                    // a consumed ref, so it REPORTS what it observed and never
+                    // retries.
+                    | SettingsError::TrustReleaseNotHeld { .. }
+                    // The delete named an existing profile in a valid request;
+                    // what refuses it is the agent_routes rows that still name it.
+                    // The caller clears it by re-pointing those routes at another
+                    // profile or retiring them outright (`DELETE /routes`), then
+                    // resubmits the same request.
+                    // The variant carries the referencing keys only, so
+                    // `e.to_string()` echoes no other declared column.
+                    | SettingsError::ProfileInUse { .. } => StatusCode::CONFLICT,
+                    SettingsError::UnsupportedSchemaVersion { .. }
+                    | SettingsError::CorruptRow(_)
+                    | SettingsError::Backend(_)
+                    | SettingsError::Json(_)
+                    // Storage could not guarantee secure deletion — a backend
+                    // condition the caller's request cannot cause or correct.
+                    | SettingsError::SecureDeleteUnavailable { .. }
+                    // Storage could not enforce referential integrity — same
+                    // class: a backend condition no request can cause or fix.
+                    | SettingsError::ForeignKeysUnavailable { .. }
+                    // A migration refused a pre-existing on-disk row. No live
+                    // request supplied it, so a 4xx would blame the wrong actor
+                    // and the operator — not the client — must repair the row.
+                    // Neither this variant nor its ConfigError source carries
+                    // the rejected string, which may itself be a pasted
+                    // credential, so `e.to_string()` cannot echo it.
+                    | SettingsError::StoredApiKeyEnvVarInvalid { .. } => {
+                        StatusCode::INTERNAL_SERVER_ERROR
+                    }
+                    // Exhausted contention budget -> 503 (RFC 9110 15.6.4):
+                    // the delete's race budget, or a write statement that met
+                    // a rival connection's lock on every retry.
+                    SettingsError::DeleteRaceExhausted { .. }
+                    | SettingsError::LockRetryExhausted { .. } => {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    }
+                };
+                (status, e.to_string())
+            }
+        };
+        let mut response = (status, Json(serde_json::json!({ "error": msg }))).into_response();
+        if status == StatusCode::SERVICE_UNAVAILABLE {
+            // Retry-After: 1 because delay-seconds must be a nonzero integer to
+            // name a delay (RFC 9110 10.2.3).
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+        }
+        response
+    }
+}
+
+/// Uniform JSON body extractor: wraps [`axum::Json`] so a deserialize/reject
+/// failure (missing required field, bad type, absent `content-type`) surfaces
+/// as the SAME `{"error":...}` typed 400 body the rest of the shim returns —
+/// NOT axum's default plaintext 422. Keeps every 4xx on these routes uniform
+/// so the FE asserts one error shape.
+struct WireJson<T>(T);
+
+impl<T, S> FromRequest<S> for WireJson<T>
+where
+    Json<T>: FromRequest<S, Rejection = JsonRejection>,
+    S: Send + Sync,
+{
+    type Rejection = SettingsHttpError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let Json(value) = Json::<T>::from_request(req, state)
+            .await
+            .map_err(|e| SettingsHttpError::Bad(format!("malformed request body: {e}")))?;
+        Ok(WireJson(value))
+    }
+}
+
+/// Wire token → [`TrustKind`]; unknown = loud 400.
+fn parse_trust_kind(s: &str) -> Result<TrustKind, SettingsHttpError> {
+    match s {
+        "dir" => Ok(TrustKind::Dir),
+        "repo" => Ok(TrustKind::Repo),
+        other => Err(SettingsHttpError::Bad(format!(
+            "unknown trust kind {other:?} (want \"dir\" or \"repo\")"
+        ))),
+    }
+}
+
+/// [`TrustKind`] → wire token.
+fn trust_kind_str(k: TrustKind) -> &'static str {
+    match k {
+        TrustKind::Dir => "dir",
+        TrustKind::Repo => "repo",
+    }
+}
+
+/// Wire token → STORABLE [`TrustDecision`]; `unknown` (and any other token) is
+/// a loud 400 — `Unknown` is the absence of a decision and can never be set.
+fn parse_trust_decision(s: &str) -> Result<TrustDecision, SettingsHttpError> {
+    match s {
+        "trusted" => Ok(TrustDecision::Trusted),
+        "denied" => Ok(TrustDecision::Denied),
+        other => Err(SettingsHttpError::Bad(format!(
+            "unknown trust decision {other:?} (want \"trusted\" or \"denied\")"
+        ))),
+    }
+}
+
+/// [`TrustDecision`] → wire token (`unknown` reported on a `trust_check` miss,
+/// never coerced to `trusted`).
+fn trust_decision_str(d: TrustDecision) -> &'static str {
+    match d {
+        TrustDecision::Trusted => "trusted",
+        TrustDecision::Denied => "denied",
+        TrustDecision::Unknown => "unknown",
+    }
+}
+
+/// Wire token → [`OutputMode`]; unknown = loud 400.
+fn parse_output_mode(s: &str) -> Result<OutputMode, SettingsHttpError> {
+    match s {
+        "json" => Ok(OutputMode::Json),
+        "jsonl" => Ok(OutputMode::Jsonl),
+        "text" => Ok(OutputMode::Text),
+        other => Err(SettingsHttpError::Bad(format!(
+            "unknown output_mode {other:?} (want \"json\", \"jsonl\", or \"text\")"
+        ))),
+    }
+}
+
+/// [`OutputMode`] → wire token.
+fn output_mode_str(m: OutputMode) -> &'static str {
+    match m {
+        OutputMode::Json => "json",
+        OutputMode::Jsonl => "jsonl",
+        OutputMode::Text => "text",
+    }
+}
+
+/// Wire token → [`ApiAuthMode`]; unknown = loud 400.
+fn parse_auth_mode(s: &str) -> Result<ApiAuthMode, SettingsHttpError> {
+    match s {
+        "subscription" => Ok(ApiAuthMode::Subscription),
+        "api_key" => Ok(ApiAuthMode::ApiKey),
+        other => Err(SettingsHttpError::Bad(format!(
+            "unknown api_auth_mode {other:?} (want \"subscription\" or \"api_key\")"
+        ))),
+    }
+}
+
+/// [`ApiAuthMode`] → wire token.
+fn auth_mode_str(m: ApiAuthMode) -> &'static str {
+    match m {
+        ApiAuthMode::Subscription => "subscription",
+        ApiAuthMode::ApiKey => "api_key",
+    }
+}
+
+/// `{ "path": "/abs/path" }` for `POST /trust_check`.
+#[derive(Deserialize)]
+struct TrustCheckReq {
+    path: String,
+}
+
+/// `{ "decision": "trusted|denied|unknown" }` — the shared trust response.
+#[derive(Serialize)]
+struct TrustDecisionResp {
+    decision: String,
+}
+
+/// `POST /trust_check`: resolves the effective decision for a path; a miss is
+/// reported `unknown`, never coerced (SPEC trust-gate invariant).
+async fn trust_check(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<TrustCheckReq>,
+) -> Result<Json<TrustDecisionResp>, SettingsHttpError> {
+    let decision = state.settings.trust_check(req.path.as_str()).await?;
+    Ok(Json(TrustDecisionResp {
+        decision: trust_decision_str(decision).into(),
+    }))
+}
+
+/// `{ "path", "kind": "dir|repo", "decision": "trusted|denied" }` for
+/// `POST /trust_set`.
+#[derive(Deserialize)]
+struct TrustSetReq {
+    path: String,
+    kind: String,
+    decision: String,
+}
+
+/// `POST /trust_set`: records a trust decision; echoes the stored decision.
+/// Malformed `kind`/`decision` = 400 before any write.
+async fn trust_set(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<TrustSetReq>,
+) -> Result<Json<TrustDecisionResp>, SettingsHttpError> {
+    let kind = parse_trust_kind(&req.kind)?;
+    let decision = parse_trust_decision(&req.decision)?;
+    // Serialize settings.db writers (parse/validate 400s stay lock-free).
+    let _write = state.write_lock.lock().await;
+    state
+        .settings
+        .trust_set(req.path.as_str(), kind, decision)
+        .await?;
+    Ok(Json(TrustDecisionResp {
+        decision: trust_decision_str(decision).into(),
+    }))
+}
+
+/// One `GET /trust_list` row; `decided_at` = Unix seconds (avoids naming the
+/// transitive-only `time::OffsetDateTime` on the wire).
+#[derive(Serialize)]
+struct TrustRow {
+    path: String,
+    kind: String,
+    decision: String,
+    decided_at: i64,
+}
+
+/// `GET /trust_list`: fully drained (trust sets are small; no silent cap).
+async fn trust_list(
+    State(state): State<RouterState>,
+) -> Result<Json<Vec<TrustRow>>, SettingsHttpError> {
+    let listing = state.settings.trust_list(None).await?;
+    let rows = listing
+        .items
+        .into_iter()
+        .map(|t| TrustRow {
+            path: t.path.into_string(),
+            kind: trust_kind_str(t.kind).into(),
+            decision: trust_decision_str(t.decision).into(),
+            decided_at: t.decided_at.unix_timestamp(),
+        })
+        .collect();
+    Ok(Json(rows))
+}
+
+/// The full harness tuple on the wire (schema v11). Enum fields
+/// are lowercase string tokens; `updated_at` (Unix seconds) is OUTPUT-only —
+/// `harness_upsert` restamps it, so an inbound value is ignored.
+///
+/// `argv` crosses the wire as a JSON ARRAY and is NEVER joined/split — a
+/// string round-trip would shell-split any element containing a space, which
+/// `hylla-harness/src/profile.rs` forbids (DL-168).
+#[derive(Serialize, Deserialize)]
+struct HarnessWire {
+    name: String,
+    #[serde(default)]
+    argv: Vec<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    config_dir: String,
+    #[serde(default)]
+    mcp_seed: Option<serde_json::Value>,
+    output_mode: String,
+    timeout_ms: u64,
+    api_auth_mode: String,
+    #[serde(default)]
+    api_key_env_var: Option<String>,
+    #[serde(default)]
+    api_base_url: Option<String>,
+    #[serde(default)]
+    updated_at: i64,
+}
+
+impl HarnessWire {
+    /// [`HarnessProfile`] → wire (all fields; enums stringified).
+    fn from_profile(p: HarnessProfile) -> Self {
+        HarnessWire {
+            name: p.name,
+            argv: p.argv,
+            env: p.env,
+            cwd: p.cwd.map(|c| c.into_string()),
+            config_dir: p.config_dir.into_string(),
+            mcp_seed: p.mcp_seed,
+            output_mode: output_mode_str(p.output_mode).into(),
+            timeout_ms: p.timeout_ms,
+            api_auth_mode: auth_mode_str(p.api_auth_mode).into(),
+            api_key_env_var: p.api_key_env_var,
+            api_base_url: p.api_base_url,
+            updated_at: p.updated_at.unix_timestamp(),
+        }
+    }
+
+    /// Wire → [`HarnessProfile`]. `updated_at` is copied from the
+    /// captured `donor` (its type is un-nameable here; `harness_upsert`
+    /// overwrites it anyway). Unknown enum tokens fail loud as 400.
+    fn into_profile(self, donor: &HarnessProfile) -> Result<HarnessProfile, SettingsHttpError> {
+        Ok(HarnessProfile {
+            name: self.name,
+            argv: self.argv,
+            env: self.env,
+            cwd: self.cwd.map(Utf8PathBuf::from),
+            config_dir: Utf8PathBuf::from(self.config_dir),
+            mcp_seed: self.mcp_seed,
+            output_mode: parse_output_mode(&self.output_mode)?,
+            timeout_ms: self.timeout_ms,
+            api_auth_mode: parse_auth_mode(&self.api_auth_mode)?,
+            api_key_env_var: self.api_key_env_var,
+            api_base_url: self.api_base_url,
+            updated_at: donor.updated_at,
+        })
+    }
+}
+
+/// `GET /harness`: all profiles, fully drained.
+async fn harness_list(
+    State(state): State<RouterState>,
+) -> Result<Json<Vec<HarnessWire>>, SettingsHttpError> {
+    let listing = state.settings.harness_list(None).await?;
+    Ok(Json(
+        listing
+            .items
+            .into_iter()
+            .map(HarnessWire::from_profile)
+            .collect(),
+    ))
+}
+
+/// `POST /harness`: upserts a profile (zero `timeout_ms`/unknown enum = 400).
+async fn harness_upsert(
+    State(state): State<RouterState>,
+    WireJson(wire): WireJson<HarnessWire>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let profile = wire.into_profile(&state.harness_ts_donor)?;
+    // Serialize settings.db writers (wire-parse 400s stay lock-free).
+    let _write = state.write_lock.lock().await;
+    state.settings.harness_upsert(&profile).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `?name=<n>` for `DELETE /harness`. Key is the v11 profile identity `name`;
+/// the pre-v11 `prefix` key is a CLEAN BREAK, no alias.
+#[derive(Deserialize)]
+struct NameParam {
+    name: String,
+}
+
+/// `DELETE /harness?name=<n>`: 204 if removed, 404 if the name was absent, 409
+/// if an `agent_routes` row still names it.
+async fn harness_delete(
+    State(state): State<RouterState>,
+    Query(q): Query<NameParam>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let _write = state.write_lock.lock().await;
+    if state.settings.harness_delete(&q.name).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(SettingsHttpError::NotFound(format!(
+            "no harness profile for name {:?}",
+            q.name
+        )))
+    }
+}
+
+/// `?agent_type=<k>` for `DELETE /routes`. The key is the `agent_routes`
+/// identity `agent_type`.
+#[derive(Deserialize)]
+struct RouteKeyParam {
+    agent_type: String,
+}
+
+/// `DELETE /routes?agent_type=<k>`: 204 if the route went, 404 if the key named
+/// none, 400 on a key that could never have been written (`InvalidRouteKey`),
+/// 503 on an exhausted write-lock budget.
+///
+/// This is the door the `DELETE /harness` 409 asks the caller to walk through.
+/// Without it the only way past a route reference is re-pointing the route at
+/// some other existing profile, which forces a fiction on a caller who wants
+/// the routing retired outright.
+async fn routes_delete(
+    State(state): State<RouterState>,
+    Query(q): Query<RouteKeyParam>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let _write = state.write_lock.lock().await;
+    if state.settings.routes_delete(&q.agent_type).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(SettingsHttpError::NotFound(format!(
+            "no agent route for agent_type {:?}",
+            q.agent_type
+        )))
+    }
+}
+
+/// One template on the wire (`GET /prompt`, `GET /prompt_template`);
+/// `updated_at` = Unix seconds.
+#[derive(Serialize)]
+struct PromptRow {
+    prompt_group: String,
+    node_type: String,
+    action: String,
+    template: String,
+    updated_at: i64,
+}
+
+impl From<PromptTemplate> for PromptRow {
+    /// The group travels as its own field rather than being folded into the
+    /// key: a client that cannot see which registry a row came from cannot
+    /// edit it back into the same one.
+    fn from(p: PromptTemplate) -> Self {
+        PromptRow {
+            prompt_group: p.prompt_group.as_str().to_owned(),
+            node_type: p.node_type,
+            action: p.action,
+            template: p.template,
+            updated_at: p.updated_at.unix_timestamp(),
+        }
+    }
+}
+
+/// Wire group → the key a single-row repo call uses.
+///
+/// Absent = [`DEFAULT_PROFILE`], which is what "the caller named no group"
+/// means, exactly as an absent temporal pin means HEAD. A PRESENT but unusable
+/// name is a loud 400: coercing it to the default would silently serve another
+/// group's bodies, which the registry exists to prevent.
+fn wire_group(raw: Option<&str>) -> Result<ProfileName, SettingsHttpError> {
+    match raw {
+        Some(s) => ProfileName::parse(s).map_err(|e| SettingsHttpError::Bad(e.to_string())),
+        None => Ok(DEFAULT_PROFILE.clone()),
+    }
+}
+
+/// `?prompt_group=` for `GET /prompt`.
+#[derive(Deserialize)]
+struct PromptListParams {
+    #[serde(default)]
+    prompt_group: Option<String>,
+}
+
+/// `GET /prompt[?prompt_group=]`: templates in ONE group, or — with no
+/// `prompt_group` — every group, which is what an editor enumerating the whole
+/// registry needs. Fully drained, so there is no cap to report.
+async fn prompt_list(
+    State(state): State<RouterState>,
+    Query(q): Query<PromptListParams>,
+) -> Result<Json<Vec<PromptRow>>, SettingsHttpError> {
+    let group = match q.prompt_group.as_deref() {
+        Some(s) => Some(ProfileName::parse(s).map_err(|e| SettingsHttpError::Bad(e.to_string()))?),
+        None => None,
+    };
+    let listing = state.settings.prompt_list(group.as_ref(), None).await?;
+    let rows = listing.items.into_iter().map(PromptRow::from).collect();
+    Ok(Json(rows))
+}
+
+/// `?prompt_group=&node_type=&action=` for `GET /prompt_template`.
+#[derive(Deserialize)]
+struct PromptGetParams {
+    #[serde(default)]
+    prompt_group: Option<String>,
+    node_type: String,
+    action: String,
+}
+
+/// `GET /prompt_template?[prompt_group=&]node_type=&action=`: ONE template.
+///
+/// Distinct from the `/prompt` list because a miss must be ANSWERABLE. An empty
+/// list is a successful response, so a list surface cannot tell a client that
+/// the group it named holds no such template; only a single-row read can carry
+/// the fail-loud [`SettingsError::PromptNotFound`] (404, naming the group). The
+/// registry has no generic fallback, so serving another group's body here would
+/// hide exactly the misconfiguration the caller needs to see.
+async fn prompt_get(
+    State(state): State<RouterState>,
+    Query(q): Query<PromptGetParams>,
+) -> Result<Json<PromptRow>, SettingsHttpError> {
+    let group = wire_group(q.prompt_group.as_deref())?;
+    let found = state
+        .settings
+        .prompt_get(&group, &q.node_type, &q.action)
+        .await?;
+    Ok(Json(PromptRow::from(found)))
+}
+
+/// `{ "prompt_group"?, "node_type", "action", "template" }` for `POST /prompt`.
+#[derive(Deserialize)]
+struct PromptUpsertReq {
+    #[serde(default)]
+    prompt_group: Option<String>,
+    node_type: String,
+    action: String,
+    template: String,
+}
+
+/// `POST /prompt`: upserts a `(prompt_group, node_type, action)` template.
+async fn prompt_upsert(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<PromptUpsertReq>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let group = wire_group(req.prompt_group.as_deref())?;
+    let _write = state.write_lock.lock().await;
+    state
+        .settings
+        .prompt_upsert(&group, &req.node_type, &req.action, &req.template)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `?prompt_group=&node_type=&action=` for `DELETE /prompt`.
+#[derive(Deserialize)]
+struct PromptKeyParam {
+    #[serde(default)]
+    prompt_group: Option<String>,
+    node_type: String,
+    action: String,
+}
+
+/// `DELETE /prompt?[prompt_group=&]node_type=&action=`: 204 if removed, 404 if
+/// absent. Scoped to the group, so a delete can never reach a sibling's body.
+async fn prompt_delete(
+    State(state): State<RouterState>,
+    Query(q): Query<PromptKeyParam>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let group = wire_group(q.prompt_group.as_deref())?;
+    let _write = state.write_lock.lock().await;
+    if state
+        .settings
+        .prompt_delete(&group, &q.node_type, &q.action)
+        .await?
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(SettingsHttpError::NotFound(format!(
+            "no prompt template for prompt_group={:?} node_type={:?} action={:?}",
+            group.as_str(),
+            q.node_type,
+            q.action
+        )))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Per-node-type summarization granularity.
+//
+// The FULL `(prompt_group, node_type)` key travels in both directions: the
+// group axis exists so two groups can summarize the same node type
+// differently, so a shim that dropped either half would let one group's choice
+// govern the other's nodes. The value itself is opaque and passes through
+// untouched — the vocabulary is the user's declaration, never this shim's.
+// ---------------------------------------------------------------------------
+
+/// One granularity declaration on the wire (`GET /granularity`); `updated_at` =
+/// Unix seconds, matching [`PromptRow`].
+#[derive(Serialize)]
+struct GranularityRow {
+    prompt_group: String,
+    node_type: String,
+    granularity: String,
+    updated_at: i64,
+}
+
+impl From<NodeTypeGranularity> for GranularityRow {
+    /// Both key halves travel as their own fields: a client that cannot see
+    /// which group answered cannot write the value back into the same one.
+    fn from(g: NodeTypeGranularity) -> Self {
+        GranularityRow {
+            prompt_group: g.prompt_group.as_str().to_owned(),
+            node_type: g.node_type,
+            granularity: g.granularity,
+            updated_at: g.updated_at.unix_timestamp(),
+        }
+    }
+}
+
+impl From<GranularityError> for SettingsHttpError {
+    /// An undeclared key is a 404 carrying the repo's own message, which names
+    /// BOTH halves — never a substituted value. An absent declaration is not a
+    /// user decision, and a shim that invented one would hide from the caller
+    /// the very declaration they still owe.
+    fn from(e: GranularityError) -> Self {
+        // Rendered before the match so the 404 body stays the repo's wording and
+        // cannot drift from it.
+        let msg = e.to_string();
+        match e {
+            GranularityError::NotFound { .. } => SettingsHttpError::NotFound(msg),
+            GranularityError::Settings(inner) => SettingsHttpError::Settings(inner),
+        }
+    }
+}
+
+/// `?prompt_group=&node_type=` for `GET /granularity`.
+#[derive(Deserialize)]
+struct GranularityGetParams {
+    #[serde(default)]
+    prompt_group: Option<String>,
+    node_type: String,
+}
+
+/// `GET /granularity?[prompt_group=&]node_type=`: the granularity declared for
+/// ONE `(group, node type)`, or a 404 when the user declared none.
+async fn granularity_get(
+    State(state): State<RouterState>,
+    Query(q): Query<GranularityGetParams>,
+) -> Result<Json<GranularityRow>, SettingsHttpError> {
+    let group = wire_group(q.prompt_group.as_deref())?;
+    let found = state.settings.granularity_get(&group, &q.node_type).await?;
+    Ok(Json(GranularityRow::from(found)))
+}
+
+/// `{ "prompt_group"?, "node_type", "granularity" }` for `POST /granularity`.
+#[derive(Deserialize)]
+struct GranularitySetReq {
+    #[serde(default)]
+    prompt_group: Option<String>,
+    node_type: String,
+    granularity: String,
+}
+
+/// `POST /granularity`: declares the granularity for `(group, node type)`.
+///
+/// `granularity` is forwarded verbatim — no trim, no fold. A value this shim
+/// rewrote is a value Hylla decided.
+async fn granularity_set(
+    State(state): State<RouterState>,
+    WireJson(req): WireJson<GranularitySetReq>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let group = wire_group(req.prompt_group.as_deref())?;
+    let _write = state.write_lock.lock().await;
+    state
+        .settings
+        .granularity_set(&group, &req.node_type, &req.granularity)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------
+// Per-algo model settings, mirroring the Tauri `hylla_model_settings_*`
+// commands so a browser FE hits the same vocabulary. Model settings live in the
+// flat `settings` KV under the SHARED canonical `models.<algo_id>` key
+// ([`hylla_settings::model_setting_key`] — one key across MCP/Tauri/HTTP);
+// `AlgoModelSetting::validate` gates every upsert BEFORE the write (invalid =
+// loud 400, nothing persisted).
+// ---------------------------------------------------------------------------
+
+/// One per-algo model setting on the wire: routing `algo_id` + its validated
+/// [`AlgoModelSetting`] payload; `updated_at` (Unix seconds) is OUTPUT-only.
+/// Byte-identical field shape to the Tauri `ModelSettingWire`.
+/// `deny_unknown_fields`: a typo'd top-level wire key fails loud instead of
+/// silently dropping.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelSettingWire {
+    algo_id: String,
+    setting: AlgoModelSetting,
+    #[serde(default)]
+    updated_at: i64,
+}
+
+/// Core of `GET /model_settings`: drains the flat settings KV, keeps only
+/// model-setting rows, strips the prefix back to `algo_id`, deserializes each
+/// value. A row that fails to deserialize is a LOUD corrupt-row 500 (names the
+/// key) — never silently skipped. Factored out of the handler so the
+/// co-located test exercises it against a real in-memory `SettingsDb`.
+async fn fetch_model_settings(
+    settings: &SettingsDb,
+) -> Result<Vec<ModelSettingWire>, SettingsHttpError> {
+    let listing = settings.setting_list(None).await?;
+    let mut out = Vec::new();
+    for entry in listing.items {
+        let Some(algo_id) = strip_model_setting_prefix(&entry.key) else {
+            continue;
+        };
+        let setting: AlgoModelSetting = serde_json::from_value(entry.value).map_err(|e| {
+            SettingsHttpError::Settings(SettingsError::CorruptRow(format!(
+                "model setting {:?}: {e}",
+                entry.key
+            )))
+        })?;
+        out.push(ModelSettingWire {
+            algo_id: algo_id.to_owned(),
+            setting,
+            updated_at: entry.updated_at.unix_timestamp(),
+        });
+    }
+    Ok(out)
+}
+
+/// Core of `POST /model_settings`: validates the payload against its `algo_id`
+/// BEFORE any write (invalid domain/token/cap/margin or non-canonical `algo_id`
+/// = loud [`SettingsHttpError::Bad`] 400, nothing persisted), then creates
+/// atomically when `create_only` is true or upserts otherwise.
+async fn store_model_setting(
+    settings: &SettingsDb,
+    wire: &ModelSettingWire,
+    create_only: bool,
+) -> Result<(), SettingsHttpError> {
+    wire.setting
+        .validate(&wire.algo_id)
+        .map_err(|e| SettingsHttpError::Bad(e.to_string()))?;
+    let value = serde_json::to_value(&wire.setting)
+        .map_err(|e| SettingsHttpError::Bad(format!("serialize model setting: {e}")))?;
+    let key = model_setting_key(&wire.algo_id);
+    if create_only {
+        if !settings.setting_create(&key, &value).await? {
+            return Err(SettingsHttpError::Conflict(format!(
+                "model setting for algo_id {:?} already exists",
+                wire.algo_id
+            )));
+        }
+    } else {
+        settings.setting_set(&key, &value).await?;
+    }
+    Ok(())
+}
+
+/// `GET /model_settings`: all per-algo model settings, fully drained.
+async fn model_settings_list(
+    State(state): State<RouterState>,
+) -> Result<Json<Vec<ModelSettingWire>>, SettingsHttpError> {
+    Ok(Json(fetch_model_settings(&state.settings).await?))
+}
+
+/// Query intent for `POST /model_settings`; absent/false preserves upsert.
+#[derive(Default, Deserialize)]
+struct ModelSettingWriteParams {
+    #[serde(default)]
+    create_only: bool,
+}
+
+/// `POST /model_settings`: upserts by default; `?create_only=true` requests an
+/// atomic create (duplicate = typed 409). Invalid payload = 400 with no row.
+async fn model_settings_upsert(
+    State(state): State<RouterState>,
+    Query(params): Query<ModelSettingWriteParams>,
+    WireJson(wire): WireJson<ModelSettingWire>,
+) -> Result<StatusCode, SettingsHttpError> {
+    // Validate BEFORE taking the write-lock so a malformed payload 400s without
+    // contending the lock (fail-loud, nothing lands).
+    wire.setting
+        .validate(&wire.algo_id)
+        .map_err(|e| SettingsHttpError::Bad(e.to_string()))?;
+    let _write = state.write_lock.lock().await;
+    store_model_setting(&state.settings, &wire, params.create_only).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `?algo_id=<id>` for `DELETE /model_settings`.
+#[derive(Deserialize)]
+struct AlgoIdParam {
+    algo_id: String,
+}
+
+/// `DELETE /model_settings?algo_id=<id>`: 204 if removed, 404 if absent.
+async fn model_settings_delete(
+    State(state): State<RouterState>,
+    Query(q): Query<AlgoIdParam>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let _write = state.write_lock.lock().await;
+    if state
+        .settings
+        .setting_delete(&model_setting_key(&q.algo_id))
+        .await?
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(SettingsHttpError::NotFound(format!(
+            "no model setting for algo_id {:?}",
+            q.algo_id
+        )))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Declaration doors — workflow definitions + agent routes.
+//
+// Mirrors the Tauri `hylla_workflow_*` / `hylla_routes_*` commands so a browser
+// FE and the desktop cannot decide the SAME declaration differently. Neither
+// shim screens anything itself: both go through the shared write doors
+// (`WorkflowDefinition::persist`, `SettingsDb::routes_set`), which own the
+// validate + schema-version gates and the env-NAME screen.
+// ---------------------------------------------------------------------------
+
+/// One `workflow_defs` row projected for a listing: identity and stamp only.
+///
+/// The DAG body is absent by design — a list screen renders names, and shipping
+/// bodies here would hand out definitions that never passed
+/// [`WorkflowDefinition::load`]'s read gates. `GET /workflow_def` is the gated
+/// door to a body.
+#[derive(Serialize)]
+struct WorkflowDefSummary {
+    id: String,
+    name: String,
+    schema_version: i64,
+    updated_at: i64,
+}
+
+/// Renders every violation as `Code at path: message`.
+///
+/// [`WorkflowPersistError::Invalid`]'s own `Display` renders a COUNT, which
+/// tells an author nothing about which node to fix. Byte-identical to the Tauri
+/// command's rendering, so one declaration yields one message on both
+/// transports.
+fn render_violations(violations: &[ValidationError]) -> String {
+    let detail = violations
+        .iter()
+        .map(|v| format!("{:?} at {}: {}", v.code, v.path, v.message))
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!(
+        "workflow definition failed validation ({} violations): {detail}",
+        violations.len()
+    )
+}
+
+/// [`WorkflowPersistError`] → the shim's typed error; branches on the variant,
+/// never a message substring.
+///
+/// A definition the caller supplied and the gates refused is a 400 the caller
+/// can act on. A stored envelope that no longer deserializes or disagrees with
+/// its indexed columns is corruption no request could have caused, so it joins
+/// the 500 group rather than blaming the client.
+fn workflow_http_error(err: WorkflowPersistError) -> SettingsHttpError {
+    match err {
+        WorkflowPersistError::Invalid(violations) => {
+            SettingsHttpError::Bad(render_violations(&violations))
+        }
+        // A composite the declaration named but no library declares is the
+        // AUTHOR's error, exactly like a validation violation — a 400 naming the
+        // composite, never a 500 blaming storage.
+        e @ (WorkflowPersistError::SchemaVersionMismatch { .. }
+        | WorkflowPersistError::Composite(_)) => SettingsHttpError::Bad(e.to_string()),
+        WorkflowPersistError::Settings(e) => SettingsHttpError::Settings(e),
+        e @ (WorkflowPersistError::Json(_) | WorkflowPersistError::EnvelopeMismatch { .. }) => {
+            SettingsHttpError::Settings(SettingsError::CorruptRow(e.to_string()))
+        }
+    }
+}
+
+/// `GET /workflow`: every declared definition, fully drained (definition sets
+/// are small — no `limit`, so no cap to report).
+async fn workflow_list(
+    State(state): State<RouterState>,
+) -> Result<Json<Vec<WorkflowDefSummary>>, SettingsHttpError> {
+    let listing = state.settings.workflow_list(None).await?;
+    Ok(Json(
+        listing
+            .items
+            .into_iter()
+            .map(|row| WorkflowDefSummary {
+                id: row.id,
+                name: row.name,
+                schema_version: row.schema_version,
+                updated_at: row.updated_at.unix_timestamp(),
+            })
+            .collect(),
+    ))
+}
+
+/// `POST /workflow`: declares a definition (upsert on its `id`).
+///
+/// Deserialization is its own step so a body that is not a DAG document at all
+/// is named as a shape error rather than reaching the DAG gates. A definition
+/// failing static validation or carrying a foreign `schema_version` is a 400
+/// naming the violating codes and paths, and NOTHING is written — the engine
+/// never sees a definition it cannot run.
+async fn workflow_upsert(
+    State(state): State<RouterState>,
+    WireJson(body): WireJson<serde_json::Value>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let def: WorkflowDefinition = serde_json::from_value(body).map_err(|e| {
+        SettingsHttpError::Bad(format!(
+            "workflow definition is not a valid DAG document: {e}"
+        ))
+    })?;
+    // The shape 400 above stays lock-free.
+    let _write = state.write_lock.lock().await;
+    def.persist(&state.settings)
+        .await
+        .map_err(workflow_http_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `?id=<id>` for `GET /workflow_def`.
+#[derive(Deserialize)]
+struct WorkflowIdParam {
+    id: String,
+}
+
+/// `GET /workflow_def?id=<id>`: one definition, or JSON `null` on a miss —
+/// never a substituted default.
+///
+/// Reads through [`WorkflowDefinition::load`], so a stored body that no longer
+/// parses, agrees with its envelope, or validates is surfaced loud instead of
+/// handed back.
+async fn workflow_get(
+    State(state): State<RouterState>,
+    Query(q): Query<WorkflowIdParam>,
+) -> Result<Json<Option<serde_json::Value>>, SettingsHttpError> {
+    let loaded = WorkflowDefinition::load(&state.settings, &q.id)
+        .await
+        .map_err(workflow_http_error)?;
+    let Some(def) = loaded else {
+        return Ok(Json(None));
+    };
+    let value = serde_json::to_value(&def).map_err(|e| {
+        SettingsHttpError::Settings(SettingsError::CorruptRow(format!(
+            "workflow definition {:?}: {e}",
+            q.id
+        )))
+    })?;
+    Ok(Json(Some(value)))
+}
+
+/// One `agent_routes` row on the wire (the declared `agent_type` binding);
+/// field shape identical to the Tauri `AgentRouteWire`.
+///
+/// `upstream_env_names` carries variable NAMES only. There is deliberately NO
+/// env-VALUE field: values live in the environment and are read at spawn time,
+/// and [`SettingsDb::routes_set`] refuses a non-NAME element ahead of
+/// serialization. `updated_at` (Unix seconds) is OUTPUT-only — the repo
+/// restamps it.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentRouteWire {
+    agent_type: String,
+    kind: String,
+    profile_name: String,
+    model: String,
+    base_policy_ref: String,
+    upstream_command: String,
+    #[serde(default)]
+    upstream_args: Vec<String>,
+    #[serde(default)]
+    upstream_env_names: Vec<String>,
+    #[serde(default)]
+    updated_at: i64,
+}
+
+impl AgentRouteWire {
+    /// [`AgentRouteRow`] → wire.
+    fn from_row(r: AgentRouteRow) -> Self {
+        AgentRouteWire {
+            agent_type: r.agent_type,
+            kind: r.kind,
+            profile_name: r.profile_name,
+            model: r.model,
+            base_policy_ref: r.base_policy_ref,
+            upstream_command: r.upstream_command,
+            upstream_args: r.upstream_args,
+            upstream_env_names: r.upstream_env_names,
+            updated_at: r.updated_at.unix_timestamp(),
+        }
+    }
+
+    /// Wire → [`AgentRouteRow`]. `updated_at` is copied from the captured
+    /// `donor` (its type is un-nameable here, same workaround as
+    /// [`HarnessWire`]); `routes_set` restamps before the row lands.
+    fn into_row(self, donor: &HarnessProfile) -> AgentRouteRow {
+        AgentRouteRow {
+            agent_type: self.agent_type,
+            kind: self.kind,
+            profile_name: self.profile_name,
+            model: self.model,
+            base_policy_ref: self.base_policy_ref,
+            upstream_command: self.upstream_command,
+            upstream_args: self.upstream_args,
+            upstream_env_names: self.upstream_env_names,
+            updated_at: donor.updated_at,
+            // The wire carries no deny-set field yet, so there is nothing to
+            // declare here and ABSENT is the only honest value.
+            deny_set_ref: None,
+        }
+    }
+}
+
+/// `GET /routes`: every declared route ordered by `agent_type`, fully drained.
+async fn routes_list(
+    State(state): State<RouterState>,
+) -> Result<Json<Vec<AgentRouteWire>>, SettingsHttpError> {
+    let listing = state.settings.routes_list(None).await?;
+    Ok(Json(
+        listing
+            .items
+            .into_iter()
+            .map(AgentRouteWire::from_row)
+            .collect(),
+    ))
+}
+
+/// `POST /routes`: declares a route (upsert on `agent_type`).
+///
+/// An `upstream_env_names` element that is not a canonical variable NAME is a
+/// 400 raised before serialization, so a pasted secret VALUE never reaches
+/// disk; the refusal names the column and position and never the element. An
+/// `agent_type` that could not serve as a lookup key is the same 400 class.
+async fn routes_set(
+    State(state): State<RouterState>,
+    WireJson(wire): WireJson<AgentRouteWire>,
+) -> Result<StatusCode, SettingsHttpError> {
+    let row = wire.into_row(&state.harness_ts_donor);
+    let _write = state.write_lock.lock().await;
+    state.settings.routes_set(&row).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    //! Wire-mapping and handler cover against a REAL in-memory `SettingsDb` and
+    //! corpus: token↔enum parsing (loud on unknown), the typed-error → HTTP
+    //! status map, and the declaration doors. Full CRUD over a bound socket is
+    //! exercised by the devserver integration tests.
+
+    use super::*;
+    use axum::body::Body;
+    use hylla_storage::{ArtifactMeta, Storage};
+    use hylla_storage_libsql::LibsqlStorage;
+
+    use crate::LiveFeApi;
+
+    /// Drives a service to completion for ONE request: `poll_ready` then
+    /// `call`. `tower::ServiceExt::oneshot` semantics without a `tower` edge —
+    /// `axum::ServiceExt` has `Service` as its supertrait, so the bound alone
+    /// brings both methods into scope.
+    async fn oneshot<S>(mut service: S, request: Request) -> Result<S::Response, S::Error>
+    where
+        S: axum::ServiceExt<Request>,
+    {
+        std::future::poll_fn(|cx| service.poll_ready(cx)).await?;
+        service.call(request).await
+    }
+
+    /// The library router answers a real route in-process with the byte shape
+    /// `FeApi` itself serializes to: a host serving this table serves the
+    /// devserver's `/artifacts` contract, not a look-alike. The fixture is
+    /// non-empty, so an empty `[]` from an unwired route cannot pass.
+    #[tokio::test]
+    async fn router_serves_list_artifacts_in_process() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("corpus");
+        Storage::ensure_schema(&storage).await.expect("schema");
+        let artifact = ArtifactRef::new("hylla-fixture/router", "main").expect("artifact");
+        storage
+            .upsert_artifact(
+                &artifact,
+                &ArtifactMeta {
+                    display_name: "router-fixture".to_string(),
+                    latest_version: hylla_model::Snapshot::new(1),
+                },
+            )
+            .await
+            .expect("upsert_artifact");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(storage)));
+        let expected =
+            serde_json::to_value(api.list_artifacts().await.expect("list")).expect("json");
+
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        settings
+            .seed_default_harness_profiles()
+            .await
+            .expect("seed");
+        let app = router(RouterState::new(api, settings).await.expect("state"));
+
+        let request = axum::http::Request::get("/artifacts")
+            .body(Body::empty())
+            .expect("request");
+        let response = oneshot(app, request).await.expect("infallible");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let body: serde_json::Value = serde_json::from_slice(&bytes).expect("json body");
+
+        assert_eq!(body, expected, "route body must be FeApi's own shape");
+        let rows = body.as_array().expect("a JSON array");
+        assert_eq!(rows.len(), 1, "exactly the seeded artifact: {body}");
+        assert_eq!(rows[0]["meta"]["display_name"], "router-fixture");
+    }
+
+    /// An empty harness table cannot supply the `updated_at` donor, so state
+    /// construction refuses rather than seeding behind the host's back.
+    #[tokio::test]
+    async fn router_state_refuses_an_unseeded_settings_db() {
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        let settings = SettingsDb::open_in_memory().await.expect("settings");
+        assert!(matches!(
+            RouterState::new(api, settings).await,
+            Err(RouterStateError::NoHarnessProfile)
+        ));
+    }
+
+    /// Every known trust-kind token round-trips; an unknown token is a loud
+    /// `Bad` (400), never a silent default.
+    #[test]
+    fn trust_kind_tokens_round_trip_and_reject() {
+        assert!(matches!(parse_trust_kind("dir").unwrap(), TrustKind::Dir));
+        assert!(matches!(parse_trust_kind("repo").unwrap(), TrustKind::Repo));
+        assert_eq!(trust_kind_str(TrustKind::Dir), "dir");
+        assert_eq!(trust_kind_str(TrustKind::Repo), "repo");
+        assert!(matches!(
+            parse_trust_kind("Dir"),
+            Err(SettingsHttpError::Bad(_))
+        ));
+    }
+
+    /// `trusted`/`denied` parse; `unknown` (absence-of-decision) can NEVER be
+    /// set → loud `Bad`, guarding the trust-gate invariant at the wire.
+    #[test]
+    fn trust_decision_unknown_is_never_settable() {
+        assert!(matches!(
+            parse_trust_decision("trusted").unwrap(),
+            TrustDecision::Trusted
+        ));
+        assert!(matches!(
+            parse_trust_decision("denied").unwrap(),
+            TrustDecision::Denied
+        ));
+        assert!(matches!(
+            parse_trust_decision("unknown"),
+            Err(SettingsHttpError::Bad(_))
+        ));
+        // Yet `unknown` is a valid OUTPUT token (a check miss).
+        assert_eq!(trust_decision_str(TrustDecision::Unknown), "unknown");
+    }
+
+    /// v11 wire contract: `argv` survives `HarnessWire` VERBATIM as a list.
+    /// A join/split round-trip would turn `"two words"` into two elements —
+    /// the shell splitting `hylla-harness/src/profile.rs` forbids (DL-168).
+    /// Donor comes from a REAL `SettingsDb` (its `updated_at` type is
+    /// un-nameable here).
+    #[tokio::test]
+    async fn harness_wire_preserves_argv_element_containing_space() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_harness_profiles().await.expect("seed");
+        let donor = db
+            .harness_list(Some(1))
+            .await
+            .expect("list")
+            .items
+            .into_iter()
+            .next()
+            .expect("seeded row");
+
+        let mut profile = donor.clone();
+        profile.name = "spacey".into();
+        profile.argv = vec!["claude".into(), "-p".into(), "two words".into()];
+
+        let back = HarnessWire::from_profile(profile.clone())
+            .into_profile(&donor)
+            .expect("into_profile");
+
+        assert_eq!(back.argv.len(), 3, "argv re-split: {:?}", back.argv);
+        assert_eq!(back, profile);
+    }
+
+    /// output_mode / auth_mode tokens parse and reject loudly.
+    #[test]
+    fn mode_tokens_round_trip_and_reject() {
+        assert!(matches!(
+            parse_output_mode("jsonl").unwrap(),
+            OutputMode::Jsonl
+        ));
+        assert_eq!(output_mode_str(OutputMode::Text), "text");
+        assert!(matches!(
+            parse_output_mode("yaml"),
+            Err(SettingsHttpError::Bad(_))
+        ));
+        assert!(matches!(
+            parse_auth_mode("api_key").unwrap(),
+            ApiAuthMode::ApiKey
+        ));
+        assert_eq!(auth_mode_str(ApiAuthMode::Subscription), "subscription");
+        assert!(matches!(
+            parse_auth_mode("oauth"),
+            Err(SettingsHttpError::Bad(_))
+        ));
+    }
+
+    /// The typed-error → status map: `Bad`/input-rejections = 400, absent-row =
+    /// 404 (delete-miss + `PromptNotFound`), the LOCAL `Conflict` variant = 409,
+    /// and corruption/backend = 500. Locks the transport contract.
+    /// `ProfileInUse` → 409 is locked by
+    /// `harness_delete_of_a_referenced_profile_is_a_conflict` below; the two
+    /// trust 409s — `TrustReserveLost` and `TrustReleaseNotHeld` — are asserted
+    /// nowhere in this module.
+    #[test]
+    fn error_status_map() {
+        let status = |e: SettingsHttpError| e.into_response().status();
+        assert_eq!(
+            status(SettingsHttpError::Bad("x".into())),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            status(SettingsHttpError::NotFound("x".into())),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            status(SettingsHttpError::Conflict("x".into())),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            status(SettingsHttpError::Settings(SettingsError::PromptNotFound {
+                prompt_group: DEFAULT_PROFILE.clone(),
+                node_type: "n".into(),
+                action: "a".into(),
+            })),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            status(SettingsHttpError::Settings(SettingsError::InvalidTimeout {
+                name: "p".into(),
+            })),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            status(SettingsHttpError::Settings(
+                SettingsError::UnknownTrustDecision { path: "/p".into() }
+            )),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            status(SettingsHttpError::Settings(SettingsError::CorruptRow(
+                "bad".into()
+            ))),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+
+    /// An exhausted delete-race budget answers 503 with `Retry-After`
+    /// (RFC 9110 15.6.4, 10.2.3). Driven through the real `IntoResponse` — the
+    /// mapping the FE actually sees — because a `SettingsError`-level check
+    /// passes whatever the transport does.
+    #[test]
+    fn delete_race_exhaustion_is_a_retryable_503() {
+        let response = SettingsHttpError::Settings(SettingsError::DeleteRaceExhausted {
+            name: "claude".into(),
+            attempts: 8,
+        })
+        .into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .map(|v| v.to_str().expect("Retry-After is ASCII")),
+            Some("1"),
+            "delay-seconds names the retry delay (RFC 9110 10.2.3)"
+        );
+    }
+
+    /// An exhausted settings-write lock budget answers 503 with `Retry-After`
+    /// (RFC 9110 15.6.4, 10.2.3), the same arm as the delete race: both are
+    /// contention budgets, not server faults. Driven through the real
+    /// `IntoResponse` — the mapping the FE actually sees — because a
+    /// `SettingsError`-level check passes whatever the transport does.
+    #[test]
+    fn lock_retry_exhaustion_is_a_retryable_503() {
+        let response = SettingsHttpError::Settings(SettingsError::LockRetryExhausted {
+            attempts: 8,
+            primary_code: 5,
+        })
+        .into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .map(|v| v.to_str().expect("Retry-After is ASCII")),
+            Some("1"),
+            "delay-seconds names the retry delay (RFC 9110 10.2.3)"
+        );
+    }
+
+    /// `DELETE /harness` on a profile an `agent_routes` row still names is a 409,
+    /// not a 400: the request is well-formed and what refuses it is the naming
+    /// route, which the caller re-points or otherwise clears before resubmitting
+    /// the same request. Driven through the REAL handler
+    /// against a REAL `SettingsDb` so the status the FE sees is what is asserted —
+    /// a `SettingsError`-level check would pass while the transport mapped it to
+    /// anything at all. The body must name the referencing KEY and none of the
+    /// route's declaration columns; sentinels in argv / env-NAME catch a widening.
+    #[tokio::test]
+    async fn harness_delete_of_a_referenced_profile_is_a_conflict() {
+        let db = SettingsDb::open_in_memory().await.expect("open settings");
+        db.seed_default_harness_profiles().await.expect("seed");
+        let donor = db
+            .harness_list(Some(1))
+            .await
+            .expect("list")
+            .items
+            .into_iter()
+            .next()
+            .expect("seeded row");
+        let stamp = donor.updated_at;
+        let route = |profile: &str| AgentRouteRow {
+            agent_type: "enricher".to_owned(),
+            kind: "claude-code".to_owned(),
+            profile_name: profile.to_owned(),
+            model: "opus".to_owned(),
+            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            upstream_command: "claude".to_owned(),
+            upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
+            upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
+            updated_at: stamp,
+            deny_set_ref: None,
+        };
+        db.routes_set(&route("claude")).await.expect("route");
+
+        let state = RouterState {
+            api: Arc::new(LiveFeApi::new(Arc::new(
+                LibsqlStorage::open_in_memory().await.expect("corpus"),
+            ))),
+            settings: Arc::new(db),
+            harness_ts_donor: Arc::new(donor),
+            write_lock: Arc::new(Mutex::new(())),
+        };
+        let delete_claude = || {
+            harness_delete(
+                State(state.clone()),
+                Query(NameParam {
+                    name: "claude".to_owned(),
+                }),
+            )
+        };
+
+        let refused = delete_claude().await.into_response();
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(refused.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let text = String::from_utf8(body.to_vec()).expect("utf8 body");
+        assert!(text.contains("enricher"), "no referencing key: {text}");
+        for leaked in [
+            "--ARGV-SENTINEL",
+            "ENV_NAME_SENTINEL",
+            "packaging/lagom",
+            "opus",
+        ] {
+            assert!(
+                !text.contains(leaked),
+                "409 body leaked a non-key column {leaked:?}: {text}"
+            );
+        }
+
+        // Re-declaring the route onto another profile retires the reference.
+        state
+            .settings
+            .routes_set(&route("codex"))
+            .await
+            .expect("re-point");
+        assert_eq!(
+            delete_claude().await.into_response().status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+
+    /// The 409 the profile delete raises has a door the caller can walk through:
+    /// retire the naming route, and the SAME profile request then succeeds.
+    /// Driven through the REAL handlers against a REAL `SettingsDb` because the
+    /// status the FE sees is the subject — a `SettingsDb`-level check passes
+    /// whatever the transport maps it to. 204 and not 200 on the retirement:
+    /// there is no body to return, matching the sibling harness/prompt/
+    /// model-settings deletes so the FE reads one shape. An absent key is 404
+    /// and not a silent 2xx, or "already retired" and "never existed" become
+    /// indistinguishable; a padded key is 400, because it could never have been
+    /// written and its trimmed twin may still be live.
+    #[tokio::test]
+    async fn route_delete_is_the_door_out_of_the_profile_in_use_conflict() {
+        let db = SettingsDb::open_in_memory().await.expect("open settings");
+        db.seed_default_harness_profiles().await.expect("seed");
+        let donor = db
+            .harness_list(Some(1))
+            .await
+            .expect("list")
+            .items
+            .into_iter()
+            .next()
+            .expect("seeded row");
+        db.routes_set(&AgentRouteRow {
+            agent_type: "enricher".to_owned(),
+            kind: "claude-code".to_owned(),
+            profile_name: "claude".to_owned(),
+            model: "opus".to_owned(),
+            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            upstream_command: "claude".to_owned(),
+            upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
+            upstream_env_names: vec!["ENV_NAME_SENTINEL".to_owned()],
+            updated_at: donor.updated_at,
+            deny_set_ref: None,
+        })
+        .await
+        .expect("route");
+
+        let state = RouterState {
+            api: Arc::new(LiveFeApi::new(Arc::new(
+                LibsqlStorage::open_in_memory().await.expect("corpus"),
+            ))),
+            settings: Arc::new(db),
+            harness_ts_donor: Arc::new(donor),
+            write_lock: Arc::new(Mutex::new(())),
+        };
+        let delete_profile = || {
+            harness_delete(
+                State(state.clone()),
+                Query(NameParam {
+                    name: "claude".to_owned(),
+                }),
+            )
+        };
+        let delete_route = |key: &str| {
+            routes_delete(
+                State(state.clone()),
+                Query(RouteKeyParam {
+                    agent_type: key.to_owned(),
+                }),
+            )
+        };
+
+        assert_eq!(
+            delete_profile().await.into_response().status(),
+            StatusCode::CONFLICT,
+            "a referenced profile must still refuse"
+        );
+        assert_eq!(
+            delete_route("enricher").await.into_response().status(),
+            StatusCode::NO_CONTENT,
+            "retiring the route must succeed"
+        );
+        assert!(
+            state
+                .settings
+                .routes_get("enricher")
+                .await
+                .expect("lookup")
+                .is_none(),
+            "the retired route is still readable"
+        );
+        assert_eq!(
+            delete_profile().await.into_response().status(),
+            StatusCode::NO_CONTENT,
+            "the unreferenced profile must now go"
+        );
+        assert_eq!(
+            delete_route("enricher").await.into_response().status(),
+            StatusCode::NOT_FOUND,
+            "a second retirement of the same key must be a 404"
+        );
+        assert_eq!(
+            delete_route(" enricher").await.into_response().status(),
+            StatusCode::BAD_REQUEST,
+            "a padded key must be refused, never answered as a miss"
+        );
+    }
+
+    /// A route declaring a non-NAME `upstream_env_names` element is a 400, not a
+    /// 500: the declaration is the caller's and only the caller can correct it,
+    /// so a 500 would blame the server and tell the FE to retry an unfixable
+    /// request. The refusal is raised by the REAL repo and mapped through the
+    /// REAL `IntoResponse`, because a `SettingsError`-level check passes
+    /// whatever the transport does. The body must locate the element — column
+    /// plus position, which the caller still holds — and must NOT carry the
+    /// element itself: it may BE the pasted secret the screen exists to catch.
+    #[tokio::test]
+    async fn route_env_name_refusal_is_a_400_locating_the_element_without_echoing_it() {
+        // Credential-SHAPED and credential-free: one undifferentiated run past
+        // MAX_SEGMENT_LEN, at position 1 so a hardcoded 0 cannot pass.
+        let placeholder = "QZSYNTHETICPLACEHOLDERVALUE9X4TVB8";
+        let db = SettingsDb::open_in_memory().await.expect("open settings");
+        db.seed_default_harness_profiles().await.expect("seed");
+        let donor = db
+            .harness_list(Some(1))
+            .await
+            .expect("list")
+            .items
+            .into_iter()
+            .next()
+            .expect("seeded row");
+        let route = AgentRouteRow {
+            agent_type: "enricher".to_owned(),
+            kind: "claude-code".to_owned(),
+            profile_name: donor.name.clone(),
+            model: "opus".to_owned(),
+            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            upstream_command: "claude".to_owned(),
+            upstream_args: vec!["--ARGV-SENTINEL".to_owned()],
+            upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned(), placeholder.to_owned()],
+            updated_at: donor.updated_at,
+            deny_set_ref: None,
+        };
+
+        let err = db.routes_set(&route).await.expect_err("must refuse");
+        assert!(
+            matches!(err, SettingsError::InvalidRouteEnvName { .. }),
+            "the screen raised something else: {err:?}"
+        );
+        let response = SettingsHttpError::from(err).into_response();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let text = String::from_utf8(body.to_vec()).expect("utf8 body");
+        assert!(
+            text.contains("upstream_env_names"),
+            "400 body does not name the column: {text}"
+        );
+        assert!(
+            text.contains("element 1"),
+            "400 body does not locate the position: {text}"
+        );
+        assert!(
+            !text.contains(placeholder),
+            "400 body echoed the rejected element: {text}"
+        );
+    }
+
+    /// A minimal valid model-setting payload (model id only).
+    fn model_setting(model: &str) -> AlgoModelSetting {
+        AlgoModelSetting {
+            model: model.into(),
+            reasoning_effort: None,
+            max_input_tokens: None,
+            max_batch_tokens: None,
+            embedding_dim: None,
+            tokenizer: None,
+            fallback_policy: None,
+            margin: None,
+        }
+    }
+
+    /// `store_model_setting` + `fetch_model_settings` against a REAL in-memory
+    /// `SettingsDb` (no mocks): valid upsert round-trips; an invalid payload
+    /// 400s BEFORE the write so nothing leaks; the list prefix-strip recovers
+    /// `algo_id` exactly; delete-miss surfaces via `setting_delete` = false.
+    #[tokio::test]
+    async fn model_settings_crud_validation_and_no_leak() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+
+        let mut s = model_setting("openai/gpt-x");
+        s.max_input_tokens = Some(8000);
+        store_model_setting(
+            &db,
+            &ModelSettingWire {
+                algo_id: "summary".into(),
+                setting: s,
+                updated_at: 0,
+            },
+            false,
+        )
+        .await
+        .expect("upsert");
+
+        let listed = fetch_model_settings(&db).await.expect("list");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].algo_id, "summary");
+        assert_eq!(listed[0].setting.model, "openai/gpt-x");
+        assert_eq!(listed[0].setting.max_input_tokens, Some(8000));
+        assert!(listed[0].updated_at > 0);
+
+        // Invalid fallback_policy → loud `Bad` (400), nothing persisted.
+        let mut bad = model_setting("m");
+        bad.fallback_policy = Some("nope".into());
+        assert!(matches!(
+            store_model_setting(
+                &db,
+                &ModelSettingWire {
+                    algo_id: "embed".into(),
+                    setting: bad,
+                    updated_at: 0,
+                },
+                false,
+            )
+            .await,
+            Err(SettingsHttpError::Bad(_))
+        ));
+        assert_eq!(
+            fetch_model_settings(&db).await.expect("list2").len(),
+            1,
+            "invalid setting never persisted"
+        );
+
+        // Non-canonical algo_id (uppercase) also 400s.
+        assert!(matches!(
+            store_model_setting(
+                &db,
+                &ModelSettingWire {
+                    algo_id: "Summary".into(),
+                    setting: model_setting("m"),
+                    updated_at: 0,
+                },
+                false,
+            )
+            .await,
+            Err(SettingsHttpError::Bad(_))
+        ));
+
+        // Delete removes; a re-delete reports false (absent).
+        assert!(
+            db.setting_delete(&model_setting_key("summary"))
+                .await
+                .expect("del")
+        );
+        assert!(
+            !db.setting_delete(&model_setting_key("summary"))
+                .await
+                .expect("re-del")
+        );
+        assert!(fetch_model_settings(&db).await.expect("list3").is_empty());
+    }
+
+    /// A typo'd top-level wire key is a LOUD deserialize error (would surface
+    /// as a 400 via `WireJson`), never silently dropped. `deny_unknown_fields`.
+    #[test]
+    fn unknown_wire_field_is_a_loud_deserialize_error() {
+        // `ModelSettingWire` derives no `Debug`, so match the Result directly
+        // rather than `expect_err` (which would require `T: Debug`).
+        let err = match serde_json::from_value::<ModelSettingWire>(serde_json::json!({
+            "algo_id": "summary",
+            "setting": { "model": "m" },
+            "updatd_at": 5
+        })) {
+            Ok(_) => panic!("typo field must fail loud"),
+            Err(e) => e,
+        };
+        assert!(
+            err.to_string().contains("unknown field"),
+            "deny_unknown_fields must reject `updatd_at`: {err}"
+        );
+    }
+
+    /// An HTTP upsert lands under the canonical `models.<algo>` key (the shared
+    /// builder) and is recovered by the shared strip — parity with the
+    /// MCP/Tauri surfaces (one row, no divergent `model_settings.` prefix).
+    #[tokio::test]
+    async fn upsert_lands_under_canonical_shared_key() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        store_model_setting(
+            &db,
+            &ModelSettingWire {
+                algo_id: "summary".into(),
+                setting: model_setting("openai/gpt-x"),
+                updated_at: 0,
+            },
+            false,
+        )
+        .await
+        .expect("upsert");
+        assert!(db.setting_get("models.summary").await.unwrap().is_some());
+        assert!(
+            db.setting_get("model_settings.summary")
+                .await
+                .unwrap()
+                .is_none(),
+            "no row under the old divergent namespace"
+        );
+        assert_eq!(model_setting_key("summary"), "models.summary");
+    }
+
+    /// HTTP-core parity: create-only succeeds once, duplicate maps to the
+    /// typed 409 variant without changing the stored row, default upsert still
+    /// edits, and validation rejects before an atomic create can write.
+    #[tokio::test]
+    async fn model_settings_atomic_create_conflict_then_upsert() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let key = model_setting_key("summary");
+
+        store_model_setting(
+            &db,
+            &ModelSettingWire {
+                algo_id: "summary".into(),
+                setting: model_setting("openai/original"),
+                updated_at: 0,
+            },
+            true,
+        )
+        .await
+        .expect("atomic create");
+        let original = db
+            .setting_get(&key)
+            .await
+            .expect("read original")
+            .expect("created row");
+
+        let err = store_model_setting(
+            &db,
+            &ModelSettingWire {
+                algo_id: "summary".into(),
+                setting: model_setting("openai/challenger"),
+                updated_at: 0,
+            },
+            true,
+        )
+        .await
+        .expect_err("duplicate create must conflict");
+        assert_eq!(err.into_response().status(), StatusCode::CONFLICT);
+        assert_eq!(
+            db.setting_get(&key)
+                .await
+                .expect("read after conflict")
+                .expect("row remains"),
+            original,
+            "duplicate create changed stored bytes or timestamp"
+        );
+
+        store_model_setting(
+            &db,
+            &ModelSettingWire {
+                algo_id: "summary".into(),
+                setting: model_setting("openai/edited"),
+                updated_at: 0,
+            },
+            false,
+        )
+        .await
+        .expect("legacy upsert");
+        let edited = db
+            .setting_get(&key)
+            .await
+            .expect("read edited")
+            .expect("row remains");
+        assert_ne!(edited.value, original.value, "upsert did not edit bytes");
+
+        let mut invalid = model_setting("openai/invalid");
+        invalid.fallback_policy = Some("not-a-policy".into());
+        assert!(matches!(
+            store_model_setting(
+                &db,
+                &ModelSettingWire {
+                    algo_id: "embed".into(),
+                    setting: invalid,
+                    updated_at: 0,
+                },
+                true,
+            )
+            .await,
+            Err(SettingsHttpError::Bad(_))
+        ));
+        assert!(
+            db.setting_get(&model_setting_key("embed"))
+                .await
+                .expect("read invalid target")
+                .is_none(),
+            "invalid create wrote a row"
+        );
+    }
+
+    /// Seeds an [`EventRow`] for the `/workflow_events` core test.
+    fn ev(id: &str, run: &str, name: &str, payload: serde_json::Value) -> EventRow {
+        EventRow {
+            id: id.into(),
+            ts_ms: 1,
+            scope: "step".into(),
+            run_id: Some(run.into()),
+            workflow: Some("wf".into()),
+            step_key: Some("root/a".into()),
+            name: name.into(),
+            payload,
+        }
+    }
+
+    /// `fetch_workflow_events` against a REAL in-memory `SettingsDb` (no mocks):
+    /// 3 rows across 2 runs → id-ordered full replay; `run_id` filter isolates
+    /// one run; `limit=1` clips + reports `truncated:true` (loud cap); `after`
+    /// cursor yields strictly-later rows; payload is a first-class JSON value.
+    #[tokio::test]
+    async fn workflow_events_replay_filter_and_truncation() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.event_append(&ev("a", "r1", "step_started", serde_json::json!({"k": 1})))
+            .await
+            .expect("a");
+        db.event_append(&ev("b", "r2", "step_started", serde_json::json!({"k": 2})))
+            .await
+            .expect("b");
+        db.event_append(&ev(
+            "c",
+            "r1",
+            "step_completed",
+            serde_json::json!({"k": 3}),
+        ))
+        .await
+        .expect("c");
+
+        // Full replay: id order, no truncation.
+        let all = fetch_workflow_events(&db, Some("0"), None, None)
+            .await
+            .expect("replay");
+        let ids: Vec<_> = all.items.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert!(!all.truncated);
+        // Payload is a real JSON object, not a re-encoded string.
+        assert!(all.items[0].payload.is_object());
+        assert_eq!(all.items[0].payload["k"], serde_json::json!(1));
+
+        // run_id filter isolates r1 (a, c) — no bleed from r2's `b`.
+        let r1 = fetch_workflow_events(&db, None, Some("r1"), None)
+            .await
+            .expect("r1");
+        let r1_ids: Vec<_> = r1.items.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(r1_ids, ["a", "c"]);
+
+        // limit=1 → clipped, truncated reported loud.
+        let capped = fetch_workflow_events(&db, None, None, Some(1))
+            .await
+            .expect("cap");
+        assert_eq!(capped.items.len(), 1);
+        assert_eq!(capped.items[0].id, "a");
+        assert!(capped.truncated);
+
+        // after=b → strictly-later rows only (c), not b itself.
+        let tail = fetch_workflow_events(&db, Some("b"), None, None)
+            .await
+            .expect("tail");
+        let tail_ids: Vec<_> = tail.items.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(tail_ids, ["c"]);
+    }
+
+    /// A `RouterState` over a REAL in-memory `settings.db` (seeded, so the
+    /// `updated_at` donor exists) and a REAL in-memory corpus.
+    async fn declaration_state() -> RouterState {
+        let db = SettingsDb::open_in_memory().await.expect("open settings");
+        db.seed_default_harness_profiles().await.expect("seed");
+        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(Arc::new(
+            LibsqlStorage::open_in_memory().await.expect("corpus"),
+        )));
+        RouterState::new(api, db).await.expect("state")
+    }
+
+    /// Reads a handler response's `{"error":...}` / JSON body as text.
+    async fn body_text(response: Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        String::from_utf8(bytes.to_vec()).expect("utf8 body")
+    }
+
+    /// A single-agent definition at the current schema version; `id` and `name`
+    /// differ so a read-back that crossed the two is visible.
+    fn declaration(id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "name": format!("name-of-{id}"),
+            "schema_version": hylla_workflow::DEFINITION_SCHEMA_VERSION,
+            "graph": {
+                "nodes": [
+                    { "kind": "agent", "id": "a", "agent_type": "enrichment", "inputs": {} }
+                ],
+                "edges": []
+            }
+        })
+    }
+
+    /// The declaration gate, both directions in ONE observable: a VALID
+    /// definition POSTed reads back through the OWN read route, and an INVALID
+    /// one is refused with a status and a body naming the violating code AND
+    /// path, storing nothing.
+    ///
+    /// Driven through the REAL handlers against a REAL `SettingsDb`, because the
+    /// status and body the browser FE sees are the subject — a
+    /// `WorkflowDefinition`-level check passes whatever the transport does.
+    ///
+    /// The valid arm is the positive control: a gate that refused everything
+    /// would fail here, so "refused" alone cannot pass this test.
+    #[tokio::test]
+    async fn a_workflow_declared_over_http_reads_back_and_an_invalid_one_is_refused() {
+        let state = declaration_state().await;
+
+        assert_eq!(
+            workflow_upsert(State(state.clone()), WireJson(declaration("wf-good")))
+                .await
+                .expect("a valid declaration must persist"),
+            StatusCode::NO_CONTENT
+        );
+        let Json(read) = workflow_get(
+            State(state.clone()),
+            Query(WorkflowIdParam {
+                id: "wf-good".to_owned(),
+            }),
+        )
+        .await
+        .expect("read");
+        assert_eq!(
+            read,
+            Some(declaration("wf-good")),
+            "the definition did not survive the HTTP round trip"
+        );
+
+        let mut invalid = declaration("wf-bad");
+        let nodes = invalid["graph"]["nodes"]
+            .as_array_mut()
+            .expect("nodes array");
+        nodes.push(nodes[0].clone());
+
+        let refused = workflow_upsert(State(state.clone()), WireJson(invalid))
+            .await
+            .into_response();
+        assert_eq!(
+            refused.status(),
+            StatusCode::BAD_REQUEST,
+            "a definition the gates refuse is the caller's to fix"
+        );
+        let text = body_text(refused).await;
+        assert!(
+            text.contains("DuplicateId at graph/nodes/a"),
+            "the refusal must name the violating code AND path, got {text}"
+        );
+
+        let Json(missed) = workflow_get(
+            State(state.clone()),
+            Query(WorkflowIdParam {
+                id: "wf-bad".to_owned(),
+            }),
+        )
+        .await
+        .expect("read");
+        assert!(
+            missed.is_none(),
+            "a refused definition must leave no row for the engine to trip over"
+        );
+        let Json(listed) = workflow_list(State(state.clone())).await.expect("list");
+        let ids: Vec<&str> = listed.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["wf-good"],
+            "only the accepted declaration may be listed"
+        );
+        assert_eq!(listed[0].name, "name-of-wf-good");
+    }
+
+    /// A route whose every column carries a distinct value, so a read-back that
+    /// crossed two fields is visible rather than masked by shared content.
+    fn route_wire(agent_type: &str, profile_name: &str) -> AgentRouteWire {
+        AgentRouteWire {
+            agent_type: agent_type.to_owned(),
+            kind: "claude-code".to_owned(),
+            profile_name: profile_name.to_owned(),
+            model: "opus".to_owned(),
+            base_policy_ref: "packaging/lagom/researcher.toml".to_owned(),
+            upstream_command: "claude".to_owned(),
+            // "b c" holds an embedded space: a join/split round trip would tear it.
+            upstream_args: vec!["-p".to_owned(), "b c".to_owned()],
+            upstream_env_names: vec!["SYNTHETIC_TOKEN_NAME".to_owned()],
+            updated_at: 0,
+        }
+    }
+
+    /// An env element that is a VALUE rather than a NAME is refused over HTTP
+    /// for the SAME reason the desktop refuses it: the response body carries
+    /// the SHARED door's own rendered error, byte for byte, so the HTTP shim is
+    /// proven to add no screen and no second vocabulary of its own. A
+    /// status-and-shape check would pass a shim that grew a private look-alike
+    /// refusal and then drifted from the IPC door.
+    ///
+    /// The valid arm is the positive control: a `routes_set` that refused
+    /// everything would fail it, so "refused" alone cannot pass this test.
+    #[tokio::test]
+    async fn a_route_env_value_is_refused_by_the_same_door_the_desktop_uses() {
+        let state = declaration_state().await;
+        let profile = state.harness_ts_donor.name.clone();
+
+        assert_eq!(
+            routes_set(
+                State(state.clone()),
+                WireJson(route_wire("enricher", &profile))
+            )
+            .await
+            .expect("a valid route must persist"),
+            StatusCode::NO_CONTENT
+        );
+        let Json(listed) = routes_list(State(state.clone())).await.expect("list");
+        assert_eq!(listed.len(), 1, "exactly the declared route");
+        assert_eq!(listed[0].agent_type, "enricher");
+        assert_eq!(
+            listed[0].upstream_args,
+            vec!["-p".to_owned(), "b c".to_owned()],
+            "argv crossed the wire as a list, never joined and re-split"
+        );
+        assert!(
+            listed[0].updated_at > 0,
+            "the repo must restamp, not carry the caller's 0"
+        );
+
+        // Name-illegal characters, so nothing here can be read as a variable NAME.
+        let pasted = "sk-synthetic/NOT+A+NAME=";
+        let mut leaky = route_wire("leaky", &profile);
+        leaky.upstream_env_names = vec![pasted.to_owned()];
+
+        // The SHARED door's own verdict on the identical row. It writes nothing
+        // (the screen runs ahead of serialization), so it cannot seed the
+        // zero-row assertion below.
+        let door = state
+            .settings
+            .routes_set(
+                &AgentRouteWire {
+                    upstream_env_names: vec![pasted.to_owned()],
+                    ..route_wire("leaky", &profile)
+                }
+                .into_row(&state.harness_ts_donor),
+            )
+            .await
+            .expect_err("the shared door must refuse an env VALUE");
+
+        let refused = routes_set(State(state.clone()), WireJson(leaky))
+            .await
+            .into_response();
+        assert_eq!(
+            refused.status(),
+            StatusCode::BAD_REQUEST,
+            "a malformed declaration is the caller's to fix, never a server fault"
+        );
+        let text = body_text(refused).await;
+        assert_eq!(
+            text,
+            serde_json::json!({ "error": door.to_string() }).to_string(),
+            "the HTTP body must be the SHARED door's error, not a look-alike"
+        );
+        assert!(
+            !text.contains(pasted),
+            "the refusal echoed the offending element: {text}"
+        );
+
+        let Json(after) = routes_list(State(state.clone())).await.expect("list");
+        let keys: Vec<&str> = after.iter().map(|r| r.agent_type.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec!["enricher"],
+            "a refused declaration must leave no row"
+        );
+    }
+}

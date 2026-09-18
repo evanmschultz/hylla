@@ -16,9 +16,9 @@ hylla-storage = { path = "../hylla-storage" }
 # behind the `devserver` feature (+ [[bin]] required-features). Tests use the
 # adapter via dev-dependencies, independent of this optional prod dep.
 hylla-storage-libsql = { path = "../hylla-storage-libsql", optional = true }
-# Devserver-only (D2): trust/settings HTTP shims for browser-context Playwright.
+# `router` feature only (D2): trust/settings HTTP shims.
 hylla-settings = { path = "../hylla-settings", optional = true }
-# Devserver-only: the workflow declaration door. `settings.db` stores the DAG as
+# `router` feature only: the workflow declaration door. `settings.db` stores the DAG as
 # an opaque `Value`, so the validate + schema-version gates live in the typed
 # crate; the HTTP shim must reach them or the browser would accept a definition
 # the desktop refuses.
@@ -40,9 +40,12 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [features]
+# The FE HTTP route table as a library (`router` module), so every host serves
+# ONE set of routes. Adapter-free: the host supplies the `Arc<dyn FeApi>`.
+router = ["dep:hylla-settings", "dep:hylla-workflow"]
 # Enables the axum `devserver` bin (binds a concrete `LibsqlStorage` core).
 # Kept off the default set so `cargo check -p hylla-fe-api` links no adapter.
-devserver = ["dep:hylla-storage-libsql", "dep:hylla-settings", "dep:hylla-workflow"]
+devserver = ["router", "dep:hylla-storage-libsql"]
 # Re-exports `hylla_ingest::testing` so a consumer's OWN test build can mint
 # an in-process embedding runtime without taking a private `hylla-ingest`
 # dependency. Consumers enable it as a DEV-dependency feature; a shipped
