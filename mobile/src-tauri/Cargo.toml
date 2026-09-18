@@ -1,0 +1,25 @@
+[package]
+name = "hylla-mobile"
+version = "0.1.0"
+description = "Hylla Mobile — iOS shell hosting a user-declared board"
+authors = ["Evan Schultz <evan@hylla.io>"]
+license = "Apache-2.0"
+edition = "2021"
+
+# Excluded from the root workspace (root Cargo.toml `exclude`): iOS-only
+# targets and tauri-build scripts version independently; own Cargo.lock.
+
+[lib]
+# `_lib` keeps the lib name distinct from the bin (cargo#8519 on Windows).
+name = "hylla_mobile_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+# Registered now so HM-B2's board_url persistence adds no dependency.
+tauri-plugin-store = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

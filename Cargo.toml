@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
-# the Tauri shell versions independently (tauri-build build scripts, per-platform targets)
-exclude = ["app/src-tauri"]
+# the Tauri shells version independently (tauri-build build scripts, per-platform targets)
+exclude = ["app/src-tauri", "mobile/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
