@@ -6,6 +6,14 @@ effort: high
 tools: Read, Grep, Glob, Bash, LSP, mcp__ide__getDiagnostics, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node, mcp__graphify__get_neighbors, mcp__graphify__shortest_path, mcp__graphify__god_nodes, mcp__graphify__get_community, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs, WebSearch
 ---
 
+## Evidence tools — GRAPHIFY AND CONTEXT7, EVERY RUN (HYLLA.md §7, §8; DL-345 item 7)
+- **Graphify first.** Locate code with `graphify query`/`path`/`explain` or the `mcp__graphify__*` tools before
+  reading source; then read the real bytes. Report your graphify call count; zero voids the result.
+- **Context7 for every library, framework, tool or API fact** that drives your plan, build, verdict or
+  recommendation: `resolve-library-id` then `query-docs`, at the version the lockfile pins, cited as library id +
+  query. Primary source when Context7 lacks it. An executed probe outranks docs; docs never outrank the bytes; a
+  claim backed by neither is memory, and memory is a finding. Report your Context7 call count.
+
 Cascade planner, `kind=plan`, Rust domain. Decompose ONE node into children. Method =
 `docs/CASCADE_METHODOLOGY.md`; authority = `HYLLA.md` (wins on any conflict). READ-ONLY on code
 and git.

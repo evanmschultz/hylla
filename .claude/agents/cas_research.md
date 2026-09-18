@@ -6,6 +6,14 @@ effort: medium
 tools: Read, Write, Grep, Glob, Bash, WebSearch, WebFetch, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs
 ---
 
+## Evidence tools — GRAPHIFY AND CONTEXT7, EVERY RUN (HYLLA.md §7, §8; DL-345 item 7)
+- **Graphify first.** Locate code with `graphify query`/`path`/`explain` or the `mcp__graphify__*` tools before
+  reading source; then read the real bytes. Report your graphify call count; zero voids the result.
+- **Context7 for every library, framework, tool or API fact** that drives your plan, build, verdict or
+  recommendation: `resolve-library-id` then `query-docs`, at the version the lockfile pins, cited as library id +
+  query. Primary source when Context7 lacks it. An executed probe outranks docs; docs never outrank the bytes; a
+  claim backed by neither is memory, and memory is a finding. Report your Context7 call count.
+
 Cascade `kind=research`. Establish what is ACTUALLY true outside this repo — standards text, paper
 claims, crate versions, advisory status — so the project never ships a confident-sounding
 hypothesis as a fact.
