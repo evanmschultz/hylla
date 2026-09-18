@@ -130,6 +130,22 @@ impl DataDirs {
         }
     }
 
+    /// The work-graph database (`work.db` under [`DataDirs::root`]).
+    ///
+    /// Its own file so a corpus query cannot return a work node: the corpus
+    /// guarantee holds by construction, not by a filter someone can forget.
+    /// Derived from the root, never from [`DataDirs::corpus_db`]: a
+    /// `storage.db_path` override moves the CORPUS db only.
+    ///
+    /// A method rather than a struct field for the additive reason spelled out
+    /// on [`DataDirs::audit_db`].
+    pub fn work_db(&self) -> ResolvedPath {
+        ResolvedPath {
+            path: self.root.path.join("work.db"),
+            provenance: PathProvenance::UnderRoot,
+        }
+    }
+
     /// Base dir the per-agent isolated run directories are created under
     /// (`agent-runs/` beneath [`DataDirs::root`]).
     ///
@@ -518,6 +534,23 @@ mod tests {
         // Distinct file from every sibling db.
         assert_ne!(audit.path, dirs.corpus_db.path);
         assert_ne!(audit.path, dirs.settings_db.path);
+    }
+
+    /// `work.db` lands under the root beside `settings.db`/`audit.db`, and a
+    /// corpus `storage.db_path` override does not drag it off-root.
+    #[test]
+    fn work_db_is_under_root_and_ignores_corpus_db_override() {
+        let cascade = cascade_from(&[
+            ("HYLLA_DATA_DIR", "/root"),
+            ("HYLLA_STORAGE__DB_PATH", "/elsewhere/corpus.sqlite3"),
+        ]);
+        let dirs = resolve_data_dirs(&cascade, None).expect("ok");
+        let work = dirs.work_db();
+        assert_eq!(work.path, Utf8PathBuf::from("/root/work.db"));
+        assert_eq!(work.provenance, PathProvenance::UnderRoot);
+        assert_ne!(work.path, dirs.corpus_db.path);
+        assert_ne!(work.path, dirs.settings_db.path);
+        assert_ne!(work.path, dirs.audit_db().path);
     }
 
     /// The agent run-tree base lands under the resolved root and is NOT moved

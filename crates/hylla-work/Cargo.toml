@@ -1,0 +1,30 @@
+# hylla-work — the WORK graph (runs, cards, comments, questions, answers,
+# outcomes) in its own work.db, through the one Storage trait + libsql adapter.
+[package]
+name = "hylla-work"
+description = "Work graph (kanban cards, runs, comments) stored beside the corpus through the hylla-storage port"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+hylla-config = { path = "../hylla-config" }
+hylla-model = { path = "../hylla-model" }
+hylla-storage = { path = "../hylla-storage" }
+hylla-storage-libsql = { path = "../hylla-storage-libsql" }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+camino = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
