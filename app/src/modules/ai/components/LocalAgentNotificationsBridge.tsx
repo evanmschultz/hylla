@@ -68,13 +68,13 @@ export function LocalAgentNotificationsBridge() {
     if (status === "awaiting-approval") {
       fire(
         "attention",
-        "Terax needs your approval",
+        "Hylla needs your approval",
         "Approve a tool to continue",
       );
     } else if (status === "error") {
-      fire("error", "Terax run failed", error ?? undefined);
+      fire("error", "Hylla run failed", error ?? undefined);
     } else if (status === "idle" && isBusy(was)) {
-      fire("finished", "Terax finished", "Your task is ready");
+      fire("finished", "Hylla finished", "Your task is ready");
     }
   }, [status, error]);
 

@@ -553,10 +553,10 @@ function EmptyState({ onPick }: { onPick: (text: string) => void }) {
       <img src="/logo.png" alt="Hylla" className="size-14 opacity-90" />
       <div className="space-y-1.5">
         <p className="text-[14px] font-semibold tracking-tight">
-          Ask Terax anything
+          Ask Hylla anything
         </p>
         <p className="max-w-[18rem] text-[11.5px] leading-relaxed text-muted-foreground">
-          Terax sees the active terminal — cwd, recent commands, and output.
+          Hylla sees the active terminal — cwd, recent commands, and output.
         </p>
       </div>
       <div className="flex w-full flex-col gap-2.5">
