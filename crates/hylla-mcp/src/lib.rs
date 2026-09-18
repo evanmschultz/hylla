@@ -50,6 +50,9 @@ pub mod tools {
     /// `hylla_audit_query_{workflow,agent,run}` — read-only projections over
     /// the `audit.db` promoted tool-call stream.
     pub mod audit;
+    /// `hylla_card_{get,comment,ask,outcome}` for a card-pinned agent and the
+    /// orch-only `hylla_board_get`, over the work graph in `work.db`.
+    pub mod card;
     /// `hylla_submit_concepts` / `hylla_link_corpus` — the concept
     /// submission + cross-domain analogy pipeline.
     pub mod concepts;
@@ -91,6 +94,7 @@ pub use authority_gate::{BoundedRead, resolve_bounded_read};
 pub use error::McpError;
 pub use registry::AuthorityClass;
 pub use scope::ScopeBinding;
+pub use tools::card::{CardPin, CardPinError, ServedWorkGraph};
 
 /// The persisted-trust source GDD/edit tools consult before touching the
 /// filesystem (DL-1/DL-10/DL-12). A thin newtype over one open `settings.db`
@@ -328,6 +332,12 @@ pub struct HyllaServer {
     /// trust; this one is the model-tiering admin surface. Cheap to clone (a
     /// pooled libsql handle), so it rides the per-connection `Clone`.
     settings: Option<hylla_settings::SettingsDb>,
+    /// The work graph the card tools read and write. `None` = those tools
+    /// refuse by name: an unwired board and an empty one are different states.
+    work: Option<std::sync::Arc<tools::card::ServedWorkGraph>>,
+    /// The card and author this serve's agent is pinned to. `None` = no card
+    /// pin: agent card tools refuse, and only then may `hylla_board_get` answer.
+    card_pin: Option<tools::card::CardPin>,
     /// The resolved weighted-graph rerank tuning the `hylla_search` leg
     /// blends with. Defaults to the built-in
     /// `WEIGHTS_DEFAULTS_TOML` layer (so every read-only/test server ranks with
@@ -503,6 +513,8 @@ impl HyllaServer {
             audit: None,
             live_run: std::sync::Arc::new(tokio::sync::OnceCell::new()),
             settings: None,
+            work: None,
+            card_pin: None,
             weights: default_weights(),
             commit_identity: None,
             content_embedding,
@@ -609,6 +621,29 @@ impl HyllaServer {
             .ok_or(tools::settings::SettingsModelToolError::SettingsNotConfigured)
     }
 
+    /// Wires the work graph the card tools read and write.
+    #[must_use]
+    pub fn with_work(mut self, work: tools::card::ServedWorkGraph) -> Self {
+        self.work = Some(std::sync::Arc::new(work));
+        self
+    }
+
+    /// Pins this serve to one card and author; every card call is checked
+    /// against it, and orch-only tools refuse.
+    #[must_use]
+    pub fn with_card_pin(mut self, pin: tools::card::CardPin) -> Self {
+        self.card_pin = Some(pin);
+        self
+    }
+
+    pub(crate) fn work_graph(&self) -> Option<&tools::card::ServedWorkGraph> {
+        self.work.as_deref()
+    }
+
+    pub(crate) fn card_pin(&self) -> Option<&tools::card::CardPin> {
+        self.card_pin.as_ref()
+    }
+
     /// Replays any GDD edit-session WAL intent a prior process left dangling
     /// (crash between a prepare and its commit), converging every affected
     /// file + the graph and clearing the WAL. A no-op on a clean/empty home,
@@ -678,6 +713,7 @@ impl HyllaServer {
             + Self::admin_workflows_tool_router()
             + Self::admin_harnesses_tool_router()
             + Self::admin_routes_tool_router()
+            + Self::card_tool_router()
     }
 
     /// The live router's full tool set, filtered down to what this server's
@@ -723,6 +759,20 @@ impl HyllaServer {
                     })),
                 )
             })?;
+            // A card pin marks an agent spawn even with no artifact tuple bound,
+            // so it closes the orch-only family exactly as an authority pin does.
+            if let Some(pin) = self.card_pin() {
+                return Err(rmcp::ErrorData::invalid_params(
+                    format!(
+                        "`{}` is orchestrator-only; this serve is pinned to card `{}`",
+                        request.name,
+                        pin.card_id()
+                    ),
+                    Some(serde_json::json!({
+                        "hylla_error": "settings-admin-forbidden",
+                    })),
+                ));
+            }
         }
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         Self::combined_tool_router().call(tcc).await
@@ -3055,6 +3105,7 @@ mod tests {
             ),
             ("tools/analytics.rs", include_str!("tools/analytics.rs")),
             ("tools/audit.rs", include_str!("tools/audit.rs")),
+            ("tools/card.rs", include_str!("tools/card.rs")),
             ("tools/concepts.rs", include_str!("tools/concepts.rs")),
             ("tools/enrich.rs", include_str!("tools/enrich.rs")),
             ("tools/gdd.rs", include_str!("tools/gdd.rs")),

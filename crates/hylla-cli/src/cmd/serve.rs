@@ -18,8 +18,8 @@ use anyhow::Context;
 use camino::Utf8Path;
 use clap::Args;
 use hylla_mcp::{
-    AuthorityBinding, HyllaServer, McpError, ScopeBinding, ShadowSessionIdentity, TrustGate,
-    VersionPin, VersionRange,
+    AuthorityBinding, CardPin, HyllaServer, McpError, ScopeBinding, ServedWorkGraph,
+    ShadowSessionIdentity, TrustGate, VersionPin, VersionRange,
 };
 
 use crate::cmd::common;
@@ -59,6 +59,14 @@ pub struct ServeArgs {
     /// supplied with `--session-id`; the pair is one full-equality identity.
     #[arg(long)]
     pub shadow_id: Option<String>,
+    /// Kanban card key the served agent works on. Pinned together with
+    /// `--agent-id`; every card-tool call must name exactly this card.
+    #[arg(long)]
+    pub card_id: Option<String>,
+    /// Author every card-tool write is recorded as. Pinned together with
+    /// `--card-id`.
+    #[arg(long)]
+    pub agent_id: Option<String>,
 }
 
 /// Converts the two loose CLI identity axes into the exact domain identity.
@@ -134,6 +142,8 @@ async fn build_server(
         return Err(McpError::WriteIdentityRequired.into());
     }
     let scope = ScopeBinding::unrestricted().with_authority(authority);
+    let card_pin = CardPin::from_optional_parts(args.card_id.clone(), args.agent_id.clone())
+        .context("bind the per-spawn card pin")?;
 
     // ONE cascade for BOTH the corpus width and the embedding declaration
     // resolved against it: a second cascade could answer differently after a
@@ -175,9 +185,11 @@ async fn build_server(
     // (before serving a byte), never a silent half-signature.
     let commit_identity = common::resolve_commit_identity(config_path)?;
     let audit = open_audit_db(config_path).await?;
+    let work = open_work_graph(config_path, &cascade).await?;
     let server = HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal_dir, content_embedding)
         .with_weights(weights)
         .with_audit(audit)
+        .with_work(work)
         .with_trust(TrustGate::new(settings.clone()))
         // Wire the orch-only settings-admin family (EM4B/DL-89) so the
         // `hylla_settings_model_*` tools this surface ADVERTISES actually reach
@@ -188,6 +200,10 @@ async fn build_server(
         .with_settings(settings);
     let server = match commit_identity {
         Some(identity) => server.with_commit_identity(identity),
+        None => server,
+    };
+    let server = match card_pin {
+        Some(pin) => server.with_card_pin(pin),
         None => server,
     };
     // Startup crash-recovery: converge any edit-session intent a prior
@@ -231,6 +247,28 @@ async fn open_audit_db(config_path: Option<&Utf8Path>) -> anyhow::Result<hylla_a
         .with_context(|| format!("open audit db at {path}"))
 }
 
+/// Opens `work.db` at the path [`hylla_config::DataDirs::work_db`] resolves,
+/// under the write-contention policy `cascade` declares.
+///
+/// Fail-loud like the audit store: a serve that quietly dropped the work graph
+/// would answer every card call "not configured" to an agent pinned to a card.
+async fn open_work_graph(
+    config_path: Option<&Utf8Path>,
+    cascade: &hylla_config::Cascade,
+) -> anyhow::Result<ServedWorkGraph> {
+    let dirs = common::resolve_dirs(config_path)?;
+    let path = dirs.work_db().path;
+    if let Some(parent) = path.parent()
+        && !parent.as_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create parent directory for work db {path}"))?;
+    }
+    hylla_work::WorkGraph::open(&dirs, cascade)
+        .await
+        .with_context(|| format!("open work db at {path}"))
+}
+
 #[cfg(test)]
 mod tests {
     use clap::Parser;
@@ -257,6 +295,8 @@ mod tests {
             version_range: None,
             session_id: None,
             shadow_id: None,
+            card_id: None,
+            agent_id: None,
         };
         let err = run(None, &args).await.expect_err("partial tuple rejected");
         let mcp = err
@@ -351,6 +391,8 @@ mod tests {
             version_range: None,
             session_id: None,
             shadow_id: None,
+            card_id: None,
+            agent_id: None,
         }
     }
 
@@ -362,6 +404,8 @@ mod tests {
             version_range: None,
             session_id: session_id.map(str::to_owned),
             shadow_id: shadow_id.map(str::to_owned),
+            card_id: None,
+            agent_id: None,
         }
     }
 

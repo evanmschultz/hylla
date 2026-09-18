@@ -39,9 +39,10 @@ pub enum AuthorityClass {
     /// corpus-global concept-group projection, so it is snapshot-ceilinged like
     /// [`Self::R`] but its unit of scope is the corpus, not one artifact subtree.
     RProjection,
-    /// OTHER authority domain — audit.db queries + skill listing. Not
-    /// the corpus graph at all: pinned by workflow/agent/run id (audit) or the
-    /// spawn's skill set (skill_list), never by artifact snapshot.
+    /// OTHER authority domain — audit.db queries, skill listing, and the
+    /// work.db card read. Not the corpus graph at all: pinned by
+    /// workflow/agent/run id (audit), the spawn's skill set (skill_list), or the
+    /// pinned card (card read), never by artifact snapshot.
     O,
     /// Graph METADATA write via `apply()` (`hylla_submit_summary`,
     /// `hylla_submit_concepts`). Same read pins as [`Self::R`] PLUS the write is
@@ -57,6 +58,11 @@ pub enum AuthorityClass {
     /// branch + working-band snapshot + a FIXED session/shadow id the agent
     /// cannot forge — writes land only in that session's working band.
     WgS,
+    /// WORK-CARD write (`hylla_card_{comment,ask,outcome}`): lands in work.db,
+    /// never the corpus. Pins: the card + author pair the serve carries; a call
+    /// naming any other card or author is refused, so an agent writes only onto
+    /// its own card and only as itself.
+    Wc,
     /// PRIVILEGED (`hylla_ingest`): mints new snapshots — the full-tier-only
     /// ingest authority, above every scoped read/write class.
     P,
@@ -94,6 +100,8 @@ pub enum ToolCategory {
     /// misfiles a config-admin write under a read heading. Doc-grouping only;
     /// runtime authority is [`AuthorityClass::Sm`], independent of this.
     Settings,
+    /// Kanban work graph: card tools and the board.
+    Work,
 }
 
 /// One entry in the tool registry: everything needed to both generate a doc
@@ -381,6 +389,50 @@ pub const REGISTRY: &[ToolSpec] = &[
         wire_name: "hylla_admin_routes_list",
         summary: "Orch-only: lists agent routes with explicit truncation only.",
         category: ToolCategory::Settings,
+        mutating: false,
+        authority: AuthorityClass::Sm,
+        planned: false,
+    },
+    // Kanban card surface over work.db. card_id and agent_id are pinned per
+    // spawn and checked against the serve's own pin: the read is `O`, the three
+    // writes `Wc`. The board is `Sm`: only the orchestrator's unpinned serve
+    // reads it whole.
+    ToolSpec {
+        wire_name: "hylla_card_get",
+        summary: "Reads the pinned kanban card with its comments, questions (and answers) and outcomes.",
+        category: ToolCategory::Work,
+        mutating: false,
+        authority: AuthorityClass::O,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_comment",
+        summary: "Adds a comment to the pinned kanban card as the pinned agent.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Wc,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_ask",
+        summary: "Raises a question on the pinned kanban card as the pinned agent.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Wc,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_card_outcome",
+        summary: "Records an outcome on the pinned kanban card as the pinned agent.",
+        category: ToolCategory::Work,
+        mutating: true,
+        authority: AuthorityClass::Wc,
+        planned: false,
+    },
+    ToolSpec {
+        wire_name: "hylla_board_get",
+        summary: "Orch-only: lists every kanban card with its comments, open questions and outcomes.",
+        category: ToolCategory::Work,
         mutating: false,
         authority: AuthorityClass::Sm,
         planned: false,
@@ -819,6 +871,7 @@ mod tests {
             "hylla_admin_harness_delete",
             "hylla_admin_routes_set",
             "hylla_admin_routes_list",
+            "hylla_board_get",
         ]
         .into_iter()
         .collect();
@@ -858,6 +911,22 @@ mod tests {
         );
     }
 
+    /// Wc INVENTORY LOCK: every work-card write must route the card-pin check
+    /// before it creates a node; a new Wc tool fails this until it is named here.
+    #[test]
+    fn wc_family_is_exactly_the_card_pinned_write_set() {
+        let wc: std::collections::BTreeSet<&str> = REGISTRY
+            .iter()
+            .filter(|t| t.authority == AuthorityClass::Wc && !t.planned)
+            .map(|t| t.wire_name)
+            .collect();
+        let expected: std::collections::BTreeSet<&str> =
+            ["hylla_card_comment", "hylla_card_ask", "hylla_card_outcome"]
+                .into_iter()
+                .collect();
+        assert_eq!(wc, expected, "Wc card-write surface drifted");
+    }
+
     #[test]
     fn find_locates_a_known_tool_and_misses_an_unknown_one() {
         assert!(find("hylla_search").is_some());
@@ -882,7 +951,7 @@ mod tests {
     /// the whole point of classifying BEFORE any enforcing handler lands.
     #[test]
     fn every_entry_has_the_expected_authority_class() {
-        use AuthorityClass::{C, O, P, R, RProjection, Sm, WgS, Wm};
+        use AuthorityClass::{C, O, P, R, RProjection, Sm, Wc, WgS, Wm};
         let expected: &[(&str, AuthorityClass)] = &[
             ("hylla_search", R),
             ("hylla_node_full", R),
@@ -914,6 +983,11 @@ mod tests {
             ("hylla_admin_harness_delete", Sm),
             ("hylla_admin_routes_set", Sm),
             ("hylla_admin_routes_list", Sm),
+            ("hylla_card_get", O),
+            ("hylla_card_comment", Wc),
+            ("hylla_card_ask", Wc),
+            ("hylla_card_outcome", Wc),
+            ("hylla_board_get", Sm),
             ("hylla_enrichment_context", R),
             ("hylla_submit_summary", Wm),
             ("hylla_enrichment_ready", R),
@@ -973,6 +1047,7 @@ mod tests {
                 AuthorityClass::Wm
                     | AuthorityClass::C
                     | AuthorityClass::WgS
+                    | AuthorityClass::Wc
                     | AuthorityClass::P
                     // Sm is a may-mutate domain (`set` writes); its `get`/`list`
                     // are non-mutating members — allowed (the gate below only
