@@ -72,6 +72,8 @@ hylla-storage = { path = "../../crates/hylla-storage" }
 hylla-storage-libsql = { path = "../../crates/hylla-storage-libsql" }
 hylla-search = { path = "../../crates/hylla-search" }
 hylla-config = { path = "../../crates/hylla-config" }
+axum = { version = "0.8", features = ["ws"] }
+getrandom = "0.4"
 
 [dev-dependencies]
 # The resolver proof drives the real fixture rather than a hand-rolled double.
